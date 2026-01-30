@@ -1,0 +1,4 @@
+proxy_url: "https://pegasus-love.exe.xyz:8080"
+model: "claude-opus-4-5-20251101"
+max_tokens: 200000
+summary_threshold: 124000
