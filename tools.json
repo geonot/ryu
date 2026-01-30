@@ -37,5 +37,25 @@
       },
       "required": ["message"]
     }
+  },
+  {
+    "name": "clear_context",
+    "description": "Clear the conversation context/history entirely. Use when task is complete or context is too long.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "get_user_input",
+    "description": "Request input from the user. Use when clarification or additional information is needed.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "prompt": {"type": "string", "description": "The prompt/question to display to the user"}
+      },
+      "required": ["prompt"]
+    }
   }
 ]

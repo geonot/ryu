@@ -43,6 +43,50 @@ class Ryu:
             # Otherwise send as normal user message
             self.send_user_message(line)
 
+    def _format_tool_call(self, name: str, inp: dict) -> str:
+        if name == "bash":
+            cmd = inp.get("command", "")
+            if len(cmd) > 80:
+                cmd = cmd[:77] + "..."
+            return f"bash: {cmd}"
+        elif name == "str_replace_based_edit_tool":
+            subcmd = inp.get("command", "")
+            path = inp.get("path", "")
+            if subcmd == "view":
+                view_range = inp.get("view_range")
+                if view_range:
+                    return f"view {path} [{view_range[0]}:{view_range[1]}]"
+                return f"view {path}"
+            elif subcmd == "create":
+                return f"create {path}"
+            elif subcmd == "str_replace":
+                return f"str_replace {path}"
+            elif subcmd == "insert":
+                line = inp.get("insert_line", 0)
+                return f"insert {path}:{line}"
+            elif subcmd == "undo_edit":
+                return f"undo_edit {path}"
+            return f"edit:{subcmd} {path}"
+        elif name == "save":
+            msg = inp.get("message", "")
+            if len(msg) > 50:
+                msg = msg[:47] + "..."
+            return f"save: {msg}"
+        elif name == "clear_context":
+            return "clear_context"
+        elif name == "get_user_input":
+            prompt = inp.get("prompt", "")
+            if len(prompt) > 50:
+                prompt = prompt[:47] + "..."
+            return f"get_user_input: {prompt}"
+        return f"{name}"
+
+    def _truncate_output(self, text: str, max_len: int) -> str:
+        text = text.replace("\n", " ").strip()
+        if len(text) <= max_len:
+            return text
+        return text[:max_len - 3] + "..."
+
     # --------------------- Tool implementations ---------------------
     def file_read(self, path: str) -> str:
         # Local convenience: perform read and append a tool_use/tool_result pair
@@ -194,6 +238,18 @@ class Ryu:
                     return f"git commit failed: {result.stderr}"
                 return f"Saved: {commit_msg}"
 
+            elif name == "clear_context":
+                self.messages = []
+                return "Context cleared"
+
+            elif name == "get_user_input":
+                prompt = inp.get("prompt", "Input required: ")
+                try:
+                    user_input = input(f"\n[user input requested] {prompt}\n >> ")
+                    return user_input
+                except (EOFError, KeyboardInterrupt):
+                    return "(user cancelled input)"
+
             else:
                 return f"Error: Unknown tool '{name}'"
 
@@ -255,21 +311,19 @@ class Ryu:
             if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
                 break
 
-            # Execute each tool_use and collect results
             tool_results = []
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
                 tool_input = tool_use.get("input", {}) or {}
 
-                # Print tool call for visibility
-                print(f"[tool_call] {tool_name} id={tool_id} input={tool_input}")
+                tool_desc = self._format_tool_call(tool_name, tool_input)
+                print(f"[tool] {tool_desc}")
 
-                # Execute tool; use helper that does NOT append messages
                 result = self._exec_tool_do(tool_use)
 
-                # Include tool result in printed output
-                print(f"[tool_result] {tool_id}: {result}")
+                result_preview = self._truncate_output(result, 200)
+                print(f"[result] {result_preview}")
 
                 # Append the tool_result to the list to send back to the model
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})

@@ -8,7 +8,7 @@ import yaml
 
 @dataclass
 class Config:
-    proxy_url: str = "https://pegasus-love.exe.xyz:8080"
+    proxy_url: str = "https://pine-router.exe.xyz:8080"
     model: str = "claude-opus-4-5-20251101"
     max_tokens: int = 64000
     summary_threshold: int = 110000
