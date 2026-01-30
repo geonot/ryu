@@ -318,6 +318,14 @@ class Ryu:
                 tool_name = tool_use.get("name")
                 tool_input = tool_use.get("input", {}) or {}
 
+                if tool_name == "clear_context":
+                    tool_desc = self._format_tool_call(tool_name, tool_input)
+                    print(f"[tool] {tool_desc}")
+                    self._exec_tool_do(tool_use)
+                    print(f"[result] Context cleared")
+                    context_cleared = True
+                    break
+
                 tool_desc = self._format_tool_call(tool_name, tool_input)
                 print(f"[tool] {tool_desc}")
 
@@ -326,16 +334,13 @@ class Ryu:
                 result_preview = self._truncate_output(result, 200)
                 print(f"[result] {result_preview}")
 
-                if tool_name == "clear_context":
-                    context_cleared = True
-                    break
-
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
 
             if context_cleared:
                 break
 
-            self.messages.append({"role": "user", "content": tool_results})
+            if tool_results:
+                self.messages.append({"role": "user", "content": tool_results})
 
             # After executing tools and appending results, send the updated conversation back to the API
             try:
