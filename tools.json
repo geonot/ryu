@@ -26,5 +26,16 @@
       },
       "required": ["command", "path"]
     }
+  },
+  {
+    "name": "save",
+    "description": "Save current work: increments VERSION file, runs git add --all && git commit -m '[version] message'",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "message": {"type": "string", "description": "Commit message describing the changes"}
+      },
+      "required": ["message"]
+    }
   }
 ]

@@ -40,46 +40,8 @@ class Ryu:
                 print(res)
                 continue
 
-            if line.startswith("/save "):
-                msg = line[len("/save "):].strip()
-                if msg:
-                    self.save(msg)
-                else:
-                    print("Usage: /save <message>")
-                continue
-
             # Otherwise send as normal user message
             self.send_user_message(line)
-
-    # --------------------- Save command ---------------------
-    def save(self, message: str) -> None:
-        version_file = Path(__file__).parent / "VERSION"
-        try:
-            version = int(version_file.read_text().strip())
-        except (FileNotFoundError, ValueError):
-            version = 0
-        version += 1
-        version_file.write_text(str(version) + "\n")
-        commit_msg = f"[{version}] {message}"
-        result = subprocess.run(
-            ["git", "add", "--all"],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True
-        )
-        if result.returncode != 0:
-            print(f"git add failed: {result.stderr}")
-            return
-        result = subprocess.run(
-            ["git", "commit", "-a", "-m", commit_msg],
-            cwd=Path(__file__).parent,
-            capture_output=True,
-            text=True
-        )
-        if result.returncode != 0:
-            print(f"git commit failed: {result.stderr}")
-            return
-        print(f"Saved: {commit_msg}")
 
     # --------------------- Tool implementations ---------------------
     def file_read(self, path: str) -> str:
@@ -201,6 +163,36 @@ class Ryu:
                     return f"Successfully undid last edit to {p}"
                 else:
                     return f"Error: Unknown editor command '{cmd}'"
+
+            elif name == "save":
+                msg = inp.get("message", "")
+                if not msg:
+                    return "Error: No message provided"
+                version_file = Path(__file__).parent / "VERSION"
+                try:
+                    version = int(version_file.read_text().strip())
+                except (FileNotFoundError, ValueError):
+                    version = 0
+                version += 1
+                version_file.write_text(str(version) + "\n")
+                commit_msg = f"[{version}] {msg}"
+                result = subprocess.run(
+                    ["git", "add", "--all"],
+                    cwd=Path(__file__).parent,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git add failed: {result.stderr}"
+                result = subprocess.run(
+                    ["git", "commit", "-a", "-m", commit_msg],
+                    cwd=Path(__file__).parent,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git commit failed: {result.stderr}"
+                return f"Saved: {commit_msg}"
 
             else:
                 return f"Error: Unknown tool '{name}'"
