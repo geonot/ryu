@@ -312,6 +312,7 @@ class Ryu:
                 break
 
             tool_results = []
+            context_cleared = False
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
@@ -325,10 +326,15 @@ class Ryu:
                 result_preview = self._truncate_output(result, 200)
                 print(f"[result] {result_preview}")
 
-                # Append the tool_result to the list to send back to the model
+                if tool_name == "clear_context":
+                    context_cleared = True
+                    break
+
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
 
-            # Add intelligent tool results as a single user message (preserves pairing)
+            if context_cleared:
+                break
+
             self.messages.append({"role": "user", "content": tool_results})
 
             # After executing tools and appending results, send the updated conversation back to the API
