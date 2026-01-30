@@ -14,6 +14,7 @@ class APIClient:
         payload = {
             "model": self.config.model,
             "max_tokens": self.config.max_tokens,
+            "tools": getattr(self.config, "tools", []),
             "messages": messages,
         }
         if system:

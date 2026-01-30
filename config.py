@@ -14,6 +14,7 @@ class Config:
     summary_threshold: int = 110000
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
 
     def get_context_dir(self) -> Path:
         return self.data_root / "context"
@@ -37,5 +38,15 @@ class Config:
         system_template = package_templates / "system_prompt.jinja"
         if system_template.exists():
             cfg.system_prompt_template = system_template.read_text()
+
+        # Load package tools if present (tools.json)
+        package_tools = Path(__file__).parent / "tools.json"
+        if package_tools.exists():
+            import json
+
+            try:
+                cfg.tools = json.loads(package_tools.read_text())
+            except Exception:
+                cfg.tools = []
 
         return cfg

@@ -1,0 +1,30 @@
+[
+  {
+    "name": "bash",
+    "description": "Execute a shell command and return stdout/stderr",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "command": {"type": "string", "description": "Shell command to run"}
+      },
+      "required": ["command"]
+    }
+  },
+  {
+    "name": "str_replace_based_edit_tool",
+    "description": "View and edit files (view, create, str_replace, insert, undo_edit)",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "command": {"type": "string", "description": "One of: view, create, str_replace, insert, undo_edit"},
+        "path": {"type": "string", "description": "File path"},
+        "file_text": {"type": "string", "description": "Full file text for create"},
+        "old_str": {"type": "string", "description": "String to replace"},
+        "new_str": {"type": "string", "description": "Replacement string"},
+        "insert_line": {"type": "integer", "description": "Line number to insert at (0-based)"},
+        "view_range": {"type": "array", "items": {"type": "integer"}, "description": "Optional [start,end] line range (1-indexed)"}
+      },
+      "required": ["command", "path"]
+    }
+  }
+]

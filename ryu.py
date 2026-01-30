@@ -17,6 +17,8 @@ class Ryu:
         self.config = Config.load(config_path)
         self.api = APIClient(self.config)
         self.messages: List[dict[str, Any]] = []
+        # Tools are loaded from config.tools (from ryu/tools.json) so the model
+        # can be informed both via system prompt and the API payload.
         # Ensure dirs exist
         self.config.ensure_dirs()
 
@@ -38,18 +40,57 @@ class Ryu:
                 print(res)
                 continue
 
+            if line.startswith("/save "):
+                msg = line[len("/save "):].strip()
+                if msg:
+                    self.save(msg)
+                else:
+                    print("Usage: /save <message>")
+                continue
+
             # Otherwise send as normal user message
             self.send_user_message(line)
 
+    # --------------------- Save command ---------------------
+    def save(self, message: str) -> None:
+        version_file = Path(__file__).parent / "VERSION"
+        try:
+            version = int(version_file.read_text().strip())
+        except (FileNotFoundError, ValueError):
+            version = 0
+        version += 1
+        version_file.write_text(str(version) + "\n")
+        commit_msg = f"[{version}] {message}"
+        result = subprocess.run(
+            ["git", "add", "--all"],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True
+        )
+        if result.returncode != 0:
+            print(f"git add failed: {result.stderr}")
+            return
+        result = subprocess.run(
+            ["git", "commit", "-a", "-m", commit_msg],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True
+        )
+        if result.returncode != 0:
+            print(f"git commit failed: {result.stderr}")
+            return
+        print(f"Saved: {commit_msg}")
+
     # --------------------- Tool implementations ---------------------
     def file_read(self, path: str) -> str:
+        # Local convenience: perform read and append a tool_use/tool_result pair
         p = Path(path).expanduser()
         try:
             if not p.exists():
                 return f"Error: '{p}' does not exist"
             text = p.read_text()
             # Add tool_use (assistant) and tool_result (user) pairing to messages
-            tool_use = {"type": "tool_use", "name": "file_read", "id": f"file_{int(time.time())}", "input": {"path": str(p)}}
+            tool_use = {"type": "tool_use", "name": "str_replace_based_edit_tool", "id": f"file_{int(time.time())}", "input": {"command": "view", "path": str(p)}}
             self.messages.append({"role": "assistant", "content": [tool_use]})
             self.messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": text}]})
             return text
@@ -65,7 +106,7 @@ class Ryu:
                 bak = p.with_suffix(p.suffix + ".bak")
                 bak.write_text(p.read_text())
             p.write_text(content)
-            tool_use = {"type": "tool_use", "name": "file_write", "id": f"file_{int(time.time())}", "input": {"path": str(p)}}
+            tool_use = {"type": "tool_use", "name": "str_replace_based_edit_tool", "id": f"file_{int(time.time())}", "input": {"command": "create", "path": str(p), "file_text": content}}
             self.messages.append({"role": "assistant", "content": [tool_use]})
             self.messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": "OK"}]})
             return f"Wrote {p}"
@@ -85,23 +126,173 @@ class Ryu:
         except Exception as e:
             return f"Error running command: {e}"
 
+    # Helper methods for executing tools invoked by the model (do not append tool_use/tool_result here)
+    def _exec_tool_do(self, tool_use: dict[str, Any]) -> str:
+        """Execute a tool_use dict coming from the model and return a string result."""
+        name = tool_use.get("name")
+        inp = tool_use.get("input", {}) or {}
+
+        try:
+            if name == "bash":
+                cmd = inp.get("command", "")
+                if not cmd:
+                    return "Error: No command provided"
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+                out = (result.stdout or "") + (result.stderr or "")
+                if result.returncode != 0:
+                    out += f"\n[Exit code: {result.returncode}]"
+                return out.strip() if out.strip() else "(no output)"
+
+            elif name == "str_replace_based_edit_tool":
+                cmd = inp.get("command", "")
+                path = inp.get("path", "")
+                if cmd == "view":
+                    p = Path(path).expanduser()
+                    if not p.exists():
+                        return f"Error: '{p}' does not exist"
+                    return p.read_text()
+                elif cmd == "create":
+                    p = Path(path).expanduser()
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    text = inp.get("file_text", "")
+                    if p.exists():
+                        return f"Error: File '{p}' already exists"
+                    p.write_text(text)
+                    return f"File created: {p}"
+                elif cmd == "str_replace":
+                    p = Path(path).expanduser()
+                    if not p.exists():
+                        return f"Error: File '{p}' does not exist"
+                    content = p.read_text()
+                    old = inp.get("old_str", "")
+                    new = inp.get("new_str", "")
+                    count = content.count(old)
+                    if count == 0:
+                        return "Error: String not found in file"
+                    if count > 1:
+                        return f"Error: String appears {count} times. Must be unique."
+                    # backup
+                    if str(p) not in getattr(self, "_undo_history", {}):
+                        self._undo_history = getattr(self, "_undo_history", {})
+                        self._undo_history[str(p)] = []
+                    self._undo_history[str(p)].append(content)
+                    new_content = content.replace(old, new, 1)
+                    p.write_text(new_content)
+                    return f"Successfully replaced string in {p}"
+                elif cmd == "insert":
+                    p = Path(path).expanduser()
+                    if not p.exists():
+                        return f"Error: File '{p}' does not exist"
+                    lines = p.read_text().splitlines()
+                    idx = max(0, min(len(lines), int(inp.get("insert_line", 0))))
+                    if str(p) not in getattr(self, "_undo_history", {}):
+                        self._undo_history = getattr(self, "_undo_history", {})
+                        self._undo_history[str(p)] = []
+                    self._undo_history[str(p)].append("\n".join(lines))
+                    lines.insert(idx, inp.get("new_str", ""))
+                    p.write_text("\n".join(lines) + "\n")
+                    return f"Successfully inserted text at line {idx} in {p}"
+                elif cmd == "undo_edit":
+                    p = Path(path).expanduser()
+                    if str(p) not in getattr(self, "_undo_history", {}) or not self._undo_history[str(p)]:
+                        return f"Error: No undo history for '{p}'"
+                    prev = self._undo_history[str(p)].pop()
+                    p.write_text(prev)
+                    return f"Successfully undid last edit to {p}"
+                else:
+                    return f"Error: Unknown editor command '{cmd}'"
+
+            else:
+                return f"Error: Unknown tool '{name}'"
+
+        except subprocess.TimeoutExpired:
+            return "Error: Command timed out"
+        except Exception as e:
+            return f"Error executing tool {name}: {e}"
+
     # --------------------- Conversation ---------------------
     def send_user_message(self, text: str) -> None:
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         # Send to API
         try:
-            resp = self.api.send_message(self.messages, system=self.config.system_prompt_template or None)
+            # Build a human-readable tools section from config.tools (if present)
+            base_system = self.config.system_prompt_template or ""
+            tools_list = getattr(self.config, "tools", []) or []
+            if tools_list:
+                tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
+                for t in tools_list:
+                    name = t.get("name")
+                    desc = t.get("description", "")
+                    inp = t.get("input_schema", {})
+                    tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
+                augmented_system = base_system + "\n" + "\n".join(tools_text_lines)
+            else:
+                augmented_system = base_system
+
+            # Send messages with the augmented system prompt; APIClient will also include
+            # `tools` in the payload (from config.tools) so the model receives both
+            # human-readable guidance and explicit tool metadata.
+            resp = self.api.send_message(self.messages, system=augmented_system)
         except Exception as e:
             print(f"API error: {e}")
             return
 
-        # Append assistant response and print text blocks
-        assistant_content = resp.get("content", [])
-        self.messages.append({"role": "assistant", "content": assistant_content})
+        # Loop: handle assistant response, execute any tool_use blocks, and continue until
+        # assistant no longer requests tools (matching Quinn's pattern)
+        final_text = ""
+        while True:
+            # Append assistant response and print text blocks
+            assistant_content = resp.get("content", [])
+            self.messages.append({"role": "assistant", "content": assistant_content})
 
-        for block in assistant_content:
-            if block.get("type") == "text":
-                print(block.get("text", ""))
+            tool_uses = []
+            for block in assistant_content:
+                btype = block.get("type")
+                if btype == "text":
+                    text_block = block.get("text", "")
+                    print(text_block)
+                    final_text = text_block
+                elif btype == "thinking":
+                    # Optionally surface thinking blocks
+                    print("[thinking]", block.get("thinking", ""))
+                elif btype == "tool_use":
+                    tool_uses.append(block)
+
+            # If there are no tool uses requested, we're done with this turn
+            stop_reason = resp.get("stop_reason")
+            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+                break
+
+            # Execute each tool_use and collect results
+            tool_results = []
+            for tool_use in tool_uses:
+                tool_id = tool_use.get("id")
+                tool_name = tool_use.get("name")
+                tool_input = tool_use.get("input", {}) or {}
+
+                # Print tool call for visibility
+                print(f"[tool_call] {tool_name} id={tool_id} input={tool_input}")
+
+                # Execute tool; use helper that does NOT append messages
+                result = self._exec_tool_do(tool_use)
+
+                # Include tool result in printed output
+                print(f"[tool_result] {tool_id}: {result}")
+
+                # Append the tool_result to the list to send back to the model
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
+
+            # Add intelligent tool results as a single user message (preserves pairing)
+            self.messages.append({"role": "user", "content": tool_results})
+
+            # After executing tools and appending results, send the updated conversation back to the API
+            try:
+                resp = self.api.send_message(self.messages, system=augmented_system)
+            except Exception as e:
+                print(f"API error while continuing after tool results: {e}")
+                return
+
+            # Loop to process the next assistant response
 
         # Check context size and trigger crashover if needed
         current_tokens = self.api.count_tokens_estimate(self.messages)
@@ -122,10 +313,24 @@ class Ryu:
         )
 
         try:
+            # Include the tools listing in the crashover system prompt as well
+            base_system = self.config.system_prompt_template or ""
+            tools_list = getattr(self.config, "tools", []) or []
+            if tools_list:
+                tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
+                for t in tools_list:
+                    name = t.get("name")
+                    desc = t.get("description", "")
+                    inp = t.get("input_schema", {})
+                    tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
+                augmented_system = base_system + "\n" + "\n".join(tools_text_lines)
+            else:
+                augmented_system = base_system
+
             resp = self.api.send_message([
                 {"role": "user", "content": [{"type": "text", "text": prompt}]},
                 {"role": "user", "content": [{"type": "text", "text": json.dumps(self.messages)}]}
-            ], system=self.config.system_prompt_template or None)
+            ], system=augmented_system)
         except Exception as e:
             print(f"Crashover API error: {e}")
             return
