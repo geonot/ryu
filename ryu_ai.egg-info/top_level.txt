@@ -1,1 +1,1 @@
-templates
+ryu_ai

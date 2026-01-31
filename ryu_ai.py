@@ -4,12 +4,81 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, List
 
-from config import Config
-from api_client import APIClient
+import httpx
+import yaml
+
+
+@dataclass
+class Config:
+    proxy_url: str = "https://pine-router.exe.xyz:8080"
+    model: str = "claude-opus-4-5-20251101"
+    max_tokens: int = 64000
+    summary_threshold: int = 110000
+    data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
+    system_prompt_template: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
+
+    def get_context_dir(self) -> Path:
+        return self.data_root / "context"
+
+    def ensure_dirs(self) -> None:
+        self.data_root.mkdir(parents=True, exist_ok=True)
+        self.get_context_dir().mkdir(exist_ok=True)
+
+    @classmethod
+    def load(cls, config_path: Path | None = None) -> "Config":
+        cfg = cls()
+        if config_path:
+            p = Path(config_path)
+            if p.exists():
+                data = yaml.safe_load(p.read_text()) or {}
+                for k, v in data.items():
+                    if hasattr(cfg, k):
+                        setattr(cfg, k, v)
+        package_templates = Path(__file__).parent / "templates"
+        system_template = package_templates / "system_prompt.jinja"
+        if system_template.exists():
+            cfg.system_prompt_template = system_template.read_text()
+
+        package_tools = Path(__file__).parent / "tools.json"
+        if package_tools.exists():
+            try:
+                cfg.tools = json.loads(package_tools.read_text())
+            except Exception:
+                cfg.tools = []
+
+        return cfg
+
+
+class APIClient:
+    def __init__(self, config: Config):
+        self.config = config
+
+    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        payload = {
+            "model": self.config.model,
+            "max_tokens": self.config.max_tokens,
+            "tools": getattr(self.config, "tools", []),
+            "messages": messages,
+        }
+        if system:
+            payload["system"] = system
+
+        with httpx.Client(timeout=300.0) as client:
+            resp = client.post(self.config.proxy_url, json=payload, headers={"Content-Type": "application/json"})
+            if resp.status_code != 200:
+                detail = resp.text[:500] if resp.text else "(empty)"
+                raise Exception(f"API error {resp.status_code}: {detail}")
+            return resp.json()
+
+    def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
+        text = json.dumps(messages)
+        return len(text) // 3
 
 
 class Ryu:

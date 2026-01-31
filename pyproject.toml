@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "ryu-ai"
 version = "0.1.0"
 description = "Minimal Quinn-derived AI agent"
-readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "httpx>=0.24.0",
@@ -14,7 +13,8 @@ dependencies = [
 ]
 
 [project.scripts]
-ryu = "ryu:main"
+ryu = "ryu_ai:main"
+ryu-ai = "ryu_ai:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
+[tool.setuptools]
+py-modules = ["ryu_ai"]

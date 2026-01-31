@@ -1,2 +1,3 @@
 [console_scripts]
-ryu = ryu:main
+ryu = ryu_ai:main
+ryu-ai = ryu_ai:main
