@@ -131,7 +131,7 @@ class RyuTUI(App):
     
     ToolBlock {
         width: 100%;
-        margin: 1 0 0 2;
+        margin: 1 0 0 0;
         padding: 0 1;
         color: #aa7700;
         border: solid #aa7700;
