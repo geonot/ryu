@@ -122,18 +122,28 @@ class Ryu:
         if name == "task_create":
             task_id = inp.get("task_id", "auto")
             title = inp.get("title", "")
+            priority = inp.get("priority", "medium")
             if len(title) > 40:
                 title = title[:37] + "..."
-            return f"task_create: {task_id} - {title}"
+            pri_marker = f" [{priority}]" if priority != "medium" else ""
+            return f"task_create: {task_id} - {title}{pri_marker}"
         elif name == "task_list":
             parent_id = inp.get("parent_id", "")
-            return f"task_list: {parent_id if parent_id else '(all)'}"
+            show_all = inp.get("show_all", False)
+            all_marker = " (all)" if show_all else ""
+            return f"task_list: {parent_id if parent_id else '(top)'}{all_marker}"
         elif name == "task_get":
             return f"task_get: {inp.get('task_id', '')}"
+        elif name == "task_update":
+            return f"task_update: {inp.get('task_id', '')}"
+        elif name == "task_delete":
+            return f"task_delete: {inp.get('task_id', '')}"
         elif name == "task_complete":
             return f"task_complete: {inp.get('task_id', '')}"
         elif name == "task_next":
             return "task_next"
+        elif name == "task_expand":
+            return f"task_expand: {inp.get('task_id', '')}"
         elif name == "bash":
             cmd = inp.get("command", "")
             if len(cmd) > 80:
@@ -292,33 +302,47 @@ class Ryu:
         tasks_dir.mkdir(parents=True, exist_ok=True)
         return tasks_dir
 
+    def _validate_task_id(self, task_id: str) -> bool:
+        import re
+        return bool(re.match(r'^\d+(-\d+)*$', task_id))
+
     def _parse_task_file(self, path: Path) -> dict[str, Any]:
         content = path.read_text()
-        task = {"id": path.stem, "raw": content}
-        lines = content.strip().split("\n")
-        for line in lines:
-            if line.startswith("title: "):
-                task["title"] = line[7:]
-            elif line.startswith("status: "):
-                task["status"] = line[8:]
-            elif line.startswith("atomic: "):
-                task["atomic"] = line[8:].lower() == "true"
-            elif line.startswith("result: "):
-                task["result"] = line[8:]
-            elif line.startswith("description:"):
-                idx = lines.index(line)
-                task["description"] = "\n".join(lines[idx+1:]).strip()
-                break
+        try:
+            task = yaml.safe_load(content) or {}
+        except yaml.YAMLError:
+            task = {}
+        task["id"] = path.stem
+        task.setdefault("title", "Untitled")
+        task.setdefault("status", "pending")
+        task.setdefault("atomic", False)
+        task.setdefault("priority", "medium")
+        task.setdefault("blocked_by", [])
+        task.setdefault("description", "")
+        task.setdefault("result", "")
+        task.setdefault("created_at", "")
+        task.setdefault("updated_at", "")
         return task
 
-    def _write_task_file(self, task_id: str, title: str, description: str, atomic: bool = False, status: str = "pending", result: str = "") -> Path:
+    def _write_task_file(self, task_id: str, title: str, description: str, 
+                         atomic: bool = False, status: str = "pending", result: str = "",
+                         priority: str = "medium", blocked_by: list[str] | None = None,
+                         created_at: str | None = None, updated_at: str | None = None) -> Path:
         tasks_dir = self._get_tasks_dir()
         path = tasks_dir / f"{task_id}.task"
-        content = f"title: {title}\nstatus: {status}\natomic: {str(atomic).lower()}\n"
-        if result:
-            content += f"result: {result}\n"
-        content += f"description:\n{description}\n"
-        path.write_text(content)
+        now = datetime.now().isoformat(timespec='seconds')
+        task_data = {
+            "title": title,
+            "status": status,
+            "atomic": atomic,
+            "priority": priority,
+            "blocked_by": blocked_by or [],
+            "created_at": created_at or now,
+            "updated_at": now,
+            "result": result,
+            "description": description,
+        }
+        path.write_text(yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
         return path
 
     def _get_next_task_id(self, parent_id: str | None = None) -> str:
@@ -357,6 +381,14 @@ class Ryu:
                 children.append(self._parse_task_file(f))
         return sorted(children, key=lambda t: int(t["id"].split("-")[-1]) if t["id"].split("-")[-1].isdigit() else 0)
 
+    def _get_all_descendants(self, parent_id: str) -> list[dict[str, Any]]:
+        descendants = []
+        children = self._get_child_tasks(parent_id)
+        for child in children:
+            descendants.append(child)
+            descendants.extend(self._get_all_descendants(child["id"]))
+        return descendants
+
     def _update_parent_status(self, task_id: str) -> None:
         parts = task_id.split("-")
         if len(parts) <= 1:
@@ -369,9 +401,27 @@ class Ryu:
         children = self._get_child_tasks(parent_id)
         if children and all(c.get("status") == "complete" for c in children):
             parent = self._parse_task_file(parent_path)
-            self._write_task_file(parent_id, parent.get("title", ""), parent.get("description", ""), 
-                                   parent.get("atomic", False), "complete", "All subtasks complete")
+            self._write_task_file(
+                parent_id, parent.get("title", ""), parent.get("description", ""),
+                parent.get("atomic", False), "complete", "All subtasks complete",
+                parent.get("priority", "medium"), parent.get("blocked_by", []),
+                parent.get("created_at")
+            )
             self._update_parent_status(parent_id)
+
+    def _is_task_blocked(self, task: dict[str, Any]) -> tuple[bool, list[str]]:
+        blocked_by = task.get("blocked_by", [])
+        if not blocked_by:
+            return False, []
+        tasks_dir = self._get_tasks_dir()
+        blocking = []
+        for blocker_id in blocked_by:
+            blocker_path = tasks_dir / f"{blocker_id}.task"
+            if blocker_path.exists():
+                blocker = self._parse_task_file(blocker_path)
+                if blocker.get("status") != "complete":
+                    blocking.append(blocker_id)
+        return len(blocking) > 0, blocking
 
     def _find_next_atomic_task(self, parent_id: str | None = None) -> dict[str, Any] | None:
         tasks_dir = self._get_tasks_dir()
@@ -382,16 +432,20 @@ class Ryu:
             children = sorted([self._parse_task_file(f) for f in top_level], 
                              key=lambda t: int(t["id"]) if t["id"].isdigit() else 0)
         
+        priority_order = {"high": 0, "medium": 1, "low": 2}
+        children = sorted(children, key=lambda t: priority_order.get(t.get("priority", "medium"), 1))
+        
         for child in children:
             if child.get("status") == "complete":
+                continue
+            is_blocked, _ = self._is_task_blocked(child)
+            if is_blocked:
                 continue
             if child.get("atomic"):
                 return child
             subtask = self._find_next_atomic_task(child["id"])
             if subtask:
                 return subtask
-            if not self._get_child_tasks(child["id"]):
-                return child
         return None
 
     def _exec_tool_do(self, tool_use: dict[str, Any]) -> str:
@@ -409,24 +463,44 @@ class Ryu:
                 title = inp.get("title", "")
                 description = inp.get("description", "")
                 atomic = inp.get("atomic", False)
+                priority = inp.get("priority", "medium")
+                blocked_by = inp.get("blocked_by", [])
                 if not title:
                     return "Error: No title provided"
                 if not description:
                     return "Error: No description provided"
+                if priority not in ("high", "medium", "low"):
+                    return "Error: priority must be 'high', 'medium', or 'low'"
                 if task_id == "auto":
                     task_id = self._get_next_task_id()
                 elif "-" in task_id:
                     parts = task_id.split("-")
                     if parts[-1] == "auto":
                         parent_id = "-".join(parts[:-1])
+                        if not self._validate_task_id(parent_id):
+                            return f"Error: Invalid parent task ID format: {parent_id}"
                         task_id = self._get_next_task_id(parent_id)
-                path = self._write_task_file(task_id, title, description, atomic)
-                return f"Task created: {task_id} - {title}\nPath: {path}"
+                    elif not self._validate_task_id(task_id):
+                        return f"Error: Invalid task ID format: {task_id}"
+                elif task_id != "auto" and not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
+                if blocked_by:
+                    tasks_dir = self._get_tasks_dir()
+                    for blocker_id in blocked_by:
+                        if not self._validate_task_id(blocker_id):
+                            return f"Error: Invalid blocker ID format: {blocker_id}"
+                        if not (tasks_dir / f"{blocker_id}.task").exists():
+                            return f"Error: Blocker task {blocker_id} does not exist"
+                path = self._write_task_file(task_id, title, description, atomic, "pending", "", priority, blocked_by)
+                return f"Task created: {task_id} - {title} [{priority}]\nPath: {path}"
 
             elif name == "task_list":
                 parent_id = inp.get("parent_id")
+                show_all = inp.get("show_all", False)
                 tasks_dir = self._get_tasks_dir()
                 if parent_id:
+                    if not self._validate_task_id(parent_id):
+                        return f"Error: Invalid task ID format: {parent_id}"
                     children = self._get_child_tasks(parent_id)
                     if not children:
                         return f"No subtasks found for {parent_id}"
@@ -438,30 +512,49 @@ class Ryu:
                     if not children:
                         return "No tasks found"
                     lines = ["Tasks:"]
+                priority_order = {"high": 0, "medium": 1, "low": 2}
+                children = sorted(children, key=lambda t: priority_order.get(t.get("priority", "medium"), 1))
                 for t in children:
+                    if not show_all and t.get("status") == "complete":
+                        continue
                     status_marker = "✓" if t.get("status") == "complete" else "○"
+                    is_blocked, blockers = self._is_task_blocked(t)
+                    if is_blocked:
+                        status_marker = "⊘"
                     atomic_marker = " [atomic]" if t.get("atomic") else ""
+                    priority_marker = f" [{t.get('priority', 'medium')}]" if t.get("priority") != "medium" else ""
                     subtask_count = len(self._get_child_tasks(t["id"]))
                     subtask_info = f" ({subtask_count} subtasks)" if subtask_count > 0 else ""
-                    lines.append(f"  {status_marker} {t['id']}: {t.get('title', 'Untitled')}{atomic_marker}{subtask_info}")
+                    blocked_info = f" ⊘blocked:{','.join(blockers)}" if is_blocked else ""
+                    lines.append(f"  {status_marker} {t['id']}: {t.get('title', 'Untitled')}{atomic_marker}{priority_marker}{subtask_info}{blocked_info}")
+                if not show_all:
+                    lines.append("\n  (use show_all=true to see completed tasks)")
                 return "\n".join(lines)
 
             elif name == "task_get":
                 task_id = inp.get("task_id", "")
                 if not task_id:
                     return "Error: No task_id provided"
+                if not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
                 tasks_dir = self._get_tasks_dir()
                 path = tasks_dir / f"{task_id}.task"
                 if not path.exists():
                     return f"Error: Task {task_id} not found"
                 task = self._parse_task_file(path)
                 children = self._get_child_tasks(task_id)
+                is_blocked, blockers = self._is_task_blocked(task)
                 lines = [
                     f"Task: {task_id}",
                     f"Title: {task.get('title', 'Untitled')}",
-                    f"Status: {task.get('status', 'pending')}",
+                    f"Status: {task.get('status', 'pending')}" + (" (BLOCKED by: " + ", ".join(blockers) + ")" if is_blocked else ""),
+                    f"Priority: {task.get('priority', 'medium')}",
                     f"Atomic: {task.get('atomic', False)}",
+                    f"Created: {task.get('created_at', 'unknown')}",
+                    f"Updated: {task.get('updated_at', 'unknown')}",
                 ]
+                if task.get("blocked_by"):
+                    lines.append(f"Blocked by: {', '.join(task.get('blocked_by', []))}")
                 if task.get("result"):
                     lines.append(f"Result: {task.get('result')}")
                 lines.append(f"\nDescription:\n{task.get('description', '')}")
@@ -472,11 +565,82 @@ class Ryu:
                         lines.append(f"  {status_marker} {c['id']}: {c.get('title', 'Untitled')}")
                 return "\n".join(lines)
 
+            elif name == "task_update":
+                task_id = inp.get("task_id", "")
+                if not task_id:
+                    return "Error: No task_id provided"
+                if not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
+                tasks_dir = self._get_tasks_dir()
+                path = tasks_dir / f"{task_id}.task"
+                if not path.exists():
+                    return f"Error: Task {task_id} not found"
+                task = self._parse_task_file(path)
+                title = inp.get("title", task.get("title", ""))
+                description = inp.get("description", task.get("description", ""))
+                atomic = inp.get("atomic", task.get("atomic", False))
+                priority = inp.get("priority", task.get("priority", "medium"))
+                blocked_by = inp.get("blocked_by", task.get("blocked_by", []))
+                if priority not in ("high", "medium", "low"):
+                    return "Error: priority must be 'high', 'medium', or 'low'"
+                if blocked_by:
+                    for blocker_id in blocked_by:
+                        if not self._validate_task_id(blocker_id):
+                            return f"Error: Invalid blocker ID format: {blocker_id}"
+                        if blocker_id == task_id:
+                            return "Error: Task cannot block itself"
+                        if not (tasks_dir / f"{blocker_id}.task").exists():
+                            return f"Error: Blocker task {blocker_id} does not exist"
+                self._write_task_file(
+                    task_id, title, description, atomic,
+                    task.get("status", "pending"), task.get("result", ""),
+                    priority, blocked_by, task.get("created_at")
+                )
+                changes = []
+                if inp.get("title") and inp.get("title") != task.get("title"):
+                    changes.append("title")
+                if inp.get("description") and inp.get("description") != task.get("description"):
+                    changes.append("description")
+                if "atomic" in inp and inp.get("atomic") != task.get("atomic"):
+                    changes.append("atomic")
+                if inp.get("priority") and inp.get("priority") != task.get("priority"):
+                    changes.append("priority")
+                if "blocked_by" in inp:
+                    changes.append("blocked_by")
+                return f"Task {task_id} updated: {', '.join(changes) if changes else 'no changes'}"
+
+            elif name == "task_delete":
+                task_id = inp.get("task_id", "")
+                delete_children = inp.get("delete_children", False)
+                if not task_id:
+                    return "Error: No task_id provided"
+                if not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
+                tasks_dir = self._get_tasks_dir()
+                path = tasks_dir / f"{task_id}.task"
+                if not path.exists():
+                    return f"Error: Task {task_id} not found"
+                children = self._get_child_tasks(task_id)
+                if children and not delete_children:
+                    return f"Error: Task {task_id} has {len(children)} subtasks. Use delete_children=true to delete them too."
+                deleted = [task_id]
+                if delete_children:
+                    descendants = self._get_all_descendants(task_id)
+                    for d in descendants:
+                        d_path = tasks_dir / f"{d['id']}.task"
+                        if d_path.exists():
+                            d_path.unlink()
+                            deleted.append(d["id"])
+                path.unlink()
+                return f"Deleted {len(deleted)} task(s): {', '.join(deleted)}"
+
             elif name == "task_complete":
                 task_id = inp.get("task_id", "")
                 result = inp.get("result", "")
                 if not task_id:
                     return "Error: No task_id provided"
+                if not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
                 tasks_dir = self._get_tasks_dir()
                 path = tasks_dir / f"{task_id}.task"
                 if not path.exists():
@@ -485,25 +649,48 @@ class Ryu:
                 children = self._get_child_tasks(task_id)
                 if children and not all(c.get("status") == "complete" for c in children):
                     return f"Error: Task {task_id} has incomplete subtasks. Complete those first."
-                self._write_task_file(task_id, task.get("title", ""), task.get("description", ""),
-                                      task.get("atomic", False), "complete", result)
+                is_blocked, blockers = self._is_task_blocked(task)
+                if is_blocked:
+                    return f"Error: Task {task_id} is blocked by: {', '.join(blockers)}"
+                self._write_task_file(
+                    task_id, task.get("title", ""), task.get("description", ""),
+                    task.get("atomic", False), "complete", result,
+                    task.get("priority", "medium"), task.get("blocked_by", []),
+                    task.get("created_at")
+                )
                 self._update_parent_status(task_id)
                 return f"Task {task_id} marked complete" + (f": {result}" if result else "")
 
             elif name == "task_next":
                 task = self._find_next_atomic_task()
                 if not task:
-                    return "No pending tasks found"
+                    return "No pending atomic tasks found. Use task_list to see all tasks."
                 lines = [
                     f"Next task: {task['id']}",
                     f"Title: {task.get('title', 'Untitled')}",
+                    f"Priority: {task.get('priority', 'medium')}",
                     f"Atomic: {task.get('atomic', False)}",
                     f"\nDescription:\n{task.get('description', '')}"
                 ]
-                has_children = len(self._get_child_tasks(task["id"])) > 0
-                if not task.get("atomic") and not has_children:
-                    lines.append("\n⚠ This task is not atomic and has no subtasks. Consider decomposing it.")
                 return "\n".join(lines)
+
+            elif name == "task_expand":
+                task_id = inp.get("task_id", "")
+                if not task_id:
+                    return "Error: No task_id provided"
+                if not self._validate_task_id(task_id):
+                    return f"Error: Invalid task ID format: {task_id}"
+                tasks_dir = self._get_tasks_dir()
+                path = tasks_dir / f"{task_id}.task"
+                if not path.exists():
+                    return f"Error: Task {task_id} not found"
+                task = self._parse_task_file(path)
+                if task.get("atomic"):
+                    return f"Error: Task {task_id} is atomic. Set atomic=false first to expand it."
+                children = self._get_child_tasks(task_id)
+                if children:
+                    return f"Error: Task {task_id} already has {len(children)} subtasks."
+                return self._expand_task_with_ai(task)
 
             elif name == "bash":
                 cmd = inp.get("command", "")
@@ -816,6 +1003,77 @@ class Ryu:
             return "\n".join(lines)
         except (json.JSONDecodeError, FileNotFoundError):
             return ""
+
+    def _expand_task_with_ai(self, task: dict[str, Any]) -> str:
+        task_id = task["id"]
+        title = task.get("title", "Untitled")
+        description = task.get("description", "")
+        
+        expand_prompt = f"""You are a task decomposition expert. Break down the following task into 3-7 atomic subtasks.
+
+TASK TO DECOMPOSE:
+- ID: {task_id}
+- Title: {title}
+- Description:
+{description}
+
+REQUIREMENTS:
+1. Each subtask should be atomic (completable in one focused work session)
+2. Subtasks should be in logical order (dependencies flow naturally)
+3. Each subtask needs a clear, actionable title (max 80 chars)
+4. Each subtask needs a description explaining what to do and what "done" looks like
+5. If a subtask depends on another, note it in the description
+
+OUTPUT FORMAT (YAML):
+Return ONLY valid YAML, nothing else. Format:
+```yaml
+subtasks:
+  - title: "First subtask title"
+    description: "What to do and definition of done"
+    atomic: true
+  - title: "Second subtask title"  
+    description: "What to do and definition of done"
+    atomic: true
+```"""
+
+        try:
+            resp = self.api.send_message(
+                [{"role": "user", "content": [{"type": "text", "text": expand_prompt}]}],
+                system="You are a task decomposition expert. Output only valid YAML as requested."
+            )
+        except Exception as e:
+            return f"Error calling API for task expansion: {e}"
+
+        response_text = ""
+        for block in resp.get("content", []):
+            if block.get("type") == "text":
+                response_text += block.get("text", "")
+
+        yaml_match = response_text
+        if "```yaml" in response_text:
+            yaml_match = response_text.split("```yaml")[1].split("```")[0]
+        elif "```" in response_text:
+            yaml_match = response_text.split("```")[1].split("```")[0]
+
+        try:
+            parsed = yaml.safe_load(yaml_match)
+            subtasks = parsed.get("subtasks", [])
+        except yaml.YAMLError as e:
+            return f"Error parsing AI response as YAML: {e}\n\nRaw response:\n{response_text}"
+
+        if not subtasks:
+            return "Error: AI generated no subtasks"
+
+        created = []
+        for i, st in enumerate(subtasks, 1):
+            st_title = st.get("title", f"Subtask {i}")
+            st_desc = st.get("description", "")
+            st_atomic = st.get("atomic", True)
+            st_id = f"{task_id}-{i}"
+            self._write_task_file(st_id, st_title, st_desc, st_atomic)
+            created.append(f"  {st_id}: {st_title}")
+
+        return f"Task {task_id} expanded into {len(created)} subtasks:\n" + "\n".join(created)
 
     def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
         metadata_path = Path.cwd() / ".ryu" / "metadata.json"
