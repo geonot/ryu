@@ -190,7 +190,7 @@ class RyuTUI(App):
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
     def compose(self) -> ComposeResult:
-        yield StatusBar(version=self._version, cwd=str(Path.cwd()), tokens=0)
+        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0)
         yield ConversationPane(id="conversation")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
@@ -201,7 +201,7 @@ class RyuTUI(App):
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
             version=self._version,
-            cwd=str(Path.cwd()),
+            cwd=Path.cwd().name,
             tokens=self._get_token_count()
         )
 
