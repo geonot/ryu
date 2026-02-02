@@ -288,7 +288,14 @@ class Ryu:
                     p = Path(path).expanduser()
                     if not p.exists():
                         return f"Error: '{p}' does not exist"
-                    return p.read_text()
+                    content = p.read_text()
+                    view_range = inp.get("view_range")
+                    if view_range and len(view_range) == 2:
+                        lines = content.splitlines()
+                        start = max(1, view_range[0]) - 1
+                        end = min(len(lines), view_range[1])
+                        return "\n".join(lines[start:end])
+                    return content
                 elif cmd == "create":
                     p = Path(path).expanduser()
                     p.parent.mkdir(parents=True, exist_ok=True)
