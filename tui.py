@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import ScrollableContainer, Vertical
+from textual.widgets import Static, TextArea
+from textual.message import Message
+
+from ryu_ai import Ryu
+
+
+class MessageBlock(Static):
+    def __init__(self, content: str, role: str = "user") -> None:
+        super().__init__()
+        self.content = content
+        self.role = role
+
+    def compose(self) -> ComposeResult:
+        prefix = ">> " if self.role == "user" else ""
+        self.update(f"{prefix}{self.content}")
+
+
+class ToolBlock(Static):
+    def __init__(self, tool_name: str, output: str = "") -> None:
+        super().__init__()
+        self.tool_name = tool_name
+        self.output = output
+
+    def compose(self) -> ComposeResult:
+        text = f"[tool] {self.tool_name}"
+        if self.output:
+            preview = self.output[:200].replace("\n", " ")
+            if len(self.output) > 200:
+                preview += "..."
+            text += f"\n[result] {preview}"
+        self.update(text)
+
+
+class ConversationPane(ScrollableContainer):
+    pass
+
+
+class ChatInput(TextArea):
+    class Submitted(Message):
+        def __init__(self, value: str) -> None:
+            super().__init__()
+            self.value = value
+
+    BINDINGS = [
+        Binding("enter", "submit", "Submit", show=False),
+        Binding("ctrl+enter", "newline", "New Line", show=False),
+    ]
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(show_line_numbers=False, soft_wrap=True, **kwargs)
+        self.language = None
+
+    def action_newline(self) -> None:
+        self.insert("\n")
+
+    def action_submit(self) -> None:
+        self.post_message(self.Submitted(self.text))
+
+
+class StatusBar(Static):
+    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0) -> None:
+        super().__init__()
+        self._version = version
+        self._cwd = cwd
+        self._tokens = tokens
+
+    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None) -> None:
+        if version is not None:
+            self._version = version
+        if cwd is not None:
+            self._cwd = cwd
+        if tokens is not None:
+            self._tokens = tokens
+        self._render()
+
+    def _render(self) -> None:
+        cwd_display = self._cwd
+        if len(cwd_display) > 50:
+            cwd_display = "..." + cwd_display[-47:]
+        self.update(f" RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}")
+
+    def on_mount(self) -> None:
+        self._render()
+
+
+class RyuTUI(App):
+    TITLE = "RYU"
+    
+    CSS = """
+    Screen {
+        background: #0a0a12;
+    }
+    
+    StatusBar {
+        dock: top;
+        height: 1;
+        width: 100%;
+        background: #12121e;
+        color: #00ff88;
+    }
+    
+    ConversationPane {
+        height: 1fr;
+        border: none;
+        padding: 1 2;
+        scrollbar-size: 1 1;
+        background: #0a0a12;
+        scrollbar-color: #333355;
+        scrollbar-background: #0a0a12;
+    }
+    
+    MessageBlock {
+        width: 100%;
+        margin: 1 0 0 0;
+        padding: 0;
+    }
+    
+    MessageBlock.user {
+        color: #00ff88;
+    }
+    
+    MessageBlock.assistant {
+        color: #c8c8d4;
+    }
+    
+    ToolBlock {
+        width: 100%;
+        margin: 0 0 0 2;
+        padding: 0;
+        color: #aa7700;
+    }
+    
+    #input-container {
+        height: auto;
+        max-height: 12;
+        dock: bottom;
+        padding: 0 1 1 1;
+        background: #0a0a12;
+    }
+    
+    ChatInput {
+        height: auto;
+        min-height: 3;
+        max-height: 10;
+        border: solid #252535;
+        background: #0e0e18;
+        padding: 0 1;
+    }
+    
+    ChatInput:focus {
+        border: solid #00ff88;
+    }
+    
+    ChatInput > .text-area--cursor {
+        color: #00ff88;
+        background: #00ff88;
+    }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+c", "quit", "Quit"),
+        Binding("ctrl+d", "quit", "Quit"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ryu = Ryu()
+        self._version = self._get_version()
+        self._waiting_for_input = False
+        self._input_event: asyncio.Event | None = None
+        self._input_response: str = ""
+
+    def _get_version(self) -> str:
+        try:
+            version_file = Path(__file__).parent / "VERSION"
+            return version_file.read_text().strip()
+        except Exception:
+            return "?"
+
+    def _get_token_count(self) -> int:
+        return self.ryu.api.count_tokens_estimate(self.ryu.messages)
+
+    def compose(self) -> ComposeResult:
+        yield StatusBar(version=self._version, cwd=str(Path.cwd()), tokens=0)
+        yield ConversationPane(id="conversation")
+        with Vertical(id="input-container"):
+            yield ChatInput(id="user-input")
+
+    def on_mount(self) -> None:
+        self.query_one("#user-input", ChatInput).focus()
+
+    def _update_status(self) -> None:
+        self.query_one(StatusBar).update_status(
+            version=self._version,
+            cwd=str(Path.cwd()),
+            tokens=self._get_token_count()
+        )
+
+    def _add_message(self, content: str, role: str) -> None:
+        pane = self.query_one("#conversation", ConversationPane)
+        block = MessageBlock(content, role)
+        block.add_class(role)
+        pane.mount(block)
+        pane.scroll_end(animate=False)
+
+    def _add_tool(self, tool_name: str, output: str = "") -> ToolBlock:
+        pane = self.query_one("#conversation", ConversationPane)
+        block = ToolBlock(tool_name, output)
+        pane.mount(block)
+        pane.scroll_end(animate=False)
+        return block
+
+    def _update_tool(self, block: ToolBlock, output: str) -> None:
+        block.output = output
+        text = f"[tool] {block.tool_name}"
+        if output:
+            preview = output[:200].replace("\n", " ")
+            if len(output) > 200:
+                preview += "..."
+            text += f"\n[result] {preview}"
+        block.update(text)
+
+    @on(ChatInput.Submitted)
+    async def handle_submit(self, event: ChatInput.Submitted) -> None:
+        text = event.value.strip()
+        input_widget = self.query_one("#user-input", ChatInput)
+        
+        if self._waiting_for_input:
+            self._input_response = text
+            input_widget.text = ""
+            if self._input_event:
+                self._input_event.set()
+            return
+
+        if not text:
+            return
+
+        input_widget.text = ""
+        self._add_message(text, "user")
+        self._update_status()
+
+        await self._process_message(text)
+
+    @work(exclusive=True)
+    async def _process_message(self, text: str) -> None:
+        self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+
+        try:
+            augmented_system = self.ryu._build_system_prompt()
+            resp = await asyncio.to_thread(
+                self.ryu.api.send_message, self.ryu.messages, augmented_system
+            )
+        except Exception as e:
+            self._add_message(f"API error: {e}", "assistant")
+            return
+
+        await self._handle_response(resp)
+
+    async def _handle_response(self, resp: dict[str, Any]) -> None:
+        while True:
+            assistant_content = resp.get("content", [])
+            self.ryu.messages.append({"role": "assistant", "content": assistant_content})
+
+            tool_uses = []
+            for block in assistant_content:
+                btype = block.get("type")
+                if btype == "text":
+                    text_block = block.get("text", "")
+                    if text_block:
+                        self._add_message(text_block, "assistant")
+                elif btype == "tool_use":
+                    tool_uses.append(block)
+
+            self._update_status()
+
+            stop_reason = resp.get("stop_reason")
+            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+                break
+
+            tool_results = []
+            context_cleared = False
+            compaction_triggered = False
+            compaction_summary = ""
+
+            for tool_use in tool_uses:
+                tool_id = tool_use.get("id")
+                tool_name = tool_use.get("name")
+                tool_input = tool_use.get("input", {}) or {}
+
+                if tool_name == "clear_context":
+                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    self._add_tool(tool_desc, "Context cleared")
+                    self.ryu._exec_tool_do(tool_use)
+                    context_cleared = True
+                    break
+
+                if tool_name == "compact":
+                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    tb = self._add_tool(tool_desc)
+                    result = await asyncio.to_thread(self.ryu._exec_tool_do, tool_use)
+                    if result.startswith("__COMPACT__:"):
+                        compaction_summary = result[len("__COMPACT__:"):]
+                        self._update_tool(tb, "Compacting context...")
+                        compaction_triggered = True
+                    else:
+                        self._update_tool(tb, result)
+                        tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
+                    break
+
+                if tool_name == "get_user_input":
+                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    tb = self._add_tool(tool_desc)
+                    prompt = tool_input.get("prompt", "Input required:")
+                    self._update_tool(tb, f"Waiting for input: {prompt}")
+                    user_response = await self._get_user_input_async(prompt)
+                    self._update_tool(tb, f"User: {user_response[:100]}")
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": user_response})
+                    continue
+
+                tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                tb = self._add_tool(tool_desc)
+
+                result = await asyncio.to_thread(self.ryu._exec_tool_do, tool_use)
+                self._update_tool(tb, result)
+
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else "(no output)"})
+
+            if context_cleared:
+                break
+
+            if compaction_triggered:
+                await asyncio.to_thread(self.ryu._execute_compaction, compaction_summary)
+                self._add_message("Context compacted and reset.", "assistant")
+                self._update_status()
+                return
+
+            if tool_results:
+                self.ryu.messages.append({"role": "user", "content": tool_results})
+
+            try:
+                augmented_system = self.ryu._build_system_prompt()
+                resp = await asyncio.to_thread(
+                    self.ryu.api.send_message, self.ryu.messages, augmented_system
+                )
+            except Exception as e:
+                self._add_message(f"API error: {e}", "assistant")
+                return
+
+    async def _get_user_input_async(self, prompt: str) -> str:
+        self._add_message(f"[Input requested] {prompt}", "assistant")
+        
+        input_widget = self.query_one("#user-input", ChatInput)
+        input_widget.focus()
+        
+        self._waiting_for_input = True
+        self._input_event = asyncio.Event()
+        self._input_response = ""
+        
+        await self._input_event.wait()
+        
+        self._waiting_for_input = False
+        self._input_event = None
+        
+        return self._input_response if self._input_response else "(empty response)"
+
+
+def main() -> None:
+    app = RyuTUI()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()

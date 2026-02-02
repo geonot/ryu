@@ -1,3 +1,4 @@
 [console_scripts]
-ryu = ryu_ai:main
-ryu-ai = ryu_ai:main
+ryu = tui:main
+ryu-ai = tui:main
+ryu-cli = ryu_ai:main

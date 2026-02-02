@@ -10,14 +10,16 @@ requires-python = ">=3.10"
 dependencies = [
     "httpx>=0.24.0",
     "PyYAML>=6.0",
+    "textual>=0.40.0",
 ]
 
 [project.scripts]
-ryu = "ryu_ai:main"
-ryu-ai = "ryu_ai:main"
+ryu = "tui:main"
+ryu-ai = "tui:main"
+ryu-cli = "ryu_ai:main"
 
 [tool.setuptools]
-py-modules = ["ryu_ai"]
+py-modules = ["ryu_ai", "tui"]
 
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}
