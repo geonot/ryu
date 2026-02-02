@@ -72,7 +72,7 @@ class StatusBar(Static):
         cwd_display = self._cwd
         if len(cwd_display) > 50:
             cwd_display = "..." + cwd_display[-47:]
-        return f" RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}"
+        return f"RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}"
 
     def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None) -> None:
         if version is not None:
@@ -98,6 +98,7 @@ class RyuTUI(App):
         width: 100%;
         background: #12121e;
         color: #00ff88;
+        text-align: center;
     }
     
     ConversationPane {
@@ -125,17 +126,17 @@ class RyuTUI(App):
     
     MessageBlock.assistant {
         color: #c8c8d4;
-        border: solid #6644aa;
-        border-title-color: #6644aa;
+        border: solid #448866;
+        border-title-color: #448866;
     }
     
     ToolBlock {
         width: 100%;
         margin: 1 0 0 0;
         padding: 0 1;
-        color: #aa7700;
-        border: solid #aa7700;
-        border-title-color: #aa7700;
+        color: #66aa88;
+        border: solid #336655;
+        border-title-color: #44cc88;
     }
     
     #input-container {
@@ -330,6 +331,15 @@ class RyuTUI(App):
                     context_cleared = True
                     break
 
+                if result.startswith("__FINISH__:"):
+                    finish_msg = result[len("__FINISH__:"):]
+                    self._update_tool(tb, f"Finished: {finish_msg}")
+                    pane = self.query_one("#conversation", ConversationPane)
+                    pane.remove_children()
+                    self._update_status()
+                    self._schedule_restart()
+                    return
+
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
                     self._update_tool(tb, "Compacting context...")
@@ -341,6 +351,9 @@ class RyuTUI(App):
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} call completed successfully."})
 
             if context_cleared:
+                pane = self.query_one("#conversation", ConversationPane)
+                pane.remove_children()
+                self._update_status()
                 break
 
             if compaction_triggered:
@@ -378,6 +391,12 @@ class RyuTUI(App):
         
         return self._input_response if self._input_response else "(empty response)"
 
+    def _schedule_restart(self) -> None:
+        async def do_restart():
+            await asyncio.sleep(0.5)
+            self.exit(return_code=42)
+        asyncio.create_task(do_restart())
+
 
 def main() -> None:
     import argparse
@@ -393,8 +412,11 @@ def main() -> None:
         r = RyuCLI(allow_user_input=False)
         r.send_user_message(prompt)
     else:
-        app = RyuTUI()
-        app.run()
+        while True:
+            app = RyuTUI()
+            result = app.run()
+            if result != 42:
+                break
 
 
 if __name__ == "__main__":

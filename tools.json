@@ -115,13 +115,6 @@
         "message": {"type": "string", "description": "Commit message describing the changes"}
       },
       "required": ["message"]
-    },
-    "composed": {
-      "type": "sequence",
-      "steps": [
-        {"tool": "upgrade", "input_map": {"message": "message"}},
-        {"tool": "clear_context", "input_map": {}}
-      ]
     }
   }
 ]

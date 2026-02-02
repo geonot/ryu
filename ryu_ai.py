@@ -457,6 +457,47 @@ class Ryu:
                     return f"Saved [{version}] but pip install failed: {result.stderr}"
                 return f"Upgraded: {commit_msg}\npip install -e . successful"
 
+            elif name == "finish":
+                msg = inp.get("message", "")
+                if not msg:
+                    return "Error: No message provided"
+                ryu_dir = Path(__file__).parent
+                version_file = ryu_dir / "VERSION"
+                try:
+                    version = int(version_file.read_text().strip())
+                except (FileNotFoundError, ValueError):
+                    version = 0
+                version += 1
+                version_file.write_text(str(version) + "\n")
+                commit_msg = f"[{version}] {msg}"
+                result = subprocess.run(
+                    ["git", "add", "--all"],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git add failed: {result.stderr}"
+                result = subprocess.run(
+                    ["git", "commit", "-a", "-m", commit_msg],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git commit failed: {result.stderr}"
+                result = subprocess.run(
+                    ["pip", "install", "-e", "."],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=120
+                )
+                if result.returncode != 0:
+                    return f"Saved [{version}] but pip install failed: {result.stderr}"
+                self.messages = []
+                return f"__FINISH__:{commit_msg}"
+
             else:
                 return f"Error: Unknown tool '{name}'"
 
@@ -562,6 +603,12 @@ class Ryu:
                     print(f"[result] Context cleared")
                     context_cleared = True
                     break
+
+                if result.startswith("__FINISH__:"):
+                    finish_msg = result[len("__FINISH__:"):]
+                    print(f"[result] Finished: {finish_msg}")
+                    print("[finish] Context cleared. Exiting.")
+                    return
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
