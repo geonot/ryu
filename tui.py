@@ -320,6 +320,18 @@ class RyuTUI(App):
                 tb = self._add_tool(tool_desc)
 
                 result = await asyncio.to_thread(self.ryu._exec_tool_do, tool_use)
+                
+                if result == "__CLEAR_CONTEXT__":
+                    self._update_tool(tb, "Context cleared")
+                    context_cleared = True
+                    break
+
+                if result.startswith("__COMPACT__:"):
+                    compaction_summary = result[len("__COMPACT__:"):]
+                    self._update_tool(tb, "Compacting context...")
+                    compaction_triggered = True
+                    break
+
                 self._update_tool(tb, result)
 
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else "(no output)"})
