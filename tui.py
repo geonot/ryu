@@ -334,11 +334,8 @@ class RyuTUI(App):
                 if result.startswith("__FINISH__:"):
                     finish_msg = result[len("__FINISH__:"):]
                     self._update_tool(tb, f"Finished: {finish_msg}")
-                    pane = self.query_one("#conversation", ConversationPane)
-                    pane.remove_children()
-                    self._update_status()
-                    self._schedule_restart()
-                    return
+                    context_cleared = True
+                    break
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
@@ -390,13 +387,6 @@ class RyuTUI(App):
         self._input_event = None
         
         return self._input_response if self._input_response else "(empty response)"
-
-    def _schedule_restart(self) -> None:
-        async def do_restart():
-            await asyncio.sleep(0.5)
-            self.exit(return_code=42)
-        asyncio.create_task(do_restart())
-
 
 def main() -> None:
     import argparse
