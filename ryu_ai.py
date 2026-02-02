@@ -1,8 +1,10 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -86,13 +88,13 @@ class APIClient:
 
 
 class Ryu:
-    def __init__(self, config_path: Path | None = None):
+    def __init__(self, config_path: Path | None = None, allow_user_input: bool = True):
         self.config = Config.load(config_path)
+        self.allow_user_input = allow_user_input
+        if not allow_user_input:
+            self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
         self.api = APIClient(self.config)
         self.messages: List[dict[str, Any]] = []
-        # Tools are loaded from config.tools (from ryu/tools.json) so the model
-        # can be informed both via system prompt and the API payload.
-        # Ensure dirs exist
         self.config.ensure_dirs()
 
     def repl(self) -> None:
@@ -373,6 +375,8 @@ class Ryu:
                 return "__CLEAR_CONTEXT__"
 
             elif name == "get_user_input":
+                if not self.allow_user_input:
+                    return "Error: get_user_input is not available in non-interactive mode"
                 prompt = inp.get("prompt", "Input required: ")
                 try:
                     user_input = input(f"\n[user input requested] {prompt}\n >> ")
@@ -677,8 +681,18 @@ class Ryu:
 
 
 def main():
-    r = Ryu()
-    r.repl()
+    parser = argparse.ArgumentParser(description="Ryu AI agent")
+    parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
+                        help="Execute a command non-interactively and exit")
+    args = parser.parse_args()
+
+    if args.exec_cmd:
+        prompt = " ".join(args.exec_cmd)
+        r = Ryu(allow_user_input=False)
+        r.send_user_message(prompt)
+    else:
+        r = Ryu()
+        r.repl()
 
 
 if __name__ == "__main__":
