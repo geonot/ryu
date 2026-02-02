@@ -21,19 +21,21 @@ class MessageBlock(Static):
 
 
 class ToolBlock(Static):
-    def __init__(self, tool_name: str, output: str = "") -> None:
+    def __init__(self, tool_name: str, output: str | None = None) -> None:
         self.tool_name = tool_name
         self.output = output
         super().__init__(self._format())
         self.border_title = tool_name
 
     def _format(self) -> str:
+        if self.output is None:
+            return "..."
         if self.output:
             preview = self.output[:300]
             if len(self.output) > 300:
                 preview += "..."
             return preview
-        return "..."
+        return f"{self.tool_name} call completed successfully."
 
 
 class ConversationPane(ScrollableContainer):
@@ -210,7 +212,7 @@ class RyuTUI(App):
         pane.mount(block)
         pane.scroll_end(animate=False)
 
-    def _add_tool(self, tool_name: str, output: str = "") -> ToolBlock:
+    def _add_tool(self, tool_name: str, output: str | None = None) -> ToolBlock:
         pane = self.query_one("#conversation", ConversationPane)
         block = ToolBlock(tool_name, output)
         pane.mount(block)
@@ -218,7 +220,7 @@ class RyuTUI(App):
         return block
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
-        block.output = output
+        block.output = output if output else ""
         block.update(block._format())
 
     @on(ChatInput.Submitted)
