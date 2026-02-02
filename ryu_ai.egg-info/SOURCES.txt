@@ -1,3 +1,4 @@
+VERSION
 pyproject.toml
 ryu_ai.py
 ryu_ai.egg-info/PKG-INFO
