@@ -179,6 +179,11 @@ class Ryu:
             if len(value) > 30:
                 value = value[:27] + "..."
             return f"update_metadata: {key}={value}"
+        elif name == "set_system":
+            domain = inp.get("domain", "")
+            if len(domain) > 30:
+                domain = domain[:27] + "..."
+            return f"set_system: {domain}"
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -486,6 +491,16 @@ class Ryu:
                 metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
                 return f"Metadata '{key}' updated successfully"
 
+            elif name == "set_system":
+                project_desc = inp.get("project_description", "")
+                task_desc = inp.get("task_description", "")
+                domain = inp.get("domain", "")
+                if not project_desc:
+                    return "Error: No project_description provided"
+                if not domain:
+                    return "Error: No domain provided"
+                return self._generate_custom_system_prompt(project_desc, task_desc, domain)
+
             elif name == "finish":
                 msg = inp.get("message", "")
                 if not msg:
@@ -579,8 +594,89 @@ class Ryu:
         except (json.JSONDecodeError, FileNotFoundError):
             return ""
 
+    def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
+        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
+        metadata = {}
+        try:
+            if metadata_path.exists():
+                metadata = json.loads(metadata_path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError):
+            pass
+
+        meta_prompt = f"""You are a world-class prompt engineer. Your task is to create an exceptional, highly focused system prompt for an AI assistant.
+
+CONTEXT:
+- Domain: {domain}
+- Project Description: {project_desc}
+- Current Task: {task_desc or "General project work"}
+- Project Metadata: {json.dumps(metadata, indent=2) if metadata else "None"}
+
+REQUIREMENTS:
+1. Create a system prompt that transforms the AI into a world-class expert in the specified domain
+2. The prompt should be specific, actionable, and focused on excellence
+3. Include domain-specific guidance, best practices, and quality standards
+4. Incorporate the project context and goals naturally
+5. The tone should be confident and expert, like the best practitioners in the field
+6. Keep it concise but comprehensive (aim for 300-500 words)
+7. Do NOT include generic filler - every sentence should add value
+8. The prompt should make the AI an invaluable collaborator for this specific project
+
+OUTPUT FORMAT:
+Return ONLY the system prompt text, nothing else. No preamble, no explanation, just the prompt itself.
+Start directly with "You are..." or similar."""
+
+        try:
+            resp = self.api.send_message(
+                [{"role": "user", "content": [{"type": "text", "text": meta_prompt}]}],
+                system="You are an expert prompt engineer. Generate only the requested system prompt, nothing else."
+            )
+        except Exception as e:
+            return f"Error calling API to generate system prompt: {e}"
+
+        custom_prompt = ""
+        for block in resp.get("content", []):
+            if block.get("type") == "text":
+                custom_prompt += block.get("text", "")
+
+        if not custom_prompt.strip():
+            return "Error: Generated prompt was empty"
+
+        custom_prompt = custom_prompt.strip()
+
+        tools_section = """
+
+## Available Tools
+- **bash**: Execute shell commands
+- **str_replace_based_edit_tool**: View and edit files (view, create, str_replace, insert, undo_edit)
+- **save**: Save work with version increment and git commit
+- **clear_context**: Clear conversation context
+- **get_user_input**: Request input from user
+- **compact**: Compact context when nearing limits
+- **sequence**: Execute multiple tools in sequence
+- **update_metadata**: Update project metadata
+- **set_system**: Generate custom system prompt (already done)
+
+## Context Management
+- Current context token count: {{ context_token_count }}
+- Max context token count: {{ max_context_token_count }}
+- Working Directory: `{{ cwd }}`
+{{ project_metadata }}
+"""
+        full_prompt = custom_prompt + tools_section
+
+        prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(full_prompt)
+
+        return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
+
     def _build_system_prompt(self) -> str:
-        base_system = self.config.system_prompt_template or ""
+        custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        if custom_prompt_path.exists():
+            base_system = custom_prompt_path.read_text()
+        else:
+            base_system = self.config.system_prompt_template or ""
+        
         context_token_count = self.api.count_tokens_estimate(self.messages)
         
         base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
