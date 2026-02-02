@@ -338,7 +338,7 @@ class RyuTUI(App):
 
                 self._update_tool(tb, result)
 
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else "(no output)"})
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} call completed successfully."})
 
             if context_cleared:
                 break
