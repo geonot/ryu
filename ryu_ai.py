@@ -679,6 +679,7 @@ class Ryu:
                     finish_msg = result[len("__FINISH__:"):]
                     print(f"[result] Finished: {finish_msg}")
                     print("[finish] Context cleared.")
+                    context_cleared = True
                     break
 
                 if result.startswith("__COMPACT__:"):
