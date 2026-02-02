@@ -11,6 +11,18 @@
     }
   },
   {
+    "name": "update_metadata",
+    "description": "Update or set a metadata field in the project's .ryu/metadata.json. Use for project-level context that persists across sessions (e.g., project description, tech stack, conventions, current goals).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string", "description": "Metadata key (e.g., 'description', 'stack', 'conventions', 'goals')"},
+        "value": {"type": "string", "description": "Value to set for this key (replaces existing value)"}
+      },
+      "required": ["key", "value"]
+    }
+  },
+  {
     "name": "str_replace_based_edit_tool",
     "description": "View and edit files (view, create, str_replace, insert, undo_edit)",
     "input_schema": {

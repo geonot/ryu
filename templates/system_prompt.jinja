@@ -13,6 +13,7 @@ Key points:
 - Clear the context entirely when the task is completed. 
 
 Working Directory: `{{ cwd }}`
+{{ project_metadata }}
 
 ## Context Management
 - Current context token count: {{ context_token_count }}
@@ -43,4 +44,7 @@ Working Directory: `{{ cwd }}`
 - **sequence**: Execute multiple tools in sequence. Use for atomic multi-step operations.
 	- Input: `steps` (array of {tool, input}), `continue_on_error` (boolean, optional)
 	- Example: save + install = `{"steps": [{"tool": "save", "input": {"message": "..."}}, {"tool": "bash", "input": {"command": "pip install -e ."}}]}`
+- **update_metadata**: Update or set a project metadata field (persists in .ryu/metadata.json)
+	- Input: `key` (string), `value` (string)
+	- Use for: project description, tech stack, conventions, goals, notes
 

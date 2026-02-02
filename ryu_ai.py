@@ -173,6 +173,12 @@ class Ryu:
             if len(msg) > 50:
                 msg = msg[:47] + "..."
             return f"finish: {msg}"
+        elif name == "update_metadata":
+            key = inp.get("key", "")
+            value = inp.get("value", "")
+            if len(value) > 30:
+                value = value[:27] + "..."
+            return f"update_metadata: {key}={value}"
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -465,6 +471,21 @@ class Ryu:
                     return f"Saved [{version}] but pip install failed: {result.stderr}"
                 return f"Upgraded: {commit_msg}\npip install -e . successful"
 
+            elif name == "update_metadata":
+                key = inp.get("key", "")
+                value = inp.get("value", "")
+                if not key:
+                    return "Error: No key provided"
+                metadata_path = Path.cwd() / ".ryu" / "metadata.json"
+                metadata_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+                except (json.JSONDecodeError, FileNotFoundError):
+                    metadata = {}
+                metadata[key] = value
+                metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
+                return f"Metadata '{key}' updated successfully"
+
             elif name == "finish":
                 msg = inp.get("message", "")
                 if not msg:
@@ -543,6 +564,21 @@ class Ryu:
         except Exception as e:
             return f"Error executing tool {name}: {e}"
 
+    def _load_project_metadata(self) -> str:
+        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
+        if not metadata_path.exists():
+            return ""
+        try:
+            metadata = json.loads(metadata_path.read_text())
+            if not metadata:
+                return ""
+            lines = ["\n## Project Metadata"]
+            for key, value in metadata.items():
+                lines.append(f"- **{key}**: {value}")
+            return "\n".join(lines)
+        except (json.JSONDecodeError, FileNotFoundError):
+            return ""
+
     def _build_system_prompt(self) -> str:
         base_system = self.config.system_prompt_template or ""
         context_token_count = self.api.count_tokens_estimate(self.messages)
@@ -552,6 +588,9 @@ class Ryu:
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
         base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))
         base_system = base_system.replace("{{ max_compaction_token_count }}", str(self.config.max_compaction_token_count))
+        
+        metadata_section = self._load_project_metadata()
+        base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         
         tools_list = getattr(self.config, "tools", []) or []
         if tools_list:
