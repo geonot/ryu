@@ -47,20 +47,17 @@ class ChatInput(TextArea):
             super().__init__()
             self.value = value
 
-    BINDINGS = [
-        Binding("enter", "submit", "Submit", show=False),
-        Binding("ctrl+enter", "newline", "New Line", show=False),
-    ]
-
     def __init__(self, **kwargs) -> None:
         super().__init__(show_line_numbers=False, soft_wrap=True, **kwargs)
         self.language = None
 
-    def action_newline(self) -> None:
-        self.insert("\n")
-
-    def action_submit(self) -> None:
-        self.post_message(self.Submitted(self.text))
+    def _on_key(self, event) -> None:
+        if event.key == "enter" and not event.shift:
+            event.prevent_default()
+            event.stop()
+            self.post_message(self.Submitted(self.text))
+            return
+        super()._on_key(event)
 
 
 class StatusBar(Static):
