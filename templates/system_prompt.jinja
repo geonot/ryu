@@ -40,4 +40,7 @@ Working Directory: `{{ cwd }}`
 - **compact**: Compact the context when nearing token limits. 
 	- Input: `summary` (string) - Must include: task description, current progress, critical file paths, and next steps.
 	- The context will be cleared and set to your summary, then you'll receive "Compaction complete. Continue." to resume work.
+- **sequence**: Execute multiple tools in sequence. Use for atomic multi-step operations.
+	- Input: `steps` (array of {tool, input}), `continue_on_error` (boolean, optional)
+	- Example: save + install = `{"steps": [{"tool": "save", "input": {"message": "..."}}, {"tool": "bash", "input": {"command": "pip install -e ."}}]}`
 

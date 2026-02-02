@@ -68,5 +68,31 @@
       },
       "required": ["summary"]
     }
+  },
+  {
+    "name": "sequence",
+    "description": "Execute a sequence of tool calls in order. Each step runs after the previous completes. Stops on first error unless continue_on_error is true. Use for composing atomic operations like save+install.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "description": "Array of tool calls to execute in sequence",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tool": {"type": "string", "description": "Name of tool to call"},
+              "input": {"type": "object", "description": "Input parameters for the tool"}
+            },
+            "required": ["tool", "input"]
+          }
+        },
+        "continue_on_error": {
+          "type": "boolean",
+          "description": "If true, continue executing steps even if one fails. Default: false"
+        }
+      },
+      "required": ["steps"]
+    }
   }
 ]

@@ -155,6 +155,10 @@ class Ryu:
             if len(summary) > 50:
                 summary = summary[:47] + "..."
             return f"compact: {summary}"
+        elif name == "sequence":
+            steps = inp.get("steps", [])
+            tool_names = [s.get("tool", "?") for s in steps]
+            return f"sequence: {' -> '.join(tool_names)}"
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -331,6 +335,27 @@ class Ryu:
                 if not summary:
                     return "Error: No summary provided"
                 return f"__COMPACT__:{summary}"
+
+            elif name == "sequence":
+                steps = inp.get("steps", [])
+                if not steps:
+                    return "Error: No steps provided"
+                continue_on_error = inp.get("continue_on_error", False)
+                results = []
+                for i, step in enumerate(steps):
+                    tool_name = step.get("tool")
+                    tool_input = step.get("input", {})
+                    if not tool_name:
+                        results.append(f"Step {i+1}: Error - no tool name")
+                        if not continue_on_error:
+                            break
+                        continue
+                    fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"seq_{i}_{int(time.time())}"}
+                    result = self._exec_tool_do(fake_tool_use)
+                    results.append(f"Step {i+1} ({tool_name}): {result}")
+                    if not continue_on_error and ("Error" in result or "failed" in result.lower()):
+                        break
+                return "\n".join(results)
 
             else:
                 return f"Error: Unknown tool '{name}'"
