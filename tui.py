@@ -16,8 +16,7 @@ from ryu_ai import Ryu
 
 class MessageBlock(Static):
     def __init__(self, content: str, role: str = "user") -> None:
-        prefix = ">> " if role == "user" else ""
-        super().__init__(f"{prefix}{content}")
+        super().__init__(content)
         self.role = role
 
 
@@ -112,15 +111,20 @@ class RyuTUI(App):
     MessageBlock {
         width: 100%;
         margin: 1 0 0 0;
-        padding: 0;
+        padding: 0 1;
+        border: solid #333355;
     }
     
     MessageBlock.user {
         color: #00ff88;
+        border: solid #00ff88;
+        border-title-color: #00ff88;
     }
     
     MessageBlock.assistant {
         color: #c8c8d4;
+        border: solid #6644aa;
+        border-title-color: #6644aa;
     }
     
     ToolBlock {
@@ -200,6 +204,7 @@ class RyuTUI(App):
         pane = self.query_one("#conversation", ConversationPane)
         block = MessageBlock(content, role)
         block.add_class(role)
+        block.border_title = "user" if role == "user" else "ryu"
         pane.mount(block)
         pane.scroll_end(animate=False)
 
