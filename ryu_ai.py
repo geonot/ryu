@@ -119,7 +119,22 @@ class Ryu:
             self.send_user_message(line)
 
     def _format_tool_call(self, name: str, inp: dict) -> str:
-        if name == "bash":
+        if name == "task_create":
+            task_id = inp.get("task_id", "auto")
+            title = inp.get("title", "")
+            if len(title) > 40:
+                title = title[:37] + "..."
+            return f"task_create: {task_id} - {title}"
+        elif name == "task_list":
+            parent_id = inp.get("parent_id", "")
+            return f"task_list: {parent_id if parent_id else '(all)'}"
+        elif name == "task_get":
+            return f"task_get: {inp.get('task_id', '')}"
+        elif name == "task_complete":
+            return f"task_complete: {inp.get('task_id', '')}"
+        elif name == "task_next":
+            return "task_next"
+        elif name == "bash":
             cmd = inp.get("command", "")
             if len(cmd) > 80:
                 cmd = cmd[:77] + "..."
@@ -272,6 +287,113 @@ class Ryu:
         else:
             return f"Error: Unknown composed type '{comp_type}'"
 
+    def _get_tasks_dir(self) -> Path:
+        tasks_dir = Path.cwd() / ".ryu" / "tasks"
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        return tasks_dir
+
+    def _parse_task_file(self, path: Path) -> dict[str, Any]:
+        content = path.read_text()
+        task = {"id": path.stem, "raw": content}
+        lines = content.strip().split("\n")
+        for line in lines:
+            if line.startswith("title: "):
+                task["title"] = line[7:]
+            elif line.startswith("status: "):
+                task["status"] = line[8:]
+            elif line.startswith("atomic: "):
+                task["atomic"] = line[8:].lower() == "true"
+            elif line.startswith("result: "):
+                task["result"] = line[8:]
+            elif line.startswith("description:"):
+                idx = lines.index(line)
+                task["description"] = "\n".join(lines[idx+1:]).strip()
+                break
+        return task
+
+    def _write_task_file(self, task_id: str, title: str, description: str, atomic: bool = False, status: str = "pending", result: str = "") -> Path:
+        tasks_dir = self._get_tasks_dir()
+        path = tasks_dir / f"{task_id}.task"
+        content = f"title: {title}\nstatus: {status}\natomic: {str(atomic).lower()}\n"
+        if result:
+            content += f"result: {result}\n"
+        content += f"description:\n{description}\n"
+        path.write_text(content)
+        return path
+
+    def _get_next_task_id(self, parent_id: str | None = None) -> str:
+        tasks_dir = self._get_tasks_dir()
+        if parent_id:
+            prefix = f"{parent_id}-"
+            existing = [f.stem for f in tasks_dir.glob(f"{prefix}*.task") if "-" not in f.stem[len(prefix):]]
+            if not existing:
+                return f"{parent_id}-1"
+            nums = []
+            for e in existing:
+                try:
+                    nums.append(int(e[len(prefix):]))
+                except ValueError:
+                    pass
+            return f"{parent_id}-{max(nums) + 1 if nums else 1}"
+        else:
+            existing = [f.stem for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+            if not existing:
+                return "1"
+            nums = []
+            for e in existing:
+                try:
+                    nums.append(int(e))
+                except ValueError:
+                    pass
+            return str(max(nums) + 1 if nums else 1)
+
+    def _get_child_tasks(self, parent_id: str) -> list[dict[str, Any]]:
+        tasks_dir = self._get_tasks_dir()
+        prefix = f"{parent_id}-"
+        children = []
+        for f in tasks_dir.glob(f"{prefix}*.task"):
+            suffix = f.stem[len(prefix):]
+            if "-" not in suffix:
+                children.append(self._parse_task_file(f))
+        return sorted(children, key=lambda t: int(t["id"].split("-")[-1]) if t["id"].split("-")[-1].isdigit() else 0)
+
+    def _update_parent_status(self, task_id: str) -> None:
+        parts = task_id.split("-")
+        if len(parts) <= 1:
+            return
+        parent_id = "-".join(parts[:-1])
+        tasks_dir = self._get_tasks_dir()
+        parent_path = tasks_dir / f"{parent_id}.task"
+        if not parent_path.exists():
+            return
+        children = self._get_child_tasks(parent_id)
+        if children and all(c.get("status") == "complete" for c in children):
+            parent = self._parse_task_file(parent_path)
+            self._write_task_file(parent_id, parent.get("title", ""), parent.get("description", ""), 
+                                   parent.get("atomic", False), "complete", "All subtasks complete")
+            self._update_parent_status(parent_id)
+
+    def _find_next_atomic_task(self, parent_id: str | None = None) -> dict[str, Any] | None:
+        tasks_dir = self._get_tasks_dir()
+        if parent_id:
+            children = self._get_child_tasks(parent_id)
+        else:
+            top_level = [f for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+            children = sorted([self._parse_task_file(f) for f in top_level], 
+                             key=lambda t: int(t["id"]) if t["id"].isdigit() else 0)
+        
+        for child in children:
+            if child.get("status") == "complete":
+                continue
+            if child.get("atomic"):
+                return child
+            subtask = self._find_next_atomic_task(child["id"])
+            if subtask:
+                return subtask
+            if not self._get_child_tasks(child["id"]):
+                return child
+        return None
+
     def _exec_tool_do(self, tool_use: dict[str, Any]) -> str:
         """Execute a tool_use dict coming from the model and return a string result."""
         name = tool_use.get("name")
@@ -282,7 +404,108 @@ class Ryu:
             return self._exec_composed_tool(tool_def, inp)
 
         try:
-            if name == "bash":
+            if name == "task_create":
+                task_id = inp.get("task_id", "auto")
+                title = inp.get("title", "")
+                description = inp.get("description", "")
+                atomic = inp.get("atomic", False)
+                if not title:
+                    return "Error: No title provided"
+                if not description:
+                    return "Error: No description provided"
+                if task_id == "auto":
+                    task_id = self._get_next_task_id()
+                elif "-" in task_id:
+                    parts = task_id.split("-")
+                    if parts[-1] == "auto":
+                        parent_id = "-".join(parts[:-1])
+                        task_id = self._get_next_task_id(parent_id)
+                path = self._write_task_file(task_id, title, description, atomic)
+                return f"Task created: {task_id} - {title}\nPath: {path}"
+
+            elif name == "task_list":
+                parent_id = inp.get("parent_id")
+                tasks_dir = self._get_tasks_dir()
+                if parent_id:
+                    children = self._get_child_tasks(parent_id)
+                    if not children:
+                        return f"No subtasks found for {parent_id}"
+                    lines = [f"Subtasks of {parent_id}:"]
+                else:
+                    top_level = [f for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+                    children = sorted([self._parse_task_file(f) for f in top_level],
+                                     key=lambda t: int(t["id"]) if t["id"].isdigit() else 0)
+                    if not children:
+                        return "No tasks found"
+                    lines = ["Tasks:"]
+                for t in children:
+                    status_marker = "✓" if t.get("status") == "complete" else "○"
+                    atomic_marker = " [atomic]" if t.get("atomic") else ""
+                    subtask_count = len(self._get_child_tasks(t["id"]))
+                    subtask_info = f" ({subtask_count} subtasks)" if subtask_count > 0 else ""
+                    lines.append(f"  {status_marker} {t['id']}: {t.get('title', 'Untitled')}{atomic_marker}{subtask_info}")
+                return "\n".join(lines)
+
+            elif name == "task_get":
+                task_id = inp.get("task_id", "")
+                if not task_id:
+                    return "Error: No task_id provided"
+                tasks_dir = self._get_tasks_dir()
+                path = tasks_dir / f"{task_id}.task"
+                if not path.exists():
+                    return f"Error: Task {task_id} not found"
+                task = self._parse_task_file(path)
+                children = self._get_child_tasks(task_id)
+                lines = [
+                    f"Task: {task_id}",
+                    f"Title: {task.get('title', 'Untitled')}",
+                    f"Status: {task.get('status', 'pending')}",
+                    f"Atomic: {task.get('atomic', False)}",
+                ]
+                if task.get("result"):
+                    lines.append(f"Result: {task.get('result')}")
+                lines.append(f"\nDescription:\n{task.get('description', '')}")
+                if children:
+                    lines.append(f"\nSubtasks ({len(children)}):")
+                    for c in children:
+                        status_marker = "✓" if c.get("status") == "complete" else "○"
+                        lines.append(f"  {status_marker} {c['id']}: {c.get('title', 'Untitled')}")
+                return "\n".join(lines)
+
+            elif name == "task_complete":
+                task_id = inp.get("task_id", "")
+                result = inp.get("result", "")
+                if not task_id:
+                    return "Error: No task_id provided"
+                tasks_dir = self._get_tasks_dir()
+                path = tasks_dir / f"{task_id}.task"
+                if not path.exists():
+                    return f"Error: Task {task_id} not found"
+                task = self._parse_task_file(path)
+                children = self._get_child_tasks(task_id)
+                if children and not all(c.get("status") == "complete" for c in children):
+                    return f"Error: Task {task_id} has incomplete subtasks. Complete those first."
+                self._write_task_file(task_id, task.get("title", ""), task.get("description", ""),
+                                      task.get("atomic", False), "complete", result)
+                self._update_parent_status(task_id)
+                return f"Task {task_id} marked complete" + (f": {result}" if result else "")
+
+            elif name == "task_next":
+                task = self._find_next_atomic_task()
+                if not task:
+                    return "No pending tasks found"
+                lines = [
+                    f"Next task: {task['id']}",
+                    f"Title: {task.get('title', 'Untitled')}",
+                    f"Atomic: {task.get('atomic', False)}",
+                    f"\nDescription:\n{task.get('description', '')}"
+                ]
+                has_children = len(self._get_child_tasks(task["id"])) > 0
+                if not task.get("atomic") and not has_children:
+                    lines.append("\n⚠ This task is not atomic and has no subtasks. Consider decomposing it.")
+                return "\n".join(lines)
+
+            elif name == "bash":
                 cmd = inp.get("command", "")
                 if not cmd:
                     return "Error: No command provided"

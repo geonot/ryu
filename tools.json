@@ -1,5 +1,62 @@
 [
   {
+    "name": "task_create",
+    "description": "Create a new task or subtask. Tasks are stored in .ryu/tasks/ with hierarchical IDs (e.g., '1', '1-2', '1-2-3'). Use for breaking down complex work into manageable pieces.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "task_id": {"type": "string", "description": "Hierarchical task ID (e.g., '1', '2-1', '3-2-1'). Use 'auto' for next available top-level ID."},
+        "title": {"type": "string", "description": "Short title for the task"},
+        "description": {"type": "string", "description": "Detailed description of what needs to be done"},
+        "atomic": {"type": "boolean", "description": "True if this task can be completed in one response chain (leaf node). Default: false"}
+      },
+      "required": ["title", "description"]
+    }
+  },
+  {
+    "name": "task_list",
+    "description": "List all tasks or subtasks of a parent. Shows task tree with status (pending/complete).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "parent_id": {"type": "string", "description": "Parent task ID to list children of. Omit for all top-level tasks."}
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "task_get",
+    "description": "Get the full details of a specific task.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "task_id": {"type": "string", "description": "Task ID to retrieve (e.g., '1', '2-3', '1-2-1')"}
+      },
+      "required": ["task_id"]
+    }
+  },
+  {
+    "name": "task_complete",
+    "description": "Mark a task as complete. Only atomic (leaf) tasks can be directly completed; parent tasks auto-complete when all children are done.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "task_id": {"type": "string", "description": "Task ID to mark complete"},
+        "result": {"type": "string", "description": "Brief summary of what was accomplished"}
+      },
+      "required": ["task_id"]
+    }
+  },
+  {
+    "name": "task_next",
+    "description": "Get the next pending atomic task to work on. Traverses the task tree depth-first.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
     "name": "set_system",
     "description": "Generate and set a custom system prompt for non-coding projects. Use when the project/task is outside the specialty of coding (e.g., writing, research, analysis, creative work). Makes an LLM call to create a world-class, project-specific prompt based on project metadata and task context, saves it to .ryu/system_prompt.txt, and activates it.",
     "input_schema": {

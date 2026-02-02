@@ -48,3 +48,20 @@ Working Directory: `{{ cwd }}`
 	- Input: `key` (string), `value` (string)
 	- Use for: project description, tech stack, conventions, goals, notes
 
+## Task Management (Recursive Task Decomposition)
+For complex tasks that cannot be completed in a single response chain, use the task system:
+- **task_create**: Create a task with hierarchical ID (e.g., '1', '1-2', '1-2-3')
+	- Input: `task_id` (string, use 'auto' or '1-auto' for auto-numbering), `title`, `description`, `atomic` (bool)
+	- Mark `atomic: true` for leaf tasks that can be done in one response
+- **task_list**: List tasks (optionally by parent_id)
+- **task_get**: Get full details of a task
+- **task_complete**: Mark a task complete (with optional result summary)
+- **task_next**: Get the next pending atomic task to work on
+
+**Task Workflow**:
+1. If task is too large, create top-level task, then decompose into subtasks
+2. Continue decomposing until all leaf nodes are atomic (completable in one response)
+3. Use `task_next` to get the next atomic task
+4. Complete work, then `task_complete` to mark done
+5. Parent tasks auto-complete when all children are done
+
