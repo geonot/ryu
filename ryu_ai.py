@@ -322,7 +322,7 @@ class Ryu:
                 prompt = inp.get("prompt", "Input required: ")
                 try:
                     user_input = input(f"\n[user input requested] {prompt}\n >> ")
-                    return user_input
+                    return user_input if user_input else "(empty response)"
                 except (EOFError, KeyboardInterrupt):
                     return "(user cancelled input)"
 
@@ -436,7 +436,7 @@ class Ryu:
                 result_preview = self._truncate_output(result, 200)
                 print(f"[result] {result_preview}")
 
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else "(no output)"})
 
             if context_cleared:
                 break
