@@ -344,7 +344,8 @@ class Ryu:
                 msg = inp.get("message", "")
                 if not msg:
                     return "Error: No message provided"
-                version_file = Path(__file__).parent / "VERSION"
+                cwd = Path.cwd().resolve()
+                version_file = cwd / "VERSION"
                 try:
                     version = int(version_file.read_text().strip())
                 except (FileNotFoundError, ValueError):
@@ -354,7 +355,7 @@ class Ryu:
                 commit_msg = f"[{version}] {msg}"
                 result = subprocess.run(
                     ["git", "add", "--all"],
-                    cwd=Path(__file__).parent,
+                    cwd=cwd,
                     capture_output=True,
                     text=True
                 )
@@ -362,7 +363,7 @@ class Ryu:
                     return f"git add failed: {result.stderr}"
                 result = subprocess.run(
                     ["git", "commit", "-a", "-m", commit_msg],
-                    cwd=Path(__file__).parent,
+                    cwd=cwd,
                     capture_output=True,
                     text=True
                 )
@@ -461,31 +462,34 @@ class Ryu:
                 msg = inp.get("message", "")
                 if not msg:
                     return "Error: No message provided"
-                ryu_dir = Path(__file__).parent
+                ryu_dir = Path(__file__).parent.resolve()
+                cwd = Path.cwd().resolve()
+                is_ryu_project = cwd == ryu_dir or cwd.is_relative_to(ryu_dir)
                 
-                lint_result = subprocess.run(
-                    ["ruff", "check", "."],
-                    cwd=ryu_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=60
-                )
-                if lint_result.returncode != 0:
-                    lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
-                    return f"Lint failed - aborting finish:\n{lint_output}"
+                if is_ryu_project:
+                    lint_result = subprocess.run(
+                        ["ruff", "check", "."],
+                        cwd=ryu_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=60
+                    )
+                    if lint_result.returncode != 0:
+                        lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
+                        return f"Lint failed - aborting finish:\n{lint_output}"
+                    
+                    smoke_result = subprocess.run(
+                        [sys.executable, "-c", "import ryu_ai; import tui; import api_client; import config"],
+                        cwd=ryu_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=30
+                    )
+                    if smoke_result.returncode != 0:
+                        smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
+                        return f"Smoke test failed - aborting finish:\n{smoke_output}"
                 
-                smoke_result = subprocess.run(
-                    [sys.executable, "-c", "import ryu_ai; import tui; import api_client; import config"],
-                    cwd=ryu_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=30
-                )
-                if smoke_result.returncode != 0:
-                    smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
-                    return f"Smoke test failed - aborting finish:\n{smoke_output}"
-                
-                version_file = ryu_dir / "VERSION"
+                version_file = cwd / "VERSION"
                 try:
                     version = int(version_file.read_text().strip())
                 except (FileNotFoundError, ValueError):
@@ -495,7 +499,7 @@ class Ryu:
                 commit_msg = f"[{version}] {msg}"
                 result = subprocess.run(
                     ["git", "add", "--all"],
-                    cwd=ryu_dir,
+                    cwd=cwd,
                     capture_output=True,
                     text=True
                 )
@@ -503,21 +507,24 @@ class Ryu:
                     return f"git add failed: {result.stderr}"
                 result = subprocess.run(
                     ["git", "commit", "-a", "-m", commit_msg],
-                    cwd=ryu_dir,
+                    cwd=cwd,
                     capture_output=True,
                     text=True
                 )
                 if result.returncode != 0:
                     return f"git commit failed: {result.stderr}"
-                result = subprocess.run(
-                    ["pip", "install", "-e", "."],
-                    cwd=ryu_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=120
-                )
-                if result.returncode != 0:
-                    return f"Saved [{version}] but pip install failed: {result.stderr}"
+                
+                if is_ryu_project:
+                    result = subprocess.run(
+                        ["pip", "install", "-e", "."],
+                        cwd=ryu_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=120
+                    )
+                    if result.returncode != 0:
+                        return f"Saved [{version}] but pip install failed: {result.stderr}"
+                
                 self.messages = []
                 return f"__FINISH__:{commit_msg}"
 
