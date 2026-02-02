@@ -94,5 +94,16 @@
       },
       "required": ["steps"]
     }
+  },
+  {
+    "name": "upgrade",
+    "description": "Save and install: increments VERSION, commits changes with message, then runs pip install -e . to reinstall the package. Use after making changes to ryu itself.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "message": {"type": "string", "description": "Commit message describing the changes"}
+      },
+      "required": ["message"]
+    }
   }
 ]

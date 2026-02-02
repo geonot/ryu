@@ -143,6 +143,11 @@ class Ryu:
             if len(msg) > 50:
                 msg = msg[:47] + "..."
             return f"save: {msg}"
+        elif name == "upgrade":
+            msg = inp.get("message", "")
+            if len(msg) > 50:
+                msg = msg[:47] + "..."
+            return f"upgrade: {msg}"
         elif name == "clear_context":
             return "clear_context"
         elif name == "get_user_input":
@@ -356,6 +361,46 @@ class Ryu:
                     if not continue_on_error and ("Error" in result or "failed" in result.lower()):
                         break
                 return "\n".join(results)
+
+            elif name == "upgrade":
+                msg = inp.get("message", "")
+                if not msg:
+                    return "Error: No message provided"
+                ryu_dir = Path(__file__).parent
+                version_file = ryu_dir / "VERSION"
+                try:
+                    version = int(version_file.read_text().strip())
+                except (FileNotFoundError, ValueError):
+                    version = 0
+                version += 1
+                version_file.write_text(str(version) + "\n")
+                commit_msg = f"[{version}] {msg}"
+                result = subprocess.run(
+                    ["git", "add", "--all"],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git add failed: {result.stderr}"
+                result = subprocess.run(
+                    ["git", "commit", "-a", "-m", commit_msg],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return f"git commit failed: {result.stderr}"
+                result = subprocess.run(
+                    ["pip", "install", "-e", "."],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=120
+                )
+                if result.returncode != 0:
+                    return f"Saved [{version}] but pip install failed: {result.stderr}"
+                return f"Upgraded: {commit_msg}\npip install -e . successful"
 
             else:
                 return f"Error: Unknown tool '{name}'"
