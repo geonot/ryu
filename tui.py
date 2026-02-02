@@ -52,7 +52,7 @@ class ChatInput(TextArea):
         self.language = None
 
     def _on_key(self, event) -> None:
-        if event.key == "enter" and not event.shift:
+        if event.key == "enter":
             event.prevent_default()
             event.stop()
             self.post_message(self.Submitted(self.text))
