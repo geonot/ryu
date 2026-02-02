@@ -18,7 +18,9 @@ class Config:
     proxy_url: str = "https://pine-router.exe.xyz:8080"
     model: str = "claude-opus-4-5-20251101"
     max_tokens: int = 64000
-    summary_threshold: int = 110000
+    max_context_token_count: int = 200000
+    max_response_token_count: int = 64000
+    max_compaction_token_count: int = 16000
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
@@ -148,6 +150,11 @@ class Ryu:
             if len(prompt) > 50:
                 prompt = prompt[:47] + "..."
             return f"get_user_input: {prompt}"
+        elif name == "compact":
+            summary = inp.get("summary", "")
+            if len(summary) > 50:
+                summary = summary[:47] + "..."
+            return f"compact: {summary}"
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -319,6 +326,12 @@ class Ryu:
                 except (EOFError, KeyboardInterrupt):
                     return "(user cancelled input)"
 
+            elif name == "compact":
+                summary = inp.get("summary", "")
+                if not summary:
+                    return "Error: No summary provided"
+                return f"__COMPACT__:{summary}"
+
             else:
                 return f"Error: Unknown tool '{name}'"
 
@@ -327,28 +340,33 @@ class Ryu:
         except Exception as e:
             return f"Error executing tool {name}: {e}"
 
+    def _build_system_prompt(self) -> str:
+        base_system = self.config.system_prompt_template or ""
+        context_token_count = self.api.count_tokens_estimate(self.messages)
+        
+        base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
+        base_system = base_system.replace("{{ context_token_count }}", str(context_token_count))
+        base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
+        base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))
+        base_system = base_system.replace("{{ max_compaction_token_count }}", str(self.config.max_compaction_token_count))
+        
+        tools_list = getattr(self.config, "tools", []) or []
+        if tools_list:
+            tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
+            for t in tools_list:
+                name = t.get("name")
+                desc = t.get("description", "")
+                inp = t.get("input_schema", {})
+                tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
+            base_system = base_system + "\n" + "\n".join(tools_text_lines)
+        
+        return base_system
+
     # --------------------- Conversation ---------------------
     def send_user_message(self, text: str) -> None:
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
-        # Send to API
         try:
-            # Build a human-readable tools section from config.tools (if present)
-            base_system = self.config.system_prompt_template or ""
-            tools_list = getattr(self.config, "tools", []) or []
-            if tools_list:
-                tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
-                for t in tools_list:
-                    name = t.get("name")
-                    desc = t.get("description", "")
-                    inp = t.get("input_schema", {})
-                    tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
-                augmented_system = base_system + "\n" + "\n".join(tools_text_lines)
-            else:
-                augmented_system = base_system
-
-            # Send messages with the augmented system prompt; APIClient will also include
-            # `tools` in the payload (from config.tools) so the model receives both
-            # human-readable guidance and explicit tool metadata.
+            augmented_system = self._build_system_prompt()
             resp = self.api.send_message(self.messages, system=augmented_system)
         except Exception as e:
             print(f"API error: {e}")
@@ -382,6 +400,8 @@ class Ryu:
 
             tool_results = []
             context_cleared = False
+            compaction_triggered = False
+            compaction_summary = ""
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
@@ -393,6 +413,19 @@ class Ryu:
                     self._exec_tool_do(tool_use)
                     print(f"[result] Context cleared")
                     context_cleared = True
+                    break
+
+                if tool_name == "compact":
+                    tool_desc = self._format_tool_call(tool_name, tool_input)
+                    print(f"[tool] {tool_desc}")
+                    result = self._exec_tool_do(tool_use)
+                    if result.startswith("__COMPACT__:"):
+                        compaction_summary = result[len("__COMPACT__:"):]
+                        print(f"[result] Compacting context...")
+                        compaction_triggered = True
+                    else:
+                        print(f"[result] {result}")
+                        tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
                     break
 
                 tool_desc = self._format_tool_call(tool_name, tool_input)
@@ -408,23 +441,32 @@ class Ryu:
             if context_cleared:
                 break
 
+            if compaction_triggered:
+                self._execute_compaction(compaction_summary)
+                return
+
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
 
-            # After executing tools and appending results, send the updated conversation back to the API
             try:
+                augmented_system = self._build_system_prompt()
                 resp = self.api.send_message(self.messages, system=augmented_system)
             except Exception as e:
                 print(f"API error while continuing after tool results: {e}")
                 return
 
-            # Loop to process the next assistant response
+    def _execute_compaction(self, summary: str) -> None:
+        ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+        path = self.config.get_context_dir() / f"compaction_{ts}.txt"
+        path.write_text(summary)
+        print(f"[compaction] Context saved to {path}")
 
-        # Check context size and trigger crashover if needed
-        current_tokens = self.api.count_tokens_estimate(self.messages)
-        if current_tokens >= self.config.summary_threshold:
-            print("Context near limit — requesting crashover summary...")
-            self.request_crashover()
+        self.messages = []
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]})
+        self.messages.append({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]})
+
+        print("[compaction] Context cleared and reset. Continuing...")
+        self.send_user_message("Compaction complete. Continue.")
 
     def request_crashover(self) -> None:
         # Build a focused prompt instructing the model to output a minimal

@@ -57,5 +57,16 @@
       },
       "required": ["prompt"]
     }
+  },
+  {
+    "name": "compact",
+    "description": "Compact the context by summarizing the conversation. Call this when context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count. Provide a summary of the task, current progress, critical file paths, and next steps.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "summary": {"type": "string", "description": "Summary containing: task description, current progress, critical file paths, and next steps"}
+      },
+      "required": ["summary"]
+    }
   }
 ]

@@ -14,6 +14,14 @@ Key points:
 
 Working Directory: `{{ cwd }}`
 
+## Context Management
+- Current context token count: {{ context_token_count }}
+- Max context token count: {{ max_context_token_count }}
+- Max response token count: {{ max_response_token_count }}
+- Max compaction token count: {{ max_compaction_token_count }}
+
+**IMPORTANT**: If `context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count`, you MUST call the `compact` tool immediately before doing anything else. The context will be cleared and reset to your compaction summary, then you will be prompted to continue.
+
 ## Tools
 - **bash**: Execute shell commands (build, test, git, package management, etc.).
 	- Input: `command` (string)
@@ -29,4 +37,7 @@ Working Directory: `{{ cwd }}`
 	- No inputs required
 - **get_user_input**: Request input/clarification from the user
 	- Input: `prompt` (string)
+- **compact**: Compact the context when nearing token limits. 
+	- Input: `summary` (string) - Must include: task description, current progress, critical file paths, and next steps.
+	- The context will be cleared and set to your summary, then you'll receive "Compaction complete. Continue." to resume work.
 
