@@ -62,10 +62,12 @@ class APIClient:
         self.config = config
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        tools = getattr(self.config, "tools", [])
+        api_tools = [{k: v for k, v in t.items() if k != "composed"} for t in tools]
         payload = {
             "model": self.config.model,
             "max_tokens": self.config.max_tokens,
-            "tools": getattr(self.config, "tools", []),
+            "tools": api_tools,
             "messages": messages,
         }
         if system:
