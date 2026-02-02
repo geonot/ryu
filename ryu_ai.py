@@ -164,6 +164,11 @@ class Ryu:
             steps = inp.get("steps", [])
             tool_names = [s.get("tool", "?") for s in steps]
             return f"sequence: {' -> '.join(tool_names)}"
+        elif name == "finish":
+            msg = inp.get("message", "")
+            if len(msg) > 50:
+                msg = msg[:47] + "..."
+            return f"finish: {msg}"
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -218,10 +223,42 @@ class Ryu:
             return f"Error running command: {e}"
 
     # Helper methods for executing tools invoked by the model (do not append tool_use/tool_result here)
+    def _get_tool_def(self, name: str) -> dict[str, Any] | None:
+        for t in self.config.tools:
+            if t.get("name") == name:
+                return t
+        return None
+
+    def _exec_composed_tool(self, tool_def: dict[str, Any], inp: dict[str, Any]) -> str:
+        composed = tool_def.get("composed", {})
+        comp_type = composed.get("type")
+
+        if comp_type == "sequence":
+            steps = composed.get("steps", [])
+            results = []
+            for i, step in enumerate(steps):
+                tool_name = step.get("tool")
+                input_map = step.get("input_map", {})
+                tool_input = {k: inp.get(v) for k, v in input_map.items() if inp.get(v) is not None}
+                if step.get("input"):
+                    tool_input.update(step.get("input", {}))
+                fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"composed_{i}_{int(time.time())}"}
+                result = self._exec_tool_do(fake_tool_use)
+                results.append(f"{tool_name}: {result}")
+                if "Error" in result or "failed" in result.lower():
+                    break
+            return "\n".join(results)
+        else:
+            return f"Error: Unknown composed type '{comp_type}'"
+
     def _exec_tool_do(self, tool_use: dict[str, Any]) -> str:
         """Execute a tool_use dict coming from the model and return a string result."""
         name = tool_use.get("name")
         inp = tool_use.get("input", {}) or {}
+
+        tool_def = self._get_tool_def(name)
+        if tool_def and "composed" in tool_def:
+            return self._exec_composed_tool(tool_def, inp)
 
         try:
             if name == "bash":

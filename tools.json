@@ -105,5 +105,23 @@
       },
       "required": ["message"]
     }
+  },
+  {
+    "name": "finish",
+    "description": "Complete task: upgrade ryu (save, commit, pip install -e .) then clear context. Use when done making changes to ryu itself.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "message": {"type": "string", "description": "Commit message describing the changes"}
+      },
+      "required": ["message"]
+    },
+    "composed": {
+      "type": "sequence",
+      "steps": [
+        {"tool": "upgrade", "input_map": {"message": "message"}},
+        {"tool": "clear_context", "input_map": {}}
+      ]
+    }
   }
 ]
