@@ -25,15 +25,15 @@ class ToolBlock(Static):
         self.tool_name = tool_name
         self.output = output
         super().__init__(self._format())
+        self.border_title = tool_name
 
     def _format(self) -> str:
-        text = f"[tool] {self.tool_name}"
         if self.output:
-            preview = self.output[:200].replace("\n", " ")
-            if len(self.output) > 200:
+            preview = self.output[:300]
+            if len(self.output) > 300:
                 preview += "..."
-            text += f"\n[result] {preview}"
-        return text
+            return preview
+        return "..."
 
 
 class ConversationPane(ScrollableContainer):
@@ -129,9 +129,11 @@ class RyuTUI(App):
     
     ToolBlock {
         width: 100%;
-        margin: 0 0 0 2;
-        padding: 0;
+        margin: 1 0 0 2;
+        padding: 0 1;
         color: #aa7700;
+        border: solid #aa7700;
+        border-title-color: #aa7700;
     }
     
     #input-container {
