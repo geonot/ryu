@@ -632,8 +632,8 @@ class Ryu:
                 if result.startswith("__FINISH__:"):
                     finish_msg = result[len("__FINISH__:"):]
                     print(f"[result] Finished: {finish_msg}")
-                    print("[finish] Context cleared. Exiting.")
-                    return
+                    print("[finish] Context cleared.")
+                    break
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
