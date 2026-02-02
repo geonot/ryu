@@ -233,7 +233,7 @@ class RyuTUI(App):
         self._add_message(text, "user")
         self._update_status()
 
-        await self._process_message(text)
+        self._process_message(text)
 
     @work(exclusive=True)
     async def _process_message(self, text: str) -> None:
@@ -359,8 +359,21 @@ class RyuTUI(App):
 
 
 def main() -> None:
-    app = RyuTUI()
-    app.run()
+    import argparse
+    from ryu_ai import Ryu as RyuCLI
+    
+    parser = argparse.ArgumentParser(description="Ryu AI agent")
+    parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
+                        help="Execute a command non-interactively and exit")
+    args = parser.parse_args()
+
+    if args.exec_cmd:
+        prompt = " ".join(args.exec_cmd)
+        r = RyuCLI(allow_user_input=False)
+        r.send_user_message(prompt)
+    else:
+        app = RyuTUI()
+        app.run()
 
 
 if __name__ == "__main__":
