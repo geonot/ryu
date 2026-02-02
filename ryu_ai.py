@@ -279,7 +279,7 @@ class Ryu:
                 out = (result.stdout or "") + (result.stderr or "")
                 if result.returncode != 0:
                     out += f"\n[Exit code: {result.returncode}]"
-                return out.strip() if out.strip() else "(no output)"
+                return out.strip()
 
             elif name == "str_replace_based_edit_tool":
                 cmd = inp.get("command", "")
@@ -462,6 +462,29 @@ class Ryu:
                 if not msg:
                     return "Error: No message provided"
                 ryu_dir = Path(__file__).parent
+                
+                lint_result = subprocess.run(
+                    ["ruff", "check", "."],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=60
+                )
+                if lint_result.returncode != 0:
+                    lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
+                    return f"Lint failed - aborting finish:\n{lint_output}"
+                
+                smoke_result = subprocess.run(
+                    [sys.executable, "-c", "import ryu_ai; import tui; import api_client; import config"],
+                    cwd=ryu_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=30
+                )
+                if smoke_result.returncode != 0:
+                    smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
+                    return f"Smoke test failed - aborting finish:\n{smoke_output}"
+                
                 version_file = ryu_dir / "VERSION"
                 try:
                     version = int(version_file.read_text().strip())
@@ -538,11 +561,7 @@ class Ryu:
             print(f"API error: {e}")
             return
 
-        # Loop: handle assistant response, execute any tool_use blocks, and continue until
-        # assistant no longer requests tools (matching Quinn's pattern)
-        final_text = ""
         while True:
-            # Append assistant response and print text blocks
             assistant_content = resp.get("content", [])
             self.messages.append({"role": "assistant", "content": assistant_content})
 
@@ -552,7 +571,6 @@ class Ryu:
                 if btype == "text":
                     text_block = block.get("text", "")
                     print(text_block)
-                    final_text = text_block
                 elif btype == "thinking":
                     # Optionally surface thinking blocks
                     print("[thinking]", block.get("thinking", ""))
@@ -577,7 +595,7 @@ class Ryu:
                     tool_desc = self._format_tool_call(tool_name, tool_input)
                     print(f"[tool] {tool_desc}")
                     self._exec_tool_do(tool_use)
-                    print(f"[result] Context cleared")
+                    print("[result] Context cleared")
                     context_cleared = True
                     break
 
@@ -587,7 +605,7 @@ class Ryu:
                     result = self._exec_tool_do(tool_use)
                     if result.startswith("__COMPACT__:"):
                         compaction_summary = result[len("__COMPACT__:"):]
-                        print(f"[result] Compacting context...")
+                        print("[result] Compacting context...")
                         compaction_triggered = True
                     else:
                         print(f"[result] {result}")
@@ -600,7 +618,7 @@ class Ryu:
                 result = self._exec_tool_do(tool_use)
 
                 if result == "__CLEAR_CONTEXT__":
-                    print(f"[result] Context cleared")
+                    print("[result] Context cleared")
                     context_cleared = True
                     break
 
@@ -612,14 +630,17 @@ class Ryu:
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
-                    print(f"[result] Compacting context...")
+                    print("[result] Compacting context...")
                     compaction_triggered = True
                     break
 
-                result_preview = self._truncate_output(result, 200)
-                print(f"[result] {result_preview}")
+                if result:
+                    result_preview = self._truncate_output(result, 200)
+                    print(f"[result] {result_preview}")
+                else:
+                    print(f"[result] {tool_name} completed successfully")
 
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else "(no output)"})
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
 
             if context_cleared:
                 break

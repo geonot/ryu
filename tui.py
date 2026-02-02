@@ -35,7 +35,7 @@ class ToolBlock(Static):
             if len(self.output) > 300:
                 preview += "..."
             return preview
-        return f"{self.tool_name} call completed successfully."
+        return f"{self.tool_name} completed successfully."
 
 
 class ConversationPane(ScrollableContainer):
@@ -348,7 +348,7 @@ class RyuTUI(App):
 
                 self._update_tool(tb, result)
 
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} call completed successfully."})
+                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
 
             if context_cleared:
                 pane = self.query_one("#conversation", ConversationPane)
