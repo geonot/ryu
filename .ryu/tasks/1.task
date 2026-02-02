@@ -1,0 +1,11 @@
+title: Add system prompt mode indicator and PM planning phase
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-02-02T11:14:32'
+updated_at: '2026-02-02T11:17:06'
+result: All subtasks complete
+description: "1. Add PM planner prompt for first message to break down complex tasks\n\
+  2. Verify set_system (custom prompt) works for non-code projects  \n3. Add system\
+  \ prompt title indicator to TUI header (sys:plan, sys:code, sys:custom)"

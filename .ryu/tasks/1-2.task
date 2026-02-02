@@ -1,0 +1,15 @@
+title: Implement PM planner prompt for first message
+status: complete
+atomic: true
+priority: high
+blocked_by:
+- 1-1
+created_at: '2026-02-02T11:14:43'
+updated_at: '2026-02-02T11:16:05'
+result: Created planner_prompt.jinja template and updated _build_system_prompt() to
+  use it on first message (when messages <= 1). Also sets system_mode appropriately.
+description: "On the first user message (when messages list is empty), use a PM/task\
+  \ planner system prompt instead of the default coding prompt. This helps break down\
+  \ complex requests into tasks.\n- Create templates/planner_prompt.jinja with PM-focused\
+  \ prompt\n- Detect first message in _build_system_prompt() \n- Return planner prompt\
+  \ when appropriate\n- Set system_mode to 'plan' during planning phase"

@@ -62,25 +62,28 @@ class ChatInput(TextArea):
 
 
 class StatusBar(Static):
-    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0) -> None:
+    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code") -> None:
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
+        self._sys_mode = sys_mode
         super().__init__(self._format())
 
     def _format(self) -> str:
         cwd_display = self._cwd
-        if len(cwd_display) > 50:
-            cwd_display = "..." + cwd_display[-47:]
-        return f"RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}"
+        if len(cwd_display) > 40:
+            cwd_display = "..." + cwd_display[-37:]
+        return f"RYU:{self._version} │ sys:{self._sys_mode} │ {cwd_display} │ ctx:{self._tokens}"
 
-    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None) -> None:
+    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None) -> None:
         if version is not None:
             self._version = version
         if cwd is not None:
             self._cwd = cwd
         if tokens is not None:
             self._tokens = tokens
+        if sys_mode is not None:
+            self._sys_mode = sys_mode
         self.update(self._format())
 
 
@@ -190,7 +193,7 @@ class RyuTUI(App):
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
     def compose(self) -> ComposeResult:
-        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0)
+        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=self.ryu.get_system_mode())
         yield ConversationPane(id="conversation")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
@@ -202,7 +205,8 @@ class RyuTUI(App):
         self.query_one(StatusBar).update_status(
             version=self._version,
             cwd=Path.cwd().name,
-            tokens=self._get_token_count()
+            tokens=self._get_token_count(),
+            sys_mode=self.ryu.get_system_mode_display()
         )
 
     def _add_message(self, content: str, role: str) -> None:

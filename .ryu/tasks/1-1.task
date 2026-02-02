@@ -1,0 +1,13 @@
+title: Add system prompt mode tracking to Ryu class
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-02-02T11:14:37'
+updated_at: '2026-02-02T11:15:09'
+result: Added system_mode field to Ryu class with _detect_initial_mode() and get_system_mode()
+  methods
+description: "Add self.system_mode to track current mode: 'plan', 'code', or 'custom'.\
+  \ \n- Initialize as 'code' by default\n- Set to 'plan' when using PM prompt on first\
+  \ message\n- Set to 'custom' when set_system generates a custom prompt\n- Add method\
+  \ to get current mode for status display"

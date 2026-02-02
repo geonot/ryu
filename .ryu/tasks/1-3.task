@@ -1,0 +1,13 @@
+title: Update set_system to track custom mode
+status: complete
+atomic: true
+priority: high
+blocked_by:
+- 1-1
+created_at: '2026-02-02T11:14:48'
+updated_at: '2026-02-02T11:16:30'
+result: Updated set_system to write system_mode.txt with domain, set self.system_mode,
+  and added get_system_mode_display() to show domain in custom mode
+description: 'When set_system generates a custom prompt, set system_mode to ''custom''.
+
+  Also store the domain in the custom prompt file or metadata for display.'

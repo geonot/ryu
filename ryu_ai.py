@@ -25,6 +25,7 @@ class Config:
     max_compaction_token_count: int = 16000
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
+    planner_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
 
     def get_context_dir(self) -> Path:
@@ -48,6 +49,9 @@ class Config:
         system_template = package_templates / "system_prompt.jinja"
         if system_template.exists():
             cfg.system_prompt_template = system_template.read_text()
+        planner_template = package_templates / "planner_prompt.jinja"
+        if planner_template.exists():
+            cfg.planner_prompt_template = planner_template.read_text()
 
         package_tools = Path(__file__).parent / "tools.json"
         if package_tools.exists():
@@ -95,7 +99,31 @@ class Ryu:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
         self.api = APIClient(self.config)
         self.messages: List[dict[str, Any]] = []
+        self.system_mode: str = self._detect_initial_mode()
         self.config.ensure_dirs()
+
+    def _detect_initial_mode(self) -> str:
+        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
+        if mode_path.exists():
+            content = mode_path.read_text().strip()
+            if content.startswith("custom:"):
+                return "custom"
+        custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        if custom_prompt_path.exists():
+            return "custom"
+        return "code"
+
+    def get_system_mode(self) -> str:
+        return self.system_mode
+
+    def get_system_mode_display(self) -> str:
+        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
+        if self.system_mode == "custom" and mode_path.exists():
+            content = mode_path.read_text().strip()
+            if content.startswith("custom:"):
+                domain = content[7:][:12]
+                return f"custom:{domain}"
+        return self.system_mode
 
     def repl(self) -> None:
         print("Ryu agent. Type /exit to quit. Use /file and /shell commands.")
@@ -1149,14 +1177,27 @@ Start directly with "You are..." or similar."""
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(full_prompt)
 
+        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
+        mode_path.write_text(f"custom:{domain}")
+
+        self.system_mode = "custom"
+
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        
+        is_first_message = len(self.messages) <= 1
+        
         if custom_prompt_path.exists():
             base_system = custom_prompt_path.read_text()
+            self.system_mode = "custom"
+        elif is_first_message and self.config.planner_prompt_template:
+            base_system = self.config.planner_prompt_template
+            self.system_mode = "plan"
         else:
             base_system = self.config.system_prompt_template or ""
+            self.system_mode = "code"
         
         context_token_count = self.api.count_tokens_estimate(self.messages)
         
