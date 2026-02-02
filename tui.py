@@ -16,29 +16,25 @@ from ryu_ai import Ryu
 
 class MessageBlock(Static):
     def __init__(self, content: str, role: str = "user") -> None:
-        super().__init__()
-        self.content = content
+        prefix = ">> " if role == "user" else ""
+        super().__init__(f"{prefix}{content}")
         self.role = role
-
-    def compose(self) -> ComposeResult:
-        prefix = ">> " if self.role == "user" else ""
-        self.update(f"{prefix}{self.content}")
 
 
 class ToolBlock(Static):
     def __init__(self, tool_name: str, output: str = "") -> None:
-        super().__init__()
         self.tool_name = tool_name
         self.output = output
+        super().__init__(self._format())
 
-    def compose(self) -> ComposeResult:
+    def _format(self) -> str:
         text = f"[tool] {self.tool_name}"
         if self.output:
             preview = self.output[:200].replace("\n", " ")
             if len(self.output) > 200:
                 preview += "..."
             text += f"\n[result] {preview}"
-        self.update(text)
+        return text
 
 
 class ConversationPane(ScrollableContainer):
@@ -69,10 +65,16 @@ class ChatInput(TextArea):
 
 class StatusBar(Static):
     def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0) -> None:
-        super().__init__()
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
+        super().__init__(self._format())
+
+    def _format(self) -> str:
+        cwd_display = self._cwd
+        if len(cwd_display) > 50:
+            cwd_display = "..." + cwd_display[-47:]
+        return f" RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}"
 
     def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None) -> None:
         if version is not None:
@@ -81,16 +83,7 @@ class StatusBar(Static):
             self._cwd = cwd
         if tokens is not None:
             self._tokens = tokens
-        self._render()
-
-    def _render(self) -> None:
-        cwd_display = self._cwd
-        if len(cwd_display) > 50:
-            cwd_display = "..." + cwd_display[-47:]
-        self.update(f" RYU:{self._version} │ {cwd_display} │ ctx:{self._tokens}")
-
-    def on_mount(self) -> None:
-        self._render()
+        self.update(self._format())
 
 
 class RyuTUI(App):
@@ -222,13 +215,7 @@ class RyuTUI(App):
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
         block.output = output
-        text = f"[tool] {block.tool_name}"
-        if output:
-            preview = output[:200].replace("\n", " ")
-            if len(output) > 200:
-                preview += "..."
-            text += f"\n[result] {preview}"
-        block.update(text)
+        block.update(block._format())
 
     @on(ChatInput.Submitted)
     async def handle_submit(self, event: ChatInput.Submitted) -> None:

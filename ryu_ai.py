@@ -246,6 +246,12 @@ class Ryu:
                     tool_input.update(step.get("input", {}))
                 fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"composed_{i}_{int(time.time())}"}
                 result = self._exec_tool_do(fake_tool_use)
+                if result == "__CLEAR_CONTEXT__":
+                    results.append(f"{tool_name}: Context cleared")
+                    return "__CLEAR_CONTEXT__"
+                if result.startswith("__COMPACT__:"):
+                    results.append(f"{tool_name}: Compaction triggered")
+                    return result
                 results.append(f"{tool_name}: {result}")
                 if "Error" in result or "failed" in result.lower():
                     break
@@ -364,7 +370,7 @@ class Ryu:
 
             elif name == "clear_context":
                 self.messages = []
-                return "Context cleared"
+                return "__CLEAR_CONTEXT__"
 
             elif name == "get_user_input":
                 prompt = inp.get("prompt", "Input required: ")
@@ -396,6 +402,12 @@ class Ryu:
                         continue
                     fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"seq_{i}_{int(time.time())}"}
                     result = self._exec_tool_do(fake_tool_use)
+                    if result == "__CLEAR_CONTEXT__":
+                        results.append(f"Step {i+1} ({tool_name}): Context cleared")
+                        return "__CLEAR_CONTEXT__"
+                    if result.startswith("__COMPACT__:"):
+                        results.append(f"Step {i+1} ({tool_name}): Compaction triggered")
+                        return result
                     results.append(f"Step {i+1} ({tool_name}): {result}")
                     if not continue_on_error and ("Error" in result or "failed" in result.lower()):
                         break
@@ -541,6 +553,17 @@ class Ryu:
                 print(f"[tool] {tool_desc}")
 
                 result = self._exec_tool_do(tool_use)
+
+                if result == "__CLEAR_CONTEXT__":
+                    print(f"[result] Context cleared")
+                    context_cleared = True
+                    break
+
+                if result.startswith("__COMPACT__:"):
+                    compaction_summary = result[len("__COMPACT__:"):]
+                    print(f"[result] Compacting context...")
+                    compaction_triggered = True
+                    break
 
                 result_preview = self._truncate_output(result, 200)
                 print(f"[result] {result_preview}")
