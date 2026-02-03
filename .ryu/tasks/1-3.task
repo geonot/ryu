@@ -1,0 +1,24 @@
+title: Add retry logic to APIClient for 429 and 503 errors
+status: complete
+atomic: true
+priority: high
+blocked_by:
+- 1-2
+created_at: '2026-02-03T14:44:31'
+updated_at: '2026-02-03T14:45:28'
+result: 'Added retry logic: 429 rotates proxy and retries (max 1 per subdomain), 503
+  sleeps 30s and retries same subdomain (max 3 total)'
+description: 'Update APIClient.send_message():
+
+  1. On 429 error: rotate to next proxy subdomain, retry immediately
+
+  2. On 503 error: sleep 30 seconds, retry with same subdomain
+
+  3. Track proxy rotation state
+
+  4. Build full URL from subdomain: f"https://{subdomain}.exe.xyz:8080"
+
+  5. Add reasonable max retries (e.g., 3 per subdomain for 429, 3 total for 503)
+
+
+  Done when retry logic works correctly for both error types.'

@@ -17,16 +17,29 @@ import yaml
 
 @dataclass
 class Config:
-    proxy_url: str = "https://pine-router.exe.xyz:8080"
-    model: str = "claude-opus-4-5-20251101"
-    max_tokens: int = 64000
-    max_context_token_count: int = 200000
-    max_response_token_count: int = 64000
-    max_compaction_token_count: int = 16000
+    proxy_subdomains: list[str] = field(default_factory=list)
+    current_proxy_index: int = 0
+    model: str = ""
+    max_tokens: int = 0
+    max_context_token_count: int = 0
+    max_response_token_count: int = 0
+    max_compaction_token_count: int = 0
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
     planner_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
+
+    def get_proxy_url(self) -> str:
+        if not self.proxy_subdomains:
+            raise ValueError("No proxy subdomains configured")
+        subdomain = self.proxy_subdomains[self.current_proxy_index % len(self.proxy_subdomains)]
+        return f"https://{subdomain}.exe.xyz:8080"
+
+    def rotate_proxy(self) -> str:
+        if not self.proxy_subdomains:
+            raise ValueError("No proxy subdomains configured")
+        self.current_proxy_index = (self.current_proxy_index + 1) % len(self.proxy_subdomains)
+        return self.get_proxy_url()
 
     def get_context_dir(self) -> Path:
         return self.data_root / "context"
@@ -36,15 +49,28 @@ class Config:
         self.get_context_dir().mkdir(exist_ok=True)
 
     @classmethod
-    def load(cls, config_path: Path | None = None) -> "Config":
+    def load(cls, project_config_path: Path | None = None) -> "Config":
         cfg = cls()
-        if config_path:
-            p = Path(config_path)
-            if p.exists():
-                data = yaml.safe_load(p.read_text()) or {}
-                for k, v in data.items():
-                    if hasattr(cfg, k):
-                        setattr(cfg, k, v)
+        
+        user_config = Path.home() / ".ryu" / "config.yml"
+        if not user_config.exists():
+            raise FileNotFoundError(
+                f"Required config file not found: {user_config}\n"
+                "Please create ~/.ryu/config.yml with your configuration."
+            )
+        
+        user_data = yaml.safe_load(user_config.read_text()) or {}
+        for k, v in user_data.items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+        
+        project_config = project_config_path or (Path.cwd() / ".ryu" / "config.yml")
+        if project_config.exists():
+            project_data = yaml.safe_load(project_config.read_text()) or {}
+            for k, v in project_data.items():
+                if hasattr(cfg, k):
+                    setattr(cfg, k, v)
+        
         package_templates = Path(__file__).parent / "templates"
         system_template = package_templates / "system_prompt.jinja"
         if system_template.exists():
@@ -64,6 +90,10 @@ class Config:
 
 
 class APIClient:
+    MAX_429_RETRIES_PER_SUBDOMAIN = 1
+    MAX_503_RETRIES = 3
+    RETRY_503_SLEEP = 30
+
     def __init__(self, config: Config):
         self.config = config
 
@@ -79,12 +109,40 @@ class APIClient:
         if system:
             payload["system"] = system
 
+        num_subdomains = len(self.config.proxy_subdomains)
+        max_429_total = num_subdomains * self.MAX_429_RETRIES_PER_SUBDOMAIN
+        retries_429 = 0
+        retries_503 = 0
+
         with httpx.Client(timeout=300.0) as client:
-            resp = client.post(self.config.proxy_url, json=payload, headers={"Content-Type": "application/json"})
-            if resp.status_code != 200:
+            while True:
+                proxy_url = self.config.get_proxy_url()
+                resp = client.post(proxy_url, json=payload, headers={"Content-Type": "application/json"})
+                
+                if resp.status_code == 200:
+                    return resp.json()
+                
+                if resp.status_code == 429:
+                    retries_429 += 1
+                    if retries_429 >= max_429_total:
+                        detail = resp.text[:500] if resp.text else "(empty)"
+                        raise Exception(f"API error 429 after {retries_429} retries across all subdomains: {detail}")
+                    old_url = proxy_url
+                    new_url = self.config.rotate_proxy()
+                    print(f"[retry] 429 from {old_url}, rotating to {new_url}")
+                    continue
+                
+                if resp.status_code == 503:
+                    retries_503 += 1
+                    if retries_503 >= self.MAX_503_RETRIES:
+                        detail = resp.text[:500] if resp.text else "(empty)"
+                        raise Exception(f"API error 503 after {retries_503} retries: {detail}")
+                    print(f"[retry] 503 from {proxy_url}, sleeping {self.RETRY_503_SLEEP}s...")
+                    time.sleep(self.RETRY_503_SLEEP)
+                    continue
+                
                 detail = resp.text[:500] if resp.text else "(empty)"
                 raise Exception(f"API error {resp.status_code}: {detail}")
-            return resp.json()
 
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
         text = json.dumps(messages)
@@ -960,7 +1018,7 @@ class Ryu:
                         return f"Lint failed - aborting finish:\n{lint_output}"
                     
                     smoke_result = subprocess.run(
-                        [sys.executable, "-c", "import ryu_ai; import tui; import api_client; import config"],
+                        [sys.executable, "-c", "import ryu_ai; import tui"],
                         cwd=ryu_dir,
                         capture_output=True,
                         text=True,

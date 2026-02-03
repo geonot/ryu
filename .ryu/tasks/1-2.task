@@ -1,0 +1,17 @@
+title: Refactor Config class to load from user/project config files
+status: complete
+atomic: true
+priority: high
+blocked_by:
+- 1-1
+created_at: '2026-02-03T14:44:31'
+updated_at: '2026-02-03T14:45:08'
+result: 'Refactored Config class: removed hardcoded defaults, added proxy_subdomains
+  list with rotation methods, load() now requires ~/.ryu/config.yml and optionally
+  loads project config'
+description: "Refactor ryu_ai.py Config class:\n1. Remove all hardcoded defaults from\
+  \ Config dataclass (keep only non-config defaults like data_root)\n2. Config.load()\
+  \ should:\n   - First load ~/.ryu/config.yml (required - raise error if missing)\n\
+  \   - Then load cwd/.ryu/config.yml if exists (override values)\n3. Change proxy_url\
+  \ to proxy_urls (list of subdomains)\n4. Add current_proxy_index to track rotation\n\
+  \nDone when config loads correctly from file hierarchy."
