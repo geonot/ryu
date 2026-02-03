@@ -1,13 +1,41 @@
-title: Update set_system to track custom mode
-status: complete
+title: Document and preserve all evidence
+status: pending
 atomic: true
 priority: high
-blocked_by:
-- 1-1
-created_at: '2026-02-02T11:14:48'
-updated_at: '2026-02-02T11:16:30'
-result: Updated set_system to write system_mode.txt with domain, set self.system_mode,
-  and added get_system_mode_display() to show domain in custom mode
-description: 'When set_system generates a custom prompt, set system_mode to ''custom''.
+blocked_by: []
+created_at: '2026-02-02T16:22:22'
+updated_at: '2026-02-02T16:22:22'
+result: ''
+description: 'Help survivor organize and preserve evidence for both cases, especially
+  the Remann Hall evidence.
 
-  Also store the domain in the custom prompt file or metadata for display.'
+
+  Evidence preservation checklist:
+
+  - Physical evidence: secure in safe location, photograph/scan documents
+
+  - Digital evidence: backup to multiple locations
+
+  - Written timeline of events at both facilities
+
+  - Names of perpetrators, witnesses, other detainees
+
+  - Dates of detention at each facility
+
+  - Any prior reports made (to facility, police, social workers)
+
+  - Medical/mental health records showing impact
+
+  - Any communications about the abuse
+
+
+  For Remann Hall specifically:
+
+  - Evidence of being given marijuana/alcohol
+
+  - Evidence of sexual abuse
+
+  - Staff names, dates, locations within facility
+
+
+  Definition of done: Evidence inventory created, all evidence backed up and preserved.'

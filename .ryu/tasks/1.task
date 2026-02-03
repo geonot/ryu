@@ -1,11 +1,27 @@
-title: Add system prompt mode indicator and PM planning phase
-status: complete
+title: Support abuse survivor with claims against Green Hill School and Remann Hall
+status: pending
 atomic: false
 priority: high
 blocked_by: []
-created_at: '2026-02-02T11:14:32'
-updated_at: '2026-02-02T11:17:06'
-result: All subtasks complete
-description: "1. Add PM planner prompt for first message to break down complex tasks\n\
-  2. Verify set_system (custom prompt) works for non-code projects  \n3. Add system\
-  \ prompt title indicator to TUI header (sys:plan, sys:code, sys:custom)"
+created_at: '2026-02-02T16:22:02'
+updated_at: '2026-02-02T16:22:02'
+result: ''
+description: 'Help a 28-year-old survivor of sexual abuse at both Green Hill School
+  (Chehalis) and Remann Hall (Tacoma) pursue legal claims. Survivor has evidence for
+  the Remann Hall case. Contact provided for Green Hill case: Ms. Lawand Anderson
+  (206) 817-0577.
+
+
+  Key considerations:
+
+  - Statute of limitations: Survivor is 28, has until age 30 under current WA law
+
+  - Two separate defendants: State of WA (Green Hill) and Pierce County (Remann Hall)
+
+  - Additional allegations at Remann Hall: provided marijuana and alcohol to minor
+
+  - TIME SENSITIVE: ~2 years remaining before standard SOL expires
+
+
+  Definition of done: Survivor connected with appropriate legal representation for
+  both cases, evidence preserved, claims filed or in process.'
