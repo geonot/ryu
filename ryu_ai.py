@@ -93,6 +93,8 @@ class APIClient:
     MAX_429_RETRIES_PER_SUBDOMAIN = 1
     MAX_503_RETRIES = 3
     RETRY_503_SLEEP = 30
+    MAX_CONNECT_RETRIES = 3
+    CONNECT_RETRY_BACKOFF = [2, 5, 10]  # seconds between connection retries
 
     def __init__(self, config: Config):
         self.config = config
@@ -113,12 +115,55 @@ class APIClient:
         max_429_total = num_subdomains * self.MAX_429_RETRIES_PER_SUBDOMAIN
         retries_429 = 0
         retries_503 = 0
+        retries_connect = 0
 
-        with httpx.Client(timeout=300.0) as client:
+        timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+        with httpx.Client(timeout=timeout) as client:
             while True:
                 proxy_url = self.config.get_proxy_url()
-                resp = client.post(proxy_url, json=payload, headers={"Content-Type": "application/json"})
-                
+                try:
+                    resp = client.post(proxy_url, json=payload, headers={"Content-Type": "application/json"})
+                except httpx.ConnectError as e:
+                    retries_connect += 1
+                    if retries_connect >= self.MAX_CONNECT_RETRIES:
+                        raise Exception(
+                            f"Connection failed after {retries_connect} retries to {proxy_url}: {e}\n"
+                            "Check that the proxy host is reachable and DNS resolves correctly."
+                        ) from e
+                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
+                    new_url = self.config.rotate_proxy()
+                    print(f"[retry] Connection error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    time.sleep(sleep_time)
+                    continue
+                except httpx.TimeoutException as e:
+                    retries_connect += 1
+                    if retries_connect >= self.MAX_CONNECT_RETRIES:
+                        timeout_type = type(e).__name__
+                        raise Exception(
+                            f"{timeout_type} after {retries_connect} retries to {proxy_url}: {e}\n"
+                            "The server may be overloaded or unreachable."
+                        ) from e
+                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
+                    new_url = self.config.rotate_proxy()
+                    print(f"[retry] Timeout to {proxy_url} ({type(e).__name__}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    time.sleep(sleep_time)
+                    continue
+                except httpx.NetworkError as e:
+                    retries_connect += 1
+                    if retries_connect >= self.MAX_CONNECT_RETRIES:
+                        raise Exception(
+                            f"Network error after {retries_connect} retries to {proxy_url}: {e}\n"
+                            "Check your network connection."
+                        ) from e
+                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
+                    new_url = self.config.rotate_proxy()
+                    print(f"[retry] Network error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    time.sleep(sleep_time)
+                    continue
+
+                # Reset connection retry counter on successful HTTP response
+                retries_connect = 0
+
                 if resp.status_code == 200:
                     return resp.json()
                 
@@ -230,6 +275,18 @@ class Ryu:
             return "task_next"
         elif name == "task_expand":
             return f"task_expand: {inp.get('task_id', '')}"
+        elif name == "multi_file_read":
+            files = inp.get("files", [])
+            paths = [f.get("path", "?") for f in files]
+            if len(paths) <= 3:
+                return f"multi_file_read: {', '.join(paths)}"
+            return f"multi_file_read: {len(paths)} files"
+        elif name == "multi_file_edit":
+            edits = inp.get("edits", [])
+            paths = list(dict.fromkeys(e.get("path", "?") for e in edits))
+            if len(paths) <= 3:
+                return f"multi_file_edit: {len(edits)} edits in {', '.join(paths)}"
+            return f"multi_file_edit: {len(edits)} edits in {len(paths)} files"
         elif name == "bash":
             cmd = inp.get("command", "")
             if len(cmd) > 80:
@@ -777,6 +834,77 @@ class Ryu:
                 if children:
                     return f"Error: Task {task_id} already has {len(children)} subtasks."
                 return self._expand_task_with_ai(task)
+
+            elif name == "multi_file_read":
+                files = inp.get("files", [])
+                if not files:
+                    return "Error: No files provided"
+                results = []
+                for entry in files:
+                    fpath = entry.get("path", "")
+                    view_range = entry.get("view_range")
+                    p = Path(fpath).expanduser()
+                    if not p.exists():
+                        results.append(f"--- {fpath} ---\nError: '{p}' does not exist")
+                        continue
+                    try:
+                        content = p.read_text()
+                        if view_range and len(view_range) == 2:
+                            lines = content.splitlines()
+                            start = max(1, view_range[0]) - 1
+                            end = min(len(lines), view_range[1])
+                            content = "\n".join(lines[start:end])
+                        results.append(f"--- {fpath} ---\n{content}")
+                    except Exception as e:
+                        results.append(f"--- {fpath} ---\nError reading: {e}")
+                return "\n\n".join(results)
+
+            elif name == "multi_file_edit":
+                edits = inp.get("edits", [])
+                if not edits:
+                    return "Error: No edits provided"
+                continue_on_error = inp.get("continue_on_error", False)
+                results = []
+                for i, edit in enumerate(edits):
+                    fpath = edit.get("path", "")
+                    old_str = edit.get("old_str", "")
+                    new_str = edit.get("new_str", "")
+                    p = Path(fpath).expanduser()
+                    if not p.exists():
+                        msg = f"Edit {i+1} ({fpath}): Error - file does not exist"
+                        results.append(msg)
+                        if not continue_on_error:
+                            break
+                        continue
+                    try:
+                        content = p.read_text()
+                        count = content.count(old_str)
+                        if count == 0:
+                            msg = f"Edit {i+1} ({fpath}): Error - string not found"
+                            results.append(msg)
+                            if not continue_on_error:
+                                break
+                            continue
+                        if count > 1:
+                            msg = f"Edit {i+1} ({fpath}): Error - string appears {count} times, must be unique"
+                            results.append(msg)
+                            if not continue_on_error:
+                                break
+                            continue
+                        if not hasattr(self, "_undo_history"):
+                            self._undo_history = {}
+                        if str(p) not in self._undo_history:
+                            self._undo_history[str(p)] = []
+                        self._undo_history[str(p)].append(content)
+                        new_content = content.replace(old_str, new_str, 1)
+                        p.write_text(new_content)
+                        results.append(f"Edit {i+1} ({fpath}): OK")
+                    except Exception as e:
+                        msg = f"Edit {i+1} ({fpath}): Error - {e}"
+                        results.append(msg)
+                        if not continue_on_error:
+                            break
+                return "\n".join(results)
 
             elif name == "bash":
                 cmd = inp.get("command", "")

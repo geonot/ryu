@@ -112,6 +112,55 @@
     }
   },
   {
+    "name": "multi_file_read",
+    "description": "Read multiple files in a single call. Returns contents of all requested files, with optional line ranges. Much more efficient than multiple str_replace_based_edit_tool view calls.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "description": "Array of file read requests",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string", "description": "File path to read"},
+              "view_range": {"type": "array", "items": {"type": "integer"}, "description": "Optional [start,end] line range (1-indexed)"}
+            },
+            "required": ["path"]
+          }
+        }
+      },
+      "required": ["files"]
+    }
+  },
+  {
+    "name": "multi_file_edit",
+    "description": "Apply multiple str_replace edits across one or more files in a single call. Each edit must have a unique old_str in its file. Edits are applied in order. Stops on first error unless continue_on_error is true.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "edits": {
+          "type": "array",
+          "description": "Array of edit operations",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string", "description": "File path to edit"},
+              "old_str": {"type": "string", "description": "String to find and replace (must be unique in the file)"},
+              "new_str": {"type": "string", "description": "Replacement string"}
+            },
+            "required": ["path", "old_str", "new_str"]
+          }
+        },
+        "continue_on_error": {
+          "type": "boolean",
+          "description": "If true, continue applying edits even if one fails. Default: false"
+        }
+      },
+      "required": ["edits"]
+    }
+  },
+  {
     "name": "bash",
     "description": "Execute a shell command and return stdout/stderr",
     "input_schema": {

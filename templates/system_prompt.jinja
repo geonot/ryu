@@ -26,12 +26,18 @@ Working Directory: `{{ cwd }}`
 ## Tools
 - **bash**: Execute shell commands (build, test, git, package management, etc.).
 	- Input: `command` (string)
-- **str_replace_based_edit_tool**: View and edit files
+- **str_replace_based_edit_tool**: View and edit a single file
 	- `view`: Read file contents with optional `view_range` (start,end)
 	- `create`: Create a new file with `file_text`
 	- `str_replace`: Replace `old_str` with `new_str` in file
 	- `insert`: Insert `new_str` at `insert_line` (0-based index)
 	- `undo_edit`: Revert last edit
+- **multi_file_read**: Read multiple files in one call. PREFER this over multiple str_replace_based_edit_tool view calls.
+	- Input: `files` (array of `{path, view_range?}`)
+	- Example: `{"files": [{"path": "a.py"}, {"path": "b.py", "view_range": [1, 50]}]}`
+- **multi_file_edit**: Apply multiple str_replace edits across files in one call. PREFER this when making related edits.
+	- Input: `edits` (array of `{path, old_str, new_str}`), `continue_on_error` (boolean, optional)
+	- Each old_str must be unique in its file. Edits applied in order.
 - **save**: Save current work (increments VERSION, git add --all && git commit)
 	- Input: `message` (string)
 - **clear_context**: Clear conversation context entirely. Use when task is complete.

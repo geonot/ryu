@@ -199,7 +199,41 @@ class RyuTUI(App):
             yield ChatInput(id="user-input")
 
     def on_mount(self) -> None:
+        self._show_startup_config()
         self.query_one("#user-input", ChatInput).focus()
+
+    def _show_startup_config(self) -> None:
+        cfg = self.ryu.config
+        endpoints = cfg.proxy_subdomains or []
+        endpoints_str = ", ".join(endpoints) if endpoints else "(none)"
+        
+        lines = [
+            f"RYU v{self._version}",
+            f"model: {cfg.model}",
+            f"endpoints: {endpoints_str}",
+            f"context: {cfg.max_context_token_count:,} max / {cfg.max_response_token_count:,} response / {cfg.max_compaction_token_count:,} compact",
+            f"cwd: {Path.cwd()}",
+        ]
+        
+        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
+        if metadata_path.exists():
+            try:
+                import json
+                meta = json.loads(metadata_path.read_text())
+                if meta.get("description"):
+                    desc = meta["description"]
+                    if len(desc) > 60:
+                        desc = desc[:57] + "..."
+                    lines.append(f"project: {desc}")
+            except Exception:
+                pass
+        
+        config_msg = "\n".join(lines)
+        pane = self.query_one("#conversation", ConversationPane)
+        block = Static(config_msg)
+        block.styles.color = "#666688"
+        block.styles.margin = (0, 0, 1, 0)
+        pane.mount(block)
 
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
