@@ -207,11 +207,18 @@ class RyuTUI(App):
         endpoints = cfg.proxy_subdomains or []
         endpoints_str = ", ".join(endpoints) if endpoints else "(none)"
         
+        custom_prompt = Path.cwd() / ".ryu" / "system_prompt.txt"
+        if custom_prompt.exists():
+            prompt_display = str(custom_prompt)
+        else:
+            prompt_display = str(Path(__file__).parent / "templates" / "system_prompt.jinja")
+
         lines = [
             f"RYU v{self._version}",
             f"model: {cfg.model}",
             f"endpoints: {endpoints_str}",
             f"context: {cfg.max_context_token_count:,} max / {cfg.max_response_token_count:,} response / {cfg.max_compaction_token_count:,} compact",
+            f"system: {prompt_display}",
             f"cwd: {Path.cwd()}",
         ]
         
