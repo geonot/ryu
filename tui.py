@@ -316,7 +316,12 @@ class RyuTUI(App):
             self._update_status()
 
             stop_reason = resp.get("stop_reason")
-            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+            if not tool_uses:
+                break
+            if stop_reason in ("end_turn", "stop_sequence"):
+                self.ryu.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
+                if not self.ryu.messages[-1]["content"]:
+                    self.ryu.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
                 break
 
             tool_results = []
@@ -396,6 +401,11 @@ class RyuTUI(App):
                 self._add_message("Context compacted and reset.", "assistant")
                 self._update_status()
                 return
+
+            result_ids = {r["tool_use_id"] for r in tool_results}
+            for tu in tool_uses:
+                if tu["id"] not in result_ids:
+                    tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})

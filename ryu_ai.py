@@ -1436,7 +1436,12 @@ Start directly with "You are..." or similar."""
 
             # If there are no tool uses requested, we're done with this turn
             stop_reason = resp.get("stop_reason")
-            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+            if not tool_uses:
+                break
+            if stop_reason in ("end_turn", "stop_sequence"):
+                self.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
+                if not self.messages[-1]["content"]:
+                    self.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
                 break
 
             tool_results = []
@@ -1506,6 +1511,11 @@ Start directly with "You are..." or similar."""
             if compaction_triggered:
                 self._execute_compaction(compaction_summary)
                 return
+
+            result_ids = {r["tool_use_id"] for r in tool_results}
+            for tu in tool_uses:
+                if tu["id"] not in result_ids:
+                    tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
