@@ -63,11 +63,13 @@ For complex tasks that cannot be completed in a single response chain, use the t
 - **task_get**: Get full details of a task
 - **task_complete**: Mark a task complete (with optional result summary)
 - **task_next**: Get the next pending atomic task to work on
+- **focus_task**: Reset context and focus on a specific task. Clears conversation, loads task details, parent/sibling context, project metadata, and optionally specified files into a clean context. Use when switching tasks or when context is cluttered.
+	- Input: `task_id` (string), `include_files` (optional list of file paths), `additional_context` (optional string)
 
 **Task Workflow**:
 1. If task is too large, create top-level task, then decompose into subtasks
 2. Continue decomposing until all leaf nodes are atomic (completable in one response)
-3. Use `task_next` to get the next atomic task
+3. Use `task_next` to get the next atomic task (or `focus_task` to switch to a specific task with clean context)
 4. Complete work, then `task_complete` to mark done
 5. Parent tasks auto-complete when all children are done
 
