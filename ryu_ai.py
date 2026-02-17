@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -13,6 +14,21 @@ from typing import Any, List
 
 import httpx
 import yaml
+
+log = logging.getLogger("ryu")
+
+
+# Patterns considered dangerous for shell execution
+_DANGEROUS_COMMAND_PATTERNS: list[str] = [
+    r"\brm\s+-[^\s]*r[^\s]*f",      # rm -rf variants
+    r"\brm\s+-[^\s]*f[^\s]*r",      # rm -fr variants
+    r"\bmkfs\b",
+    r"\bdd\s+if=",
+    r":(){ :|:& };:",                 # fork bomb
+    r"> /dev/sd[a-z]",
+    r"\bchmod\s+-R\s+777\s+/\s*$",
+    r"\bchown\s+-R\s+.*\s+/\s*$",
+]
 
 
 @dataclass
@@ -28,6 +44,11 @@ class Config:
     system_prompt_template: str = ""
     planner_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
+    log_level: str = "WARNING"
+    shell_timeout: int = 120
+    api_read_timeout: float = 300.0
+    api_connect_timeout: float = 30.0
+    dangerous_commands: str = "warn"  # warn | block | allow
 
     def get_proxy_url(self) -> str:
         if not self.proxy_subdomains:
@@ -86,6 +107,15 @@ class Config:
             except Exception:
                 cfg.tools = []
 
+        # Configure structured logging
+        level = getattr(logging, cfg.log_level.upper(), logging.WARNING)
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            datefmt="%H:%M:%S",
+        )
+        log.setLevel(level)
+
         return cfg
 
 
@@ -120,7 +150,7 @@ class APIClient:
         retries_503 = 0
         retries_connect = 0
 
-        timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+        timeout = httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=30.0, pool=30.0)
         with httpx.Client(timeout=timeout) as client:
             while True:
                 proxy_url = self.config.get_proxy_url()
@@ -135,7 +165,7 @@ class APIClient:
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[retry] Connection error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    log.warning("Connection error to %s (%s), rotating to %s, sleeping %ds", proxy_url, e, new_url, sleep_time)
                     time.sleep(sleep_time)
                     continue
                 except httpx.TimeoutException as e:
@@ -148,7 +178,7 @@ class APIClient:
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[retry] Timeout to {proxy_url} ({type(e).__name__}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    log.warning("Timeout to %s (%s), rotating to %s, sleeping %ds", proxy_url, type(e).__name__, new_url, sleep_time)
                     time.sleep(sleep_time)
                     continue
                 except httpx.NetworkError as e:
@@ -160,7 +190,7 @@ class APIClient:
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[retry] Network error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
+                    log.warning("Network error to %s (%s), rotating to %s, sleeping %ds", proxy_url, e, new_url, sleep_time)
                     time.sleep(sleep_time)
                     continue
 
@@ -180,7 +210,7 @@ class APIClient:
                         raise Exception(f"API error 429 after {retries_429} retries across all subdomains: {detail}")
                     old_url = proxy_url
                     new_url = self.config.rotate_proxy()
-                    print(f"[retry] 429 from {old_url}, rotating to {new_url}")
+                    log.warning("429 from %s, rotating to %s", old_url, new_url)
                     continue
                 
                 if resp.status_code == 402:
@@ -190,7 +220,7 @@ class APIClient:
                         raise Exception(f"API error 402 after {retries_402} retries across all subdomains: {detail}")
                     old_url = proxy_url
                     new_url = self.config.rotate_proxy()
-                    print(f"[retry] 402 from {old_url}, rotating to {new_url}")
+                    log.warning("402 from %s, rotating to %s", old_url, new_url)
                     continue
                 
 
@@ -199,7 +229,7 @@ class APIClient:
                     if retries_503 >= self.MAX_503_RETRIES:
                         detail = resp.text[:500] if resp.text else "(empty)"
                         raise Exception(f"API error 503 after {retries_503} retries: {detail}")
-                    print(f"[retry] 503 from {proxy_url}, sleeping {self.RETRY_503_SLEEP}s...")
+                    log.warning("503 from %s, sleeping %ds", proxy_url, self.RETRY_503_SLEEP)
                     time.sleep(self.RETRY_503_SLEEP)
                     continue
                 
@@ -208,7 +238,8 @@ class APIClient:
 
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
         text = json.dumps(messages)
-        return len(text) // 3
+        # ~4 chars per token for English text; apply 1.1x multiplier for JSON structural overhead
+        return int(len(text) / 4 * 1.1)
 
 
 class Ryu:
@@ -219,19 +250,11 @@ class Ryu:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
         self.api = APIClient(self.config)
         self.messages: List[dict[str, Any]] = []
-        self.system_mode: str = self._detect_initial_mode()
+        self._undo_history: dict[str, list[str]] = {}
+        self.system_mode: str = "code"
         self.config.ensure_dirs()
-
-    def _detect_initial_mode(self) -> str:
-        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
-        if mode_path.exists():
-            content = mode_path.read_text().strip()
-            if content.startswith("custom:"):
-                return "custom"
-        custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
-        if custom_prompt_path.exists():
-            return "custom"
-        return "code"
+        # Cache the initial mode by building the system prompt once
+        self._build_system_prompt()
 
     def get_system_mode(self) -> str:
         return self.system_mode
@@ -259,104 +282,77 @@ class Ryu:
 
             if line.startswith("! "):
                 cmd = line[len("! "):]
-                res = self.shell_exec(cmd)
-                print(res)
+                try:
+                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+                    out = (result.stdout or "") + (result.stderr or "")
+                    print(out.strip() if out.strip() else "(no output)")
+                except subprocess.TimeoutExpired:
+                    print("Error: Command timed out")
+                except Exception as e:
+                    print(f"Error running command: {e}")
                 continue
 
             # Otherwise send as normal user message
             self.send_user_message(line)
 
     def _format_tool_call(self, name: str, inp: dict) -> str:
-        if name == "task_create":
-            task_id = inp.get("task_id", "auto")
-            title = inp.get("title", "")
-            priority = inp.get("priority", "medium")
-            if len(title) > 40:
-                title = title[:37] + "..."
-            pri_marker = f" [{priority}]" if priority != "medium" else ""
-            return f"task_create: {task_id} - {title}{pri_marker}"
-        elif name == "task_list":
-            parent_id = inp.get("parent_id", "")
-            show_all = inp.get("show_all", False)
-            all_marker = " (all)" if show_all else ""
-            return f"task_list: {parent_id if parent_id else '(top)'}{all_marker}"
-        elif name == "task_get":
-            return f"task_get: {inp.get('task_id', '')}"
-        elif name == "task_update":
-            return f"task_update: {inp.get('task_id', '')}"
-        elif name == "task_delete":
-            return f"task_delete: {inp.get('task_id', '')}"
-        elif name == "task_complete":
-            return f"task_complete: {inp.get('task_id', '')}"
-        elif name == "task_next":
-            return "task_next"
-        elif name == "task_expand":
-            return f"task_expand: {inp.get('task_id', '')}"
-        elif name == "bash":
-            cmd = inp.get("command", "")
-            if len(cmd) > 80:
-                cmd = cmd[:77] + "..."
-            return f"bash: {cmd}"
-        elif name == "str_replace_based_edit_tool":
+        def _trunc(s: str, n: int) -> str:
+            return s[:n - 3] + "..." if len(s) > n else s
+
+        def _fmt_task_create(inp: dict) -> str:
+            pri = inp.get("priority", "medium")
+            pri_marker = f" [{pri}]" if pri != "medium" else ""
+            return f"task_create: {inp.get('task_id', 'auto')} - {_trunc(inp.get('title', ''), 40)}{pri_marker}"
+
+        def _fmt_task_list(inp: dict) -> str:
+            pid = inp.get("parent_id", "")
+            all_m = " (all)" if inp.get("show_all", False) else ""
+            return f"task_list: {pid if pid else '(top)'}{all_m}"
+
+        def _fmt_edit(inp: dict) -> str:
             subcmd = inp.get("command", "")
             path = inp.get("path", "")
             if subcmd == "view":
-                view_range = inp.get("view_range")
-                if view_range:
-                    return f"view {path} [{view_range[0]}:{view_range[1]}]"
-                return f"view {path}"
+                vr = inp.get("view_range")
+                return f"view {path} [{vr[0]}:{vr[1]}]" if vr else f"view {path}"
             elif subcmd == "create":
                 return f"create {path}"
             elif subcmd == "str_replace":
                 return f"str_replace {path}"
             elif subcmd == "insert":
-                line = inp.get("insert_line", 0)
-                return f"insert {path}:{line}"
+                return f"insert {path}:{inp.get('insert_line', 0)}"
             elif subcmd == "undo_edit":
                 return f"undo_edit {path}"
             return f"edit:{subcmd} {path}"
-        elif name == "save":
-            msg = inp.get("message", "")
-            if len(msg) > 50:
-                msg = msg[:47] + "..."
-            return f"save: {msg}"
-        elif name == "upgrade":
-            msg = inp.get("message", "")
-            if len(msg) > 50:
-                msg = msg[:47] + "..."
-            return f"upgrade: {msg}"
-        elif name == "clear_context":
-            return "clear_context"
-        elif name == "get_user_input":
-            prompt = inp.get("prompt", "")
-            if len(prompt) > 50:
-                prompt = prompt[:47] + "..."
-            return f"get_user_input: {prompt}"
-        elif name == "compact":
-            summary = inp.get("summary", "")
-            if len(summary) > 50:
-                summary = summary[:47] + "..."
-            return f"compact: {summary}"
-        elif name == "sequence":
-            steps = inp.get("steps", [])
-            tool_names = [s.get("tool", "?") for s in steps]
-            return f"sequence: {' -> '.join(tool_names)}"
-        elif name == "finish":
-            msg = inp.get("message", "")
-            if len(msg) > 50:
-                msg = msg[:47] + "..."
-            return f"finish: {msg}"
-        elif name == "update_metadata":
-            key = inp.get("key", "")
-            value = inp.get("value", "")
-            if len(value) > 30:
-                value = value[:27] + "..."
-            return f"update_metadata: {key}={value}"
-        elif name == "set_system":
-            domain = inp.get("domain", "")
-            if len(domain) > 30:
-                domain = domain[:27] + "..."
-            return f"set_system: {domain}"
+
+        def _fmt_sequence(inp: dict) -> str:
+            return f"sequence: {' -> '.join(s.get('tool', '?') for s in inp.get('steps', []))}"
+
+        _FORMATTERS: dict[str, Any] = {
+            "task_create": _fmt_task_create,
+            "task_list": _fmt_task_list,
+            "task_get": lambda i: f"task_get: {i.get('task_id', '')}",
+            "task_update": lambda i: f"task_update: {i.get('task_id', '')}",
+            "task_delete": lambda i: f"task_delete: {i.get('task_id', '')}",
+            "task_complete": lambda i: f"task_complete: {i.get('task_id', '')}",
+            "task_next": lambda i: "task_next",
+            "task_expand": lambda i: f"task_expand: {i.get('task_id', '')}",
+            "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
+            "str_replace_based_edit_tool": _fmt_edit,
+            "save": lambda i: f"save: {_trunc(i.get('message', ''), 50)}",
+            "upgrade": lambda i: f"upgrade: {_trunc(i.get('message', ''), 50)}",
+            "clear_context": lambda i: "clear_context",
+            "get_user_input": lambda i: f"get_user_input: {_trunc(i.get('prompt', ''), 50)}",
+            "compact": lambda i: f"compact: {_trunc(i.get('summary', ''), 50)}",
+            "sequence": _fmt_sequence,
+            "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
+            "update_metadata": lambda i: f"update_metadata: {i.get('key', '')}={_trunc(i.get('value', ''), 30)}",
+            "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
+        }
+
+        formatter = _FORMATTERS.get(name)
+        if formatter:
+            return formatter(inp)
         return f"{name}"
 
     def _truncate_output(self, text: str, max_len: int) -> str:
@@ -366,49 +362,6 @@ class Ryu:
         return text[:max_len - 3] + "..."
 
     # --------------------- Tool implementations ---------------------
-    def file_read(self, path: str) -> str:
-        # Local convenience: perform read and append a tool_use/tool_result pair
-        p = Path(path).expanduser()
-        try:
-            if not p.exists():
-                return f"Error: '{p}' does not exist"
-            text = p.read_text()
-            # Add tool_use (assistant) and tool_result (user) pairing to messages
-            tool_use = {"type": "tool_use", "name": "str_replace_based_edit_tool", "id": f"file_{int(time.time())}", "input": {"command": "view", "path": str(p)}}
-            self.messages.append({"role": "assistant", "content": [tool_use]})
-            self.messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": text}]})
-            return text
-        except Exception as e:
-            return f"Error reading file: {e}"
-
-    def file_write(self, path: str, content: str) -> str:
-        p = Path(path).expanduser()
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            # Backup existing
-            if p.exists():
-                bak = p.with_suffix(p.suffix + ".bak")
-                bak.write_text(p.read_text())
-            p.write_text(content)
-            tool_use = {"type": "tool_use", "name": "str_replace_based_edit_tool", "id": f"file_{int(time.time())}", "input": {"command": "create", "path": str(p), "file_text": content}}
-            self.messages.append({"role": "assistant", "content": [tool_use]})
-            self.messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": "OK"}]})
-            return f"Wrote {p}"
-        except Exception as e:
-            return f"Error writing file: {e}"
-
-    def shell_exec(self, command: str) -> str:
-        try:
-            result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
-            out = (result.stdout or "") + (result.stderr or "")
-            tool_use = {"type": "tool_use", "name": "bash", "id": f"bash_{int(time.time())}", "input": {"command": command}}
-            self.messages.append({"role": "assistant", "content": [tool_use]})
-            self.messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use["id"], "content": out}]})
-            return out.strip() if out.strip() else "(no output)"
-        except subprocess.TimeoutExpired:
-            return "Error: Command timed out"
-        except Exception as e:
-            return f"Error running command: {e}"
 
     # Helper methods for executing tools invoked by the model (do not append tool_use/tool_result here)
     def _get_tool_def(self, name: str) -> dict[str, Any] | None:
@@ -870,7 +823,9 @@ class Ryu:
                     p.parent.mkdir(parents=True, exist_ok=True)
                     text = inp.get("file_text", "")
                     if p.exists():
-                        return f"Error: File '{p}' already exists"
+                        if str(p) not in self._undo_history:
+                            self._undo_history[str(p)] = []
+                        self._undo_history[str(p)].append(p.read_text())
                     p.write_text(text)
                     return f"File created: {p}"
                 elif cmd == "str_replace":
@@ -886,8 +841,7 @@ class Ryu:
                     if count > 1:
                         return f"Error: String appears {count} times. Must be unique."
                     # backup
-                    if str(p) not in getattr(self, "_undo_history", {}):
-                        self._undo_history = getattr(self, "_undo_history", {})
+                    if str(p) not in self._undo_history:
                         self._undo_history[str(p)] = []
                     self._undo_history[str(p)].append(content)
                     new_content = content.replace(old, new, 1)
@@ -897,18 +851,21 @@ class Ryu:
                     p = Path(path).expanduser()
                     if not p.exists():
                         return f"Error: File '{p}' does not exist"
-                    lines = p.read_text().splitlines()
+                    original = p.read_text()
+                    lines = original.splitlines(keepends=True)
                     idx = max(0, min(len(lines), int(inp.get("insert_line", 0))))
-                    if str(p) not in getattr(self, "_undo_history", {}):
-                        self._undo_history = getattr(self, "_undo_history", {})
+                    if str(p) not in self._undo_history:
                         self._undo_history[str(p)] = []
-                    self._undo_history[str(p)].append("\n".join(lines))
-                    lines.insert(idx, inp.get("new_str", ""))
-                    p.write_text("\n".join(lines) + "\n")
+                    self._undo_history[str(p)].append(original)
+                    new_str = inp.get("new_str", "")
+                    if not new_str.endswith("\n"):
+                        new_str += "\n"
+                    lines.insert(idx, new_str)
+                    p.write_text("".join(lines))
                     return f"Successfully inserted text at line {idx} in {p}"
                 elif cmd == "undo_edit":
                     p = Path(path).expanduser()
-                    if str(p) not in getattr(self, "_undo_history", {}) or not self._undo_history[str(p)]:
+                    if str(p) not in self._undo_history or not self._undo_history[str(p)]:
                         return f"Error: No undo history for '{p}'"
                     prev = self._undo_history[str(p)].pop()
                     p.write_text(prev)
@@ -1321,6 +1278,7 @@ Start directly with "You are..." or similar."""
         
         context_token_count = self.api.count_tokens_estimate(self.messages)
         
+        base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip())
         base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
         base_system = base_system.replace("{{ context_token_count }}", str(context_token_count))
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
@@ -1349,6 +1307,7 @@ Start directly with "You are..." or similar."""
             augmented_system = self._build_system_prompt()
             resp = self.api.send_message(self.messages, system=augmented_system)
         except Exception as e:
+            log.error("API error: %s", e)
             print(f"API error: {e}")
             return
 
@@ -1363,7 +1322,7 @@ Start directly with "You are..." or similar."""
                     text_block = block.get("text", "")
                     print(text_block)
                 elif btype == "thinking":
-                    # Optionally surface thinking blocks
+                    log.debug("Thinking: %s", block.get("thinking", ""))
                     print("[thinking]", block.get("thinking", ""))
                 elif btype == "tool_use":
                     tool_uses.append(block)
@@ -1384,37 +1343,45 @@ Start directly with "You are..." or similar."""
 
                 if tool_name == "clear_context":
                     tool_desc = self._format_tool_call(tool_name, tool_input)
+                    log.info("Tool: %s", tool_desc)
                     print(f"[tool] {tool_desc}")
                     self._exec_tool_do(tool_use)
+                    log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
                     break
 
                 if tool_name == "compact":
                     tool_desc = self._format_tool_call(tool_name, tool_input)
+                    log.info("Tool: %s", tool_desc)
                     print(f"[tool] {tool_desc}")
                     result = self._exec_tool_do(tool_use)
                     if result.startswith("__COMPACT__:"):
                         compaction_summary = result[len("__COMPACT__:"):]
+                        log.info("Compacting context")
                         print("[result] Compacting context...")
                         compaction_triggered = True
                     else:
+                        log.info("Compact result: %s", result)
                         print(f"[result] {result}")
                         tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
                     break
 
                 tool_desc = self._format_tool_call(tool_name, tool_input)
+                log.info("Tool: %s", tool_desc)
                 print(f"[tool] {tool_desc}")
 
                 result = self._exec_tool_do(tool_use)
 
                 if result == "__CLEAR_CONTEXT__":
+                    log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
                     break
 
                 if result.startswith("__FINISH__:"):
                     finish_msg = result[len("__FINISH__:"):]
+                    log.info("Finished: %s", finish_msg)
                     print(f"[result] Finished: {finish_msg}")
                     print("[finish] Context cleared.")
                     context_cleared = True
@@ -1422,14 +1389,17 @@ Start directly with "You are..." or similar."""
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
+                    log.info("Compacting context")
                     print("[result] Compacting context...")
                     compaction_triggered = True
                     break
 
                 if result:
                     result_preview = self._truncate_output(result, 200)
+                    log.info("Result: %s", result_preview)
                     print(f"[result] {result_preview}")
                 else:
+                    log.info("Result: %s completed", tool_name)
                     print(f"[result] {tool_name} completed successfully")
 
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
@@ -1448,6 +1418,7 @@ Start directly with "You are..." or similar."""
                 augmented_system = self._build_system_prompt()
                 resp = self.api.send_message(self.messages, system=augmented_system)
             except Exception as e:
+                log.error("API error after tool results: %s", e)
                 print(f"API error while continuing after tool results: {e}")
                 return
 
@@ -1455,13 +1426,13 @@ Start directly with "You are..." or similar."""
         ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
         path.write_text(summary)
-        print(f"[compaction] Context saved to {path}")
+        log.info("Compaction context saved to %s", path)
 
         self.messages = []
         self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]})
         self.messages.append({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]})
 
-        print("[compaction] Context cleared and reset. Continuing...")
+        log.info("Context cleared and reset, continuing")
         self.send_user_message("Compaction complete. Continue.")
 
     def request_crashover(self) -> None:
@@ -1496,7 +1467,7 @@ Start directly with "You are..." or similar."""
                 {"role": "user", "content": [{"type": "text", "text": json.dumps(self.messages)}]}
             ], system=augmented_system)
         except Exception as e:
-            print(f"Crashover API error: {e}")
+            log.error("Crashover API error: %s", e)
             return
 
         # Extract text
@@ -1506,14 +1477,14 @@ Start directly with "You are..." or similar."""
                 summary_text += block.get("text", "") + "\n"
 
         if not summary_text.strip():
-            print("Crashover: model returned no summary")
+            log.warning("Crashover: model returned no summary")
             return
 
         # Save summary
         ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"crashover_{ts}.txt"
         path.write_text(summary_text)
-        print(f"Crashover summary saved to {path}")
+        log.info("Crashover summary saved to %s", path)
 
         # Sanitize messages: remove any tool_use/tool_result blocks, then clear
         sanitized_message = None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -74,12 +75,14 @@ class StatusBar(Static):
         cwd_display = self._cwd
         if len(cwd_display) > 40:
             cwd_display = "..." + cwd_display[-37:]
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
         parts = [f"RYU:{self._version}"]
         if self._proxy:
             parts.append(f"proxy:{self._proxy}")
         parts.append(f"sys:{self._sys_mode}")
         parts.append(cwd_display)
         parts.append(f"ctx:{self._tokens}")
+        parts.append(now)
         return " │ ".join(parts)
 
     def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, proxy: str | None = None) -> None:
@@ -210,6 +213,7 @@ class RyuTUI(App):
     def on_mount(self) -> None:
         self._show_startup_config()
         self.query_one("#user-input", ChatInput).focus()
+        self.set_interval(30, self._refresh_clock)
 
     def _show_startup_config(self) -> None:
         cfg = self.ryu.config
@@ -250,6 +254,9 @@ class RyuTUI(App):
         block.styles.color = "#666688"
         block.styles.margin = (0, 0, 1, 0)
         pane.mount(block)
+
+    def _refresh_clock(self) -> None:
+        self.query_one(StatusBar).update(self.query_one(StatusBar)._format())
 
     def _get_proxy_prefix(self) -> str:
         cfg = self.ryu.config
@@ -440,9 +447,21 @@ class RyuTUI(App):
                 break
 
             if compaction_triggered:
-                await asyncio.to_thread(self.ryu._execute_compaction, compaction_summary)
+                # TUI-native compaction: save summary, reset messages, continue in TUI loop
+                from datetime import datetime
+                ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+                path = self.ryu.config.get_context_dir() / f"compaction_{ts}.txt"
+                path.write_text(compaction_summary)
+
+                self.ryu.messages = []
+                self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{compaction_summary}"}]})
+                self.ryu.messages.append({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]})
+
                 self._add_message("Context compacted and reset.", "assistant")
                 self._update_status()
+
+                # Continue in the TUI async loop
+                self._process_message("Compaction complete. Continue.")
                 return
 
             result_ids = {r["tool_use_id"] for r in tool_results}
