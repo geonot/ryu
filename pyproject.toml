@@ -9,6 +9,7 @@ description = "Minimal Quinn-derived AI agent"
 requires-python = ">=3.10"
 dependencies = [
     "httpx>=0.24.0",
+    "openai>=1.0.0",
     "PyYAML>=6.0",
     "textual>=0.40.0",
 ]

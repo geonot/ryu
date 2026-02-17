@@ -4,9 +4,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import re as _re
 import subprocess
 import sys
 import time
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -30,12 +33,269 @@ _DANGEROUS_COMMAND_PATTERNS: list[str] = [
     r"\bchown\s+-R\s+.*\s+/\s*$",
 ]
 
+# ── Backend registry: model short-name → technical name per backend ──
+_EXE_DEV_ALIASES: dict[str, str] = {
+    "opus": "claude-opus-4-6",
+    "sonnet": "claude-sonnet-4-20250514",
+    "haiku": "claude-3-5-haiku-20241022",
+}
+
+# Hardcoded fallback aliases for openrouter (used when live fetch fails)
+_OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
+    "opus": "anthropic/claude-opus-4-6",
+    "sonnet": "anthropic/claude-sonnet-4-20250514",
+    "haiku": "anthropic/claude-3.5-haiku",
+    "gpt4o": "openai/gpt-4o",
+    "deepseek": "deepseek/deepseek-chat-v3-0324",
+    "r1": "deepseek/deepseek-r1",
+}
+
+MODEL_ALIASES: dict[str, dict[str, str]] = {
+    "exe.dev": _EXE_DEV_ALIASES,
+    "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
+}
+
+BACKEND_NAMES = list(MODEL_ALIASES.keys())
+
+
+@dataclass
+class OpenRouterModel:
+    """Metadata for a single OpenRouter model."""
+    id: str
+    name: str
+    context_length: int = 0
+    max_completion_tokens: int = 0
+    prompt_price: float = 0.0   # $/token
+    completion_price: float = 0.0
+    modality: str = "text->text"
+    supports_tools: bool = False
+
+
+class OpenRouterModelRegistry:
+    """Fetches, caches, and indexes the OpenRouter model catalogue.
+
+    Cache lives at ``~/.ryu/openrouter_models.json`` with a 24-hour TTL.
+    """
+    CACHE_FILE = Path.home() / ".ryu" / "openrouter_models.json"
+    CACHE_TTL = 86400  # 24 hours in seconds
+    API_URL = "https://openrouter.ai/api/v1/models"
+
+    # Preferred aliases – (short_name, exact_id_or_prefix)
+    # If the value matches an exact model id, use it directly.
+    # Otherwise treat as a prefix and pick the shortest matching id (base model).
+    _PREFERRED_ALIASES: list[tuple[str, str]] = [
+        ("opus", "anthropic/claude-opus-4.6"),
+        ("opus4.5", "anthropic/claude-opus-4.5"),
+        ("sonnet", "anthropic/claude-sonnet-4.5"),
+        ("sonnet4", "anthropic/claude-sonnet-4"),
+        ("haiku", "anthropic/claude-haiku-4.5"),
+        ("gpt4o", "openai/gpt-4o"),
+        ("gpt4.1", "openai/gpt-4.1"),
+        ("o3", "openai/o3"),
+        ("o4-mini", "openai/o4-mini"),
+        ("gemini", "google/gemini-2.5-pro"),
+        ("deepseek", "deepseek/deepseek-chat"),
+        ("r1", "deepseek/deepseek-r1"),
+    ]
+
+    def __init__(self) -> None:
+        self.models: dict[str, OpenRouterModel] = {}
+        self.aliases: dict[str, str] = {}        # short_name → model id
+        self._loaded = False
+
+    # ── public API ────────────────────────────────────────────────────
+    def load(self) -> None:
+        """Load from cache or fetch from API.  Safe to call multiple times."""
+        if self._loaded:
+            return
+        raw = self._read_cache()
+        if raw is None:
+            raw = self._fetch()
+            if raw is not None:
+                self._write_cache(raw)
+        if raw:
+            self._parse(raw)
+            self._build_aliases()
+        else:
+            # Fallback to hardcoded aliases
+            self.aliases = dict(_OPENROUTER_FALLBACK_ALIASES)
+        self._loaded = True
+
+    def refresh(self) -> str:
+        """Force-refresh from API, bypassing cache."""
+        raw = self._fetch()
+        if raw is None:
+            return "Failed to fetch models from OpenRouter."
+        self._write_cache(raw)
+        self._parse(raw)
+        self._build_aliases()
+        # Also update the global alias table
+        MODEL_ALIASES["openrouter"] = dict(self.aliases)
+        return f"Refreshed: {len(self.models)} models, {len(self.aliases)} aliases."
+
+    def get(self, model_id: str) -> OpenRouterModel | None:
+        return self.models.get(model_id)
+
+    def search(self, query: str) -> list[OpenRouterModel]:
+        """Substring search across model id and name."""
+        q = query.lower()
+        return [
+            m for m in self.models.values()
+            if q in m.id.lower() or q in m.name.lower()
+        ]
+
+    def free_models(self) -> list[OpenRouterModel]:
+        """Return models with zero prompt+completion pricing."""
+        return sorted(
+            [m for m in self.models.values()
+             if m.prompt_price == 0 and m.completion_price == 0],
+            key=lambda m: (-m.context_length, m.id),
+        )
+
+    def by_price(self, limit: int = 30) -> list[OpenRouterModel]:
+        """Return non-free models sorted by prompt price (cheapest first)."""
+        paid = [m for m in self.models.values() if m.prompt_price > 0]
+        return sorted(paid, key=lambda m: (m.prompt_price, m.completion_price))[:limit]
+
+    def top_by(self, category: str, limit: int = 15) -> list[OpenRouterModel]:
+        """Return top models by a category.
+
+        Categories:
+          context  – largest context window
+          output   – largest max output tokens
+          tools    – tool-capable models sorted by cheapest
+          cheap    – cheapest non-free models (alias for by_price)
+          new      – most recently created
+        """
+        cat = category.lower().strip()
+        pool = [m for m in self.models.values() if m.prompt_price >= 0]  # exclude sentinels
+        if cat == "context":
+            return sorted(pool, key=lambda m: -m.context_length)[:limit]
+        elif cat == "output":
+            return sorted(pool, key=lambda m: -m.max_completion_tokens)[:limit]
+        elif cat == "tools":
+            with_tools = [m for m in pool if m.supports_tools]
+            return sorted(with_tools, key=lambda m: (m.prompt_price, m.id))[:limit]
+        elif cat in ("cheap", "cheapest", "price"):
+            return self.by_price(limit)
+        elif cat in ("new", "newest", "recent"):
+            return pool[:limit]  # API returns newest first
+        return []
+
+    # ── cache I/O ─────────────────────────────────────────────────────
+    def _read_cache(self) -> list[dict] | None:
+        if not self.CACHE_FILE.exists():
+            return None
+        try:
+            data = json.loads(self.CACHE_FILE.read_text())
+            ts = data.get("fetched_at", 0)
+            if time.time() - ts > self.CACHE_TTL:
+                return None  # stale
+            return data.get("models", [])
+        except Exception:
+            return None
+
+    def _write_cache(self, raw: list[dict]) -> None:
+        try:
+            self.CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"fetched_at": int(time.time()), "models": raw}
+            self.CACHE_FILE.write_text(json.dumps(payload))
+        except Exception as e:
+            log.warning("Failed to write OpenRouter model cache: %s", e)
+
+    # ── API fetch ─────────────────────────────────────────────────────
+    def _fetch(self) -> list[dict] | None:
+        try:
+            resp = httpx.get(self.API_URL, timeout=15)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data.get("data", [])
+            log.warning("OpenRouter models API returned %d", resp.status_code)
+        except Exception as e:
+            log.warning("Failed to fetch OpenRouter models: %s", e)
+        return None
+
+    # ── parsing ───────────────────────────────────────────────────────
+    def _parse(self, raw: list[dict]) -> None:
+        self.models.clear()
+        for m in raw:
+            mid = m.get("id", "")
+            if not mid:
+                continue
+            pricing = m.get("pricing", {})
+            top = m.get("top_provider", {}) or {}
+            supported = m.get("supported_parameters") or []
+            arch = m.get("architecture", {}) or {}
+            self.models[mid] = OpenRouterModel(
+                id=mid,
+                name=m.get("name", mid),
+                context_length=m.get("context_length", 0) or 0,
+                max_completion_tokens=top.get("max_completion_tokens", 0) or 0,
+                prompt_price=float(pricing.get("prompt", 0) or 0),
+                completion_price=float(pricing.get("completion", 0) or 0),
+                modality=arch.get("modality", "text->text"),
+                supports_tools="tools" in supported,
+            )
+
+    def _build_aliases(self) -> None:
+        """Build short-name aliases from the fetched model list."""
+        aliases: dict[str, str] = {}
+        used_ids: set[str] = set()
+
+        for short, prefix in self._PREFERRED_ALIASES:
+            # Exact match first
+            if prefix in self.models and prefix not in used_ids:
+                aliases[short] = prefix
+                used_ids.add(prefix)
+                continue
+            # Prefix match – prefer shortest id (base model), then highest context
+            candidates = [
+                m for m in self.models.values()
+                if m.id.startswith(prefix)
+                and ":" not in m.id  # skip variants like :thinking, :free, :extended
+                and m.id not in used_ids
+            ]
+            if candidates:
+                best = min(candidates, key=lambda c: (len(c.id), -c.context_length))
+                aliases[short] = best.id
+                used_ids.add(best.id)
+
+        self.aliases = aliases
+
+    def format_model_line(self, model_id: str, is_active: bool = False) -> str:
+        """Format a single model for display with metadata."""
+        m = self.models.get(model_id)
+        if not m:
+            marker = " ← active" if is_active else ""
+            return f"{model_id}{marker}"
+        ctx_k = f"{m.context_length // 1000}k" if m.context_length else "?"
+        out_k = f"{m.max_completion_tokens // 1000}k" if m.max_completion_tokens else "?"
+        pin = m.prompt_price * 1_000_000
+        pout = m.completion_price * 1_000_000
+        price = f"${pin:.2f}/{pout:.2f}"
+        tools = "T" if m.supports_tools else " "
+        marker = " ← active" if is_active else ""
+        return f"{m.id}  ctx:{ctx_k} out:{out_k} {price} [{tools}]{marker}"
+
+
+# Singleton registry – loaded lazily when the openrouter backend is used
+_openrouter_registry: OpenRouterModelRegistry | None = None
+
+
+def get_openrouter_registry() -> OpenRouterModelRegistry:
+    global _openrouter_registry
+    if _openrouter_registry is None:
+        _openrouter_registry = OpenRouterModelRegistry()
+    return _openrouter_registry
+
 
 @dataclass
 class Config:
     proxy_subdomains: list[str] = field(default_factory=list)
     current_proxy_index: int = 0
+    backend: str = "exe.dev"
     model: str = ""
+    openrouter_api_key: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0
@@ -93,10 +353,10 @@ class Config:
                     setattr(cfg, k, v)
         
         package_templates = Path(__file__).parent / "templates"
-        system_template = package_templates / "system_prompt.jinja"
+        system_template = package_templates / "system_prompt.txt"
         if system_template.exists():
             cfg.system_prompt_template = system_template.read_text()
-        planner_template = package_templates / "planner_prompt.jinja"
+        planner_template = package_templates / "planner_prompt.txt"
         if planner_template.exists():
             cfg.planner_prompt_template = planner_template.read_text()
 
@@ -119,7 +379,26 @@ class Config:
         return cfg
 
 
-class APIClient:
+# ── Backend interface ──────────────────────────────────────────────────
+class Backend(ABC):
+    """Abstract backend that speaks Anthropic message format internally."""
+
+    @abstractmethod
+    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        """Send *messages* (Anthropic format) and return an Anthropic-shaped response dict."""
+        ...
+
+    def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
+        text = json.dumps(messages)
+        return int(len(text) / 4 * 1.1)
+
+    @property
+    @abstractmethod
+    def backend_name(self) -> str: ...
+
+
+# ── exe.dev proxy backend ─────────────────────────────────────────────
+class ExeDevBackend(Backend):
     MAX_429_RETRIES_PER_SUBDOMAIN = 1
     MAX_402_RETRIES_PER_SUBDOMAIN = 1  # Treat 402 same as 429 for retry purposes
     MAX_503_RETRIES = 3
@@ -129,6 +408,10 @@ class APIClient:
 
     def __init__(self, config: Config):
         self.config = config
+
+    @property
+    def backend_name(self) -> str:
+        return "exe.dev"
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
         tools = getattr(self.config, "tools", [])
@@ -236,10 +519,173 @@ class APIClient:
                 detail = resp.text[:500] if resp.text else "(empty)"
                 raise Exception(f"API error {resp.status_code}: {detail}")
 
-    def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
-        text = json.dumps(messages)
-        # ~4 chars per token for English text; apply 1.1x multiplier for JSON structural overhead
-        return int(len(text) / 4 * 1.1)
+
+# ── OpenRouter backend (OpenAI SDK) ───────────────────────────────────
+class OpenRouterBackend(Backend):
+    """Talks to OpenRouter via the OpenAI Python SDK, converting between
+    Anthropic message format (used internally by Ryu) and OpenAI chat format."""
+
+    def __init__(self, config: Config):
+        self.config = config
+        try:
+            import openai as _openai
+        except ImportError:
+            raise ImportError(
+                "The 'openai' package is required for the OpenRouter backend.\n"
+                "Install it with: pip install openai"
+            )
+        api_key = config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            raise ValueError(
+                "OpenRouter API key not configured.\n"
+                "Set 'openrouter_api_key' in ~/.ryu/config.yml or export OPENROUTER_API_KEY."
+            )
+        self.client = _openai.OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=api_key,
+            timeout=config.api_read_timeout,
+        )
+        # Load the model registry (from cache or API)
+        self.registry = get_openrouter_registry()
+        self.registry.load()
+        # Update global alias table with live data
+        if self.registry.aliases:
+            MODEL_ALIASES["openrouter"] = dict(self.registry.aliases)
+
+    @property
+    def backend_name(self) -> str:
+        return "openrouter"
+
+    # ── public API ────────────────────────────────────────────────────
+    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        oai_messages = self._to_openai_messages(messages, system)
+        tools_cfg = getattr(self.config, "tools", []) or []
+        oai_tools = self._to_openai_tools(tools_cfg)
+
+        kwargs: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": oai_messages,
+            "max_tokens": self.config.max_tokens,
+        }
+        if oai_tools:
+            kwargs["tools"] = oai_tools
+
+        resp = self.client.chat.completions.create(**kwargs)
+        return self._to_anthropic_response(resp)
+
+    # ── message conversion: Anthropic → OpenAI ────────────────────────
+    @staticmethod
+    def _to_openai_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if system:
+            out.append({"role": "system", "content": system})
+
+        for msg in messages:
+            role = msg.get("role")
+            content = msg.get("content", [])
+
+            if role == "user":
+                if isinstance(content, str):
+                    out.append({"role": "user", "content": content})
+                    continue
+                text_parts: list[str] = []
+                for block in content:
+                    btype = block.get("type")
+                    if btype == "text":
+                        text_parts.append(block.get("text", ""))
+                    elif btype == "tool_result":
+                        out.append({
+                            "role": "tool",
+                            "tool_call_id": block.get("tool_use_id", ""),
+                            "content": block.get("content", ""),
+                        })
+                if text_parts:
+                    out.append({"role": "user", "content": "\n".join(text_parts)})
+
+            elif role == "assistant":
+                if isinstance(content, str):
+                    out.append({"role": "assistant", "content": content})
+                    continue
+                text_parts_a: list[str] = []
+                tool_calls: list[dict[str, Any]] = []
+                for block in content:
+                    btype = block.get("type")
+                    if btype == "text":
+                        text_parts_a.append(block.get("text", ""))
+                    elif btype == "tool_use":
+                        tool_calls.append({
+                            "id": block.get("id", ""),
+                            "type": "function",
+                            "function": {
+                                "name": block.get("name", ""),
+                                "arguments": json.dumps(block.get("input", {})),
+                            },
+                        })
+                oai_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "\n".join(text_parts_a) if text_parts_a else None,
+                }
+                if tool_calls:
+                    oai_msg["tool_calls"] = tool_calls
+                out.append(oai_msg)
+
+        return out
+
+    # ── tool definition conversion: Anthropic → OpenAI ────────────────
+    @staticmethod
+    def _to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for t in tools:
+            out.append({
+                "type": "function",
+                "function": {
+                    "name": t.get("name", ""),
+                    "description": t.get("description", ""),
+                    "parameters": t.get("input_schema", {}),
+                },
+            })
+        return out
+
+    # ── response conversion: OpenAI → Anthropic ───────────────────────
+    @staticmethod
+    def _to_anthropic_response(resp: Any) -> dict[str, Any]:
+        choice = resp.choices[0]
+        message = choice.message
+
+        content: list[dict[str, Any]] = []
+        if message.content:
+            content.append({"type": "text", "text": message.content})
+        if message.tool_calls:
+            for tc in message.tool_calls:
+                try:
+                    input_data = json.loads(tc.function.arguments)
+                except (json.JSONDecodeError, AttributeError):
+                    input_data = {}
+                content.append({
+                    "type": "tool_use",
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "input": input_data,
+                })
+
+        _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
+        stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
+
+        return {
+            "content": content if content else [{"type": "text", "text": ""}],
+            "stop_reason": stop_reason,
+        }
+
+
+# ── Backend factory ───────────────────────────────────────────────────
+def create_backend(config: Config) -> Backend:
+    name = config.backend.lower().strip()
+    if name in ("exe.dev", "exe", "exedev"):
+        return ExeDevBackend(config)
+    elif name in ("openrouter", "or"):
+        return OpenRouterBackend(config)
+    else:
+        raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")
 
 
 class Ryu:
@@ -248,7 +694,7 @@ class Ryu:
         self.allow_user_input = allow_user_input
         if not allow_user_input:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
-        self.api = APIClient(self.config)
+        self.api: Backend = create_backend(self.config)
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
         self.system_mode: str = "code"
@@ -268,8 +714,188 @@ class Ryu:
                 return f"custom:{domain}"
         return self.system_mode
 
+    # ── slash command handling ─────────────────────────────────────────
+    def handle_slash_command(self, text: str) -> str | None:
+        """Process a /command.  Returns a status string, or None if not a command."""
+        parts = text.strip().split(None, 1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd == "/model":
+            return self._cmd_model(arg)
+        elif cmd == "/models":
+            return self._cmd_models(arg)
+        elif cmd == "/backend":
+            return self._cmd_backend(arg)
+        elif cmd == "/backends":
+            return self._cmd_backends()
+        elif cmd == "/status":
+            return self._cmd_status()
+        elif cmd == "/help":
+            return self._cmd_help()
+        return None  # not a known command
+
+    def _cmd_model(self, arg: str) -> str:
+        if not arg:
+            return f"Current model: {self.config.model} (backend: {self.api.backend_name})"
+        backend_key = self.api.backend_name
+        aliases = MODEL_ALIASES.get(backend_key, {})
+        if arg in aliases:
+            resolved = aliases[arg]
+            self.config.model = resolved
+            return f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
+        # treat as a raw model identifier
+        self.config.model = arg
+        return f"Model set to {arg} (raw, backend: {backend_key})"
+
+    def _cmd_models(self, arg: str = "") -> str:
+        backend_key = self.api.backend_name
+
+        # For openrouter: rich sub-commands
+        if backend_key == "openrouter" and isinstance(self.api, OpenRouterBackend):
+            reg = self.api.registry
+            parts = arg.split(None, 1) if arg else []
+            subcmd = parts[0].lower() if parts else ""
+            subarg = parts[1].strip() if len(parts) > 1 else ""
+
+            if subcmd == "refresh":
+                return reg.refresh()
+
+            if subcmd == "free":
+                free = reg.free_models()
+                if not free:
+                    return "No free models found."
+                lines = [f"Free models ({len(free)}):"]
+                for m in free[:30]:
+                    lines.append("  " + reg.format_model_line(m.id, m.id == self.config.model))
+                if len(free) > 30:
+                    lines.append(f"  ... and {len(free) - 30} more")
+                return "\n".join(lines)
+
+            if subcmd in ("cheap", "price", "cheapest"):
+                cheap = reg.by_price(30)
+                if not cheap:
+                    return "No paid models found."
+                lines = ["Cheapest models (by input price, $/M tokens):"]
+                for m in cheap:
+                    lines.append("  " + reg.format_model_line(m.id, m.id == self.config.model))
+                return "\n".join(lines)
+
+            if subcmd == "top":
+                cat = subarg or "context"
+                valid_cats = ["context", "output", "tools", "cheap", "new"]
+                if cat not in valid_cats:
+                    return f"Unknown category '{cat}'. Options: {', '.join(valid_cats)}"
+                results = reg.top_by(cat, 15)
+                if not results:
+                    return f"No models found for category '{cat}'."
+                lines = [f"Top models by '{cat}':"]
+                for m in results:
+                    lines.append("  " + reg.format_model_line(m.id, m.id == self.config.model))
+                return "\n".join(lines)
+
+            if subcmd and subcmd not in ("refresh", "free", "cheap", "cheapest", "price", "top"):
+                # Treat as a search query
+                results = reg.search(arg)
+                if not results:
+                    return f"No models matching '{arg}'."
+                lines = [f"Models matching '{arg}' ({len(results)}):"]
+                for m in results[:25]:
+                    lines.append("  " + reg.format_model_line(m.id, m.id == self.config.model))
+                if len(results) > 25:
+                    lines.append(f"  ... and {len(results) - 25} more")
+                return "\n".join(lines)
+
+            # Default: show aliases with metadata
+            aliases = MODEL_ALIASES.get(backend_key, {})
+            if not aliases:
+                return f"No model aliases defined for backend '{backend_key}'."
+            lines = [f"Models for '{backend_key}' ({len(reg.models)} available):"]
+            for short, full in aliases.items():
+                is_active = full == self.config.model
+                detail = reg.format_model_line(full, is_active)
+                lines.append(f"  {short:12s} → {detail}")
+            lines.append("")
+            lines.append("  /models <query>    search all models")
+            lines.append("  /models free       list free models")
+            lines.append("  /models cheap      sort by price (cheapest first)")
+            lines.append("  /models top [cat]  top by: context|output|tools|cheap|new")
+            lines.append("  /models refresh    refresh model list from API")
+            return "\n".join(lines)
+
+        # Non-openrouter backends – simple alias list
+        aliases = MODEL_ALIASES.get(backend_key, {})
+        if not aliases:
+            return f"No model aliases defined for backend '{backend_key}'."
+        lines = [f"Available models for '{backend_key}':"]
+        for short, full in aliases.items():
+            marker = " ← active" if full == self.config.model else ""
+            lines.append(f"  {short:12s} → {full}{marker}")
+        return "\n".join(lines)
+
+    def _cmd_backend(self, arg: str) -> str:
+        if not arg:
+            return f"Current backend: {self.api.backend_name}"
+        # Try to keep the same model alias across backends
+        old_backend = self.api.backend_name
+        old_model = self.config.model
+        old_aliases = MODEL_ALIASES.get(old_backend, {})
+        current_alias = None
+        for alias, full in old_aliases.items():
+            if full == old_model:
+                current_alias = alias
+                break
+        self.config.backend = arg
+        try:
+            self.api = create_backend(self.config)
+        except (ValueError, ImportError) as e:
+            self.config.backend = old_backend
+            self.api = create_backend(self.config)
+            return f"Failed to switch backend: {e}"
+        # Re-map model alias if possible
+        if current_alias:
+            new_aliases = MODEL_ALIASES.get(self.api.backend_name, {})
+            if current_alias in new_aliases:
+                self.config.model = new_aliases[current_alias]
+        return (
+            f"Backend switched to {self.api.backend_name}\n"
+            f"Model: {self.config.model}"
+        )
+
+    def _cmd_backends(self) -> str:
+        lines = ["Available backends:"]
+        for name in BACKEND_NAMES:
+            marker = " ← active" if name == self.api.backend_name else ""
+            lines.append(f"  {name}{marker}")
+        return "\n".join(lines)
+
+    def _cmd_status(self) -> str:
+        ctx = self.api.count_tokens_estimate(self.messages)
+        return (
+            f"backend: {self.api.backend_name}\n"
+            f"model:   {self.config.model}\n"
+            f"context: {ctx:,} tokens (~{self.config.max_context_token_count:,} max)\n"
+            f"mode:    {self.get_system_mode_display()}"
+        )
+
+    @staticmethod
+    def _cmd_help() -> str:
+        return (
+            "Slash commands:\n"
+            "  /model [name]        Show or set the model (alias or raw name)\n"
+            "  /models              List model aliases for the current backend\n"
+            "  /models <query>      Search models by name\n"
+            "  /models free         List free models\n"
+            "  /models cheap        Sort by price (cheapest first)\n"
+            "  /models top [cat]    Top by: context|output|tools|cheap|new\n"
+            "  /models refresh      Refresh model list from API\n"
+            "  /backend [name]      Show or switch the API backend\n"
+            "  /backends            List available backends\n"
+            "  /status              Show current config summary\n"
+            "  /help                Show this help"
+        )
+
     def repl(self) -> None:
-        print("Ryu agent. Type /exit to quit. Use /file and /shell commands.")
         while True:
             try:
                 line = input(" >>  ").strip()
@@ -279,6 +905,13 @@ class Ryu:
 
             if not line:
                 continue
+
+            if line.startswith("/"):
+                result = self.handle_slash_command(line)
+                if result is not None:
+                    print(result)
+                    continue
+                # unknown slash command – fall through to send as message
 
             if line.startswith("! "):
                 cmd = line[len("! "):]
@@ -404,8 +1037,7 @@ class Ryu:
         return tasks_dir
 
     def _validate_task_id(self, task_id: str) -> bool:
-        import re
-        return bool(re.match(r'^\d+(-\d+)*$', task_id))
+        return bool(_re.match(r'^\d+(-\d+)*$', task_id))
 
     def _parse_task_file(self, path: Path) -> dict[str, Any]:
         content = path.read_text()
@@ -549,6 +1181,44 @@ class Ryu:
                 return subtask
         return None
 
+    def _audit_log(self, tool_name: str, tool_input: dict[str, Any], result: str) -> None:
+        """Append a JSONL audit entry for tool execution."""
+        audit_path = self.config.data_root / "audit.log"
+        try:
+            entry = {
+                "ts": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+                "tool": tool_name,
+                "input": tool_input,
+                "result_len": len(result),
+                "result_preview": result[:500] if result else "",
+                "error": result.startswith("Error") if result else False,
+            }
+            with open(audit_path, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+        except Exception:
+            log.debug("Failed to write audit log entry", exc_info=True)
+
+    @staticmethod
+    def _append_changelog(cwd: Path, version: int, message: str) -> None:
+        """Append a changelog entry to CHANGELOG.md."""
+        changelog = cwd / "CHANGELOG.md"
+        ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+        entry = f"- **[{version}]** ({ts}) {message}\n"
+        try:
+            if changelog.exists():
+                existing = changelog.read_text()
+                # Insert after the first heading line if present
+                if existing.startswith("# "):
+                    first_nl = existing.index("\n") + 1
+                    updated = existing[:first_nl] + entry + existing[first_nl:]
+                else:
+                    updated = entry + existing
+            else:
+                updated = "# Changelog\n" + entry
+            changelog.write_text(updated)
+        except Exception:
+            log.debug("Failed to append changelog entry", exc_info=True)
+
     def _exec_tool_do(self, tool_use: dict[str, Any]) -> str:
         """Execute a tool_use dict coming from the model and return a string result."""
         name = tool_use.get("name")
@@ -556,7 +1226,9 @@ class Ryu:
 
         tool_def = self._get_tool_def(name)
         if tool_def and "composed" in tool_def:
-            return self._exec_composed_tool(tool_def, inp)
+            result = self._exec_composed_tool(tool_def, inp)
+            self._audit_log(name, inp, result)
+            return result
 
         try:
             if name == "task_create":
@@ -797,7 +1469,22 @@ class Ryu:
                 cmd = inp.get("command", "")
                 if not cmd:
                     return "Error: No command provided"
-                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+                # Shell command guardrails
+                danger_mode = self.config.dangerous_commands
+                if danger_mode != "allow":
+                    for pattern in _DANGEROUS_COMMAND_PATTERNS:
+                        if _re.search(pattern, cmd):
+                            warning = f"WARNING: Dangerous command detected (matched: {pattern}): {cmd}"
+                            log.warning(warning)
+                            if danger_mode == "block":
+                                return f"Error: Command blocked by safety guardrail.\n{warning}"
+                            # warn mode: prepend warning to output but still execute
+                            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+                            out = warning + "\n" + (result.stdout or "") + (result.stderr or "")
+                            if result.returncode != 0:
+                                out += f"\n[Exit code: {result.returncode}]"
+                            return out.strip()
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
                 out = (result.stdout or "") + (result.stderr or "")
                 if result.returncode != 0:
                     out += f"\n[Exit code: {result.returncode}]"
@@ -902,6 +1589,7 @@ class Ryu:
                 )
                 if result.returncode != 0:
                     return f"git commit failed: {result.stderr}"
+                self._append_changelog(cwd, version, msg)
                 return f"Saved: {commit_msg}"
 
             elif name == "clear_context":
@@ -1084,15 +1772,20 @@ class Ryu:
                         return f"Saved [{version}] but pip install failed: {result.stderr}"
                 
                 self.messages = []
+                self._append_changelog(cwd, version, msg)
                 return f"__FINISH__:{commit_msg}"
 
             else:
                 return f"Error: Unknown tool '{name}'"
 
         except subprocess.TimeoutExpired:
-            return "Error: Command timed out"
+            result = "Error: Command timed out"
+            self._audit_log(name, inp, result)
+            return result
         except Exception as e:
-            return f"Error executing tool {name}: {e}"
+            result = f"Error executing tool {name}: {e}"
+            self._audit_log(name, inp, result)
+            return result
 
     def _load_project_metadata(self) -> str:
         metadata_path = Path.cwd() / ".ryu" / "metadata.json"
@@ -1435,10 +2128,55 @@ Start directly with "You are..." or similar."""
         log.info("Context cleared and reset, continuing")
         self.send_user_message("Compaction complete. Continue.")
 
+    def _build_crashover_context(self) -> str:
+        """Build a focused context for crashover instead of dumping all messages.
+
+        Includes: last 5 user text messages, last assistant text, and a summary
+        of tools executed. Capped at ~50k tokens (~200k chars).
+        """
+        MAX_CHARS = 200_000
+        parts: list[str] = []
+
+        # Collect last assistant text response
+        for msg in reversed(self.messages):
+            if msg.get("role") == "assistant":
+                for block in (msg.get("content") or []):
+                    if block.get("type") == "text" and block.get("text", "").strip():
+                        parts.append(f"[Last assistant response]\n{block['text']}")
+                        break
+                if parts:
+                    break
+
+        # Collect last 5 user text messages (no tool_results)
+        user_texts: list[str] = []
+        for msg in reversed(self.messages):
+            if msg.get("role") == "user":
+                for block in (msg.get("content") or []):
+                    if block.get("type") == "text" and block.get("text", "").strip():
+                        user_texts.append(block["text"])
+                        break
+            if len(user_texts) >= 5:
+                break
+        user_texts.reverse()
+        if user_texts:
+            parts.append("[Recent user messages]\n" + "\n---\n".join(user_texts))
+
+        # Summarize tools executed
+        tool_names: list[str] = []
+        for msg in self.messages:
+            if msg.get("role") == "assistant":
+                for block in (msg.get("content") or []):
+                    if block.get("type") == "tool_use":
+                        tool_names.append(block.get("name", "?"))
+        if tool_names:
+            parts.append(f"[Tools executed ({len(tool_names)} total)]\n" + ", ".join(tool_names))
+
+        result = "\n\n".join(parts)
+        if len(result) > MAX_CHARS:
+            result = result[:MAX_CHARS] + "\n...(truncated)"
+        return result
+
     def request_crashover(self) -> None:
-        # Build a focused prompt instructing the model to output a minimal
-        # continuation summary that preserves only the essentials required
-        # to continue the conversation.
         prompt = (
             "CONTEXT CRASHOVER REQUEST:\n"
             "Context must be cleared completely. Produce a short, structured summary\n"
@@ -1448,24 +2186,14 @@ Start directly with "You are..." or similar."""
         )
 
         try:
-            # Include the tools listing in the crashover system prompt as well
             base_system = self.config.system_prompt_template or ""
-            tools_list = getattr(self.config, "tools", []) or []
-            if tools_list:
-                tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
-                for t in tools_list:
-                    name = t.get("name")
-                    desc = t.get("description", "")
-                    inp = t.get("input_schema", {})
-                    tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
-                augmented_system = base_system + "\n" + "\n".join(tools_text_lines)
-            else:
-                augmented_system = base_system
+            crashover_context = self._build_crashover_context()
 
             resp = self.api.send_message([
                 {"role": "user", "content": [{"type": "text", "text": prompt}]},
-                {"role": "user", "content": [{"type": "text", "text": json.dumps(self.messages)}]}
-            ], system=augmented_system)
+                {"role": "assistant", "content": [{"type": "text", "text": "I'll analyze the context and produce a summary."}]},
+                {"role": "user", "content": [{"type": "text", "text": crashover_context}]}
+            ], system=base_system)
         except Exception as e:
             log.error("Crashover API error: %s", e)
             return

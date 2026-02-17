@@ -9,7 +9,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import ScrollableContainer, Vertical
-from textual.widgets import Static, TextArea
+from textual.widgets import Static, TextArea, Collapsible
 from textual.message import Message
 
 from ryu_ai import Ryu
@@ -21,22 +21,49 @@ class MessageBlock(Static):
         self.role = role
 
 
+class ToolOutput(Static):
+    def __init__(self, output: str) -> None:
+        super().__init__(output)
+        self.styles.max_height = 15
+        self.styles.overflow_y = "auto"
+        self.styles.padding = (0, 1)
+
+
 class ToolBlock(Static):
     def __init__(self, tool_name: str, output: str | None = None) -> None:
         self.tool_name = tool_name
         self.output = output
-        super().__init__(self._format())
-        self.border_title = tool_name
+        self._collapsible: Collapsible | None = None
+        super().__init__()
+        self.border_title = tool_name.split("(")[0]
 
-    def _format(self) -> str:
+    def compose(self) -> ComposeResult:
+        summary = self._get_summary()
+        content = self.output or "..."
+        self._collapsible = Collapsible(
+            ToolOutput(content),
+            title=summary,
+            collapsed=True
+        )
+        yield self._collapsible
+
+    def _get_summary(self) -> str:
         if self.output is None:
-            return "..."
-        if self.output:
-            preview = self.output[:300]
-            if len(self.output) > 300:
-                preview += "..."
-            return preview
-        return f"{self.tool_name} completed successfully."
+            return "running..."
+        if not self.output:
+            return "completed (no output)"
+        lines = self.output.split("\n")
+        first_line = lines[0][:80]
+        if len(lines[0]) > 80 or len(lines) > 1:
+            first_line += "..."
+        return first_line
+
+    def update_output(self, output: str) -> None:
+        self.output = output
+        if self._collapsible:
+            self._collapsible.title = self._get_summary()
+            output_widget = self._collapsible.query_one(ToolOutput)
+            output_widget.update(output)
 
 
 class ConversationPane(ScrollableContainer):
@@ -63,12 +90,13 @@ class ChatInput(TextArea):
 
 
 class StatusBar(Static):
-    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", proxy: str = "") -> None:
+    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "") -> None:
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
         self._sys_mode = sys_mode
-        self._proxy = proxy
+        self._backend = backend
+        self._model = model
         super().__init__(self._format())
 
     def _format(self) -> str:
@@ -77,15 +105,16 @@ class StatusBar(Static):
             cwd_display = "..." + cwd_display[-37:]
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         parts = [f"RYU:{self._version}"]
-        if self._proxy:
-            parts.append(f"proxy:{self._proxy}")
+        if self._backend:
+            model_short = self._model.rsplit("/", 1)[-1] if self._model else "?"
+            parts.append(f"{self._backend}:{model_short}")
         parts.append(f"sys:{self._sys_mode}")
         parts.append(cwd_display)
         parts.append(f"ctx:{self._tokens}")
         parts.append(now)
         return " │ ".join(parts)
 
-    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, proxy: str | None = None) -> None:
+    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None) -> None:
         if version is not None:
             self._version = version
         if cwd is not None:
@@ -94,8 +123,10 @@ class StatusBar(Static):
             self._tokens = tokens
         if sys_mode is not None:
             self._sys_mode = sys_mode
-        if proxy is not None:
-            self._proxy = proxy
+        if backend is not None:
+            self._backend = backend
+        if model is not None:
+            self._model = model
         self.update(self._format())
 
 
@@ -148,10 +179,19 @@ class RyuTUI(App):
     ToolBlock {
         width: 100%;
         margin: 1 0 0 0;
-        padding: 0 1;
+        padding: 0;
         color: #66aa88;
         border: solid #336655;
         border-title-color: #44cc88;
+    }
+    
+    ToolOutput {
+        color: #888899;
+        background: #0a0a12;
+    }
+    
+    Collapsible {
+        padding: 0 1;
     }
     
     #input-container {
@@ -205,7 +245,7 @@ class RyuTUI(App):
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
     def compose(self) -> ComposeResult:
-        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=self.ryu.get_system_mode(), proxy=self._get_proxy_prefix())
+        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=self.ryu.get_system_mode(), backend=self.ryu.api.backend_name, model=self.ryu.config.model)
         yield ConversationPane(id="conversation")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
@@ -217,19 +257,17 @@ class RyuTUI(App):
 
     def _show_startup_config(self) -> None:
         cfg = self.ryu.config
-        endpoints = cfg.proxy_subdomains or []
-        endpoints_str = ", ".join(endpoints) if endpoints else "(none)"
         
         custom_prompt = Path.cwd() / ".ryu" / "system_prompt.txt"
         if custom_prompt.exists():
             prompt_display = str(custom_prompt)
         else:
-            prompt_display = str(Path(__file__).parent / "templates" / "system_prompt.jinja")
+            prompt_display = str(Path(__file__).parent / "templates" / "system_prompt.txt")
 
         lines = [
             f"RYU v{self._version}",
+            f"backend: {self.ryu.api.backend_name}",
             f"model: {cfg.model}",
-            f"endpoints: {endpoints_str}",
             f"context: {cfg.max_context_token_count:,} max / {cfg.max_response_token_count:,} response / {cfg.max_compaction_token_count:,} compact",
             f"system: {prompt_display}",
             f"cwd: {Path.cwd()}",
@@ -258,19 +296,14 @@ class RyuTUI(App):
     def _refresh_clock(self) -> None:
         self.query_one(StatusBar).update(self.query_one(StatusBar)._format())
 
-    def _get_proxy_prefix(self) -> str:
-        cfg = self.ryu.config
-        if cfg.proxy_subdomains:
-            return cfg.proxy_subdomains[cfg.current_proxy_index % len(cfg.proxy_subdomains)]
-        return ""
-
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
             version=self._version,
             cwd=Path.cwd().name,
             tokens=self._get_token_count(),
             sys_mode=self.ryu.get_system_mode_display(),
-            proxy=self._get_proxy_prefix()
+            backend=self.ryu.api.backend_name,
+            model=self.ryu.config.model,
         )
 
     def _add_message(self, content: str, role: str) -> None:
@@ -289,8 +322,7 @@ class RyuTUI(App):
         return block
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
-        block.output = output if output else ""
-        block.update(block._format())
+        block.update_output(output)
 
     @on(ChatInput.Submitted)
     async def handle_submit(self, event: ChatInput.Submitted) -> None:
@@ -308,6 +340,16 @@ class RyuTUI(App):
             return
 
         input_widget.text = ""
+
+        # Slash commands
+        if text.startswith("/"):
+            result = self.ryu.handle_slash_command(text)
+            if result is not None:
+                self._add_message(text, "user")
+                self._add_message(result, "assistant")
+                self._update_status()
+                return
+
         self._add_message(text, "user")
         self._update_status()
 
