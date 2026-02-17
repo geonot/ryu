@@ -91,10 +91,11 @@ class Config:
 
 class APIClient:
     MAX_429_RETRIES_PER_SUBDOMAIN = 1
+    MAX_402_RETRIES_PER_SUBDOMAIN = 1  # Treat 402 same as 429 for retry purposes
     MAX_503_RETRIES = 3
     RETRY_503_SLEEP = 30
-    MAX_CONNECT_RETRIES = 5
-    CONNECT_RETRY_BACKOFF = [2, 3, 5, 8, 10]
+    MAX_CONNECT_RETRIES = 3
+    CONNECT_RETRY_BACKOFF = [2, 5, 10]  # seconds between connection retries
 
     def __init__(self, config: Config):
         self.config = config
@@ -113,11 +114,13 @@ class APIClient:
 
         num_subdomains = len(self.config.proxy_subdomains)
         max_429_total = num_subdomains * self.MAX_429_RETRIES_PER_SUBDOMAIN
+        max_402_total = num_subdomains * self.MAX_402_RETRIES_PER_SUBDOMAIN  # Treat 402 same as 429 for retry purposes
         retries_429 = 0
+        retries_402 = 0
         retries_503 = 0
         retries_connect = 0
 
-        timeout = httpx.Timeout(connect=15.0, read=120.0, write=15.0, pool=15.0)
+        timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
         with httpx.Client(timeout=timeout) as client:
             while True:
                 proxy_url = self.config.get_proxy_url()
@@ -132,20 +135,20 @@ class APIClient:
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[timeout] Connection error ({retries_connect}/{self.MAX_CONNECT_RETRIES}) rotating to {new_url}, retry in {sleep_time}s")
+                    print(f"[retry] Connection error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
                     time.sleep(sleep_time)
                     continue
                 except httpx.TimeoutException as e:
                     retries_connect += 1
-                    timeout_type = type(e).__name__
                     if retries_connect >= self.MAX_CONNECT_RETRIES:
+                        timeout_type = type(e).__name__
                         raise Exception(
                             f"{timeout_type} after {retries_connect} retries to {proxy_url}: {e}\n"
                             "The server may be overloaded or unreachable."
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[timeout] {timeout_type} ({retries_connect}/{self.MAX_CONNECT_RETRIES}) rotating to {new_url}, retry in {sleep_time}s")
+                    print(f"[retry] Timeout to {proxy_url} ({type(e).__name__}), rotating to {new_url}, sleeping {sleep_time}s...")
                     time.sleep(sleep_time)
                     continue
                 except httpx.NetworkError as e:
@@ -157,7 +160,7 @@ class APIClient:
                         ) from e
                     sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
-                    print(f"[timeout] Network error ({retries_connect}/{self.MAX_CONNECT_RETRIES}) rotating to {new_url}, retry in {sleep_time}s")
+                    print(f"[retry] Network error to {proxy_url} ({e}), rotating to {new_url}, sleeping {sleep_time}s...")
                     time.sleep(sleep_time)
                     continue
 
@@ -165,6 +168,9 @@ class APIClient:
                 retries_connect = 0
 
                 if resp.status_code == 200:
+                    #reset 429 and 402 retry counters on success
+                    retries_429 = 0
+                    retries_402 = 0
                     return resp.json()
                 
                 if resp.status_code == 429:
@@ -177,6 +183,17 @@ class APIClient:
                     print(f"[retry] 429 from {old_url}, rotating to {new_url}")
                     continue
                 
+                if resp.status_code == 402:
+                    retries_402 += 1
+                    if retries_402 >= max_402_total:
+                        detail = resp.text[:500] if resp.text else "(empty)"
+                        raise Exception(f"API error 402 after {retries_402} retries across all subdomains: {detail}")
+                    old_url = proxy_url
+                    new_url = self.config.rotate_proxy()
+                    print(f"[retry] 402 from {old_url}, rotating to {new_url}")
+                    continue
+                
+
                 if resp.status_code == 503:
                     retries_503 += 1
                     if retries_503 >= self.MAX_503_RETRIES:
@@ -275,24 +292,6 @@ class Ryu:
             return "task_next"
         elif name == "task_expand":
             return f"task_expand: {inp.get('task_id', '')}"
-        elif name == "focus_task":
-            task_id = inp.get("task_id", "")
-            files = inp.get("include_files", [])
-            if files:
-                return f"focus_task: {task_id} +{len(files)} files"
-            return f"focus_task: {task_id}"
-        elif name == "multi_file_read":
-            files = inp.get("files", [])
-            paths = [f.get("path", "?") for f in files]
-            if len(paths) <= 3:
-                return f"multi_file_read: {', '.join(paths)}"
-            return f"multi_file_read: {len(paths)} files"
-        elif name == "multi_file_edit":
-            edits = inp.get("edits", [])
-            paths = list(dict.fromkeys(e.get("path", "?") for e in edits))
-            if len(paths) <= 3:
-                return f"multi_file_edit: {len(edits)} edits in {', '.join(paths)}"
-            return f"multi_file_edit: {len(edits)} edits in {len(paths)} files"
         elif name == "bash":
             cmd = inp.get("command", "")
             if len(cmd) > 80:
@@ -438,12 +437,6 @@ class Ryu:
                     return "__CLEAR_CONTEXT__"
                 if result.startswith("__COMPACT__:"):
                     results.append(f"{tool_name}: Compaction triggered")
-                    return result
-                if result.startswith("__FOCUS__:"):
-                    results.append(f"{tool_name}: Focus triggered")
-                    return result
-                if result.startswith("__FINISH__:"):
-                    results.append(f"{tool_name}: Finish triggered")
                     return result
                 results.append(f"{tool_name}: {result}")
                 if "Error" in result or "failed" in result.lower():
@@ -847,91 +840,6 @@ class Ryu:
                     return f"Error: Task {task_id} already has {len(children)} subtasks."
                 return self._expand_task_with_ai(task)
 
-            elif name == "focus_task":
-                task_id = inp.get("task_id", "")
-                include_files = inp.get("include_files", [])
-                additional_context = inp.get("additional_context", "")
-                if not task_id:
-                    return "Error: No task_id provided"
-                if not self._validate_task_id(task_id):
-                    return f"Error: Invalid task ID format: {task_id}"
-                tasks_dir = self._get_tasks_dir()
-                path = tasks_dir / f"{task_id}.task"
-                if not path.exists():
-                    return f"Error: Task {task_id} not found"
-                return self._focus_task(task_id, include_files, additional_context)
-
-            elif name == "multi_file_read":
-                files = inp.get("files", [])
-                if not files:
-                    return "Error: No files provided"
-                results = []
-                for entry in files:
-                    fpath = entry.get("path", "")
-                    view_range = entry.get("view_range")
-                    p = Path(fpath).expanduser()
-                    if not p.exists():
-                        results.append(f"--- {fpath} ---\nError: '{p}' does not exist")
-                        continue
-                    try:
-                        content = p.read_text()
-                        if view_range and len(view_range) == 2:
-                            lines = content.splitlines()
-                            start = max(1, view_range[0]) - 1
-                            end = min(len(lines), view_range[1])
-                            content = "\n".join(lines[start:end])
-                        results.append(f"--- {fpath} ---\n{content}")
-                    except Exception as e:
-                        results.append(f"--- {fpath} ---\nError reading: {e}")
-                return "\n\n".join(results)
-
-            elif name == "multi_file_edit":
-                edits = inp.get("edits", [])
-                if not edits:
-                    return "Error: No edits provided"
-                continue_on_error = inp.get("continue_on_error", False)
-                results = []
-                for i, edit in enumerate(edits):
-                    fpath = edit.get("path", "")
-                    old_str = edit.get("old_str", "")
-                    new_str = edit.get("new_str", "")
-                    p = Path(fpath).expanduser()
-                    if not p.exists():
-                        msg = f"Edit {i+1} ({fpath}): Error - file does not exist"
-                        results.append(msg)
-                        if not continue_on_error:
-                            break
-                        continue
-                    try:
-                        content = p.read_text()
-                        count = content.count(old_str)
-                        if count == 0:
-                            msg = f"Edit {i+1} ({fpath}): Error - string not found"
-                            results.append(msg)
-                            if not continue_on_error:
-                                break
-                            continue
-                        if count > 1:
-                            msg = f"Edit {i+1} ({fpath}): Error - string appears {count} times, must be unique"
-                            results.append(msg)
-                            if not continue_on_error:
-                                break
-                            continue
-                        if not hasattr(self, "_undo_history"):
-                            self._undo_history = {}
-                        if str(p) not in self._undo_history:
-                            self._undo_history[str(p)] = []
-                        self._undo_history[str(p)].append(content)
-                        new_content = content.replace(old_str, new_str, 1)
-                        p.write_text(new_content)
-                        results.append(f"Edit {i+1} ({fpath}): OK")
-                    except Exception as e:
-                        msg = f"Edit {i+1} ({fpath}): Error - {e}"
-                        results.append(msg)
-                        if not continue_on_error:
-                            break
-                return "\n".join(results)
-
             elif name == "bash":
                 cmd = inp.get("command", "")
                 if not cmd:
@@ -1080,12 +988,6 @@ class Ryu:
                         return "__CLEAR_CONTEXT__"
                     if result.startswith("__COMPACT__:"):
                         results.append(f"Step {i+1} ({tool_name}): Compaction triggered")
-                        return result
-                    if result.startswith("__FOCUS__:"):
-                        results.append(f"Step {i+1} ({tool_name}): Focus triggered")
-                        return result
-                    if result.startswith("__FINISH__:"):
-                        results.append(f"Step {i+1} ({tool_name}): Finish triggered")
                         return result
                     results.append(f"Step {i+1} ({tool_name}): {result}")
                     if not continue_on_error and ("Error" in result or "failed" in result.lower()):
@@ -1321,84 +1223,6 @@ subtasks:
 
         return f"Task {task_id} expanded into {len(created)} subtasks:\n" + "\n".join(created)
 
-    def _focus_task(self, task_id: str, include_files: list[str] | None = None, additional_context: str = "") -> str:
-        tasks_dir = self._get_tasks_dir()
-        path = tasks_dir / f"{task_id}.task"
-        task = self._parse_task_file(path)
-
-        sections = []
-
-        sections.append(f"## Focused Task: {task_id}")
-        sections.append(f"**Title:** {task.get('title', 'Untitled')}")
-        sections.append(f"**Priority:** {task.get('priority', 'medium')}")
-        sections.append(f"**Status:** {task.get('status', 'pending')}")
-        if task.get("blocked_by"):
-            sections.append(f"**Blocked by:** {', '.join(task.get('blocked_by', []))}")
-        sections.append(f"\n**Description:**\n{task.get('description', '')}")
-
-        parent_parts = task_id.split("-")
-        if len(parent_parts) > 1:
-            parent_id = "-".join(parent_parts[:-1])
-            parent_path = tasks_dir / f"{parent_id}.task"
-            if parent_path.exists():
-                parent = self._parse_task_file(parent_path)
-                sections.append(f"\n## Parent Task: {parent_id}")
-                sections.append(f"**Title:** {parent.get('title', 'Untitled')}")
-                sections.append(f"**Description:**\n{parent.get('description', '')}")
-
-        children = self._get_child_tasks(task_id)
-        if children:
-            sections.append(f"\n## Subtasks of {task_id}:")
-            for c in children:
-                status = "✓" if c.get("status") == "complete" else "○"
-                sections.append(f"  {status} {c['id']}: {c.get('title', 'Untitled')}")
-
-        siblings = []
-        if len(parent_parts) > 1:
-            parent_id = "-".join(parent_parts[:-1])
-            siblings = self._get_child_tasks(parent_id)
-        else:
-            top_level = [f for f in tasks_dir.glob("*.task") if "-" not in f.stem]
-            siblings = sorted([self._parse_task_file(f) for f in top_level],
-                            key=lambda t: int(t["id"]) if t["id"].isdigit() else 0)
-        if siblings:
-            other = [s for s in siblings if s["id"] != task_id]
-            if other:
-                sections.append("\n## Sibling Tasks:")
-                for s in other:
-                    status = "✓" if s.get("status") == "complete" else "○"
-                    sections.append(f"  {status} {s['id']}: {s.get('title', 'Untitled')}")
-
-        metadata = self._load_project_metadata()
-        if metadata:
-            sections.append(metadata)
-
-        if include_files:
-            sections.append("\n## Included Files:")
-            for fpath in include_files:
-                p = Path(fpath).expanduser()
-                if not p.exists():
-                    sections.append(f"\n### {fpath}\nError: file does not exist")
-                    continue
-                try:
-                    content = p.read_text()
-                    if len(content) > 50000:
-                        content = content[:50000] + f"\n... (truncated, {len(content)} total chars)"
-                    sections.append(f"\n### {fpath}\n```\n{content}\n```")
-                except Exception as e:
-                    sections.append(f"\n### {fpath}\nError reading: {e}")
-
-        if additional_context:
-            sections.append(f"\n## Additional Context:\n{additional_context}")
-
-        summary = "\n".join(sections)
-
-        self.messages = []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[TASK FOCUS CONTEXT]\n{summary}"}]})
-        self.messages.append({"role": "assistant", "content": [{"type": "text", "text": f"Context reset. I'm now focused on task {task_id}: {task.get('title', 'Untitled')}. I have the task description, project metadata, and any included files loaded. Ready to proceed."}]})
-
-        return f"__FOCUS__:{task_id}"
-
     def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
         metadata_path = Path.cwd() / ".ryu" / "metadata.json"
         metadata = {}
@@ -1546,12 +1370,7 @@ Start directly with "You are..." or similar."""
 
             # If there are no tool uses requested, we're done with this turn
             stop_reason = resp.get("stop_reason")
-            if not tool_uses:
-                break
-            if stop_reason in ("end_turn", "stop_sequence"):
-                self.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
-                if not self.messages[-1]["content"]:
-                    self.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
+            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
                 break
 
             tool_results = []
@@ -1607,12 +1426,6 @@ Start directly with "You are..." or similar."""
                     compaction_triggered = True
                     break
 
-                if result.startswith("__FOCUS__:"):
-                    focus_task_id = result[len("__FOCUS__:"):]
-                    print(f"[result] Context reset, focused on task {focus_task_id}")
-                    self.send_user_message(f"Context focused on task {focus_task_id}. Continue working on this task.")
-                    return
-
                 if result:
                     result_preview = self._truncate_output(result, 200)
                     print(f"[result] {result_preview}")
@@ -1627,11 +1440,6 @@ Start directly with "You are..." or similar."""
             if compaction_triggered:
                 self._execute_compaction(compaction_summary)
                 return
-
-            result_ids = {r["tool_use_id"] for r in tool_results}
-            for tu in tool_uses:
-                if tu["id"] not in result_ids:
-                    tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
