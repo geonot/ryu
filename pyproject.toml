@@ -17,10 +17,14 @@ dependencies = [
 [project.scripts]
 ryu = "tui:main"
 ryu-ai = "tui:main"
-ryu-cli = "ryu_ai:main"
+ryu-cli = "ryu_ai.core:main"
 
 [tool.setuptools]
-py-modules = ["ryu_ai", "tui"]
+packages = ["ryu_ai"]
+py-modules = ["tui"]
+
+[tool.setuptools.package-data]
+ryu_ai = ["tools.json", "templates/*.txt", "templates/*.jinja"]
 
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}

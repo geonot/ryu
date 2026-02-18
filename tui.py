@@ -262,7 +262,7 @@ class RyuTUI(App):
         if custom_prompt.exists():
             prompt_display = str(custom_prompt)
         else:
-            prompt_display = str(Path(__file__).parent / "templates" / "system_prompt.txt")
+            prompt_display = str(Path(__file__).parent / "ryu_ai" / "templates" / "system_prompt.txt")
 
         lines = [
             f"RYU v{self._version}",
@@ -359,6 +359,11 @@ class RyuTUI(App):
     async def _process_message(self, text: str) -> None:
         self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
 
+        self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
+        if freed:
+            self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
+            self._update_status()
+
         try:
             augmented_system = self.ryu._build_system_prompt()
             resp = await asyncio.to_thread(
@@ -407,16 +412,16 @@ class RyuTUI(App):
                 tool_input = tool_use.get("input", {}) or {}
 
                 if tool_name == "clear_context":
-                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
                     self._add_tool(tool_desc, "Context cleared")
-                    self.ryu._exec_tool_do(tool_use)
+                    self.ryu.tool_executor.exec_tool(tool_use)
                     context_cleared = True
                     break
 
                 if tool_name == "compact":
-                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
                     tb = self._add_tool(tool_desc)
-                    result = await asyncio.to_thread(self.ryu._exec_tool_do, tool_use)
+                    result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
                     if result.startswith("__COMPACT__:"):
                         compaction_summary = result[len("__COMPACT__:"):]
                         self._update_tool(tb, "Compacting context...")
@@ -427,7 +432,7 @@ class RyuTUI(App):
                     break
 
                 if tool_name == "get_user_input":
-                    tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
                     tb = self._add_tool(tool_desc)
                     prompt = tool_input.get("prompt", "Input required:")
                     self._update_tool(tb, f"Waiting for input: {prompt}")
@@ -436,10 +441,10 @@ class RyuTUI(App):
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": user_response})
                     continue
 
-                tool_desc = self.ryu._format_tool_call(tool_name, tool_input)
+                tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
                 tb = self._add_tool(tool_desc)
 
-                result = await asyncio.to_thread(self.ryu._exec_tool_do, tool_use)
+                result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
                 
                 if result == "__CLEAR_CONTEXT__":
                     self._update_tool(tb, "Context cleared")
@@ -513,6 +518,11 @@ class RyuTUI(App):
 
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})
+
+            self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
+            if freed:
+                self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
+                self._update_status()
 
             try:
                 augmented_system = self.ryu._build_system_prompt()

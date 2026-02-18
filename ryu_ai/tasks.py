@@ -1,0 +1,178 @@
+"""Task management: create, list, update, delete, complete, expand tasks."""
+
+from __future__ import annotations
+
+import re as _re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class TaskManager:
+    """Manages hierarchical task files in ``.ryu/tasks/``."""
+
+    def __init__(self) -> None:
+        pass
+
+    def get_tasks_dir(self) -> Path:
+        tasks_dir = Path.cwd() / ".ryu" / "tasks"
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        return tasks_dir
+
+    def validate_task_id(self, task_id: str) -> bool:
+        return bool(_re.match(r'^\d+(-\d+)*$', task_id))
+
+    def parse_task_file(self, path: Path) -> dict[str, Any]:
+        content = path.read_text()
+        try:
+            task = yaml.safe_load(content) or {}
+        except yaml.YAMLError:
+            task = {}
+        task["id"] = path.stem
+        task.setdefault("title", "Untitled")
+        task.setdefault("status", "pending")
+        task.setdefault("atomic", False)
+        task.setdefault("priority", "medium")
+        task.setdefault("blocked_by", [])
+        task.setdefault("description", "")
+        task.setdefault("result", "")
+        task.setdefault("created_at", "")
+        task.setdefault("updated_at", "")
+        return task
+
+    def write_task_file(
+        self,
+        task_id: str,
+        title: str,
+        description: str,
+        atomic: bool = False,
+        status: str = "pending",
+        result: str = "",
+        priority: str = "medium",
+        blocked_by: list[str] | None = None,
+        created_at: str | None = None,
+        updated_at: str | None = None,
+    ) -> Path:
+        tasks_dir = self.get_tasks_dir()
+        path = tasks_dir / f"{task_id}.task"
+        now = datetime.now().isoformat(timespec='seconds')
+        task_data = {
+            "title": title,
+            "status": status,
+            "atomic": atomic,
+            "priority": priority,
+            "blocked_by": blocked_by or [],
+            "created_at": created_at or now,
+            "updated_at": now,
+            "result": result,
+            "description": description,
+        }
+        path.write_text(yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
+        return path
+
+    def get_next_task_id(self, parent_id: str | None = None) -> str:
+        tasks_dir = self.get_tasks_dir()
+        if parent_id:
+            prefix = f"{parent_id}-"
+            existing = [f.stem for f in tasks_dir.glob(f"{prefix}*.task") if "-" not in f.stem[len(prefix):]]
+            if not existing:
+                return f"{parent_id}-1"
+            nums = []
+            for e in existing:
+                try:
+                    nums.append(int(e[len(prefix):]))
+                except ValueError:
+                    pass
+            return f"{parent_id}-{max(nums) + 1 if nums else 1}"
+        else:
+            existing = [f.stem for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+            if not existing:
+                return "1"
+            nums = []
+            for e in existing:
+                try:
+                    nums.append(int(e))
+                except ValueError:
+                    pass
+            return str(max(nums) + 1 if nums else 1)
+
+    def get_child_tasks(self, parent_id: str) -> list[dict[str, Any]]:
+        tasks_dir = self.get_tasks_dir()
+        prefix = f"{parent_id}-"
+        children = []
+        for f in tasks_dir.glob(f"{prefix}*.task"):
+            suffix = f.stem[len(prefix):]
+            if "-" not in suffix:
+                children.append(self.parse_task_file(f))
+        return sorted(children, key=lambda t: int(t["id"].split("-")[-1]) if t["id"].split("-")[-1].isdigit() else 0)
+
+    def get_all_descendants(self, parent_id: str) -> list[dict[str, Any]]:
+        descendants = []
+        children = self.get_child_tasks(parent_id)
+        for child in children:
+            descendants.append(child)
+            descendants.extend(self.get_all_descendants(child["id"]))
+        return descendants
+
+    def update_parent_status(self, task_id: str) -> None:
+        parts = task_id.split("-")
+        if len(parts) <= 1:
+            return
+        parent_id = "-".join(parts[:-1])
+        tasks_dir = self.get_tasks_dir()
+        parent_path = tasks_dir / f"{parent_id}.task"
+        if not parent_path.exists():
+            return
+        children = self.get_child_tasks(parent_id)
+        if children and all(c.get("status") == "complete" for c in children):
+            parent = self.parse_task_file(parent_path)
+            self.write_task_file(
+                parent_id, parent.get("title", ""), parent.get("description", ""),
+                parent.get("atomic", False), "complete", "All subtasks complete",
+                parent.get("priority", "medium"), parent.get("blocked_by", []),
+                parent.get("created_at")
+            )
+            self.update_parent_status(parent_id)
+
+    def is_task_blocked(self, task: dict[str, Any]) -> tuple[bool, list[str]]:
+        blocked_by = task.get("blocked_by", [])
+        if not blocked_by:
+            return False, []
+        tasks_dir = self.get_tasks_dir()
+        blocking = []
+        for blocker_id in blocked_by:
+            blocker_path = tasks_dir / f"{blocker_id}.task"
+            if blocker_path.exists():
+                blocker = self.parse_task_file(blocker_path)
+                if blocker.get("status") != "complete":
+                    blocking.append(blocker_id)
+        return len(blocking) > 0, blocking
+
+    def find_next_atomic_task(self, parent_id: str | None = None) -> dict[str, Any] | None:
+        tasks_dir = self.get_tasks_dir()
+        if parent_id:
+            children = self.get_child_tasks(parent_id)
+        else:
+            top_level = [f for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+            children = sorted(
+                [self.parse_task_file(f) for f in top_level],
+                key=lambda t: int(t["id"]) if t["id"].isdigit() else 0,
+            )
+
+        priority_order = {"high": 0, "medium": 1, "low": 2}
+        children = sorted(children, key=lambda t: priority_order.get(t.get("priority", "medium"), 1))
+
+        for child in children:
+            if child.get("status") == "complete":
+                continue
+            is_blocked, _ = self.is_task_blocked(child)
+            if is_blocked:
+                continue
+            if child.get("atomic"):
+                return child
+            subtask = self.find_next_atomic_task(child["id"])
+            if subtask:
+                return subtask
+        return None

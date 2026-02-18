@@ -1,3 +1,2 @@
-"""ryu-ai package - minimal Quinn-derived agent."""
+"""ryu-ai workspace root. The actual package is ryu_ai/."""
 
-__all__ = ["Config", "Backend", "ExeDevBackend", "OpenRouterBackend", "create_backend", "Ryu"]

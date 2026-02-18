@@ -445,6 +445,71 @@
     }
   },
   {
+    "name": "context_status",
+    "description": "Show a breakdown of conversation context by turn: token usage, priority scores, and categories. Use to understand what is consuming context and identify eviction candidates before resorting to full compaction.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "file_overview",
+    "description": "Generate a compact structural overview of a file or directory without reading the full content into context. For Python files uses AST to list imports, classes, methods with line ranges. For JS/TS uses regex pattern matching. For data files shows top-level keys. For directories shows a tree with file sizes, line counts, and optional Python class/function hints. Prefer this over full file reads when you only need to understand structure.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path to the file or directory to overview."
+        },
+        "depth": {
+          "type": "integer",
+          "description": "For directories: how many levels deep to recurse (default: 2)."
+        },
+        "include_structure": {
+          "type": "boolean",
+          "description": "For directories: include Python class/function hints per file (default: true)."
+        }
+      },
+      "required": ["path"]
+    }
+  },
+  {
+    "name": "evict_file",
+    "description": "Evict all conversation turns containing reads of a specific file from context. Use after you are done editing a file and no longer need its content in context. Frees tokens and keeps context focused. The file path is matched against turn metadata.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path to the file whose read-turns should be evicted."
+        }
+      },
+      "required": ["path"]
+    }
+  },
+  {
+    "description": "Selectively evict conversation turns to free context space. Preferred over compact when only some turns are stale (e.g. old file reads, failed tool calls). Evicted turns are replaced with compact placeholders preserving conversation flow. Use context_status first to identify candidates.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "turn_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Turn IDs to evict (from context_status output). Required for 'manual' strategy."
+        },
+        "strategy": {
+          "type": "string",
+          "description": "Eviction strategy: 'manual' (evict specified turn_ids), 'auto' (evict lowest-priority turns to ~55% usage), 'aggressive' (evict to ~40% usage). Default: 'manual'"
+        }
+      },
+      "required": []
+    }
+  },
+  {
     "name": "sequence",
     "description": "Execute a sequence of tool calls in order. Each step runs after the previous completes. Stops on first error unless continue_on_error is true. Use for composing atomic operations like save+install.",
     "input_schema": {

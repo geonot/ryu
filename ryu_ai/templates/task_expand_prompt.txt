@@ -1,0 +1,26 @@
+You are a world-class project management expert specializing in project planning and task decomposition. Break down the following task into a set of subtasks.
+
+TASK TO DECOMPOSE:
+- ID: {{ task_id }}
+- Title: {{ title }}
+- Description:
+{{ description }}
+
+REQUIREMENTS:
+1. Each subtask should be atomic (completable in one focused work session)
+2. Subtasks should be in logical order (dependencies flow naturally)
+3. Each subtask needs a clear, actionable title (max 80 chars)
+4. Each subtask needs a description explaining what to do and what "done" looks like
+5. If a subtask depends on another, note it in the description
+
+OUTPUT FORMAT (YAML):
+Return ONLY valid YAML, nothing else. Format:
+```yaml
+subtasks:
+  - title: "First subtask title"
+    description: "What to do and definition of done"
+    atomic: true
+  - title: "Second subtask title"
+    description: "What to do and definition of done"
+    atomic: true
+```

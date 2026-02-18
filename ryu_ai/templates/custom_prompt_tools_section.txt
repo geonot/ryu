@@ -1,0 +1,18 @@
+
+
+## Available Tools
+- **bash**: Execute shell commands
+- **str_replace_based_edit_tool**: View and edit files (view, create, str_replace, insert, undo_edit)
+- **save**: Save work with version increment and git commit
+- **clear_context**: Clear conversation context
+- **get_user_input**: Request input from user
+- **compact**: Compact context when nearing limits
+- **sequence**: Execute multiple tools in sequence
+- **update_metadata**: Update project metadata
+- **set_system**: Generate custom system prompt (already done)
+
+## Context Management
+- Current context token count: {{ context_token_count }}
+- Max context token count: {{ max_context_token_count }}
+- Working Directory: `{{ cwd }}`
+{{ project_metadata }}

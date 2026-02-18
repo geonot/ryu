@@ -1,0 +1,386 @@
+"""Smart context management with priority-based eviction."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .backends import Backend
+from .config import Config
+
+log = logging.getLogger("ryu")
+
+
+@dataclass
+class ConversationTurn:
+    """Metadata for a single user→assistant exchange including tool loops."""
+    turn_id: int
+    start_idx: int
+    end_idx: int
+    token_cost: int
+    category: str
+    tool_names: list[str]
+    summary: str
+    file_paths: list[str] = field(default_factory=list)
+    evicted: bool = False
+
+
+class ContextManager:
+    """Priority-based context eviction manager.
+
+    Indexes conversation into logical *turns* (user instruction + all
+    assistant/tool exchanges until the next user instruction). Each turn
+    gets a priority score; the lowest-scoring turns are evicted first,
+    replaced with compact placeholders that preserve conversation flow.
+    """
+
+    SOFT_THRESHOLD = 0.65
+    HARD_THRESHOLD = 0.80
+    PROTECTED_TAIL = 4
+
+    def __init__(self, config: Config, backend: Backend):
+        self.config = config
+        self.backend = backend
+        self.turns: list[ConversationTurn] = []
+
+    # ── turn indexing ─────────────────────────────────────────────────
+    def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
+        self.turns = []
+        if not messages:
+            return self.turns
+
+        turn_id = 0
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            role = msg.get("role", "")
+            content = msg.get("content", [])
+
+            if role == "user" and self._has_text(content):
+                start = i
+                j = i + 1
+                while j < len(messages):
+                    nxt = messages[j]
+                    if nxt.get("role") == "user" and self._has_text(nxt.get("content", [])):
+                        break
+                    j += 1
+                end = j
+
+                turn_msgs = messages[start:end]
+                token_cost = self.backend.count_tokens_estimate(turn_msgs)
+                tool_names = self._extract_tool_names(turn_msgs)
+                category = self._categorize(turn_msgs, tool_names)
+                summary = self._make_summary(turn_msgs, tool_names)
+                file_paths = self._extract_file_paths(turn_msgs)
+
+                self.turns.append(ConversationTurn(
+                    turn_id=turn_id,
+                    start_idx=start,
+                    end_idx=end,
+                    token_cost=token_cost,
+                    category=category,
+                    tool_names=tool_names,
+                    summary=summary,
+                    file_paths=file_paths,
+                ))
+                turn_id += 1
+                i = end
+            else:
+                i += 1
+
+        return self.turns
+
+    # ── priority scoring ──────────────────────────────────────────────
+    def score_turn(self, turn: ConversationTurn) -> float:
+        total = len(self.turns)
+        if turn.turn_id == 0 or turn.turn_id >= total - self.PROTECTED_TAIL:
+            return 1.0
+        if turn.evicted:
+            return 1.0
+
+        _CATEGORY_BASE: dict[str, float] = {
+            "compaction": 0.90,
+            "instruction": 0.60,
+            "tool_chain": 0.40,
+            "file_read": 0.25,
+            "error": 0.15,
+        }
+        base = _CATEGORY_BASE.get(turn.category, 0.40)
+
+        if total > 1:
+            position = turn.turn_id / (total - 1)
+            recency = 0.25 * (position ** 1.5)
+        else:
+            recency = 0.25
+
+        size_penalty = min(0.10, turn.token_cost / 50_000)
+        return max(0.0, min(1.0, base + recency - size_penalty))
+
+    def get_eviction_candidates(self) -> list[tuple[ConversationTurn, float]]:
+        scored = []
+        for turn in self.turns:
+            if turn.evicted:
+                continue
+            score = self.score_turn(turn)
+            if score < 1.0:
+                scored.append((turn, score))
+        scored.sort(key=lambda x: x[1])
+        return scored
+
+    # ── eviction logic ────────────────────────────────────────────────
+    def _available_tokens(self) -> int:
+        return self.config.max_context_token_count - self.config.max_response_token_count
+
+    def should_evict(self, messages: list[dict[str, Any]]) -> bool:
+        current = self.backend.count_tokens_estimate(messages)
+        return current > self._available_tokens() * self.SOFT_THRESHOLD
+
+    def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        self.index_turns(messages)
+        current = self.backend.count_tokens_estimate(messages)
+        avail = self._available_tokens()
+
+        if current <= avail * self.SOFT_THRESHOLD:
+            return messages, 0
+
+        target = int(avail * self.SOFT_THRESHOLD * 0.90)
+        to_free = current - target
+        if to_free <= 0:
+            return messages, 0
+
+        candidates = self.get_eviction_candidates()
+        evict_ids: list[int] = []
+        freed = 0
+        for turn, _score in candidates:
+            if freed >= to_free:
+                break
+            evict_ids.append(turn.turn_id)
+            freed += turn.token_cost
+
+        if not evict_ids:
+            return messages, 0
+
+        log.info("Auto-evicting %d turns to free ~%d tokens", len(evict_ids), freed)
+        return self._do_evict(messages, evict_ids), freed
+
+    def evict_specific(self, messages: list[dict[str, Any]], turn_ids: list[int]) -> tuple[list[dict[str, Any]], int]:
+        self.index_turns(messages)
+        valid: list[int] = []
+        for tid in turn_ids:
+            turn = next((t for t in self.turns if t.turn_id == tid), None)
+            if turn and not turn.evicted and self.score_turn(turn) < 1.0:
+                valid.append(tid)
+        if not valid:
+            return messages, 0
+        freed = sum(t.token_cost for t in self.turns if t.turn_id in valid)
+        return self._do_evict(messages, valid), freed
+
+    def evict_auto_target(self, messages: list[dict[str, Any]], target_pct: float = 0.55) -> tuple[list[dict[str, Any]], int]:
+        self.index_turns(messages)
+        current = self.backend.count_tokens_estimate(messages)
+        avail = self._available_tokens()
+        target = int(avail * target_pct)
+        to_free = current - target
+        if to_free <= 0:
+            return messages, 0
+        candidates = self.get_eviction_candidates()
+        evict_ids: list[int] = []
+        freed = 0
+        for turn, _score in candidates:
+            if freed >= to_free:
+                break
+            evict_ids.append(turn.turn_id)
+            freed += turn.token_cost
+        if not evict_ids:
+            return messages, 0
+        return self._do_evict(messages, evict_ids), freed
+
+    def _do_evict(self, messages: list[dict[str, Any]], turn_ids: list[int]) -> list[dict[str, Any]]:
+        evictions: dict[int, ConversationTurn] = {}
+        for tid in turn_ids:
+            turn = next((t for t in self.turns if t.turn_id == tid), None)
+            if turn:
+                evictions[tid] = turn
+                turn.evicted = True
+        if not evictions:
+            return messages
+
+        new_msgs: list[dict[str, Any]] = []
+        skip_until = -1
+
+        for i, msg in enumerate(messages):
+            if i < skip_until:
+                continue
+
+            evicted_turn = None
+            for turn in evictions.values():
+                if turn.start_idx == i:
+                    evicted_turn = turn
+                    break
+
+            if evicted_turn:
+                tools_str = ", ".join(dict.fromkeys(evicted_turn.tool_names)) if evicted_turn.tool_names else "none"
+                summary = evicted_turn.summary[:200]
+                placeholder = (
+                    f"[context evicted — turn {evicted_turn.turn_id}: {summary} | "
+                    f"tools: {tools_str} | freed ~{evicted_turn.token_cost} tokens]"
+                )
+                new_msgs.append({"role": "user", "content": [{"type": "text", "text": placeholder}]})
+                new_msgs.append({"role": "assistant", "content": [{"type": "text", "text": "[acknowledged — context evicted]"}]})
+                skip_until = evicted_turn.end_idx
+            else:
+                new_msgs.append(msg)
+
+        return new_msgs
+
+    # ── file-content eviction ─────────────────────────────────────────
+    def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
+        self.index_turns(messages)
+        norm = str(Path(file_path).expanduser().resolve())
+        evict_ids: list[int] = []
+        for turn in self.turns:
+            if turn.evicted:
+                continue
+            if self.score_turn(turn) >= 1.0:
+                continue
+            normalized_paths = [str(Path(p).expanduser().resolve()) for p in turn.file_paths]
+            if norm in normalized_paths:
+                evict_ids.append(turn.turn_id)
+        if not evict_ids:
+            return messages, 0
+        freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
+        return self._do_evict(messages, evict_ids), freed
+
+    # ── reporting ─────────────────────────────────────────────────────
+    def get_context_report(self, messages: list[dict[str, Any]]) -> str:
+        self.index_turns(messages)
+        current = self.backend.count_tokens_estimate(messages)
+        avail = self._available_tokens()
+        pct = (current / avail * 100) if avail > 0 else 0
+
+        lines = [
+            f"Context: {current:,} / {avail:,} tokens ({pct:.1f}%)",
+            f"Turns: {len(self.turns)} ({sum(1 for t in self.turns if t.evicted)} evicted)",
+            "",
+            f"{'':2s}{'ID':>3}  {'Tokens':>8}  {'Score':>5}  {'Cat':<12}  {'Files':<20}  Summary",
+            f"{'':2s}{'':->3}  {'':->8}  {'':->5}  {'':->12}  {'':->20}  {'':->40}",
+        ]
+        for turn in self.turns:
+            score = self.score_turn(turn)
+            flag = "x " if turn.evicted else ("P " if score >= 1.0 else "  ")
+            files_str = ", ".join(Path(f).name for f in turn.file_paths[:3]) if turn.file_paths else ""
+            if len(turn.file_paths) > 3:
+                files_str += f" +{len(turn.file_paths) - 3}"
+            lines.append(
+                f"{flag}{turn.turn_id:>3}  {turn.token_cost:>8,}  {score:>5.2f}  {turn.category:<12}  "
+                f"{files_str:<20}  {turn.summary[:50]}"
+            )
+        return "\n".join(lines)
+
+    # ── helpers ───────────────────────────────────────────────────────
+    @staticmethod
+    def _has_text(content: Any) -> bool:
+        if isinstance(content, str):
+            return True
+        if isinstance(content, list):
+            return any(b.get("type") == "text" for b in content)
+        return False
+
+    @staticmethod
+    def _extract_tool_names(messages: list[dict[str, Any]]) -> list[str]:
+        names: list[str] = []
+        for msg in messages:
+            for block in (msg.get("content") or []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    names.append(block.get("name", "unknown"))
+        return names
+
+    @staticmethod
+    def _categorize(messages: list[dict[str, Any]], tool_names: list[str]) -> str:
+        first_content = messages[0].get("content", [])
+        first_text = ""
+        if isinstance(first_content, list):
+            for b in first_content:
+                if b.get("type") == "text":
+                    first_text = b.get("text", "")
+                    break
+        elif isinstance(first_content, str):
+            first_text = first_content
+
+        if first_text.startswith("[COMPACTION CONTEXT]") or first_text.startswith("[CRASHOVER"):
+            return "compaction"
+
+        if not tool_names:
+            return "instruction"
+
+        has_error = False
+        for msg in messages:
+            for block in (msg.get("content") or []):
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    txt = block.get("content", "")
+                    if isinstance(txt, str) and txt.startswith("Error"):
+                        has_error = True
+
+        read_tools = {"str_replace_based_edit_tool", "multi_file_read"}
+        if all(t in read_tools for t in tool_names):
+            view_only = True
+            for msg in messages:
+                for block in (msg.get("content") or []):
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        if block.get("name") == "str_replace_based_edit_tool":
+                            if block.get("input", {}).get("command") != "view":
+                                view_only = False
+            if view_only:
+                return "file_read"
+
+        if has_error and len(tool_names) <= 2:
+            return "error"
+
+        return "tool_chain"
+
+    @staticmethod
+    def _extract_file_paths(messages: list[dict[str, Any]]) -> list[str]:
+        paths: list[str] = []
+        for msg in messages:
+            for block in (msg.get("content") or []):
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name = block.get("name", "")
+                inp = block.get("input", {}) or {}
+                if name == "str_replace_based_edit_tool":
+                    p = inp.get("path", "")
+                    if p:
+                        paths.append(p)
+                elif name == "multi_file_read":
+                    for f in (inp.get("files") or []):
+                        p = f.get("path", "")
+                        if p:
+                            paths.append(p)
+                elif name == "multi_file_edit":
+                    for e in (inp.get("edits") or []):
+                        p = e.get("path", "")
+                        if p:
+                            paths.append(p)
+                elif name == "file_overview":
+                    p = inp.get("path", "")
+                    if p:
+                        paths.append(p)
+        return list(dict.fromkeys(paths))
+
+    @staticmethod
+    def _make_summary(messages: list[dict[str, Any]], tool_names: list[str]) -> str:
+        first_text = ""
+        content = messages[0].get("content", [])
+        if isinstance(content, list):
+            for b in content:
+                if b.get("type") == "text":
+                    first_text = b.get("text", "")[:120]
+                    break
+        elif isinstance(content, str):
+            first_text = content[:120]
+        if tool_names:
+            tools_str = ", ".join(dict.fromkeys(tool_names))
+            return f"{first_text.strip()} [tools: {tools_str}]"
+        return first_text.strip()

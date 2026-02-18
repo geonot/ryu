@@ -1,0 +1,7 @@
+CONTEXT CRASHOVER REQUEST:
+Context must be cleared completely. Produce a short, structured summary
+that contains ONLY the essential facts required to continue work (bulleted), any pending tasks,
+and the minimal state needed for the next user instruction. Respond concisely with 
+
+a short instruction set that will be re-sent after context is cleared.
+
