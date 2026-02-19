@@ -11,19 +11,20 @@ from textual.binding import Binding
 from textual.containers import ScrollableContainer, Vertical
 from textual.widgets import Static, TextArea, Collapsible
 from textual.message import Message
+from textual.markup import escape
 
 from ryu_ai import Ryu
 
 
 class MessageBlock(Static):
     def __init__(self, content: str, role: str = "user") -> None:
-        super().__init__(content)
+        super().__init__(escape(content))
         self.role = role
 
 
 class ToolOutput(Static):
     def __init__(self, output: str) -> None:
-        super().__init__(output)
+        super().__init__(escape(output))
         self.styles.max_height = 15
         self.styles.overflow_y = "auto"
         self.styles.padding = (0, 1)
@@ -56,14 +57,14 @@ class ToolBlock(Static):
         first_line = lines[0][:80]
         if len(lines[0]) > 80 or len(lines) > 1:
             first_line += "..."
-        return first_line
+        return escape(first_line)
 
     def update_output(self, output: str) -> None:
         self.output = output
         if self._collapsible:
             self._collapsible.title = self._get_summary()
             output_widget = self._collapsible.query_one(ToolOutput)
-            output_widget.update(output)
+            output_widget.update(escape(output))
 
 
 class ConversationPane(ScrollableContainer):
@@ -288,7 +289,7 @@ class RyuTUI(App):
         
         config_msg = "\n".join(lines)
         pane = self.query_one("#conversation", ConversationPane)
-        block = Static(config_msg)
+        block = Static(escape(config_msg))
         block.styles.color = "#666688"
         block.styles.margin = (0, 0, 1, 0)
         pane.mount(block)
@@ -370,7 +371,7 @@ class RyuTUI(App):
                 self.ryu.api.send_message, self.ryu.messages, augmented_system
             )
         except Exception as e:
-            self._add_message(f"API error: {e}", "assistant")
+            self._add_message(f"API error: {escape(str(e))}", "assistant")
             return
 
         await self._handle_response(resp)
@@ -480,7 +481,7 @@ class RyuTUI(App):
                         self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": f"Context focused on task {focus_task_id}. Continue working on this task."}]})
                         await self._handle_response(resp)
                     except Exception as e:
-                        self._add_message(f"API error: {e}", "assistant")
+                        self._add_message(f"API error: {escape(str(e))}", "assistant")
                     return
 
                 self._update_tool(tb, result)
@@ -530,7 +531,7 @@ class RyuTUI(App):
                     self.ryu.api.send_message, self.ryu.messages, augmented_system
                 )
             except Exception as e:
-                self._add_message(f"API error: {e}", "assistant")
+                self._add_message(f"API error: {escape(str(e))}", "assistant")
                 return
 
     async def _get_user_input_async(self, prompt: str) -> str:
