@@ -36,7 +36,7 @@ class ToolBlock(Static):
         self.output = output
         self._collapsible: Collapsible | None = None
         super().__init__()
-        self.border_title = tool_name.split("(")[0]
+        self.border_title = escape(tool_name.split("(")[0])
 
     def compose(self) -> ComposeResult:
         summary = self._get_summary()
