@@ -384,7 +384,53 @@ class Ryu:
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
-    # ── system prompt building ────────────────────────────────────────
+    def _focus_on_task(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
+        task_id = task.get("id", "")
+        title = task.get("title", "Untitled")
+        description = task.get("description", "")
+        priority = task.get("priority", "medium")
+        atomic = task.get("atomic", False)
+        blocked_by = task.get("blocked_by", [])
+
+        metadata = self._load_project_metadata()
+
+        lines = [
+            f"[FOCUS TASK] Task {task_id}: {title}",
+            f"\nPriority: {priority}",
+            f"Atomic: {atomic}",
+        ]
+        if blocked_by:
+            lines.append(f"Blocked by: {', '.join(blocked_by)}")
+        lines.append(f"\nDescription:\n{description}")
+
+        if metadata:
+            lines.append(f"\n{metadata}")
+
+        file_contents: list[str] = []
+        for fp in include_files:
+            p = Path(fp).expanduser()
+            if p.exists():
+                try:
+                    content = p.read_text()
+                    file_contents.append(f"--- {p} ---\n{content}")
+                except Exception as e:
+                    file_contents.append(f"--- {p} ---\nError reading file: {e}")
+            else:
+                file_contents.append(f"--- {p} ---\nFile not found")
+
+        if file_contents:
+            lines.append("\n## Included Files")
+            lines.append("\n\n".join(file_contents))
+
+        if additional_context:
+            lines.append(f"\n## Additional Context\n{additional_context}")
+
+        focus_message = "\n".join(lines)
+        self.messages = []
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
+
+        return f"Context cleared and focused on task {task_id}: {title}"
+
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
 

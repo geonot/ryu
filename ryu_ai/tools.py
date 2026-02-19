@@ -97,6 +97,7 @@ class ToolExecutor:
             "task_complete": lambda i: f"task_complete: {i.get('task_id', '')}",
             "task_next": lambda i: "task_next",
             "task_expand": lambda i: f"task_expand: {i.get('task_id', '')}",
+            "focus_task": lambda i: f"focus_task: {i.get('task_id', '')}",
             "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
             "str_replace_based_edit_tool": _fmt_edit,
             "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
@@ -225,6 +226,8 @@ class ToolExecutor:
                 return self._exec_task_next()
             elif name == "task_expand":
                 return self._exec_task_expand(inp)
+            elif name == "focus_task":
+                return self._exec_focus_task(inp)
             elif name == "bash":
                 return self._exec_bash(inp)
             elif name == "file_overview":
@@ -522,6 +525,22 @@ class ToolExecutor:
         if children:
             return f"Error: Task {task_id} already has {len(children)} subtasks."
         return self.agent._expand_task_with_ai(task)
+
+    def _exec_focus_task(self, inp: dict) -> str:
+        tm = self.task_mgr
+        task_id = inp.get("task_id", "")
+        if not task_id:
+            return "Error: No task_id provided"
+        if not tm.validate_task_id(task_id):
+            return f"Error: Invalid task ID format: {task_id}"
+        tasks_dir = tm.get_tasks_dir()
+        path = tasks_dir / f"{task_id}.task"
+        if not path.exists():
+            return f"Error: Task {task_id} not found"
+        task = tm.parse_task_file(path)
+        include_files = inp.get("include_files") or []
+        additional_context = inp.get("additional_context", "")
+        return self.agent._focus_on_task(task, include_files, additional_context)
 
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
