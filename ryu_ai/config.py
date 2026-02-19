@@ -12,6 +12,45 @@ import yaml
 
 log = logging.getLogger("ryu")
 
+# ── Project type presets ──────────────────────────────────────────────────────
+PROJECT_TYPE_PRESETS: dict[str, dict[str, str]] = {
+    "rust": {
+        "build_command": "cargo build",
+        "test_command": "cargo test",
+        "run_command": "cargo run",
+    },
+    "python": {
+        "build_command": "",
+        "test_command": "pytest",
+        "run_command": "python -m {module}",
+    },
+    "node": {
+        "build_command": "npm run build",
+        "test_command": "npm test",
+        "run_command": "npm start",
+    },
+    "web-fullstack": {
+        "build_command": "npm run build",
+        "test_command": "npm test",
+        "run_command": "npm run dev",
+    },
+    "go": {
+        "build_command": "go build ./...",
+        "test_command": "go test ./...",
+        "run_command": "go run .",
+    },
+    "java": {
+        "build_command": "mvn package -q",
+        "test_command": "mvn test",
+        "run_command": "java -jar target/*.jar",
+    },
+    "cpp": {
+        "build_command": "cmake --build build",
+        "test_command": "ctest --test-dir build",
+        "run_command": "./build/app",
+    },
+}
+
 # Patterns considered dangerous for shell execution
 DANGEROUS_COMMAND_PATTERNS: list[str] = [
     r"\brm\s+-[^\s]*r[^\s]*f",      # rm -rf variants
@@ -73,6 +112,13 @@ class Config:
     api_read_timeout: float = 300.0
     api_connect_timeout: float = 30.0
     dangerous_commands: str = "warn"  # warn | block | allow
+    # ── project identity ──────────────────────────────────────────────
+    project_name: str = ""
+    project_type: str = ""  # rust | python | node | web-fullstack | go | java | cpp
+    # ── project commands (override preset defaults when set) ──────────
+    build_command: str = ""
+    run_command: str = ""
+    test_command: str = ""
 
     def get_proxy_url(self) -> str:
         if not self.proxy_subdomains:
@@ -92,6 +138,15 @@ class Config:
     def ensure_dirs(self) -> None:
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.get_context_dir().mkdir(exist_ok=True)
+
+    def get_effective_commands(self) -> dict[str, str]:
+        """Return build/run/test commands, falling back to project_type preset."""
+        preset = PROJECT_TYPE_PRESETS.get(self.project_type, {}) if self.project_type else {}
+        return {
+            "build": self.build_command or preset.get("build_command", ""),
+            "run": self.run_command or preset.get("run_command", ""),
+            "test": self.test_command or preset.get("test_command", ""),
+        }
 
     @classmethod
     def load(cls, project_config_path: Path | None = None) -> "Config":

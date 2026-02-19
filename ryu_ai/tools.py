@@ -99,6 +99,9 @@ class ToolExecutor:
             "task_expand": lambda i: f"task_expand: {i.get('task_id', '')}",
             "focus_task": lambda i: f"focus_task: {i.get('task_id', '')}",
             "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
+            "build": lambda i: f"build: {_trunc(i.get('args', ''), 60)}",
+            "run": lambda i: f"run: {_trunc(i.get('args', ''), 60)}",
+            "test": lambda i: f"test: {_trunc(i.get('args', ''), 60)}",
             "str_replace_based_edit_tool": _fmt_edit,
             "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
             "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
@@ -230,6 +233,12 @@ class ToolExecutor:
                 return self._exec_focus_task(inp)
             elif name == "bash":
                 return self._exec_bash(inp)
+            elif name == "build":
+                return self._exec_project_cmd("build", inp)
+            elif name == "run":
+                return self._exec_project_cmd("run", inp)
+            elif name == "test":
+                return self._exec_project_cmd("test", inp)
             elif name == "file_overview":
                 return self._exec_file_overview(inp)
             elif name == "multi_file_read":
@@ -492,7 +501,30 @@ class ToolExecutor:
             task.get("created_at"),
         )
         tm.update_parent_status(task_id)
-        return f"Task {task_id} marked complete" + (f": {result}" if result else "")
+        commit_info = self._auto_commit_task(task_id, task.get("title", ""))
+        return f"Task {task_id} marked complete" + (f": {result}" if result else "") + commit_info
+
+    def _auto_commit_task(self, task_id: str, title: str) -> str:
+        """Silently git-add-and-commit if there are pending changes."""
+        cwd = Path.cwd()
+        try:
+            status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=cwd, capture_output=True, text=True, timeout=10,
+            )
+            if status.returncode != 0 or not status.stdout.strip():
+                return ""
+            subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True, timeout=15)
+            msg = f"task {task_id}: {title}"
+            commit = subprocess.run(
+                ["git", "commit", "-m", msg],
+                cwd=cwd, capture_output=True, text=True, timeout=15,
+            )
+            if commit.returncode == 0:
+                return f" | committed: {msg}"
+        except Exception:
+            pass
+        return ""
 
     def _exec_task_next(self) -> str:
         task = self.task_mgr.find_next_atomic_task()
@@ -560,6 +592,23 @@ class ToolExecutor:
                         out += f"\n[Exit code: {result.returncode}]"
                     return out.strip()
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+        out = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0:
+            out += f"\n[Exit code: {result.returncode}]"
+        return out.strip()
+
+    def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
+        """Execute a configured project build/run/test command."""
+        cmds = self.config.get_effective_commands()
+        base_cmd = cmds.get(cmd_name, "")
+        if not base_cmd:
+            return (
+                f"Error: No '{cmd_name}' command configured. "
+                f"Set '{cmd_name}_command' in .ryu/config.yml or set 'project_type' for preset defaults."
+            )
+        extra_args = inp.get("args", "").strip()
+        full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
+        result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"

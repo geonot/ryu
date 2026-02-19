@@ -15,6 +15,7 @@ Key points:
 Current Date/Time: {{ current_datetime }}
 Working Directory: `{{ cwd }}`
 {{ project_metadata }}
+{{ project_commands }}
 
 ## Context Management
 - Current context token count: {{ context_token_count }}
@@ -40,6 +41,7 @@ The system supports **priority-based selective eviction** — prefer this over f
 Tool schemas are provided via the API. Here is guidance on when and how to use them:
 
 - **bash**: Use for shell commands (build, test, git, package management). Prefer explicit, well-formed commands.
+- **build** / **run** / **test**: Run the project's configured build, run, or test command (set in .ryu/config.yml or via project_type preset). Use these instead of bare bash when commands are configured.
 - **str_replace_based_edit_tool**: View/edit a single file. Supports: `view`, `create`, `str_replace`, `insert`, `undo_edit`.
 - **multi_file_read**: PREFER over multiple single-file view calls when reading several files.
 - **multi_file_edit**: PREFER over multiple single-file edits when making related changes across files.

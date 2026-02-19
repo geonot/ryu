@@ -13,7 +13,7 @@ from typing import Any, List
 import yaml
 
 from .backends import Backend, OpenRouterBackend, create_backend
-from .config import BACKEND_NAMES, MODEL_ALIASES, Config
+from .config import BACKEND_NAMES, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
 from .context import ContextManager
 from .tools import ToolExecutor
 
@@ -68,6 +68,8 @@ class Ryu:
             return self._cmd_status()
         elif cmd == "/context":
             return self.context_mgr.get_context_report(self.messages)
+        elif cmd == "/project":
+            return self._cmd_project()
         elif cmd == "/help":
             return self._cmd_help()
         return None  # not a known command
@@ -206,6 +208,33 @@ class Ryu:
             lines.append(f"  {name}{marker}")
         return "\n".join(lines)
 
+    def _cmd_project(self) -> str:
+        cfg = self.config
+        cmds = cfg.get_effective_commands()
+        lines = ["Project config (.ryu/config.yml):"]
+        lines.append(f"  name:  {cfg.project_name or '(not set)'}")
+        lines.append(f"  type:  {cfg.project_type or '(not set)'}")
+        lines.append("")
+        lines.append("Commands (effective):")
+        for cmd_name in ("build", "run", "test"):
+            val = cmds.get(cmd_name, "")
+            source = ""
+            explicit = getattr(cfg, f"{cmd_name}_command", "")
+            if explicit:
+                source = " [config]"
+            elif cfg.project_type and val:
+                source = f" [preset:{cfg.project_type}]"
+            lines.append(f"  {cmd_name:<6} {val or '(not set)'}{source}")
+        lines.append("")
+        lines.append("Available project types:")
+        from .config import PROJECT_TYPE_PRESETS
+        for pt, preset in PROJECT_TYPE_PRESETS.items():
+            lines.append(f"  {pt}")
+        lines.append("")
+        lines.append("Set in .ryu/config.yml:  project_type, project_name,")
+        lines.append("  build_command, run_command, test_command")
+        return "\n".join(lines)
+
     def _cmd_status(self) -> str:
         ctx = self.api.count_tokens_estimate(self.messages)
         avail = self.config.max_context_token_count - self.config.max_response_token_count
@@ -234,6 +263,7 @@ class Ryu:
             "  /models refresh      Refresh model list from API\n"
             "  /backend [name]      Show or switch the API backend\n"
             "  /backends            List available backends\n"
+            "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
             "  /help                Show this help"
@@ -280,10 +310,9 @@ class Ryu:
             metadata = json.loads(metadata_path.read_text())
             if not metadata:
                 return ""
-            lines = ["\n## Project Metadata"]
-            for key, value in metadata.items():
-                lines.append(f"- **{key}**: {value}")
-            return "\n".join(lines)
+            # Compact single-line format to save context tokens
+            pairs = ", ".join(f"{k}: {v}" for k, v in metadata.items())
+            return f"\n## Project Metadata\n{pairs}"
         except (json.JSONDecodeError, FileNotFoundError):
             return ""
 
@@ -457,18 +486,38 @@ class Ryu:
 
         metadata_section = self._load_project_metadata()
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
-
-        tools_list = getattr(self.config, "tools", []) or []
-        if tools_list:
-            tools_text_lines = ["\n\nAvailable tools (the model may choose to call these):"]
-            for t in tools_list:
-                name = t.get("name")
-                desc = t.get("description", "")
-                inp = t.get("input_schema", {})
-                tools_text_lines.append(f"- {name}: {desc} Inputs: {inp}")
-            base_system = base_system + "\n" + "\n".join(tools_text_lines)
+        base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
         return base_system
+
+    def _build_project_commands_section(self) -> str:
+        """Build a compact project identity + commands section for the system prompt."""
+        cmds = self.config.get_effective_commands()
+        has_identity = self.config.project_type or self.config.project_name
+        has_commands = any(cmds.values())
+
+        if not has_identity and not has_commands:
+            return ""
+
+        lines: list[str] = ["\n## Project"]
+        if self.config.project_name:
+            lines.append(f"- **name**: {self.config.project_name}")
+        if self.config.project_type:
+            lines.append(f"- **type**: {self.config.project_type}")
+            preset_keys = list(PROJECT_TYPE_PRESETS.get(self.config.project_type, {}).keys())
+            if preset_keys:
+                lines.append(f"  (preset: {', '.join(preset_keys)})")
+
+        if has_commands:
+            lines.append("\n## Project Commands")
+            for cmd_name in ("build", "run", "test"):
+                cmd_val = cmds.get(cmd_name, "")
+                if cmd_val:
+                    lines.append(f"- **{cmd_name}**: `{cmd_val}`  → use `{cmd_name}` tool")
+                else:
+                    lines.append(f"- **{cmd_name}**: *(not configured)*")
+
+        return "\n".join(lines)
 
     # ── conversation loop ─────────────────────────────────────────────
     def send_user_message(self, text: str) -> None:

@@ -317,9 +317,49 @@
           "description": "Shell command to run"
         }
       },
-      "required": [
-        "command"
-      ]
+      "required": ["command"]
+    }
+  },
+  {
+    "name": "build",
+    "description": "Run the project's configured build command (from .ryu/config.yml build_command or project_type preset). Appends optional extra args.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "string",
+          "description": "Optional extra arguments to append (e.g. '--release', '--features foo')"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "run",
+    "description": "Run the project's configured run command (from .ryu/config.yml run_command or project_type preset). Appends optional extra args.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "string",
+          "description": "Optional extra arguments to append (e.g. '--port 8080', '-- --help')"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "test",
+    "description": "Run the project's configured test command (from .ryu/config.yml test_command or project_type preset). Appends optional extra args.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "string",
+          "description": "Optional extra arguments to append (e.g. '-k test_name', '--no-capture', '-- --nocapture')"
+        }
+      },
+      "required": []
     }
   },
   {
