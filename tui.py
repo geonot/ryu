@@ -11,6 +11,7 @@ from textual.binding import Binding
 from textual.containers import ScrollableContainer, Vertical
 from textual.widgets import Static, TextArea, Collapsible
 from textual.message import Message
+from textual.markup import escape
 
 from ryu_ai import Ryu
 
