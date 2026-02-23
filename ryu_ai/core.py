@@ -413,7 +413,7 @@ class Ryu:
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
-    def _focus_on_task(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
+    def _build_focus_message(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
         task_id = task.get("id", "")
         title = task.get("title", "Untitled")
         description = task.get("description", "")
@@ -454,11 +454,7 @@ class Ryu:
         if additional_context:
             lines.append(f"\n## Additional Context\n{additional_context}")
 
-        focus_message = "\n".join(lines)
-        self.messages = []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
-
-        return f"Context cleared and focused on task {task_id}: {title}"
+        return "\n".join(lines)
 
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
@@ -559,6 +555,8 @@ class Ryu:
             context_cleared = False
             compaction_triggered = False
             compaction_summary = ""
+            focus_triggered = False
+            focus_message = ""
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
@@ -568,7 +566,8 @@ class Ryu:
                     tool_desc = te.format_tool_call(tool_name, tool_input)
                     log.info("Tool: %s", tool_desc)
                     print(f"[tool] {tool_desc}")
-                    te.exec_tool(tool_use)
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": "Context cleared."})
+                    te.ctx.messages = []
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
@@ -617,6 +616,13 @@ class Ryu:
                     compaction_triggered = True
                     break
 
+                if result.startswith("__FOCUS_TASK__:"):
+                    focus_message = result[len("__FOCUS_TASK__:"):]
+                    log.info("Focus task triggered")
+                    print("[result] Context cleared and focused on task")
+                    focus_triggered = True
+                    break
+
                 if result:
                     result_preview = te.truncate_output(result, 200)
                     log.info("Result: %s", result_preview)
@@ -637,6 +643,18 @@ class Ryu:
             if compaction_triggered:
                 self._execute_compaction(compaction_summary)
                 return
+
+            if focus_triggered:
+                self.messages = []
+                self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
+                try:
+                    augmented_system = self._build_system_prompt()
+                    resp = self.api.send_message(self.messages, system=augmented_system)
+                except Exception as e:
+                    log.error("API error after focus_task: %s", e)
+                    print(f"API error after focus_task: {e}")
+                    return
+                continue
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})

@@ -572,7 +572,8 @@ class ToolExecutor:
         task = tm.parse_task_file(path)
         include_files = inp.get("include_files") or []
         additional_context = inp.get("additional_context", "")
-        return self.agent._focus_on_task(task, include_files, additional_context)
+        focus_message = self.agent._build_focus_message(task, include_files, additional_context)
+        return f"__FOCUS_TASK__:{focus_message}"
 
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
@@ -838,6 +839,9 @@ class ToolExecutor:
                 return "__CLEAR_CONTEXT__"
             if result.startswith("__COMPACT__:"):
                 results.append(f"Step {i + 1} ({tool_name}): Compaction triggered")
+                return result
+            if result.startswith("__FOCUS_TASK__:"):
+                results.append(f"Step {i + 1} ({tool_name}): Focus task triggered")
                 return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
             if not continue_on_error and ("Error" in result or "failed" in result.lower()):

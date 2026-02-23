@@ -2764,7 +2764,8 @@ Start directly with "You are..." or similar."""
                     tool_desc = self._format_tool_call(tool_name, tool_input)
                     log.info("Tool: %s", tool_desc)
                     print(f"[tool] {tool_desc}")
-                    self._exec_tool_do(tool_use)
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": "Context cleared."})
+                    self.messages = []
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
