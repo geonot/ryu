@@ -276,8 +276,9 @@ class OpenRouterBackend(Backend):
         if message.tool_calls:
             for tc in message.tool_calls:
                 try:
-                    input_data = json.loads(tc.function.arguments)
-                except (json.JSONDecodeError, AttributeError):
+                    args = tc.function.arguments
+                    input_data = json.loads(args) if args else {}
+                except (json.JSONDecodeError, AttributeError, TypeError):
                     input_data = {}
                 content.append({
                     "type": "tool_use",
@@ -415,8 +416,9 @@ class GoogleBackend(Backend):
         if message.tool_calls:
             for tc in message.tool_calls:
                 try:
-                    input_data = json.loads(tc.function.arguments)
-                except (json.JSONDecodeError, AttributeError):
+                    args = tc.function.arguments
+                    input_data = json.loads(args) if args else {}
+                except (json.JSONDecodeError, AttributeError, TypeError):
                     input_data = {}
                 content.append({
                     "type": "tool_use",
