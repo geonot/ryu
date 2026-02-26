@@ -12,7 +12,7 @@ from typing import Any, List
 
 import yaml
 
-from .backends import Backend, OpenRouterBackend, create_backend
+from .backends import Backend, GoogleBackend, OpenRouterBackend, create_backend
 from .config import BACKEND_NAMES, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
 from .context import ContextManager
 from .tools import ToolExecutor

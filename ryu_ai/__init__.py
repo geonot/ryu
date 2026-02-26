@@ -1,7 +1,7 @@
 """ryu-ai package — minimal Quinn-derived AI agent."""
 
-from .backends import Backend, ExeDevBackend, OpenRouterBackend, create_backend
-from .config import Config
+from .backends import Backend, ExeDevBackend, GoogleBackend, OpenRouterBackend, create_backend
+from .config import BACKEND_NAMES, Config, MODEL_ALIASES
 from .context import ContextManager, ConversationTurn
 from .core import Ryu, main
 from .file_overview import dir_overview, file_structure_overview
@@ -10,8 +10,8 @@ from .tasks import TaskManager
 from .tools import ToolExecutor
 
 __all__ = [
-    "Backend", "ExeDevBackend", "OpenRouterBackend", "create_backend",
-    "Config",
+    "Backend", "ExeDevBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
+    "BACKEND_NAMES", "Config", "MODEL_ALIASES",
     "ContextManager", "ConversationTurn",
     "Ryu", "main",
     "file_structure_overview", "dir_overview",

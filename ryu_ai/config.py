@@ -70,6 +70,14 @@ _EXE_DEV_ALIASES: dict[str, str] = {
     "haiku": "claude-3-5-haiku-20241022",
 }
 
+_GOOGLE_ALIASES: dict[str, str] = {
+    "gemini": "gemini-2.0-pro",
+    "gemini-pro": "gemini-1.5-pro",
+    "gemini-flash": "gemini-1.5-flash",
+    "gemini-2": "gemini-2.0-pro",
+    "gemini-3": "gemini-3.1-pro-preview",
+}
+
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "opus": "anthropic/claude-opus-4-6",
@@ -82,6 +90,7 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
     "exe.dev": _EXE_DEV_ALIASES,
+    "google": _GOOGLE_ALIASES,
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
 }
 
@@ -95,6 +104,7 @@ class Config:
     backend: str = "exe.dev"
     model: str = ""
     openrouter_api_key: str = ""
+    google_api_key: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0
