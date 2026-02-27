@@ -1,4 +1,15 @@
 # Changelog
+- **[68]** (2026-02-27 06:42) Fix slot validation and ledger entry errors
+
+1. Fix LedgerEntry autoincrement: Add autoincrement=True to id column
+   - Without this, SQLite doesn't auto-generate primary keys
+   
+2. Fix slot grid validation: Change from column-major to row-major
+   - Grid is generated as grid[row][col] but validation expected grid[col][row]
+   - Now validates 5x3 grid correctly
+   
+3. Fix LedgerEntry metadata column name in enhanced_spin_endpoint.py
+   - Changed metadata= to meta= to match model column name
 - **[67]** (2026-02-26 21:08) fix: handle None tool arguments in OpenRouter/Google backends
 
 Some models return None for tool call arguments, causing json.loads(None)

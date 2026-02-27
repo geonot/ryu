@@ -693,15 +693,24 @@ class GoogleBackend(Backend):
     """Talks to Google Gemini API via the OpenAI SDK compatibility layer.
 
     Google provides an OpenAI-compatible endpoint at https://generativelanguage.googleapis.com/v1beta/
-    which accepts OpenAI-style requests for Gemini models."""
+    which accepts OpenAI-style requests for Gemini models.
+
+    Supports key rotation:
+    - First checks GOOGLE_API_KEY / GEMINI_API_KEY env vars or google_api_key config
+    - Falls back to ~/.gemini/valid.keys file (one key per line)
+    - Rotates through keys on authentication errors"""
 
     def __init__(self, config: Config):
         self.config = config
-        api_key = config.google_api_key or os.environ.get("GOOGLE_API_KEY", "")
-        if not api_key:
+        self._keys: list[str] = []
+        self._current_key_index: int = 0
+        self._failed_keys: set[int] = set()
+        self._load_keys(config)
+        if not self._keys:
             raise ValueError(
                 "Google API key not configured.\n"
-                "Set 'google_api_key' in ~/.ryu/config.yml or export GOOGLE_API_KEY."
+                "Set 'google_api_key' in ~/.ryu/config.yml, export GOOGLE_API_KEY or GEMINI_API_KEY,\n"
+                "or create ~/.gemini/valid.keys with one API key per line."
             )
         try:
             import openai as _openai
@@ -710,10 +719,29 @@ class GoogleBackend(Backend):
                 "The 'openai' package is required for the Google backend.\n"
                 "Install it with: pip install openai"
             )
+        self._init_client()
+
+    def _load_keys(self, config: Config) -> None:
+        env_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+        if env_key:
+            self._keys = [env_key]
+            return
+        if config.google_api_key:
+            self._keys = [config.google_api_key]
+            return
+        keys_file = Path.home() / ".gemini" / "valid.keys"
+        if keys_file.exists():
+            with open(keys_file) as f:
+                lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+            self._keys = lines
+
+    def _init_client(self) -> None:
+        import openai as _openai
+        api_key = self._keys[self._current_key_index]
         self.client = _openai.OpenAI(
             api_key=api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=config.api_read_timeout,
+            timeout=self.config.api_read_timeout,
         )
 
     @property
@@ -721,6 +749,27 @@ class GoogleBackend(Backend):
         return "google"
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        total_keys = len(self._keys)
+        attempts = 0
+        last_error: Exception | None = None
+
+        while attempts < total_keys:
+            try:
+                return self._send_message_impl(messages, system)
+            except Exception as e:
+                last_error = e
+                self._failed_keys.add(self._current_key_index)
+                key_label = f"key #{self._current_key_index + 1}/{total_keys}"
+                print(f"[GoogleBackend] {key_label} failed: {type(e).__name__}: {e}", file=sys.stderr)
+                if self._failed_keys == set(range(total_keys)):
+                    print(f"[GoogleBackend] All {total_keys} keys exhausted", file=sys.stderr)
+                    raise
+                self._rotate_key()
+                attempts += 1
+
+        raise last_error or RuntimeError("All API keys failed")
+
+    def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
         gemini_messages = self._to_gemini_messages(messages, system)
         tools_cfg = getattr(self.config, "tools", []) or []
         gemini_tools = self._to_gemini_tools(tools_cfg)
@@ -733,6 +782,12 @@ class GoogleBackend(Backend):
             kwargs["tools"] = gemini_tools
         resp = self.client.chat.completions.create(**kwargs)
         return self._to_anthropic_response(resp)
+
+    def _rotate_key(self) -> None:
+        self._current_key_index = (self._current_key_index + 1) % len(self._keys)
+        while self._current_key_index in self._failed_keys:
+            self._current_key_index = (self._current_key_index + 1) % len(self._keys)
+        self._init_client()
 
     @staticmethod
     def _to_gemini_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
