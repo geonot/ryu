@@ -104,6 +104,7 @@ class Config:
     backend: str = "exe.dev"
     model: str = ""
     openrouter_api_key: str = ""
+    google_api_keys: list[str] = field(default_factory=list)
     google_api_key: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0

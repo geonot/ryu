@@ -1,4 +1,10 @@
 # Changelog
+- **[69]** (2026-02-27 18:09) Add key rotation to GoogleBackend: fallback to ~/.gemini/valid.keys, rotate on auth errors
+
+- Load keys from GOOGLE_API_KEY / GEMINI_API_KEY env, config.google_api_key, or ~/.gemini/valid.keys
+- Rotate through keys on any API error, tracking failed keys
+- Print feedback to stderr on each key failure and when all keys exhausted
+- Skip failed keys when rotating, re-initialize client with new key
 - **[68]** (2026-02-27 06:42) Fix slot validation and ledger entry errors
 
 1. Fix LedgerEntry autoincrement: Add autoincrement=True to id column

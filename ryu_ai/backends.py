@@ -298,16 +298,34 @@ class GoogleBackend(Backend):
     """Talks to Google Gemini API via the OpenAI SDK compatibility layer.
 
     Google provides an OpenAI-compatible endpoint at https://generativelanguage.googleapis.com/v1beta/
-    which accepts OpenAI-style requests for Gemini models."""
+    which accepts OpenAI-style requests for Gemini models.
+
+    Handles 429 rate limit errors by rotating through available API keys."""
+
+    MAX_429_RETRIES_PER_KEY = 3
+    RETRY_429_SLEEP = 5
 
     def __init__(self, config: Config):
         self.config = config
-        api_key = config.google_api_key or os.environ.get("GOOGLE_API_KEY", "")
-        if not api_key:
+        self._api_keys: list[str] = []
+        self._current_key_index: int = 0
+        self._load_api_keys()
+        if not self._api_keys:
             raise ValueError(
-                "Google API key not configured.\n"
-                "Set 'google_api_key' in ~/.ryu/config.yml or export GOOGLE_API_KEY."
+                "Google API key(s) not configured.\n"
+                "Set 'google_api_key' or 'google_api_keys' in ~/.ryu/config.yml, or export GOOGLE_API_KEY.\n"
+                "For key rotation, configure 'google_api_keys' as a list."
             )
+        self._init_client()
+
+    def _load_api_keys(self) -> None:
+        keys = self.config.google_api_keys or []
+        single_key = self.config.google_api_key or os.environ.get("GOOGLE_API_KEY", "")
+        if single_key and single_key not in keys:
+            keys.append(single_key)
+        self._api_keys = [k for k in keys if k]
+
+    def _init_client(self) -> None:
         try:
             import openai as _openai
         except ImportError:
@@ -315,17 +333,63 @@ class GoogleBackend(Backend):
                 "The 'openai' package is required for the Google backend.\n"
                 "Install it with: pip install openai"
             )
+        api_key = self._api_keys[self._current_key_index]
         self.client = _openai.OpenAI(
             api_key=api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=config.api_read_timeout,
+            timeout=self.config.api_read_timeout,
         )
+
+    def _rotate_key(self) -> str:
+        if len(self._api_keys) <= 1:
+            raise Exception("429 rate limit hit but only one API key available. Add more keys to google_api_keys list.")
+        self._current_key_index = (self._current_key_index + 1) % len(self._api_keys)
+        self._init_client()
+        return f"key ending in ...{self._api_keys[self._current_key_index][-4:]}"
 
     @property
     def backend_name(self) -> str:
         return "google"
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        retries_429 = 0
+        max_429_total = len(self._api_keys) * self.MAX_429_RETRIES_PER_KEY
+
+        while True:
+            try:
+                return self._send_message_impl(messages, system)
+            except Exception as e:
+                error_str = str(e).lower()
+                is_429 = (
+                    getattr(e, 'status_code', None) == 429 or
+                    "429" in error_str or
+                    "rate limit" in error_str or
+                    "resource exhausted" in error_str
+                )
+                if not is_429:
+                    raise
+
+                retries_429 += 1
+                if retries_429 >= max_429_total:
+                    raise Exception(
+                        f"Google API 429 rate limit after {retries_429} retries across {len(self._api_keys)} keys: {e}"
+                    ) from e
+
+                old_key_suffix = self._api_keys[self._current_key_index][-4:]
+                try:
+                    new_key = self._rotate_key()
+                    log.warning(
+                        "Google API 429 (key ...%s), rotating to %s, retry %d/%d",
+                        old_key_suffix, new_key, retries_429, max_429_total
+                    )
+                except Exception as rotation_error:
+                    raise Exception(
+                        f"Google API 429 rate limit: {e}. Failed to rotate key: {rotation_error}"
+                    ) from e
+
+                time.sleep(self.RETRY_429_SLEEP)
+
+    def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
         gemini_messages = self._to_gemini_messages(messages, system)
         tools_cfg = getattr(self.config, "tools", []) or []
         gemini_tools = self._to_gemini_tools(tools_cfg)
