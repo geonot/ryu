@@ -1,4 +1,5 @@
 # Changelog
+- **[70]** (2026-02-27 18:21) Add 429 retry with key rotation for Google backend
 - **[69]** (2026-02-27 18:09) Add key rotation to GoogleBackend: fallback to ~/.gemini/valid.keys, rotate on auth errors
 
 - Load keys from GOOGLE_API_KEY / GEMINI_API_KEY env, config.google_api_key, or ~/.gemini/valid.keys
