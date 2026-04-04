@@ -1,11 +1,13 @@
 title: Add Bedrock config fields and aliases
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-04-03T22:00:58'
-updated_at: '2026-04-03T22:00:58'
-result: ''
+updated_at: '2026-04-03T22:04:53'
+result: Added bedrock model aliases (us.anthropic.claude-*, amazon.nova-*, mistral.*,
+  meta.llama*), config fields (aws_access_key_id, aws_secret_access_key, aws_region,
+  aws_session_token), default model, and _resolve_default_model integration to config.py
 description: 'Add bedrock model aliases (_BEDROCK_ALIASES), default model to _BACKEND_DEFAULT_MODELS,
   add to MODEL_ALIASES dict in config.py. Also add AWS config fields to Config dataclass:
   aws_access_key_id, aws_secret_access_key, aws_region.'

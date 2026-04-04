@@ -1,4 +1,5 @@
 # Changelog
+- **[72]** (2026-04-04 05:04) implement AWS Bedrock backend with boto3 Converse API support
 - **[71]** (2026-04-04 04:39) set qwen/qwen3.6-plus:free as default model for OpenRouter backend
 - **[70]** (2026-02-27 18:21) Add 429 retry with key rotation for Google backend
 - **[69]** (2026-02-27 18:09) Add key rotation to GoogleBackend: fallback to ~/.gemini/valid.keys, rotate on auth errors
