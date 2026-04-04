@@ -473,27 +473,6 @@ class RyuTUI(App):
                     compaction_triggered = True
                     break
 
-                if result.startswith("__FOCUS__:"):
-                    focus_task_id = result[len("__FOCUS__:"):]
-                    self._update_tool(tb, f"Context focused on task {focus_task_id}")
-                    pane = self.query_one("#conversation", ConversationPane)
-                    pane.remove_children()
-                    self._add_message(f"Context focused on task {focus_task_id}", "assistant")
-                    self._update_status()
-                    try:
-                        augmented_system = self.ryu._build_system_prompt()
-                        resp = await asyncio.to_thread(
-                            self.ryu.api.send_message,
-                            self.ryu.messages + [{"role": "user", "content": [{"type": "text", "text": f"Context focused on task {focus_task_id}. Continue working on this task."}]}],
-                            augmented_system
-                        )
-                        self.ryu._record_cost(resp)
-                        self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": f"Context focused on task {focus_task_id}. Continue working on this task."}]})
-                        await self._handle_response(resp)
-                    except Exception as e:
-                        self._add_message(f"API error: {str(e)}", "assistant")
-                    return
-
                 self._update_tool(tb, result)
 
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
@@ -576,11 +555,8 @@ def main() -> None:
         r = RyuCLI(allow_user_input=False)
         r.send_user_message(prompt)
     else:
-        while True:
-            app = RyuTUI()
-            result = app.run()
-            if result != 42:
-                break
+        app = RyuTUI()
+        app.run()
 
 
 if __name__ == "__main__":

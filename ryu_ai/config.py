@@ -235,4 +235,10 @@ class Config:
         )
         log.setLevel(level)
 
+        # Validate critical numeric fields — silently missing configs cause cryptic API errors
+        if cfg.max_tokens <= 0:
+            log.warning("Config: max_tokens is %d — API calls will fail. Set 'max_tokens' in ~/.ryu/config.yml", cfg.max_tokens)
+        if cfg.max_context_token_count <= 0:
+            log.warning("Config: max_context_token_count is %d. Set 'max_context_token_count' in ~/.ryu/config.yml", cfg.max_context_token_count)
+
         return cfg

@@ -238,15 +238,17 @@ class ContextManager:
     # ── file-content eviction ─────────────────────────────────────────
     def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
-        norm = str(Path(file_path).expanduser().resolve())
+        try:
+            norm = str(Path(file_path).expanduser().resolve())
+        except Exception:
+            norm = file_path
         evict_ids: list[int] = []
         for turn in self.turns:
             if turn.evicted:
                 continue
             if self.score_turn(turn) >= 1.0:
                 continue
-            normalized_paths = [str(Path(p).expanduser().resolve()) for p in turn.file_paths]
-            if norm in normalized_paths:
+            if norm in turn.file_paths:
                 evict_ids.append(turn.turn_id)
         if not evict_ids:
             return messages, 0
@@ -367,7 +369,15 @@ class ContextManager:
                     p = inp.get("path", "")
                     if p:
                         paths.append(p)
-        return list(dict.fromkeys(paths))
+        # Normalize to absolute paths at storage time so evict_file matching works
+        # regardless of whether relative or absolute paths were passed to tools
+        normalized: list[str] = []
+        for p in paths:
+            try:
+                normalized.append(str(Path(p).expanduser().resolve()))
+            except Exception:
+                normalized.append(p)
+        return list(dict.fromkeys(normalized))
 
     @staticmethod
     def _make_summary(messages: list[dict[str, Any]], tool_names: list[str]) -> str:

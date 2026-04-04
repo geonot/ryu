@@ -187,6 +187,9 @@ class Ryu:
         old_aliases = MODEL_ALIASES.get(old_backend, {})
         # Find which tier alias (e.g. "sonnet") the current model corresponds to
         current_alias = next((a for a, m in old_aliases.items() if m == old_model), None)
+        # Save live objects so recovery never needs to call create_backend again
+        old_api = self.api
+        old_ctx = self.context_mgr
         self.config.backend = arg
         try:
             self.api = create_backend(self.config)
@@ -194,8 +197,8 @@ class Ryu:
         except (ValueError, ImportError) as e:
             self.config.backend = old_backend
             self.config.model = old_model
-            self.api = create_backend(self.config)
-            self.context_mgr = ContextManager(self.config, self.api)
+            self.api = old_api
+            self.context_mgr = old_ctx
             return f"Failed to switch backend: {e}"
         new_backend_key = self.api.backend_name
         new_aliases = MODEL_ALIASES.get(new_backend_key, {})
@@ -256,6 +259,7 @@ class Ryu:
             f"model:   {self.config.model}\n"
             f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)\n"
             f"turns:   {n_turns} ({n_evicted} evicted)\n"
+            f"cost:    ${self.session_cost:.4f}\n"
             f"mode:    {self.get_system_mode_display()}"
         )
 

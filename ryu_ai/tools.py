@@ -160,7 +160,7 @@ class ToolExecutor:
                     results.append(f"{tool_name}: Compaction triggered")
                     return result
                 results.append(f"{tool_name}: {result}")
-                if "Error" in result or "failed" in result.lower():
+                if result.startswith("Error") or "failed" in result.lower():
                     break
             return "\n".join(results)
         else:
@@ -663,12 +663,12 @@ class ToolExecutor:
             new = edit.get("new_str", "")
             count = content.count(old)
             if count == 0:
-                results.append(f"Edit {i + 1} ({ep.name}): Error: string not found")
+                results.append(f"Edit {i + 1} ({ep}): Error: string not found")
                 if not continue_on_error:
                     break
                 continue
             if count > 1:
-                results.append(f"Edit {i + 1} ({ep.name}): Error: string appears {count} times")
+                results.append(f"Edit {i + 1} ({ep}): Error: string appears {count} times")
                 if not continue_on_error:
                     break
                 continue
@@ -676,7 +676,7 @@ class ToolExecutor:
                 self._undo_history[str(ep)] = []
             self._undo_history[str(ep)].append(content)
             ep.write_text(content.replace(old, new, 1))
-            results.append(f"Edit {i + 1} ({ep.name}): OK")
+            results.append(f"Edit {i + 1} ({ep}): OK")
         return "\n".join(results)
 
     def _exec_evict_file(self, inp: dict) -> str:
@@ -784,7 +784,7 @@ class ToolExecutor:
         return f"Saved: {commit_msg}"
 
     def _exec_context_evict(self, inp: dict) -> str:
-        strategy = inp.get("strategy", "manual")
+        strategy = inp.get("strategy", "auto")
         turn_ids = inp.get("turn_ids") or []
         if strategy == "auto":
             self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.55)
@@ -840,7 +840,7 @@ class ToolExecutor:
                 results.append(f"Step {i + 1} ({tool_name}): Compaction triggered")
                 return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
-            if not continue_on_error and ("Error" in result or "failed" in result.lower()):
+            if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
                 break
         return "\n".join(results)
 
@@ -863,7 +863,7 @@ class ToolExecutor:
         result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=ryu_dir, capture_output=True, text=True)
         if result.returncode != 0:
             return f"git commit failed: {result.stderr}"
-        result = subprocess.run(["pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
+        result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             return f"Saved [{version}] but pip install failed: {result.stderr}"
         return f"Upgraded: {commit_msg}\npip install -e . successful"
@@ -929,7 +929,7 @@ class ToolExecutor:
         if result.returncode != 0:
             return f"git commit failed: {result.stderr}"
         if is_ryu_project:
-            result = subprocess.run(["pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
+            result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
             if result.returncode != 0:
                 return f"Saved [{version}] but pip install failed: {result.stderr}"
         self.messages = []

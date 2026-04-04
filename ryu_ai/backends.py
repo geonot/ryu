@@ -202,7 +202,7 @@ def _openai_format_messages(
                     })
             oai_msg: dict[str, Any] = {
                 "role": "assistant",
-                "content": "\n".join(text_parts_a) if text_parts_a else None,
+                "content": "\n".join(text_parts_a) if text_parts_a else "",
             }
             if tool_calls:
                 oai_msg["tool_calls"] = tool_calls
@@ -245,10 +245,17 @@ def _openai_format_response(resp: Any) -> dict[str, Any]:
             })
     _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
     stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
-    return {
+    result: dict[str, Any] = {
         "content": content if content else [{"type": "text", "text": ""}],
         "stop_reason": stop_reason,
     }
+    usage = getattr(resp, "usage", None)
+    if usage:
+        input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+        output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        if input_tokens or output_tokens:
+            result["usage"] = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+    return result
 
 
 class OpenRouterBackend(Backend):
@@ -506,15 +513,19 @@ class BedrockBackend(Backend):
             session_kwargs["region_name"] = region
 
         self._session = boto3.Session(**session_kwargs)
+        self._client = None  # lazy-cached; recreated if endpoint changes
+
     @property
     def backend_name(self) -> str:
         return "bedrock"
 
     def _get_client(self):
-        kwargs: dict[str, Any] = {"service_name": "bedrock-runtime"}
-        if self._endpoint_url:
-            kwargs["endpoint_url"] = self._endpoint_url
-        return self._session.client(**kwargs)
+        if self._client is None:
+            kwargs: dict[str, Any] = {"service_name": "bedrock-runtime"}
+            if self._endpoint_url:
+                kwargs["endpoint_url"] = self._endpoint_url
+            self._client = self._session.client(**kwargs)
+        return self._client
 
     def _resolve_model(self) -> str:
         """Resolve model alias to full model ID at call time."""
