@@ -109,12 +109,12 @@ class StatusBar(Static):
         cost_display = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
         model_short = self._model.rsplit("/", 1)[-1].split(":")[0] if self._model else "?"
         parts = []
+        parts.append(f"v{self._version}")
         if self._backend:
             parts.append(f"{self._backend}:{model_short}")
         parts.append(f"sys:{self._sys_mode}")
         parts.append(f"ctx:{self._tokens:,}" if self._tokens >= 1000 else f"ctx:{self._tokens}")
         parts.append(cost_display)
-        parts.append(self._cwd)
         parts.append(date_str)
         return " │ ".join(parts)
 
