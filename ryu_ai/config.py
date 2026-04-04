@@ -99,17 +99,15 @@ _BACKEND_DEFAULT_MODELS: dict[str, str] = {
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
     # Claude models via cross-region inference profiles (us.)
-    "opus": "us.anthropic.claude-opus-4-20250514-v1:0",
-    "sonnet": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+    "opus": "us.anthropic.claude-opus-4-6-v1",
+    "sonnet": "us.anthropic.claude-sonnet-4-6",
     "sonnet4.5": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "sonnet46": "us.anthropic.claude-sonnet-4-6",
+    "sonnet4": "us.anthropic.claude-sonnet-4-20250514-v1:0",
     "sonnet37": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "haiku4.5": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-    "haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+    "haiku": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     "haiku35": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
-    "haiku3": "anthropic.claude-3-haiku-20240307-v1:0",  # Works directly in some regions
+    "haiku3": "anthropic.claude-3-haiku-20240307-v1:0",  # Direct (no inference profile needed)
     "opus4.5": "us.anthropic.claude-opus-4-5-20251101-v1:0",
-    "opus4.6": "us.anthropic.claude-opus-4-6-v1",
     "opus4.1": "us.anthropic.claude-opus-4-1-20250805-v1:0",
     # Amazon Nova
     "nova": "us.amazon.nova-pro-v1:0",
@@ -131,6 +129,66 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
 def _resolve_default_model(backend: str) -> str:
     """Return the per-backend default model identifier."""
     return _BACKEND_DEFAULT_MODELS.get(backend.lower().strip(), "")
+
+
+
+# ── Bedrock pricing ($/1M tokens, cross-region inference) ──
+BEDROCK_PRICING: dict[str, dict[str, float]] = {
+    # Claude Opus 4.6 (latest)
+    "us.anthropic.claude-opus-4-6-v1": {
+        "input": 15.00, "output": 75.00,
+        "cache_read": 1.50, "cache_write": 18.75,
+    },
+    # Claude Sonnet 4.6 (latest, default)
+    "us.anthropic.claude-sonnet-4-6": {
+        "input": 3.00, "output": 15.00,
+        "cache_read": 0.30, "cache_write": 3.75,
+    },
+    "us.anthropic.claude-sonnet-4-5-20250929-v1:0": {
+        "input": 3.00, "output": 15.00,
+        "cache_read": 0.30, "cache_write": 3.75,
+    },
+    "us.anthropic.claude-sonnet-4-20250514-v1:0": {
+        "input": 3.00, "output": 15.00,
+        "cache_read": 0.30, "cache_write": 3.75,
+    },
+    "us.anthropic.claude-3-7-sonnet-20250219-v1:0": {
+        "input": 4.00, "output": 20.00,
+        "cache_read": 0.40, "cache_write": 5.00,
+    },
+    # Opus 4.x
+    "us.anthropic.claude-opus-4-5-20251101-v1:0": {
+        "input": 15.00, "output": 75.00,
+        "cache_read": 1.50, "cache_write": 18.75,
+    },
+    "us.anthropic.claude-opus-4-20250514-v1:0": {
+        "input": 15.00, "output": 75.00,
+        "cache_read": 1.50, "cache_write": 18.75,
+    },
+    "us.anthropic.claude-opus-4-1-20250805-v1:0": {
+        "input": 15.00, "output": 75.00,
+        "cache_read": 1.50, "cache_write": 18.75,
+    },
+    # Haiku
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "input": 0.80, "output": 4.00,
+        "cache_read": 0.08, "cache_write": 1.00,
+    },
+    "us.anthropic.claude-3-5-haiku-20241022-v1:0": {
+        "input": 0.80, "output": 4.00,
+        "cache_read": 0.08, "cache_write": 1.00,
+    },
+    "anthropic.claude-3-haiku-20240307-v1:0": {
+        "input": 0.25, "output": 1.25,
+        "cache_read": 0.025, "cache_write": 0.30,
+    },
+    # Amazon Nova
+    "us.amazon.nova-pro-v1:0":   {"input": 0.80, "output": 3.20, "cache_read": 0.20, "cache_write": 1.00},
+    "us.amazon.nova-lite-v1:0":  {"input": 0.06, "output": 0.24, "cache_read": 0.015, "cache_write": 0.075},
+    "us.amazon.nova-micro-v1:0": {"input": 0.035, "output": 0.14, "cache_read": 0.00875, "cache_write": 0.04375},
+    # Llama
+    "us.meta.llama3-3-70b-instruct-v1:0": {"input": 0.72, "output": 0.72, "cache_read": 0.18, "cache_write": 0.90},
+}
 
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())

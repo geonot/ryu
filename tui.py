@@ -91,31 +91,34 @@ class ChatInput(TextArea):
 
 
 class StatusBar(Static):
-    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "") -> None:
+    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0) -> None:
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
         self._sys_mode = sys_mode
         self._backend = backend
         self._model = model
+        self._cost = cost
         super().__init__(self._format())
 
     def _format(self) -> str:
-        cwd_display = self._cwd
-        if len(cwd_display) > 40:
-            cwd_display = "..." + cwd_display[-37:]
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
-        parts = [f"RYU:{self._version}"]
+        now = datetime.now()
+        # Short date: M/D/YY H:MM  (no zero-padding for month/day/hour)
+        date_str = f"{now.month}/{now.day}/{now.strftime('%y')} {now.hour}:{now.minute:02d}"
+        # Cost: compact — sub-cent precision if < $1
+        cost_display = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
+        model_short = self._model.rsplit("/", 1)[-1].split(":")[0] if self._model else "?"
+        parts = []
         if self._backend:
-            model_short = self._model.rsplit("/", 1)[-1] if self._model else "?"
             parts.append(f"{self._backend}:{model_short}")
         parts.append(f"sys:{self._sys_mode}")
-        parts.append(cwd_display)
-        parts.append(f"ctx:{self._tokens}")
-        parts.append(now)
+        parts.append(f"ctx:{self._tokens:,}" if self._tokens >= 1000 else f"ctx:{self._tokens}")
+        parts.append(cost_display)
+        parts.append(self._cwd)
+        parts.append(date_str)
         return " │ ".join(parts)
 
-    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None) -> None:
+    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None, cost: float | None = None) -> None:
         if version is not None:
             self._version = version
         if cwd is not None:
@@ -128,6 +131,8 @@ class StatusBar(Static):
             self._backend = backend
         if model is not None:
             self._model = model
+        if cost is not None:
+            self._cost = cost
         self.update(self._format())
 
 
@@ -266,9 +271,7 @@ class RyuTUI(App):
             prompt_display = str(Path(__file__).parent / "ryu_ai" / "templates" / "system_prompt.txt")
 
         lines = [
-            f"RYU v{self._version}",
-            f"backend: {self.ryu.api.backend_name}",
-            f"model: {cfg.model}",
+            f"v{self._version}  |  {self.ryu.api.backend_name}:{cfg.model}",
             f"context: {cfg.max_context_token_count:,} max / {cfg.max_response_token_count:,} response / {cfg.max_compaction_token_count:,} compact",
             f"system: {prompt_display}",
             f"cwd: {Path.cwd()}",
@@ -299,12 +302,11 @@ class RyuTUI(App):
 
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
-            version=self._version,
-            cwd=Path.cwd().name,
             tokens=self._get_token_count(),
             sys_mode=self.ryu.get_system_mode_display(),
             backend=self.ryu.api.backend_name,
             model=self.ryu.config.model,
+            cost=self.ryu.session_cost,
         )
 
     def _add_message(self, content: str, role: str) -> None:
@@ -370,6 +372,8 @@ class RyuTUI(App):
             resp = await asyncio.to_thread(
                 self.ryu.api.send_message, self.ryu.messages, augmented_system
             )
+            # Record cost
+            self.ryu._record_cost(resp)
         except Exception as e:
             self._add_message(f"API error: {str(e)}", "assistant")
             return
@@ -478,6 +482,7 @@ class RyuTUI(App):
                             self.ryu.messages + [{"role": "user", "content": [{"type": "text", "text": f"Context focused on task {focus_task_id}. Continue working on this task."}]}],
                             augmented_system
                         )
+                        self.ryu._record_cost(resp)
                         self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": f"Context focused on task {focus_task_id}. Continue working on this task."}]})
                         await self._handle_response(resp)
                     except Exception as e:
@@ -530,6 +535,7 @@ class RyuTUI(App):
                 resp = await asyncio.to_thread(
                     self.ryu.api.send_message, self.ryu.messages, augmented_system
                 )
+                self.ryu._record_cost(resp)
             except Exception as e:
                 self._add_message(f"API error: {str(e)}", "assistant")
                 return

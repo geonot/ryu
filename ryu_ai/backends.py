@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import Config, MODEL_ALIASES, _MODEL_BEDROCK_ALIASES
+from .config import Config, MODEL_ALIASES, _MODEL_BEDROCK_ALIASES, BEDROCK_PRICING
 from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
@@ -705,7 +705,7 @@ class BedrockBackend(Backend):
         return bedrock_tools
 
     def _to_anthropic_response(self, response: dict[str, Any]) -> dict[str, Any]:
-        """Convert Bedrock Converse response to Anthropic-format response."""
+        """Convert Bedrock Converse response to Anthropic-format response with cost info."""
         content: list[dict[str, Any]] = []
         output = response.get("output", {})
         message = output.get("message", {})
@@ -731,10 +731,54 @@ class BedrockBackend(Backend):
         }
         stop_reason = stop_reason_map.get(response.get("stopReason", "end_turn"), "end_turn")
         
-        return {
+        result: dict[str, Any] = {
             "content": content if content else [{"type": "text", "text": ""}],
             "stop_reason": stop_reason,
         }
+
+        # ── Cost accounting ──
+        usage = response.get("usage", {})
+        pricing = BEDROCK_PRICING.get(self._model_id, {})
+        if usage and pricing:
+            input_tokens = usage.get("inputTokens", 0)
+            output_tokens = usage.get("outputTokens", 0)
+            cache_read = usage.get("cacheReadInputTokens", 0)
+            cache_write = usage.get("cacheWriteInputTokens", 0)
+
+            # Rates are $/1M tokens
+            input_rate = pricing.get("input", 0) / 1_000_000
+            output_rate = pricing.get("output", 0) / 1_000_000
+            cache_read_rate = pricing.get("cache_read", 0) / 1_000_000
+            cache_write_rate = pricing.get("cache_write", 0) / 1_000_000
+
+            input_cost = input_tokens * input_rate
+            output_cost = output_tokens * output_rate
+            cache_read_cost = cache_read * cache_read_rate
+            cache_write_cost = cache_write * cache_write_rate
+            total_cost = input_cost + output_cost + cache_read_cost + cache_write_cost
+
+            result["cost"] = {
+                "model": self._model_id,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "total_tokens": usage.get("totalTokens", 0),
+                "input_cost": round(input_cost, 6),
+                "output_cost": round(output_cost, 6),
+                "cache_read_cost": round(cache_read_cost, 6),
+                "cache_write_cost": round(cache_write_cost, 6),
+                "total_cost": round(total_cost, 6),
+                "input_rate_per_m": pricing.get("input", 0),
+                "output_rate_per_m": pricing.get("output", 0),
+            }
+
+        # Store latency if available
+        metrics = response.get("metrics", {})
+        if metrics.get("latencyMs") is not None:
+            result["latency_ms"] = metrics["latencyMs"]
+
+        return result
 
 
 def create_backend(config: Config) -> Backend:

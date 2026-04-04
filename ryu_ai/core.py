@@ -33,8 +33,14 @@ class Ryu:
         self.context_mgr = ContextManager(self.config, self.api)
         self.tool_executor = ToolExecutor(self)
         self.config.ensure_dirs()
-        # Cache the initial mode by building the system prompt once
+        # Cash the initial mode by building the system prompt once
         self._build_system_prompt()
+        # ── cost tracking ─────────────────────────────────────────────
+        self.session_cost: float = 0.0
+        self.session_tokens: dict[str, int] = {
+            "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0
+        }
+        self.session_turns: int = 0
 
     # ── system mode ────────────────────────────────────────────────────
     def get_system_mode(self) -> str:
@@ -70,6 +76,8 @@ class Ryu:
             return self.context_mgr.get_context_report(self.messages)
         elif cmd == "/project":
             return self._cmd_project()
+        elif cmd == "/cost":
+            return self._cmd_cost(arg)
         elif cmd == "/help":
             return self._cmd_help()
         return None  # not a known command
@@ -250,6 +258,57 @@ class Ryu:
             f"mode:    {self.get_system_mode_display()}"
         )
 
+    def _record_cost(self, resp: dict[str, Any]) -> None:
+        """Accumulate cost from an API response into session totals."""
+        cost = resp.get("cost")
+        if not cost:
+            return
+        self.session_cost += cost.get("total_cost", 0)
+        self.session_tokens["input"] += cost.get("input_tokens", 0)
+        self.session_tokens["output"] += cost.get("output_tokens", 0)
+        self.session_tokens["cache_read"] += cost.get("cache_read", 0)
+        self.session_tokens["cache_write"] += cost.get("cache_write", 0)
+        self.session_tokens["total"] += cost.get("total_tokens", 0)
+        self.session_turns += 1
+
+    def _cmd_cost(self, arg: str) -> str:
+        """Show cost accounting for the current session."""
+        arg_lower = arg.lower().strip()
+        if arg_lower in ("reset", "clear"):
+            self.session_cost = 0.0
+            self.session_tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0}
+            self.session_turns = 0
+            return "Session cost reset to $0.00"
+
+        lines = []
+        lines.append(f"Session cost: ${self.session_cost:.6f}  ({self.session_turns} turns)")
+        lines.append(f"  Input:  {self.session_tokens['input']:>10,} tokens")
+        lines.append(f"  Output: {self.session_tokens['output']:>10,} tokens")
+        lines.append(f"  Cache:  {self.session_tokens['cache_read']:>10,} read / {self.session_tokens['cache_write']:>10,} write")
+        lines.append(f"  Total:  {self.session_tokens['total']:>10,} tokens")
+
+        # Show current model pricing if Bedrock
+        if self.api.backend_name == "bedrock":
+            from .config import BEDROCK_PRICING
+            model_id = self.config.model
+            pricing = BEDROCK_PRICING.get(model_id, {})
+            if pricing:
+                short = model_id.split(":", 0)[-1].rsplit("/", 1)[-1]
+                lines.append(f"")
+                lines.append(f"Current model: {short}")
+                lines.append(f"  Input:  ${pricing.get('input', 0):>7.2f}/1M tokens")
+                lines.append(f"  Output: ${pricing.get('output', 0):>7.2f}/1M tokens")
+                if pricing.get('cache_read', 0):
+                    lines.append(f"  Cache R:${pricing['cache_read']:>7.2f}/1M  W:${pricing['cache_write']:>7.2f}/1M")
+
+        if arg_lower in ("verbose", "detail"):
+            lines.append(f"")
+            lines.append(f"  /cost reset   → reset session totals")
+            lines.append(f"  /cost detail  → show per-model pricing (current)")
+            lines.append(f"  /cost         → summary (default)")
+
+        return "\n".join(lines)
+
     @staticmethod
     def _cmd_help() -> str:
         return (
@@ -266,6 +325,7 @@ class Ryu:
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
+            "  /cost [reset|detail] Show session cost accounting\n"
             "  /help                Show this help"
         )
 
