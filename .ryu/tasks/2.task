@@ -1,11 +1,24 @@
 title: 'Update status bar: add cost, remove RYU label, shorten date'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-04-03T23:18:04'
-updated_at: '2026-04-03T23:18:04'
-result: ''
+updated_at: '2026-04-03T23:25:21'
+result: 'Updated StatusBar in tui.py:
+
+  - Removed "RYU:{version}" label
+
+  - Shortened date format to M/D/YY H:MM (e.g. 4/3/26 23:23)
+
+  - Added cost display ($0.0042 or $1.23)
+
+  - Updated startup message to remove "RYU v{version}" header
+
+  - Updated _update_status to pass cost from self.ryu.session_cost
+
+  - Added cost recording after all send_message calls in TUI (_process_message, focus
+  tool, tool results loop)'
 description: 'Update the StatusBar in tui.py to:
 
   1. Remove "RYU:{version}" label entirely to save space

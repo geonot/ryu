@@ -1,4 +1,5 @@
 # Changelog
+- **[76]** (2026-04-04 06:23) status bar: remove RYU label, shorten date M/D/YY, add cost display; track cost in TUI message loop
 - **[75]** (2026-04-04 05:45) fix BedrockBackend bearer token auth and alias resolution - use self._model_id instead of self.config.model
 - **[74]** (2026-04-04 05:07) bedrock backend: all integration tests pass, ryu CLI compatible
 - **[73]** (2026-04-04 05:06) implement AWS Bedrock backend with boto3 Converse API support - complete test suite passing
