@@ -94,12 +94,28 @@ _BACKEND_DEFAULT_MODELS: dict[str, str] = {
     "exe.dev": "claude-sonnet-4-20250514",
     "openrouter": "qwen/qwen3.6-plus:free",
     "google": "gemini-2.0-pro",
+    "bedrock": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+}
+
+_MODEL_BEDROCK_ALIASES: dict[str, str] = {
+    "opus": "us.anthropic.claude-opus-4-20250514-v1:0",
+    "sonnet": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+    "sonnet35": "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+    "haiku35": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+    "nova": "amazon.nova-pro-v1:0",
+    "nova-lite": "amazon.nova-lite-v1:0",
+    "nova-micro": "amazon.nova-micro-v1:0",
+    "mistral": "mistral.mistral-large-2407-v1:0",
+    "llama3": "meta.llama3-1-405b-instruct-v1:0",
+    "llama": "meta.llama3-3-70b-instruct-v1:0",
 }
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
     "exe.dev": _EXE_DEV_ALIASES,
     "google": _GOOGLE_ALIASES,
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
+    "bedrock": dict(_MODEL_BEDROCK_ALIASES),
 }
 
 
@@ -120,6 +136,10 @@ class Config:
     openrouter_api_key: str = ""
     google_api_keys: list[str] = field(default_factory=list)
     google_api_key: str = ""
+    aws_access_key_id: str = ""
+    aws_secret_access_key: str = ""
+    aws_region: str = "us-east-1"
+    aws_session_token: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0

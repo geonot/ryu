@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import Config, MODEL_ALIASES
+from .config import Config, MODEL_ALIASES, _MODEL_BEDROCK_ALIASES
 from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
@@ -512,6 +512,204 @@ class GoogleBackend(Backend):
         }
 
 
+
+
+class BedrockBackend(Backend):
+    """Talks to AWS Bedrock via the boto3 SDK using the Converse API.
+    
+    The Converse API uses the same message format as Anthropic's API,
+    which makes conversion straightforward. Supports function calling (tools).
+    """
+    
+    MAX_429_RETRIES = 5
+    RETRY_429_SLEEP = 5
+    MAX_CONNECTION_RETRIES = 3
+    RETRY_BACKOFF = [2, 5, 10]
+
+    def __init__(self, config: Config):
+        self.config = config
+        try:
+            import boto3
+            import botocore
+        except ImportError:
+            raise ImportError(
+                "The 'boto3' package is required for the Bedrock backend.\n"
+                "Install it with: pip install boto3"
+            )
+        
+        session_kwargs = {}
+        access_key = config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID", "")
+        secret_key = config.aws_secret_access_key or os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+        session_token = config.aws_session_token or os.environ.get("AWS_SESSION_TOKEN", "")
+        region = config.aws_region or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1"))
+        
+        if access_key and secret_key:
+            session_kwargs["aws_access_key_id"] = access_key
+            session_kwargs["aws_secret_access_key"] = secret_key
+            if session_token:
+                session_kwargs["aws_session_token"] = session_token
+        if region:
+            session_kwargs["region_name"] = region
+        
+        self._session = boto3.Session(**session_kwargs)
+        self._botocore = botocore
+
+    @property
+    def backend_name(self) -> str:
+        return "bedrock"
+
+    def _get_client(self):
+        return self._session.client("bedrock-runtime")
+
+    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+        retries_429 = 0
+        retries_conn = 0
+        
+        while True:
+            try:
+                return self._send_message_impl(messages, system)
+            except self._botocore.exceptions.ClientError as e:
+                error_code = e.response["Error"]["Code"]
+                error_msg = str(e)
+                
+                if error_code == "ThrottlingException" or "429" in error_msg:
+                    retries_429 += 1
+                    if retries_429 >= self.MAX_429_RETRIES:
+                        raise Exception(f"Bedrock throttling after {retries_429} retries: {error_msg}") from e
+                    log.warning("Bedrock 429 throttled, retry %d/%d, sleeping %ds", retries_429, self.MAX_429_RETRIES, self.RETRY_429_SLEEP)
+                    time.sleep(self.RETRY_429_SLEEP)
+                else:
+                    raise
+            except self._botocore.exceptions.ConnectionError as e:
+                retries_conn += 1
+                if retries_conn >= self.MAX_CONNECTION_RETRIES:
+                    raise Exception(f"Bedrock connection failed after {retries_conn} retries: {e}") from e
+                sleep_time = self.RETRY_BACKOFF[min(retries_conn - 1, len(self.RETRY_BACKOFF) - 1)]
+                log.warning("Bedrock connection error, retry %d/%d, sleeping %ds", retries_conn, self.MAX_CONNECTION_RETRIES, sleep_time)
+                time.sleep(sleep_time)
+
+    def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
+        client = self._get_client()
+        bedrock_messages = self._to_bedrock_messages(messages)
+        tools_cfg = getattr(self.config, "tools", []) or []
+        bedrock_tools = self._to_bedrock_tools(tools_cfg)
+        
+        kwargs: dict[str, Any] = {
+            "modelId": self.config.model,
+            "messages": bedrock_messages,
+            "inferenceConfig": {
+                "maxTokens": self.config.max_tokens,
+            },
+        }
+        if system:
+            kwargs["system"] = [{"text": system}]
+        if bedrock_tools:
+            kwargs["toolConfig"] = {"tools": bedrock_tools}
+        
+        response = client.converse(**kwargs)
+        return self._to_anthropic_response(response)
+
+    def _to_bedrock_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert Anthropic-format messages to Bedrock Converse format.
+        
+        Bedrock Converse uses essentially the same format as Anthropic's API,
+        which makes conversion straightforward.
+        """
+        out: list[dict[str, Any]] = []
+        for msg in messages:
+            role = msg.get("role")
+            content = msg.get("content", [])
+            
+            if role == "user":
+                if isinstance(content, str):
+                    out.append({"role": "user", "content": [{"text": content}]})
+                else:
+                    bedrock_content = []
+                    for block in content:
+                        btype = block.get("type")
+                        if btype == "text":
+                            bedrock_content.append({"text": block.get("text", "")})
+                        elif btype == "tool_result":
+                            bedrock_content.append({
+                                "toolResult": {
+                                    "toolUseId": block.get("tool_use_id", ""),
+                                    "content": [{"text": block.get("content", "")}],
+                                }
+                            })
+                    if bedrock_content:
+                        out.append({"role": "user", "content": bedrock_content})
+            
+            elif role == "assistant":
+                if isinstance(content, str):
+                    out.append({"role": "assistant", "content": [{"text": content}]})
+                else:
+                    bedrock_content = []
+                    for block in content:
+                        btype = block.get("type")
+                        if btype == "text":
+                            text = block.get("text", "")
+                            if text:
+                                bedrock_content.append({"text": text})
+                        elif btype == "tool_use":
+                            bedrock_content.append({
+                                "toolUse": {
+                                    "toolUseId": block.get("id", ""),
+                                    "name": block.get("name", ""),
+                                    "input": block.get("input", {}),
+                                }
+                            })
+                    if bedrock_content:
+                        out.append({"role": "assistant", "content": bedrock_content})
+        return out
+
+    def _to_bedrock_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert tool definitions to Bedrock Converse toolConfig format."""
+        bedrock_tools = []
+        for t in tools:
+            bedrock_tools.append({
+                "toolSpec": {
+                    "name": t.get("name", ""),
+                    "description": t.get("description", ""),
+                    "inputSchema": {
+                        "json": t.get("input_schema", {}),
+                    },
+                }
+            })
+        return bedrock_tools
+
+    def _to_anthropic_response(self, response: dict[str, Any]) -> dict[str, Any]:
+        """Convert Bedrock Converse response to Anthropic-format response."""
+        content: list[dict[str, Any]] = []
+        output = response.get("output", {})
+        message = output.get("message", {})
+        response_content = message.get("content", [])
+        
+        for block in response_content:
+            if "text" in block:
+                content.append({"type": "text", "text": block["text"]})
+            elif "toolUse" in block:
+                tool_use = block["toolUse"]
+                content.append({
+                    "type": "toolUse",
+                    "id": tool_use.get("toolUseId", ""),
+                    "name": tool_use.get("name", ""),
+                    "input": tool_use.get("input", {}),
+                })
+        
+        stop_reason_map = {
+            "end_turn": "end_turn",
+            "tool_use": "tool_use",
+            "max_tokens": "max_tokens",
+            "stop_sequence": "end_turn",
+        }
+        stop_reason = stop_reason_map.get(response.get("stopReason", "end_turn"), "end_turn")
+        
+        return {
+            "content": content if content else [{"type": "text", "text": ""}],
+            "stop_reason": stop_reason,
+        }
+
+
 def create_backend(config: Config) -> Backend:
     name = config.backend.lower().strip()
     if name in ("exe.dev", "exe", "exedev"):
@@ -520,6 +718,8 @@ def create_backend(config: Config) -> Backend:
         return OpenRouterBackend(config)
     elif name in ("google", "gemini"):
         return GoogleBackend(config)
+    elif name in ("bedrock", "aws"):
+        return BedrockBackend(config)
     else:
         from .config import BACKEND_NAMES
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")
