@@ -86,6 +86,14 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-chat-v3-0324",
     "r1": "deepseek/deepseek-r1",
+    "qwen": "qwen/qwen3.6-plus:free",
+}
+
+# Default model per backend (used when config does not explicitly set one)
+_BACKEND_DEFAULT_MODELS: dict[str, str] = {
+    "exe.dev": "claude-sonnet-4-20250514",
+    "openrouter": "qwen/qwen3.6-plus:free",
+    "google": "gemini-2.0-pro",
 }
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
@@ -93,6 +101,12 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     "google": _GOOGLE_ALIASES,
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
 }
+
+
+def _resolve_default_model(backend: str) -> str:
+    """Return the per-backend default model identifier."""
+    return _BACKEND_DEFAULT_MODELS.get(backend.lower().strip(), "")
+
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
 
@@ -214,5 +228,9 @@ class Config:
             datefmt="%H:%M:%S",
         )
         log.setLevel(level)
+
+        # Apply per-backend default model if none explicitly set
+        if not cfg.model:
+            cfg.model = _resolve_default_model(cfg.backend)
 
         return cfg
