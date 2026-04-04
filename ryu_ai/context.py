@@ -323,7 +323,7 @@ class ContextManager:
                     if isinstance(txt, str) and txt.startswith("Error"):
                         has_error = True
 
-        read_tools = {"str_replace_based_edit_tool", "multi_file_read"}
+        read_tools = {"str_replace_based_edit_tool", "multi_file_read", "file_overview"}
         if all(t in read_tools for t in tool_names):
             view_only = True
             for msg in messages:

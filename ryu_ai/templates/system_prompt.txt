@@ -23,7 +23,7 @@ Working Directory: `{{ cwd }}`
 - Max response token count: {{ max_response_token_count }}
 - Max compaction token count: {{ max_compaction_token_count }}
 
-**IMPORTANT**: If `context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count`, you MUST call the `compact` tool immediately before doing anything else. The context will be cleared and reset to your compaction summary, then you will be prompted to continue.
+**IMPORTANT**: If `context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count`, you are approaching context limits. Before calling `compact`, first try selective eviction: call `context_status` to identify stale turns, then `context_evict` with `strategy: "aggressive"` to free space. Only call `compact` if selective eviction is insufficient to bring usage under control.
 
 ## Smart Context Management
 The system supports **priority-based selective eviction** — prefer this over full compaction when possible.
@@ -46,7 +46,7 @@ Tool schemas are provided via the API. Here is guidance on when and how to use t
 - **multi_file_read**: PREFER over multiple single-file view calls when reading several files.
 - **multi_file_edit**: PREFER over multiple single-file edits when making related changes across files.
 - **file_overview**: Generate a compact structural overview (classes, methods, imports, line ranges) WITHOUT reading full file content. **PREFER this over full file reads when you only need to understand file/directory structure.** For directories, shows a tree with sizes and Python hints.
-- **evict_file**: After you finish editing a file, call this to evict all turns containing reads of that file from context. Keeps context lean and focused. **Always call after completing edits** to a file you previously read.
+- **evict_file**: After finishing with a file (reading then editing, or reading files you no longer need), call this to drop all turns containing that file's content from context. **Always call this after completing edits to a file you previously read** — it is the most targeted way to reclaim tokens.
 - **save**: Save work with version increment and git commit.
 - **clear_context**: Clear conversation context when the task is complete.
 - **get_user_input**: Request clarification from the user when needed.

@@ -70,14 +70,6 @@ _EXE_DEV_ALIASES: dict[str, str] = {
     "haiku": "claude-3-5-haiku-20241022",
 }
 
-_GOOGLE_ALIASES: dict[str, str] = {
-    "gemini": "gemini-2.0-pro",
-    "gemini-pro": "gemini-1.5-pro",
-    "gemini-flash": "gemini-1.5-flash",
-    "gemini-2": "gemini-2.0-pro",
-    "gemini-3": "gemini-3.1-pro-preview",
-}
-
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "opus": "anthropic/claude-opus-4-6",
@@ -86,110 +78,33 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-chat-v3-0324",
     "r1": "deepseek/deepseek-r1",
-    "qwen": "qwen/qwen3.6-plus:free",
-}
-
-# Default model per backend (used when config does not explicitly set one)
-_BACKEND_DEFAULT_MODELS: dict[str, str] = {
-    "exe.dev": "claude-sonnet-4-20250514",
-    "openrouter": "qwen/qwen3.6-plus:free",
-    "google": "gemini-2.0-pro",
-    "bedrock": "us.anthropic.claude-sonnet-4-20250514-v1:0",
 }
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
-    # Claude models via cross-region inference profiles (us.)
-    "opus": "us.anthropic.claude-opus-4-6-v1",
-    "sonnet": "us.anthropic.claude-sonnet-4-6",
-    "sonnet4.5": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "sonnet4": "us.anthropic.claude-sonnet-4-20250514-v1:0",
-    "sonnet37": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "haiku": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-    "haiku35": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
-    "haiku3": "anthropic.claude-3-haiku-20240307-v1:0",  # Direct (no inference profile needed)
-    "opus4.5": "us.anthropic.claude-opus-4-5-20251101-v1:0",
-    "opus4.1": "us.anthropic.claude-opus-4-1-20250805-v1:0",
-    # Amazon Nova
-    "nova": "us.amazon.nova-pro-v1:0",
-    "nova-lite": "us.amazon.nova-lite-v1:0",
-    "nova-micro": "us.amazon.nova-micro-v1:0",
-    # Llama - cross-region
-    "llama": "us.meta.llama3-3-70b-instruct-v1:0",
-    "llama3": "us.meta.llama3-3-70b-instruct-v1:0",
+    "opus": "us.anthropic.claude-opus-4-5-20251101-v1:0",
+    "sonnet": "us.anthropic.claude-sonnet-4-5-20251101-v1:0",
+    "haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+}
+
+_GOOGLE_ALIASES: dict[str, str] = {
+    "flash": "gemini-2.0-flash",
+    "flash-lite": "gemini-2.0-flash-lite",
+    "pro": "gemini-2.5-pro-preview-05-06",
+}
+
+# Pricing in USD per 1M tokens
+BEDROCK_PRICING: dict[str, dict[str, float]] = {
+    "us.anthropic.claude-opus-4-5-20251101-v1:0": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
+    "us.anthropic.claude-sonnet-4-5-20251101-v1:0": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    "us.anthropic.claude-3-5-haiku-20241022-v1:0": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
 }
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
     "exe.dev": _EXE_DEV_ALIASES,
-    "google": _GOOGLE_ALIASES,
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
     "bedrock": dict(_MODEL_BEDROCK_ALIASES),
+    "google": dict(_GOOGLE_ALIASES),
 }
-
-
-def _resolve_default_model(backend: str) -> str:
-    """Return the per-backend default model identifier."""
-    return _BACKEND_DEFAULT_MODELS.get(backend.lower().strip(), "")
-
-
-
-# ── Bedrock pricing ($/1M tokens, cross-region inference) ──
-BEDROCK_PRICING: dict[str, dict[str, float]] = {
-    # Claude Opus 4.6 (latest)
-    "us.anthropic.claude-opus-4-6-v1": {
-        "input": 15.00, "output": 75.00,
-        "cache_read": 1.50, "cache_write": 18.75,
-    },
-    # Claude Sonnet 4.6 (latest, default)
-    "us.anthropic.claude-sonnet-4-6": {
-        "input": 3.00, "output": 15.00,
-        "cache_read": 0.30, "cache_write": 3.75,
-    },
-    "us.anthropic.claude-sonnet-4-5-20250929-v1:0": {
-        "input": 3.00, "output": 15.00,
-        "cache_read": 0.30, "cache_write": 3.75,
-    },
-    "us.anthropic.claude-sonnet-4-20250514-v1:0": {
-        "input": 3.00, "output": 15.00,
-        "cache_read": 0.30, "cache_write": 3.75,
-    },
-    "us.anthropic.claude-3-7-sonnet-20250219-v1:0": {
-        "input": 4.00, "output": 20.00,
-        "cache_read": 0.40, "cache_write": 5.00,
-    },
-    # Opus 4.x
-    "us.anthropic.claude-opus-4-5-20251101-v1:0": {
-        "input": 15.00, "output": 75.00,
-        "cache_read": 1.50, "cache_write": 18.75,
-    },
-    "us.anthropic.claude-opus-4-20250514-v1:0": {
-        "input": 15.00, "output": 75.00,
-        "cache_read": 1.50, "cache_write": 18.75,
-    },
-    "us.anthropic.claude-opus-4-1-20250805-v1:0": {
-        "input": 15.00, "output": 75.00,
-        "cache_read": 1.50, "cache_write": 18.75,
-    },
-    # Haiku
-    "us.anthropic.claude-haiku-4-5-20251001-v1:0": {
-        "input": 0.80, "output": 4.00,
-        "cache_read": 0.08, "cache_write": 1.00,
-    },
-    "us.anthropic.claude-3-5-haiku-20241022-v1:0": {
-        "input": 0.80, "output": 4.00,
-        "cache_read": 0.08, "cache_write": 1.00,
-    },
-    "anthropic.claude-3-haiku-20240307-v1:0": {
-        "input": 0.25, "output": 1.25,
-        "cache_read": 0.025, "cache_write": 0.30,
-    },
-    # Amazon Nova
-    "us.amazon.nova-pro-v1:0":   {"input": 0.80, "output": 3.20, "cache_read": 0.20, "cache_write": 1.00},
-    "us.amazon.nova-lite-v1:0":  {"input": 0.06, "output": 0.24, "cache_read": 0.015, "cache_write": 0.075},
-    "us.amazon.nova-micro-v1:0": {"input": 0.035, "output": 0.14, "cache_read": 0.00875, "cache_write": 0.04375},
-    # Llama
-    "us.meta.llama3-3-70b-instruct-v1:0": {"input": 0.72, "output": 0.72, "cache_read": 0.18, "cache_write": 0.90},
-}
-
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
 
@@ -201,15 +116,15 @@ class Config:
     backend: str = "exe.dev"
     model: str = ""
     openrouter_api_key: str = ""
-    google_api_keys: list[str] = field(default_factory=list)
+    # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
-    # AWS Bedrock - IAM auth
+    google_api_keys: list[str] = field(default_factory=list)
+    # ── AWS Bedrock ───────────────────────────────────────────────────
+    bedrock_api_key: str = ""
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
-    aws_region: str = "us-west-2"
     aws_session_token: str = ""
-    # AWS Bedrock - API key auth (for proxy services)
-    bedrock_api_key: str = ""
+    aws_region: str = ""
     bedrock_endpoint_url: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
@@ -319,9 +234,5 @@ class Config:
             datefmt="%H:%M:%S",
         )
         log.setLevel(level)
-
-        # Apply per-backend default model if none explicitly set
-        if not cfg.model:
-            cfg.model = _resolve_default_model(cfg.backend)
 
         return cfg

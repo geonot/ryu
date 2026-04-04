@@ -714,7 +714,7 @@ class GoogleBackend(Backend):
                 "or create ~/.gemini/valid.keys with one API key per line."
             )
         try:
-            import openai as _openai
+            import openai  # noqa: F401
         except ImportError:
             raise ImportError(
                 "The 'openai' package is required for the Google backend.\n"

@@ -32,9 +32,13 @@ Working Directory: `{{ cwd }}`
 - **task_list**: View existing tasks
 - **task_next**: Get next atomic task to work on  
 - **set_system**: Generate domain-specific prompt for non-coding projects
+- **file_overview**: Compact structural overview of a file or directory (classes, methods, imports) without reading full content
+- **multi_file_read**: Read multiple files in one call — prefer over multiple single-file reads
+- **multi_file_edit**: Apply multiple str_replace edits across files in one call — prefer over sequential edits
+- **str_replace_based_edit_tool**: View or edit a single file
 - **bash**: Execute shell commands
-- **str_replace_based_edit_tool**: View and edit files
 - **save**: Save work with git commit
+- **context_evict**: Selectively free context by evicting stale turns (use `strategy: "auto"` or `"aggressive"`)
 - **update_metadata**: Store project context
 
 Analyze the request thoughtfully. For simple requests, just do the work. For complex requests, plan first. For non-code domains, adapt your expertise.

@@ -12,7 +12,7 @@ from typing import Any, List
 
 import yaml
 
-from .backends import Backend, GoogleBackend, OpenRouterBackend, create_backend
+from .backends import Backend, OpenRouterBackend, create_backend
 from .config import BACKEND_NAMES, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
 from .context import ContextManager
 from .tools import ToolExecutor
@@ -30,17 +30,18 @@ class Ryu:
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
         self.system_mode: str = "code"
+        self.session_cost: float = 0.0
         self.context_mgr = ContextManager(self.config, self.api)
         self.tool_executor = ToolExecutor(self)
         self.config.ensure_dirs()
-        # Cash the initial mode by building the system prompt once
+        # Cache the initial mode by building the system prompt once
         self._build_system_prompt()
-        # ── cost tracking ─────────────────────────────────────────────
-        self.session_cost: float = 0.0
-        self.session_tokens: dict[str, int] = {
-            "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0
-        }
-        self.session_turns: int = 0
+
+    # ── cost tracking ─────────────────────────────────────────────────
+    def _record_cost(self, resp: dict[str, Any]) -> None:
+        cost = resp.get("cost", {})
+        if cost:
+            self.session_cost += cost.get("total_cost", 0.0)
 
     # ── system mode ────────────────────────────────────────────────────
     def get_system_mode(self) -> str:
@@ -76,8 +77,6 @@ class Ryu:
             return self.context_mgr.get_context_report(self.messages)
         elif cmd == "/project":
             return self._cmd_project()
-        elif cmd == "/cost":
-            return self._cmd_cost(arg)
         elif cmd == "/help":
             return self._cmd_help()
         return None  # not a known command
@@ -186,26 +185,28 @@ class Ryu:
         old_backend = self.api.backend_name
         old_model = self.config.model
         old_aliases = MODEL_ALIASES.get(old_backend, {})
-        current_alias = None
-        for alias, full in old_aliases.items():
-            if full == old_model:
-                current_alias = alias
-                break
+        # Find which tier alias (e.g. "sonnet") the current model corresponds to
+        current_alias = next((a for a, m in old_aliases.items() if m == old_model), None)
         self.config.backend = arg
         try:
             self.api = create_backend(self.config)
             self.context_mgr = ContextManager(self.config, self.api)
         except (ValueError, ImportError) as e:
             self.config.backend = old_backend
+            self.config.model = old_model
             self.api = create_backend(self.config)
             self.context_mgr = ContextManager(self.config, self.api)
             return f"Failed to switch backend: {e}"
-        if current_alias:
-            new_aliases = MODEL_ALIASES.get(self.api.backend_name, {})
-            if current_alias in new_aliases:
-                self.config.model = new_aliases[current_alias]
+        new_backend_key = self.api.backend_name
+        new_aliases = MODEL_ALIASES.get(new_backend_key, {})
+        if current_alias and current_alias in new_aliases:
+            # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
+            self.config.model = new_aliases[current_alias]
+        elif new_aliases:
+            # Fall back to "sonnet" if available, else the first alias
+            self.config.model = new_aliases.get("sonnet") or next(iter(new_aliases.values()))
         return (
-            f"Backend switched to {self.api.backend_name}\n"
+            f"Backend switched to {new_backend_key}\n"
             f"Model: {self.config.model}"
         )
 
@@ -258,57 +259,6 @@ class Ryu:
             f"mode:    {self.get_system_mode_display()}"
         )
 
-    def _record_cost(self, resp: dict[str, Any]) -> None:
-        """Accumulate cost from an API response into session totals."""
-        cost = resp.get("cost")
-        if not cost:
-            return
-        self.session_cost += cost.get("total_cost", 0)
-        self.session_tokens["input"] += cost.get("input_tokens", 0)
-        self.session_tokens["output"] += cost.get("output_tokens", 0)
-        self.session_tokens["cache_read"] += cost.get("cache_read", 0)
-        self.session_tokens["cache_write"] += cost.get("cache_write", 0)
-        self.session_tokens["total"] += cost.get("total_tokens", 0)
-        self.session_turns += 1
-
-    def _cmd_cost(self, arg: str) -> str:
-        """Show cost accounting for the current session."""
-        arg_lower = arg.lower().strip()
-        if arg_lower in ("reset", "clear"):
-            self.session_cost = 0.0
-            self.session_tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0}
-            self.session_turns = 0
-            return "Session cost reset to $0.00"
-
-        lines = []
-        lines.append(f"Session cost: ${self.session_cost:.6f}  ({self.session_turns} turns)")
-        lines.append(f"  Input:  {self.session_tokens['input']:>10,} tokens")
-        lines.append(f"  Output: {self.session_tokens['output']:>10,} tokens")
-        lines.append(f"  Cache:  {self.session_tokens['cache_read']:>10,} read / {self.session_tokens['cache_write']:>10,} write")
-        lines.append(f"  Total:  {self.session_tokens['total']:>10,} tokens")
-
-        # Show current model pricing if Bedrock
-        if self.api.backend_name == "bedrock":
-            from .config import BEDROCK_PRICING
-            model_id = self.config.model
-            pricing = BEDROCK_PRICING.get(model_id, {})
-            if pricing:
-                short = model_id.split(":", 0)[-1].rsplit("/", 1)[-1]
-                lines.append(f"")
-                lines.append(f"Current model: {short}")
-                lines.append(f"  Input:  ${pricing.get('input', 0):>7.2f}/1M tokens")
-                lines.append(f"  Output: ${pricing.get('output', 0):>7.2f}/1M tokens")
-                if pricing.get('cache_read', 0):
-                    lines.append(f"  Cache R:${pricing['cache_read']:>7.2f}/1M  W:${pricing['cache_write']:>7.2f}/1M")
-
-        if arg_lower in ("verbose", "detail"):
-            lines.append(f"")
-            lines.append(f"  /cost reset   → reset session totals")
-            lines.append(f"  /cost detail  → show per-model pricing (current)")
-            lines.append(f"  /cost         → summary (default)")
-
-        return "\n".join(lines)
-
     @staticmethod
     def _cmd_help() -> str:
         return (
@@ -325,7 +275,6 @@ class Ryu:
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
-            "  /cost [reset|detail] Show session cost accounting\n"
             "  /help                Show this help"
         )
 
@@ -473,7 +422,7 @@ class Ryu:
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
-    def _build_focus_message(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
+    def _focus_on_task(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
         task_id = task.get("id", "")
         title = task.get("title", "Untitled")
         description = task.get("description", "")
@@ -514,7 +463,11 @@ class Ryu:
         if additional_context:
             lines.append(f"\n## Additional Context\n{additional_context}")
 
-        return "\n".join(lines)
+        focus_message = "\n".join(lines)
+        self.messages = []
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
+
+        return f"Context cleared and focused on task {task_id}: {title}"
 
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
@@ -610,21 +563,12 @@ class Ryu:
 
             stop_reason = resp.get("stop_reason")
             if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
-                # Show cost for this turn if available
-                cost = resp.get("cost")
-                if cost:
-                    tc = cost.get("total_cost", 0)
-                    if tc > 0:
-                        print(f"
-[💰 cost: ${tc:.6f}]")
                 break
 
             tool_results = []
             context_cleared = False
             compaction_triggered = False
             compaction_summary = ""
-            focus_triggered = False
-            focus_message = ""
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
@@ -634,8 +578,7 @@ class Ryu:
                     tool_desc = te.format_tool_call(tool_name, tool_input)
                     log.info("Tool: %s", tool_desc)
                     print(f"[tool] {tool_desc}")
-                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": "Context cleared."})
-                    te.ctx.messages = []
+                    te.exec_tool(tool_use)
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
@@ -684,13 +627,6 @@ class Ryu:
                     compaction_triggered = True
                     break
 
-                if result.startswith("__FOCUS_TASK__:"):
-                    focus_message = result[len("__FOCUS_TASK__:"):]
-                    log.info("Focus task triggered")
-                    print("[result] Context cleared and focused on task")
-                    focus_triggered = True
-                    break
-
                 if result:
                     result_preview = te.truncate_output(result, 200)
                     log.info("Result: %s", result_preview)
@@ -711,19 +647,6 @@ class Ryu:
             if compaction_triggered:
                 self._execute_compaction(compaction_summary)
                 return
-
-            if focus_triggered:
-                self.messages = []
-                self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
-                try:
-                    augmented_system = self._build_system_prompt()
-                    resp = self.api.send_message(self.messages, system=augmented_system)
-                    self._record_cost(resp)
-                except Exception as e:
-                    log.error("API error after focus_task: %s", e)
-                    print(f"API error after focus_task: {e}")
-                    return
-                continue
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})

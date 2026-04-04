@@ -385,7 +385,7 @@
   },
   {
     "name": "str_replace_based_edit_tool",
-    "description": "View and edit files (view, create, str_replace, insert, undo_edit)",
+    "description": "View or edit a single file. Commands: view, create, str_replace, insert, undo_edit. Prefer multi_file_read/multi_file_edit when working with multiple files.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -476,7 +476,7 @@
       "properties": {
         "summary": {
           "type": "string",
-          "description": "Summary containing: task description, current progress, critical file paths, and next steps"
+          "description": "Summary containing: task description, current progress, key decisions made, critical file paths, and next steps"
         }
       },
       "required": [
@@ -501,7 +501,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "Absolute path to the file or directory to overview."
+          "description": "Path to the file or directory to overview."
         },
         "depth": {
           "type": "integer",
@@ -523,7 +523,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "Absolute path to the file whose read-turns should be evicted."
+          "description": "Path to the file whose read-turns should be evicted."
         }
       },
       "required": ["path"]
@@ -540,7 +540,7 @@
           "items": {
             "type": "integer"
           },
-          "description": "Turn IDs to evict (from context_status output). Required for 'manual' strategy."
+          "description": "Turn IDs to evict (from context_status output). Required when strategy is 'manual' (the default)."
         },
         "strategy": {
           "type": "string",
@@ -605,7 +605,7 @@
   },
   {
     "name": "finish",
-    "description": "Complete task: upgrade ryu (save, commit, pip install -e .) then clear context. Use when done making changes to ryu itself.",
+    "description": "Complete ryu task: runs ruff lint + smoke test, then saves, commits, pip install -e ., and clears context. Use when done making changes to ryu itself.",
     "input_schema": {
       "type": "object",
       "properties": {

@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import Config, MODEL_ALIASES, _MODEL_BEDROCK_ALIASES, BEDROCK_PRICING
+from .config import Config, MODEL_ALIASES, BEDROCK_PRICING
 from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
@@ -153,6 +153,104 @@ class ExeDevBackend(Backend):
                 raise Exception(f"API error {resp.status_code}: {detail}")
 
 
+# ── Shared OpenAI-format conversion helpers (used by OpenRouter and Google) ──
+
+def _openai_format_messages(
+    messages: list[dict[str, Any]], system: str | None
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if system:
+        out.append({"role": "system", "content": system})
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content", [])
+        if role == "user":
+            if isinstance(content, str):
+                out.append({"role": "user", "content": content})
+                continue
+            text_parts: list[str] = []
+            for block in content:
+                btype = block.get("type")
+                if btype == "text":
+                    text_parts.append(block.get("text", ""))
+                elif btype == "tool_result":
+                    out.append({
+                        "role": "tool",
+                        "tool_call_id": block.get("tool_use_id", ""),
+                        "content": block.get("content", ""),
+                    })
+            if text_parts:
+                out.append({"role": "user", "content": "\n".join(text_parts)})
+        elif role == "assistant":
+            if isinstance(content, str):
+                out.append({"role": "assistant", "content": content})
+                continue
+            text_parts_a: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            for block in content:
+                btype = block.get("type")
+                if btype == "text":
+                    text_parts_a.append(block.get("text", ""))
+                elif btype == "tool_use":
+                    tool_calls.append({
+                        "id": block.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": block.get("name", ""),
+                            "arguments": json.dumps(block.get("input", {})),
+                        },
+                    })
+            oai_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": "\n".join(text_parts_a) if text_parts_a else None,
+            }
+            if tool_calls:
+                oai_msg["tool_calls"] = tool_calls
+            out.append(oai_msg)
+    return out
+
+
+def _openai_format_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t.get("name", ""),
+                "description": t.get("description", ""),
+                "parameters": t.get("input_schema", {}),
+            },
+        }
+        for t in tools
+    ]
+
+
+def _openai_format_response(resp: Any) -> dict[str, Any]:
+    choice = resp.choices[0]
+    message = choice.message
+    content: list[dict[str, Any]] = []
+    if message.content:
+        content.append({"type": "text", "text": message.content})
+    if message.tool_calls:
+        for tc in message.tool_calls:
+            try:
+                args = tc.function.arguments
+                input_data = json.loads(args) if args else {}
+            except (json.JSONDecodeError, AttributeError, TypeError):
+                input_data = {}
+            content.append({
+                "type": "tool_use",
+                "id": tc.id,
+                "name": tc.function.name,
+                "input": input_data,
+            })
+    _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
+    stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
+    return {
+        "content": content if content else [{"type": "text", "text": ""}],
+        "stop_reason": stop_reason,
+    }
+
+
 class OpenRouterBackend(Backend):
     """Talks to OpenRouter via the OpenAI Python SDK, converting between
     Anthropic message format (used internally by Ryu) and OpenAI chat format."""
@@ -187,9 +285,9 @@ class OpenRouterBackend(Backend):
         return "openrouter"
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
-        oai_messages = self._to_openai_messages(messages, system)
+        oai_messages = _openai_format_messages(messages, system)
         tools_cfg = getattr(self.config, "tools", []) or []
-        oai_tools = self._to_openai_tools(tools_cfg)
+        oai_tools = _openai_format_tools(tools_cfg)
         kwargs: dict[str, Any] = {
             "model": self.config.model,
             "messages": oai_messages,
@@ -198,101 +296,19 @@ class OpenRouterBackend(Backend):
         if oai_tools:
             kwargs["tools"] = oai_tools
         resp = self.client.chat.completions.create(**kwargs)
-        return self._to_anthropic_response(resp)
+        return _openai_format_response(resp)
 
     @staticmethod
     def _to_openai_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        if system:
-            out.append({"role": "system", "content": system})
-        for msg in messages:
-            role = msg.get("role")
-            content = msg.get("content", [])
-            if role == "user":
-                if isinstance(content, str):
-                    out.append({"role": "user", "content": content})
-                    continue
-                text_parts: list[str] = []
-                for block in content:
-                    btype = block.get("type")
-                    if btype == "text":
-                        text_parts.append(block.get("text", ""))
-                    elif btype == "tool_result":
-                        out.append({
-                            "role": "tool",
-                            "tool_call_id": block.get("tool_use_id", ""),
-                            "content": block.get("content", ""),
-                        })
-                if text_parts:
-                    out.append({"role": "user", "content": "\n".join(text_parts)})
-            elif role == "assistant":
-                if isinstance(content, str):
-                    out.append({"role": "assistant", "content": content})
-                    continue
-                text_parts_a: list[str] = []
-                tool_calls: list[dict[str, Any]] = []
-                for block in content:
-                    btype = block.get("type")
-                    if btype == "text":
-                        text_parts_a.append(block.get("text", ""))
-                    elif btype == "tool_use":
-                        tool_calls.append({
-                            "id": block.get("id", ""),
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name", ""),
-                                "arguments": json.dumps(block.get("input", {})),
-                            },
-                        })
-                oai_msg: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": "\n".join(text_parts_a) if text_parts_a else None,
-                }
-                if tool_calls:
-                    oai_msg["tool_calls"] = tool_calls
-                out.append(oai_msg)
-        return out
+        return _openai_format_messages(messages, system)
 
     @staticmethod
     def _to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for t in tools:
-            out.append({
-                "type": "function",
-                "function": {
-                    "name": t.get("name", ""),
-                    "description": t.get("description", ""),
-                    "parameters": t.get("input_schema", {}),
-                },
-            })
-        return out
+        return _openai_format_tools(tools)
 
     @staticmethod
     def _to_anthropic_response(resp: Any) -> dict[str, Any]:
-        choice = resp.choices[0]
-        message = choice.message
-        content: list[dict[str, Any]] = []
-        if message.content:
-            content.append({"type": "text", "text": message.content})
-        if message.tool_calls:
-            for tc in message.tool_calls:
-                try:
-                    args = tc.function.arguments
-                    input_data = json.loads(args) if args else {}
-                except (json.JSONDecodeError, AttributeError, TypeError):
-                    input_data = {}
-                content.append({
-                    "type": "tool_use",
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "input": input_data,
-                })
-        _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
-        stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
-        return {
-            "content": content if content else [{"type": "text", "text": ""}],
-            "stop_reason": stop_reason,
-        }
+        return _openai_format_response(resp)
 
 
 class GoogleBackend(Backend):
@@ -404,9 +420,9 @@ class GoogleBackend(Backend):
                 time.sleep(self.RETRY_429_SLEEP)
 
     def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
-        gemini_messages = self._to_gemini_messages(messages, system)
+        gemini_messages = _openai_format_messages(messages, system)
         tools_cfg = getattr(self.config, "tools", []) or []
-        gemini_tools = self._to_gemini_tools(tools_cfg)
+        gemini_tools = _openai_format_tools(tools_cfg)
         kwargs: dict[str, Any] = {
             "model": self.config.model,
             "messages": gemini_messages,
@@ -415,101 +431,20 @@ class GoogleBackend(Backend):
         if gemini_tools:
             kwargs["tools"] = gemini_tools
         resp = self.client.chat.completions.create(**kwargs)
-        return self._to_anthropic_response(resp)
+        return _openai_format_response(resp)
 
+    # Keep named aliases for callers that reference these directly
     @staticmethod
     def _to_gemini_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        if system:
-            out.append({"role": "system", "content": system})
-        for msg in messages:
-            role = msg.get("role")
-            content = msg.get("content", [])
-            if role == "user":
-                if isinstance(content, str):
-                    out.append({"role": "user", "content": content})
-                    continue
-                text_parts: list[str] = []
-                for block in content:
-                    btype = block.get("type")
-                    if btype == "text":
-                        text_parts.append(block.get("text", ""))
-                    elif btype == "tool_result":
-                        out.append({
-                            "role": "tool",
-                            "tool_call_id": block.get("tool_use_id", ""),
-                            "content": block.get("content", ""),
-                        })
-                if text_parts:
-                    out.append({"role": "user", "content": "\n".join(text_parts)})
-            elif role == "assistant":
-                if isinstance(content, str):
-                    out.append({"role": "assistant", "content": content})
-                    continue
-                text_parts_a: list[str] = []
-                tool_calls: list[dict[str, Any]] = []
-                for block in content:
-                    btype = block.get("type")
-                    if btype == "text":
-                        text_parts_a.append(block.get("text", ""))
-                    elif btype == "tool_use":
-                        tool_calls.append({
-                            "id": block.get("id", ""),
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name", ""),
-                                "arguments": json.dumps(block.get("input", {})),
-                            },
-                        })
-                oai_msg: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": "\n".join(text_parts_a) if text_parts_a else None,
-                }
-                if tool_calls:
-                    oai_msg["tool_calls"] = tool_calls
-                out.append(oai_msg)
-        return out
+        return _openai_format_messages(messages, system)
 
     @staticmethod
     def _to_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for t in tools:
-            out.append({
-                "type": "function",
-                "function": {
-                    "name": t.get("name", ""),
-                    "description": t.get("description", ""),
-                    "parameters": t.get("input_schema", {}),
-                },
-            })
-        return out
+        return _openai_format_tools(tools)
 
     @staticmethod
     def _to_anthropic_response(resp: Any) -> dict[str, Any]:
-        choice = resp.choices[0]
-        message = choice.message
-        content: list[dict[str, Any]] = []
-        if message.content:
-            content.append({"type": "text", "text": message.content})
-        if message.tool_calls:
-            for tc in message.tool_calls:
-                try:
-                    args = tc.function.arguments
-                    input_data = json.loads(args) if args else {}
-                except (json.JSONDecodeError, AttributeError, TypeError):
-                    input_data = {}
-                content.append({
-                    "type": "tool_use",
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "input": input_data,
-                })
-        _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
-        stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
-        return {
-            "content": content if content else [{"type": "text", "text": ""}],
-            "stop_reason": stop_reason,
-        }
+        return _openai_format_response(resp)
 
 
 
@@ -538,31 +473,30 @@ class BedrockBackend(Backend):
             )
         
         self._botocore = botocore
-        
+
         # Determine auth mode from environment/config
-        bearer_token = (config.bedrock_api_key or 
+        bearer_token = (config.bedrock_api_key or
                         os.environ.get("BEDROCK_API_KEY", "") or
                         os.environ.get("AWS_BEARER_TOKEN_BEDROCK", ""))
-        
+
         if bearer_token:
             # Bearer token auth - set the env var that botocore 1.34+ recognizes
             os.environ["AWS_BEARER_TOKEN_BEDROCK"] = bearer_token
             # Also set a dummy access/secret key to satisfy botocore's credential chain
             os.environ["AWS_ACCESS_KEY_ID"] = os.environ.get("AWS_ACCESS_KEY_ID", bearer_token)
             os.environ["AWS_SECRET_ACCESS_KEY"] = os.environ.get("AWS_SECRET_ACCESS_KEY", bearer_token)
-        
-        session_kwargs = {}
+
+        session_kwargs: dict[str, Any] = {}
         access_key = config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID", "")
         secret_key = config.aws_secret_access_key or os.environ.get("AWS_SECRET_ACCESS_KEY", "")
         session_token = config.aws_session_token or os.environ.get("AWS_SESSION_TOKEN", "")
         region = config.aws_region or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1"))
-        
-        endpoint_url = (config.bedrock_endpoint_url or 
-                        os.environ.get("BEDROCK_ENDPOINT_URL", "") or
-                        os.environ.get("AWS_BEDROCK_ENDPOINT", ""))
-        
-        if endpoint_url:
-            session_kwargs["endpoint_url"] = endpoint_url
+
+        # endpoint_url is NOT a valid Session() kwarg — store separately for client() call
+        self._endpoint_url = (config.bedrock_endpoint_url or
+                              os.environ.get("BEDROCK_ENDPOINT_URL", "") or
+                              os.environ.get("AWS_BEDROCK_ENDPOINT", "")) or None
+
         if access_key and secret_key:
             session_kwargs["aws_access_key_id"] = access_key
             session_kwargs["aws_secret_access_key"] = secret_key
@@ -570,23 +504,23 @@ class BedrockBackend(Backend):
             session_kwargs["aws_session_token"] = session_token
         if region:
             session_kwargs["region_name"] = region
-        
-        # Resolve model alias if needed
-        model = config.model
-        bedrock_aliases = MODEL_ALIASES.get("bedrock", {})
-        if model in bedrock_aliases:
-            model = bedrock_aliases[model]
-        
-        # Store resolved model for use in send_message
-        self._model_id = model
-        
+
         self._session = boto3.Session(**session_kwargs)
     @property
     def backend_name(self) -> str:
         return "bedrock"
 
     def _get_client(self):
-        return self._session.client("bedrock-runtime")
+        kwargs: dict[str, Any] = {"service_name": "bedrock-runtime"}
+        if self._endpoint_url:
+            kwargs["endpoint_url"] = self._endpoint_url
+        return self._session.client(**kwargs)
+
+    def _resolve_model(self) -> str:
+        """Resolve model alias to full model ID at call time."""
+        model = self.config.model
+        bedrock_aliases = MODEL_ALIASES.get("bedrock", {})
+        return bedrock_aliases.get(model, model)
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
         retries_429 = 0
@@ -617,12 +551,13 @@ class BedrockBackend(Backend):
 
     def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
         client = self._get_client()
+        model_id = self._resolve_model()
         bedrock_messages = self._to_bedrock_messages(messages)
         tools_cfg = getattr(self.config, "tools", []) or []
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
-        
+
         kwargs: dict[str, Any] = {
-            "modelId": self._model_id,
+            "modelId": model_id,
             "messages": bedrock_messages,
             "inferenceConfig": {
                 "maxTokens": self.config.max_tokens,
@@ -632,9 +567,9 @@ class BedrockBackend(Backend):
             kwargs["system"] = [{"text": system}]
         if bedrock_tools:
             kwargs["toolConfig"] = {"tools": bedrock_tools}
-        
+
         response = client.converse(**kwargs)
-        return self._to_anthropic_response(response)
+        return self._to_anthropic_response(response, model_id)
 
     def _to_bedrock_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Convert Anthropic-format messages to Bedrock Converse format.
@@ -704,7 +639,7 @@ class BedrockBackend(Backend):
             })
         return bedrock_tools
 
-    def _to_anthropic_response(self, response: dict[str, Any]) -> dict[str, Any]:
+    def _to_anthropic_response(self, response: dict[str, Any], model_id: str) -> dict[str, Any]:
         """Convert Bedrock Converse response to Anthropic-format response with cost info."""
         content: list[dict[str, Any]] = []
         output = response.get("output", {})
@@ -738,7 +673,7 @@ class BedrockBackend(Backend):
 
         # ── Cost accounting ──
         usage = response.get("usage", {})
-        pricing = BEDROCK_PRICING.get(self._model_id, {})
+        pricing = BEDROCK_PRICING.get(model_id, {})
         if usage and pricing:
             input_tokens = usage.get("inputTokens", 0)
             output_tokens = usage.get("outputTokens", 0)
@@ -758,7 +693,7 @@ class BedrockBackend(Backend):
             total_cost = input_cost + output_cost + cache_read_cost + cache_write_cost
 
             result["cost"] = {
-                "model": self._model_id,
+                "model": model_id,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "cache_read": cache_read,
