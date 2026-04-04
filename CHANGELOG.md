@@ -1,4 +1,5 @@
 # Changelog
+- **[74]** (2026-04-04 05:07) bedrock backend: all integration tests pass, ryu CLI compatible
 - **[73]** (2026-04-04 05:06) implement AWS Bedrock backend with boto3 Converse API support - complete test suite passing
 - **[72]** (2026-04-04 05:04) implement AWS Bedrock backend with boto3 Converse API support
 - **[71]** (2026-04-04 04:39) set qwen/qwen3.6-plus:free as default model for OpenRouter backend

@@ -537,23 +537,50 @@ class BedrockBackend(Backend):
                 "Install it with: pip install boto3"
             )
         
+        self._botocore = botocore
+        
+        # Determine auth mode from environment/config
+        bearer_token = (config.bedrock_api_key or 
+                        os.environ.get("BEDROCK_API_KEY", "") or
+                        os.environ.get("AWS_BEARER_TOKEN_BEDROCK", ""))
+        
+        if bearer_token:
+            # Bearer token auth - set the env var that botocore 1.34+ recognizes
+            os.environ["AWS_BEARER_TOKEN_BEDROCK"] = bearer_token
+            # Also set a dummy access/secret key to satisfy botocore's credential chain
+            os.environ["AWS_ACCESS_KEY_ID"] = os.environ.get("AWS_ACCESS_KEY_ID", bearer_token)
+            os.environ["AWS_SECRET_ACCESS_KEY"] = os.environ.get("AWS_SECRET_ACCESS_KEY", bearer_token)
+        
         session_kwargs = {}
         access_key = config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID", "")
         secret_key = config.aws_secret_access_key or os.environ.get("AWS_SECRET_ACCESS_KEY", "")
         session_token = config.aws_session_token or os.environ.get("AWS_SESSION_TOKEN", "")
         region = config.aws_region or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1"))
         
+        endpoint_url = (config.bedrock_endpoint_url or 
+                        os.environ.get("BEDROCK_ENDPOINT_URL", "") or
+                        os.environ.get("AWS_BEDROCK_ENDPOINT", ""))
+        
+        if endpoint_url:
+            session_kwargs["endpoint_url"] = endpoint_url
         if access_key and secret_key:
             session_kwargs["aws_access_key_id"] = access_key
             session_kwargs["aws_secret_access_key"] = secret_key
-            if session_token:
-                session_kwargs["aws_session_token"] = session_token
+        if session_token:
+            session_kwargs["aws_session_token"] = session_token
         if region:
             session_kwargs["region_name"] = region
         
+        # Resolve model alias if needed
+        model = config.model
+        bedrock_aliases = MODEL_ALIASES.get("bedrock", {})
+        if model in bedrock_aliases:
+            model = bedrock_aliases[model]
+        
+        # Store resolved model for use in send_message
+        self._model_id = model
+        
         self._session = boto3.Session(**session_kwargs)
-        self._botocore = botocore
-
     @property
     def backend_name(self) -> str:
         return "bedrock"
@@ -595,7 +622,7 @@ class BedrockBackend(Backend):
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
         
         kwargs: dict[str, Any] = {
-            "modelId": self.config.model,
+            "modelId": self._model_id,
             "messages": bedrock_messages,
             "inferenceConfig": {
                 "maxTokens": self.config.max_tokens,

@@ -98,17 +98,26 @@ _BACKEND_DEFAULT_MODELS: dict[str, str] = {
 }
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
+    # Claude models via cross-region inference profiles (us.)
     "opus": "us.anthropic.claude-opus-4-20250514-v1:0",
     "sonnet": "us.anthropic.claude-sonnet-4-20250514-v1:0",
-    "sonnet35": "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "sonnet4.5": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "sonnet46": "us.anthropic.claude-sonnet-4-6",
+    "sonnet37": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+    "haiku4.5": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     "haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
     "haiku35": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
-    "nova": "amazon.nova-pro-v1:0",
-    "nova-lite": "amazon.nova-lite-v1:0",
-    "nova-micro": "amazon.nova-micro-v1:0",
-    "mistral": "mistral.mistral-large-2407-v1:0",
-    "llama3": "meta.llama3-1-405b-instruct-v1:0",
-    "llama": "meta.llama3-3-70b-instruct-v1:0",
+    "haiku3": "anthropic.claude-3-haiku-20240307-v1:0",  # Works directly in some regions
+    "opus4.5": "us.anthropic.claude-opus-4-5-20251101-v1:0",
+    "opus4.6": "us.anthropic.claude-opus-4-6-v1",
+    "opus4.1": "us.anthropic.claude-opus-4-1-20250805-v1:0",
+    # Amazon Nova
+    "nova": "us.amazon.nova-pro-v1:0",
+    "nova-lite": "us.amazon.nova-lite-v1:0",
+    "nova-micro": "us.amazon.nova-micro-v1:0",
+    # Llama - cross-region
+    "llama": "us.meta.llama3-3-70b-instruct-v1:0",
+    "llama3": "us.meta.llama3-3-70b-instruct-v1:0",
 }
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
@@ -136,10 +145,14 @@ class Config:
     openrouter_api_key: str = ""
     google_api_keys: list[str] = field(default_factory=list)
     google_api_key: str = ""
+    # AWS Bedrock - IAM auth
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
-    aws_region: str = "us-east-1"
+    aws_region: str = "us-west-2"
     aws_session_token: str = ""
+    # AWS Bedrock - API key auth (for proxy services)
+    bedrock_api_key: str = ""
+    bedrock_endpoint_url: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0
