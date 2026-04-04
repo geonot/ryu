@@ -690,7 +690,7 @@ class BedrockBackend(Backend):
             elif "toolUse" in block:
                 tool_use = block["toolUse"]
                 content.append({
-                    "type": "toolUse",
+                    "type": "tool_use",
                     "id": tool_use.get("toolUseId", ""),
                     "name": tool_use.get("name", ""),
                     "input": tool_use.get("input", {}),
