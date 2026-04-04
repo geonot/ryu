@@ -108,6 +108,9 @@ class StatusBar(Static):
         # Cost: compact — sub-cent precision if < $1
         cost_display = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
         model_short = self._model.rsplit("/", 1)[-1].split(":")[0] if self._model else "?"
+        cwd_display = self._cwd
+        if len(cwd_display) > 30:
+            cwd_display = "…" + cwd_display[-29:]
         parts = []
         parts.append(f"v{self._version}")
         if self._backend:
@@ -115,6 +118,7 @@ class StatusBar(Static):
         parts.append(f"sys:{self._sys_mode}")
         parts.append(f"ctx:{self._tokens:,}" if self._tokens >= 1000 else f"ctx:{self._tokens}")
         parts.append(cost_display)
+        parts.append(cwd_display)
         parts.append(date_str)
         return " │ ".join(parts)
 
@@ -137,7 +141,7 @@ class StatusBar(Static):
 
 
 class RyuTUI(App):
-    TITLE = "RYU"
+    TITLE = ""
     
     CSS = """
     Screen {
@@ -302,6 +306,7 @@ class RyuTUI(App):
 
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
+            cwd=Path.cwd().name,
             tokens=self._get_token_count(),
             sys_mode=self.ryu.get_system_mode_display(),
             backend=self.ryu.api.backend_name,
@@ -313,7 +318,7 @@ class RyuTUI(App):
         pane = self.query_one("#conversation", ConversationPane)
         block = MessageBlock(content, role)
         block.add_class(role)
-        block.border_title = "user" if role == "user" else "ryu"
+        block.border_title = "user" if role == "user" else "assistant"
         pane.mount(block)
         pane.scroll_end(animate=False)
 

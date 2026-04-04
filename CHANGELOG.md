@@ -1,4 +1,5 @@
 # Changelog
+- **[78]** (2026-04-04 06:35) status bar: keep version at start, remove cwd, format: v77 │ bedrock:sonnet-4-6 │ sys:code │ ctx:1,234 │ $0.0012 │ 4/3/26 22:47
 - **[77]** (2026-04-04 06:28) add cost tracking to core.py send_message calls + inline REPL cost display
 - **[76]** (2026-04-04 06:23) status bar: remove RYU label, shorten date M/D/YY, add cost display; track cost in TUI message loop
 - **[75]** (2026-04-04 05:45) fix BedrockBackend bearer token auth and alias resolution - use self._model_id instead of self.config.model
