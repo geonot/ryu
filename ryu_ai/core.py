@@ -584,6 +584,7 @@ class Ryu:
         try:
             augmented_system = self._build_system_prompt()
             resp = self.api.send_message(self.messages, system=augmented_system)
+            self._record_cost(resp)
         except Exception as e:
             log.error("API error: %s", e)
             print(f"API error: {e}")
@@ -609,6 +610,13 @@ class Ryu:
 
             stop_reason = resp.get("stop_reason")
             if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+                # Show cost for this turn if available
+                cost = resp.get("cost")
+                if cost:
+                    tc = cost.get("total_cost", 0)
+                    if tc > 0:
+                        print(f"
+[💰 cost: ${tc:.6f}]")
                 break
 
             tool_results = []
@@ -710,6 +718,7 @@ class Ryu:
                 try:
                     augmented_system = self._build_system_prompt()
                     resp = self.api.send_message(self.messages, system=augmented_system)
+                    self._record_cost(resp)
                 except Exception as e:
                     log.error("API error after focus_task: %s", e)
                     print(f"API error after focus_task: {e}")
@@ -725,6 +734,7 @@ class Ryu:
             try:
                 augmented_system = self._build_system_prompt()
                 resp = self.api.send_message(self.messages, system=augmented_system)
+                self._record_cost(resp)
             except Exception as e:
                 log.error("API error after tool results: %s", e)
                 print(f"API error while continuing after tool results: {e}")
