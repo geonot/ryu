@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -319,10 +320,20 @@ class GoogleBackend(Backend):
         self._init_client()
 
     def _load_api_keys(self) -> None:
-        keys = self.config.google_api_keys or []
+        keys = list(self.config.google_api_keys or [])
         single_key = self.config.google_api_key or os.environ.get("GOOGLE_API_KEY", "")
         if single_key and single_key not in keys:
             keys.append(single_key)
+        gemini_keys_file = Path.home() / ".gemini" / "valid.keys"
+        if gemini_keys_file.exists():
+            try:
+                content = gemini_keys_file.read_text().strip()
+                for line in content.splitlines():
+                    line = line.strip()
+                    if line and line not in keys:
+                        keys.append(line)
+            except Exception as e:
+                log.warning("Failed to load keys from %s: %s", gemini_keys_file, e)
         self._api_keys = [k for k in keys if k]
 
     def _init_client(self) -> None:
@@ -342,7 +353,10 @@ class GoogleBackend(Backend):
 
     def _rotate_key(self) -> str:
         if len(self._api_keys) <= 1:
-            raise Exception("429 rate limit hit but only one API key available. Add more keys to google_api_keys list.")
+            raise Exception(
+                "429 rate limit hit but only one API key available.\n"
+                "Add more keys to google_api_keys list in ~/.ryu/config.yml, or add keys to ~/.gemini/valid.keys"
+            )
         self._current_key_index = (self._current_key_index + 1) % len(self._api_keys)
         self._init_client()
         return f"key ending in ...{self._api_keys[self._current_key_index][-4:]}"

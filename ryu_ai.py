@@ -308,6 +308,7 @@ class Config:
     model: str = ""
     openrouter_api_key: str = ""
     google_api_key: str = ""
+    aws_region: str = "us-east-1"
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0

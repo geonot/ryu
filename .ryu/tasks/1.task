@@ -1,29 +1,10 @@
-title: Implement Command Palette Dropdown Menu
+title: Add aws_region to Config class
 status: pending
-atomic: false
+atomic: true
 priority: medium
 blocked_by: []
-created_at: '2026-02-26T12:56:45'
-updated_at: '2026-02-26T12:56:45'
+created_at: '2026-03-18T22:56:33'
+updated_at: '2026-03-18T22:56:33'
 result: ''
-description: 'Design and implement a command palette dropdown menu similar to VS Code''s
-  Ctrl+Shift+P
-
-
-  Implement a dropdown/context menu that:
-
-  - Opens with a keyboard shortcut (Ctrl+Shift+P)
-
-  - Shows a searchable list of available commands
-
-  - Allows keyboard navigation with arrow keys
-
-  - Executes selected command on Enter
-
-  - Shows command descriptions and keyboard shortcuts
-
-  - Can be dismissed with Esc or clicking outside
-
-
-  This will be a core UI feature for quick command access and should integrate with
-  the existing tool system.'
+description: Add an aws_region field to the Config class with a default value of "us-east-1".
+  This will be used by the Bedrock backend.
