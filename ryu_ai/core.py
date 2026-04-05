@@ -27,6 +27,13 @@ class Ryu:
         if not allow_user_input:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
         self.api: Backend = create_backend(self.config)
+        # Resolve short model alias for initial backend (config.yml may store a short alias)
+        _aliases = MODEL_ALIASES.get(self.api.backend_name, {})
+        if self.config.model in _aliases:
+            self.config.model = _aliases[self.config.model]
+        elif not self.config.model and _aliases:
+            _default_alias = "opus" if self.api.backend_name == "bedrock" else "sonnet"
+            self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
         self.system_mode: str = "code"
@@ -206,8 +213,8 @@ class Ryu:
             # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
             self.config.model = new_aliases[current_alias]
         elif new_aliases:
-            # Fall back to "sonnet" if available, else the first alias
-            self.config.model = new_aliases.get("sonnet") or next(iter(new_aliases.values()))
+            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "sonnet"
+            self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
         return (
             f"Backend switched to {new_backend_key}\n"
             f"Model: {self.config.model}"

@@ -72,8 +72,8 @@ _EXE_DEV_ALIASES: dict[str, str] = {
 
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
-    "opus": "anthropic/claude-opus-4-6",
-    "sonnet": "anthropic/claude-sonnet-4-20250514",
+    "opus": "anthropic/claude-opus-4.6",
+    "sonnet": "anthropic/claude-sonnet-4.5",
     "haiku": "anthropic/claude-3.5-haiku",
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-chat-v3-0324",
@@ -81,8 +81,8 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
 }
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
-    "opus": "us.anthropic.claude-opus-4-5-20251101-v1:0",
-    "sonnet": "us.anthropic.claude-sonnet-4-5-20251101-v1:0",
+    "opus": "us.anthropic.claude-opus-4-6-v1:0",
+    "sonnet": "us.anthropic.claude-sonnet-4-6-v1:0",
     "haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
 }
 
@@ -94,8 +94,8 @@ _GOOGLE_ALIASES: dict[str, str] = {
 
 # Pricing in USD per 1M tokens
 BEDROCK_PRICING: dict[str, dict[str, float]] = {
-    "us.anthropic.claude-opus-4-5-20251101-v1:0": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
-    "us.anthropic.claude-sonnet-4-5-20251101-v1:0": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    "us.anthropic.claude-opus-4-6-v1:0": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
+    "us.anthropic.claude-sonnet-4-6-v1:0": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
     "us.anthropic.claude-3-5-haiku-20241022-v1:0": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
 }
 

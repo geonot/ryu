@@ -227,6 +227,9 @@ def _openai_format_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _openai_format_response(resp: Any) -> dict[str, Any]:
     choice = resp.choices[0]
     message = choice.message
+    # OpenRouter (and some other providers) surface errors as HTTP 200 with finish_reason="error"
+    if choice.finish_reason == "error":
+        raise Exception(message.content or "API returned error response (finish_reason=error)")
     content: list[dict[str, Any]] = []
     if message.content:
         content.append({"type": "text", "text": message.content})
