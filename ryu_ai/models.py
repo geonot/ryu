@@ -50,6 +50,7 @@ class OpenRouterModelRegistry:
         ("gemini", "google/gemini-2.5-pro"),
         ("deepseek", "deepseek/deepseek-chat"),
         ("r1", "deepseek/deepseek-r1"),
+        ("qwen", "qwen/qwen3.6-plus:free"),
     ]
 
     def __init__(self) -> None:

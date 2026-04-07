@@ -78,6 +78,7 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-chat-v3-0324",
     "r1": "deepseek/deepseek-r1",
+    "qwen": "qwen/qwen3.6-plus:free",
 }
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {

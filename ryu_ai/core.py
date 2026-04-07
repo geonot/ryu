@@ -32,7 +32,7 @@ class Ryu:
         if self.config.model in _aliases:
             self.config.model = _aliases[self.config.model]
         elif not self.config.model and _aliases:
-            _default_alias = "opus" if self.api.backend_name == "bedrock" else "sonnet"
+            _default_alias = "opus" if self.api.backend_name == "bedrock" else "qwen" if self.api.backend_name == "openrouter" else "sonnet"
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
