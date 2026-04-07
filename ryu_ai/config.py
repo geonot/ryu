@@ -114,8 +114,8 @@ BACKEND_NAMES = list(MODEL_ALIASES.keys())
 class Config:
     proxy_subdomains: list[str] = field(default_factory=list)
     current_proxy_index: int = 0
-    backend: str = "exe.dev"
-    model: str = ""
+    backend: str = "openrouter"
+    model: str = "qwen/qwen3.6-plus:free"
     openrouter_api_key: str = ""
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
