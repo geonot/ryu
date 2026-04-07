@@ -848,8 +848,8 @@ class ToolExecutor:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
-        ryu_dir = Path(__file__).parent
-        version_file = ryu_dir / "VERSION"
+        repo_dir = Path(__file__).parent.parent.resolve()
+        version_file = repo_dir / "VERSION"
         try:
             version = int(version_file.read_text().strip())
         except (FileNotFoundError, ValueError):
@@ -857,13 +857,13 @@ class ToolExecutor:
         version += 1
         version_file.write_text(str(version) + "\n")
         commit_msg = f"[{version}] {msg}"
-        result = subprocess.run(["git", "add", "--all"], cwd=ryu_dir, capture_output=True, text=True)
+        result = subprocess.run(["git", "add", "--all"], cwd=repo_dir, capture_output=True, text=True)
         if result.returncode != 0:
             return f"git add failed: {result.stderr}"
-        result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=ryu_dir, capture_output=True, text=True)
+        result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=repo_dir, capture_output=True, text=True)
         if result.returncode != 0:
             return f"git commit failed: {result.stderr}"
-        result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
+        result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             return f"Saved [{version}] but pip install failed: {result.stderr}"
         return f"Upgraded: {commit_msg}\npip install -e . successful"

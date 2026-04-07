@@ -1,0 +1,53 @@
+## Task
+Audit ryu codebase, ensure qwen/qwen3.6-plus:free is default for openrouter, fix bugs, make improvements.
+
+## Current State
+The `qwen/qwen3.6-plus:free` default is already set in:
+- `ryu_ai/config.py`: `_OPENROUTER_FALLBACK_ALIASES` has `"qwen": "qwen/qwen3.6-plus:free"`
+- `ryu_ai/config.py`: `Config.model` default = `"qwen/qwen3.6-plus:free"`
+- `ryu_ai/models.py`: `_PREFERRED_ALIASES` has `("qwen", "qwen/qwen3.6-plus:free")`
+- `ryu_ai/core.py`: default alias for openrouter is `"qwen"` (line ~37)
+
+BUT `ryu_ai.py` (legacy monolith, 3198 lines) also exists with duplicate/stale code. It was updated with qwen aliases already.
+
+## Audit Findings
+
+### Critical Bugs
+1. **`_build_aliases` in models.py skips `:free` variants**: Line `and ":" not in m.id` in `_build_aliases()` means `qwen/qwen3.6-plus:free` will NEVER match as a prefix candidate. It only works if there's an EXACT match. If OpenRouter doesn't list this exact ID, the qwen alias silently drops. This is the ROOT CAUSE of the original bug.
+
+2. **`_cmd_backend` default alias for openrouter is wrong**: In `core.py` line ~216, when switching backends, default alias is `"opus"` for bedrock and `"sonnet"` for everything else. Should be `"qwen"` for openrouter.
+
+3. **`_exec_upgrade` uses wrong cwd**: `_exec_upgrade` does `cwd=ryu_dir` where `ryu_dir = Path(__file__).parent` (the `ryu_ai/` package dir), but git/VERSION are in the parent repo dir.
+
+### Medium Issues
+4. **Dead monolith `ryu_ai.py`**: 3198-line file at repo root is not imported by anyone. It duplicates everything from the package and will drift. Should be removed.
+
+5. **No retry logic for OpenRouter**: Unlike ExeDevBackend (429/402/503 retries), Google (429 retries), and Bedrock (429/connection retries), OpenRouterBackend has zero retry logic.
+
+6. **`count_tokens_estimate` is crude**: `len(json.dumps(messages)) / 4 * 1.1` is a rough heuristic. Not a bug but worth noting.
+
+7. **`_exec_upgrade` VERSION file location**: Uses `ryu_dir / "VERSION"` (ryu_ai/VERSION) but `_exec_finish` and `_exec_save` use `cwd / "VERSION"`. The ryu_ai/VERSION is the package internal version while repo root VERSION is the git version.
+
+8. **OpenRouter cost tracking missing**: `_openai_format_response` doesn't extract cost info, so `session_cost` stays 0 for openrouter.
+
+### QOL Improvements
+9. **`_build_aliases` should allow `:free` suffix in prefix matching** when the preferred alias explicitly contains `:`.
+10. **Backend switch should preserve qwen default for openrouter**.
+
+## Key Files
+- `/home/rome/Glitch/ryu/ryu_ai/config.py` - Config, aliases
+- `/home/rome/Glitch/ryu/ryu_ai/models.py` - OpenRouter registry  
+- `/home/rome/Glitch/ryu/ryu_ai/core.py` - Main agent
+- `/home/rome/Glitch/ryu/ryu_ai/backends.py` - Backend implementations
+- `/home/rome/Glitch/ryu/ryu_ai/tools.py` - Tool executor
+- `/home/rome/Glitch/ryu/ryu_ai/context.py` - Context management
+- `/home/rome/Glitch/ryu/ryu_ai.py` - Legacy monolith (dead code)
+- `/home/rome/Glitch/ryu/tui.py` - TUI
+
+## Next Steps
+1. Fix `_build_aliases` to not skip `:free`/`:extended` when the preferred alias explicitly targets them
+2. Fix `_cmd_backend` default for openrouter
+3. Fix `_exec_upgrade` VERSION/cwd path
+4. Add basic retry logic to OpenRouterBackend
+5. Delete dead monolith `ryu_ai.py`
+6. Build and install

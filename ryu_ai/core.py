@@ -213,7 +213,7 @@ class Ryu:
             # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
             self.config.model = new_aliases[current_alias]
         elif new_aliases:
-            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "sonnet"
+            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "qwen" if new_backend_key == "openrouter" else "sonnet"
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
         return (
             f"Backend switched to {new_backend_key}\n"

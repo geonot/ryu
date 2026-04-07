@@ -265,10 +265,14 @@ class OpenRouterBackend(Backend):
     """Talks to OpenRouter via the OpenAI Python SDK, converting between
     Anthropic message format (used internally by Ryu) and OpenAI chat format."""
 
+    MAX_RETRIES = 3
+    RETRY_BACKOFF = [2, 5, 15]
+
     def __init__(self, config: Config):
         self.config = config
         try:
             import openai as _openai
+            self._openai = _openai
         except ImportError:
             raise ImportError(
                 "The 'openai' package is required for the OpenRouter backend.\n"
@@ -305,8 +309,30 @@ class OpenRouterBackend(Backend):
         }
         if oai_tools:
             kwargs["tools"] = oai_tools
-        resp = self.client.chat.completions.create(**kwargs)
-        return _openai_format_response(resp)
+        last_err = None
+        for attempt in range(self.MAX_RETRIES):
+            try:
+                resp = self.client.chat.completions.create(**kwargs)
+                return _openai_format_response(resp)
+            except self._openai.RateLimitError as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning("OpenRouter 429 rate limited, retrying in %ds (attempt %d/%d)", sleep_time, attempt + 1, self.MAX_RETRIES)
+                time.sleep(sleep_time)
+            except self._openai.APIStatusError as e:
+                if e.status_code in (502, 503):
+                    last_err = e
+                    sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                    log.warning("OpenRouter %d, retrying in %ds (attempt %d/%d)", e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES)
+                    time.sleep(sleep_time)
+                else:
+                    raise
+            except (self._openai.APIConnectionError, self._openai.APITimeoutError) as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning("OpenRouter connection error, retrying in %ds (attempt %d/%d)", sleep_time, attempt + 1, self.MAX_RETRIES)
+                time.sleep(sleep_time)
+        raise last_err
 
     @staticmethod
     def _to_openai_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:

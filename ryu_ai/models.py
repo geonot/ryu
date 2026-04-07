@@ -179,15 +179,16 @@ class OpenRouterModelRegistry:
     def _build_aliases(self) -> None:
         aliases: dict[str, str] = {}
         used_ids: set[str] = set()
-        for short, prefix in self._PREFERRED_ALIASES:
-            if prefix in self.models and prefix not in used_ids:
-                aliases[short] = prefix
-                used_ids.add(prefix)
+        for short, preferred in self._PREFERRED_ALIASES:
+            if preferred in self.models and preferred not in used_ids:
+                aliases[short] = preferred
+                used_ids.add(preferred)
                 continue
+            has_colon = ":" in preferred
             candidates = [
                 m for m in self.models.values()
-                if m.id.startswith(prefix)
-                and ":" not in m.id
+                if m.id.startswith(preferred)
+                and (has_colon or ":" not in m.id)
                 and m.id not in used_ids
             ]
             if candidates:
