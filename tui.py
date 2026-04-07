@@ -81,13 +81,13 @@ class ChatInput(TextArea):
         super().__init__(show_line_numbers=False, soft_wrap=True, **kwargs)
         self.language = None
 
-    def _on_key(self, event) -> None:
+    async def _on_key(self, event) -> None:
         if event.key == "enter":
             event.prevent_default()
             event.stop()
             self.post_message(self.Submitted(self.text))
             return
-        super()._on_key(event)
+        await super()._on_key(event)
 
 
 class StatusBar(Static):
@@ -225,6 +225,15 @@ class RyuTUI(App):
         border: solid #00ff88;
     }
     
+    ChatInput.processing {
+        border: solid #aa8800;
+        color: #888899;
+    }
+    
+    ChatInput.processing:focus {
+        border: solid #aa8800;
+    }
+    
     ChatInput > .text-area--cursor {
         color: #00ff88;
         background: #00ff88;
@@ -232,8 +241,8 @@ class RyuTUI(App):
     """
 
     BINDINGS = [
-        Binding("ctrl+c", "quit", "Quit"),
         Binding("ctrl+d", "quit", "Quit"),
+        Binding("ctrl+q", "quit", "Quit"),
     ]
 
     def __init__(self) -> None:
@@ -243,6 +252,7 @@ class RyuTUI(App):
         self._waiting_for_input = False
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
+        self._processing = False
 
     def _get_version(self) -> str:
         try:
@@ -332,6 +342,17 @@ class RyuTUI(App):
     def _update_tool(self, block: ToolBlock, output: str) -> None:
         block.update_output(output)
 
+    def _set_processing(self, active: bool) -> None:
+        self._processing = active
+        input_widget = self.query_one("#user-input", ChatInput)
+        if active:
+            input_widget.add_class("processing")
+            input_widget.read_only = True
+        else:
+            input_widget.remove_class("processing")
+            input_widget.read_only = False
+            input_widget.focus()
+
     @on(ChatInput.Submitted)
     async def handle_submit(self, event: ChatInput.Submitted) -> None:
         text = event.value.strip()
@@ -344,12 +365,11 @@ class RyuTUI(App):
                 self._input_event.set()
             return
 
-        if not text:
+        if not text or self._processing:
             return
 
         input_widget.text = ""
 
-        # Slash commands
         if text.startswith("/"):
             result = self.ryu.handle_slash_command(text)
             if result is not None:
@@ -365,25 +385,28 @@ class RyuTUI(App):
 
     @work(exclusive=True)
     async def _process_message(self, text: str) -> None:
-        self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
-
-        self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
-        if freed:
-            self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
-            self._update_status()
-
+        self._set_processing(True)
         try:
-            augmented_system = self.ryu._build_system_prompt()
-            resp = await asyncio.to_thread(
-                self.ryu.api.send_message, self.ryu.messages, augmented_system
-            )
-            # Record cost
-            self.ryu._record_cost(resp)
-        except Exception as e:
-            self._add_message(f"API error: {str(e)}", "assistant")
-            return
+            self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
 
-        await self._handle_response(resp)
+            self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
+            if freed:
+                self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
+                self._update_status()
+
+            try:
+                augmented_system = self.ryu._build_system_prompt()
+                resp = await asyncio.to_thread(
+                    self.ryu.api.send_message, self.ryu.messages, augmented_system
+                )
+                self.ryu._record_cost(resp)
+            except Exception as e:
+                self._add_message(f"API error: {str(e)}", "assistant")
+                return
+
+            await self._handle_response(resp)
+        finally:
+            self._set_processing(False)
 
     async def _handle_response(self, resp: dict[str, Any]) -> None:
         while True:

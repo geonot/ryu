@@ -1,4 +1,5 @@
 # Changelog
+- **[86]** (2026-04-07 14:27) Fix critical bugs and improvements: (1) _build_aliases now allows :free/:extended suffix matching when preferred alias explicitly contains colon - fixes qwen/qwen3.6-plus:free silently dropping from aliases, (2) _cmd_backend defaults to qwen for openrouter instead of sonnet, (3) _exec_upgrade uses repo root dir instead of ryu_ai/ package dir for git/VERSION ops, (4) OpenRouterBackend now has retry logic for 429/502/503/connection errors with exponential backoff, (5) Removed dead 3198-line legacy monolith ryu_ai.py
 - **[85]** (2026-04-07 10:07) Set OpenRouter backend as default with qwen/qwen3.6-plus:free model
 - **[84]** (2026-04-07 03:38) Set default OpenRouter model to qwen/qwen3.6-plus:free
 
