@@ -156,6 +156,9 @@ class ToolExecutor:
                 if result == "__CLEAR_CONTEXT__":
                     results.append(f"{tool_name}: Context cleared")
                     return "__CLEAR_CONTEXT__"
+                if result.startswith("__FOCUS_TASK__:"):
+                    results.append(f"{tool_name}: Context focused on task")
+                    return result
                 if result.startswith("__COMPACT__:"):
                     results.append(f"{tool_name}: Compaction triggered")
                     return result
@@ -836,6 +839,9 @@ class ToolExecutor:
             if result == "__CLEAR_CONTEXT__":
                 results.append(f"Step {i + 1} ({tool_name}): Context cleared")
                 return "__CLEAR_CONTEXT__"
+            if result.startswith("__FOCUS_TASK__:"):
+                results.append(f"Step {i + 1} ({tool_name}): Context focused on task")
+                return result
             if result.startswith("__COMPACT__:"):
                 results.append(f"Step {i + 1} ({tool_name}): Compaction triggered")
                 return result

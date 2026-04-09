@@ -475,10 +475,7 @@ class Ryu:
             lines.append(f"\n## Additional Context\n{additional_context}")
 
         focus_message = "\n".join(lines)
-        self.messages = []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_message}]})
-
-        return f"Context cleared and focused on task {task_id}: {title}"
+        return f"__FOCUS_TASK__:{focus_message}"
 
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
@@ -620,6 +617,15 @@ class Ryu:
                 if result == "__CLEAR_CONTEXT__":
                     log.info("Context cleared")
                     print("[result] Context cleared")
+                    context_cleared = True
+                    break
+
+                if result.startswith("__FOCUS_TASK__:"):
+                    focus_msg = result[len("__FOCUS_TASK__:"):]
+                    self.messages = []
+                    self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_msg}]})
+                    log.info("Context cleared and focused on task")
+                    print("[result] Context cleared and focused on task")
                     context_cleared = True
                     break
 
