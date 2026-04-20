@@ -1,0 +1,23 @@
+title: Implement Bedrock quota switching logic with prefix toggle
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-20T02:10:50'
+updated_at: '2026-04-20T02:10:50'
+result: ''
+description: "Implement the switching logic as a reusable function/class:\n\n```python\n\
+  class BedrockQuotaManager:\n    REGIONS = ['us-east-1', 'us-east-2', 'us-west-1',\
+  \ 'us-west-2']\n    PREFIXES = ['us.', 'global.']\n    \n    def __init__(self):\n\
+  \        self.region_index = 0\n        self.prefix_index = 0\n        self.region_attempts\
+  \ = 0\n    \n    def get_current_config(self):\n        return {\n            'region':\
+  \ self.REGIONS[self.region_index],\n            'prefix': self.PREFIXES[self.prefix_index]\n\
+  \        }\n    \n    def handle_quota_limit(self):\n        self.region_index =\
+  \ (self.region_index + 1) % len(self.REGIONS)\n        self.region_attempts += 1\n\
+  \        \n        if self.region_attempts >= len(self.REGIONS):\n            #\
+  \ All regions exhausted, toggle prefix\n            self.prefix_index = (self.prefix_index\
+  \ + 1) % len(self.PREFIXES)\n            self.region_index = 0  # Reset to first\
+  \ region\n            self.region_attempts = 0\n        \n        return self.get_current_config()\n\
+  \    \n    def on_success(self):\n        \"\"\"Reset state after successful operation\"\
+  \"\"\n        self.region_attempts = 0\n```\n\nThis provides clean state management\
+  \ and can be integrated with the Bedrock client."
