@@ -1,0 +1,44 @@
+title: Implement Bedrock quota limit region/prefix switching strategy
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-20T02:10:44'
+updated_at: '2026-04-20T02:10:48'
+result: 'Task 3 provides the design foundation. Implementation plan:
+
+
+  State variables needed:
+
+  - current_region_index (0-3 for us-east-1, us-east-2, us-west-1, us-west-2)
+
+  - current_prefix (''us.'' or ''global.'')
+
+  - exhausted_regions tracking
+
+
+  Algorithm:
+
+  1. Try current region with current prefix
+
+  2. On quota limit: increment region index, wrap at 4
+
+  3. After 4 region attempts exhausted: toggle prefix, reset region to 0
+
+  4. Retry with new prefix starting from us-east-1
+
+  5. Continue toggling prefix and cycling regions until success
+
+
+  Next step: implement the switching logic.'
+description: 'Create a systematic approach to handle Bedrock quota limits by:
+
+  1. First trying to switch between regions (us-east-1, us-east-2, us-west-1, us-west-2)
+
+  2. If all regions are exhausted, toggle between us. and global. prefix on the model
+
+  3. After toggling prefix, try all regions again for the new prefix
+
+
+  This requires implementing a state-aware switching mechanism that tracks current
+  region and prefix state.'

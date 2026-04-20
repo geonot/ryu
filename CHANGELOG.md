@@ -1,4 +1,10 @@
 # Changelog
+- **[93]** (2026-04-20 09:08) Removed `:free` from the default openrouter model configuration. Three changes were made:
+
+1. **`ryu_ai/config.py`** (line 119): Changed default model from `"openrouter/elephant-alpha:free"` to `"openrouter/elephant-alpha"`
+2. **`ryu_ai/core.py`** (lines 35, 226): Changed the default alias for openrouter backend from `"qwen"` to `"elephant"` — since the `qwen` alias maps to `qwen/qwen3.6-plus:free`, using `"elephant"` now correctly maps to `openrouter/elephant-alpha` (without `:free`)
+
+The `qwen` alias in `MODEL_ALIASES` still includes `:free` for users who explicitly choose it, but the default openrouter model is now clean without the `:free` suffix.
 - **[92]** (2026-04-20 09:05) Removed `:free` from the default OpenRouter model configuration by editing `/home/rome/Glitch/ryu/ryu_ai/models.py`. The `_PREFERRED_ALIASES` entry for qwen was changed from `"qwen/qwen3.6-plus:free"` to `"qwen/qwen3.6-plus"`.
 - **[91]** (2026-04-20 02:11) Changed the default model from `z-ai/glm-5` to `openrouter/elephant-alpha:free` in `~/.ryu/config.yml`. Package rebuilt and installed successfully. Verification confirms the config loads correctly with the new default model.
 - **[90]** (2026-04-20 02:08) Updated the default model from `z-ai/glm-5` to `openrouter/elephant-alpha:free` in `ryu_ai/config.py`. The `_OPENROUTER_FALLBACK_ALIASES` already contained `"elephant": "openrouter/elephant-alpha"`, so the alias mapping is consistent with the new default.

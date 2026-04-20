@@ -1,0 +1,32 @@
+title: Design region and prefix switching state machine
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-20T02:10:46'
+updated_at: '2026-04-20T02:10:46'
+result: ''
+description: 'Design a state machine to track:
+
+  - Current active region (us-east-1, us-east-2, us-west-1, us-west-2)
+
+  - Current prefix state (us. or global.)
+
+  - Exhaustion tracking for regions
+
+  - Toggle logic for prefix switching
+
+  - Retry mechanism for all regions with new prefix
+
+
+  State transitions:
+
+  1. Start with default region (us-east-1) and default prefix (us.)
+
+  2. On quota limit: try next region in sequence
+
+  3. After cycling through all 4 regions: toggle prefix (us. ↔ global.)
+
+  4. Reset region to us-east-1 and try all 4 regions with new prefix
+
+  5. Repeat toggle cycle if still exhausted'
