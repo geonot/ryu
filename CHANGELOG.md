@@ -1,4 +1,5 @@
 # Changelog
+- **[90]** (2026-04-20 02:08) Updated the default model from `z-ai/glm-5` to `openrouter/elephant-alpha:free` in `ryu_ai/config.py`. The `_OPENROUTER_FALLBACK_ALIASES` already contained `"elephant": "openrouter/elephant-alpha"`, so the alias mapping is consistent with the new default.
 - **[89]** (2026-04-20 02:07) The OpenRouter backend default is already correctly configured as `openrouter/elephant-alpha`. In `config.py`, the `MODEL_ALIASES["openrouter"]` dictionary includes `"elephant": "openrouter/elephant-alpha"` (from `_OPENROUTER_FALLBACK_ALIASES`), and the default model is set to `"elephant/elephant-alpha:free"`. The project has been built and installed successfully via `pip install -e .`.
 - **[88]** (2026-04-09 06:11) fix focus_task crash: return __FOCUS_TASK__ sentinel instead of mutating messages directly
 - **[87]** (2026-04-07 14:36) Fix TUI: ctrl+c copy, async _on_key error flash, shift+enter newlines, processing state guard
