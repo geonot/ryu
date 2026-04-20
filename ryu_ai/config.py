@@ -116,7 +116,7 @@ class Config:
     proxy_subdomains: list[str] = field(default_factory=list)
     current_proxy_index: int = 0
     backend: str = "openrouter"
-    model: str = "openrouter/elephant-alpha:free"
+    model: str = "openrouter/elephant-alpha"
     openrouter_api_key: str = ""
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""

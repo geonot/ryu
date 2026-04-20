@@ -32,7 +32,7 @@ class Ryu:
         if self.config.model in _aliases:
             self.config.model = _aliases[self.config.model]
         elif not self.config.model and _aliases:
-            _default_alias = "opus" if self.api.backend_name == "bedrock" else "qwen" if self.api.backend_name == "openrouter" else "sonnet"
+            _default_alias = "opus" if self.api.backend_name == "bedrock" else "elephant" if self.api.backend_name == "openrouter" else "sonnet"
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
@@ -223,7 +223,7 @@ class Ryu:
             # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
             self.config.model = new_aliases[current_alias]
         elif new_aliases:
-            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "qwen" if new_backend_key == "openrouter" else "sonnet"
+            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "elephant" if new_backend_key == "openrouter" else "sonnet"
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
         return (
             f"Backend switched to {new_backend_key}\n"
