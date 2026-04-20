@@ -1,0 +1,25 @@
+title: Configure openrouter/elephant-alpha as default for OpenRouter backend
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-04-19T18:59:43'
+updated_at: '2026-04-19T18:59:44'
+result: Configured openrouter/elephant-alpha as the default model for the OpenRouter
+  backend. Changes include adding the elephant alias to _OPENROUTER_FALLBACK_ALIASES
+  and setting it as the default model in Config.
+description: 'Updated default model configuration to use openrouter/elephant-alpha
+
+
+  Changes made:
+
+  1. Added "elephant": "openrouter/elephant-alpha" to _OPENROUTER_FALLBACK_ALIASES
+  dict in config.py
+
+  2. Changed default model from "qwen/qwen3.6-plus:free" to "elephant/elephant-alpha:free"
+  in Config dataclass
+
+
+  The OpenRouterBackend is already the default backend ("openrouter"), and the model
+  alias "elephant" now maps to "openrouter/elephant-alpha" which will be used when
+  the default model is specified.'

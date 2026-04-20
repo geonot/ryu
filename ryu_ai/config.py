@@ -79,6 +79,7 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "deepseek": "deepseek/deepseek-chat-v3-0324",
     "r1": "deepseek/deepseek-r1",
     "qwen": "qwen/qwen3.6-plus:free",
+    "elephant": "openrouter/elephant-alpha",
 }
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
@@ -115,7 +116,7 @@ class Config:
     proxy_subdomains: list[str] = field(default_factory=list)
     current_proxy_index: int = 0
     backend: str = "openrouter"
-    model: str = "qwen/qwen3.6-plus:free"
+    model: str = "elephant/elephant-alpha:free"
     openrouter_api_key: str = ""
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
