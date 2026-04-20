@@ -3,16 +3,16 @@
 ## Available Tools
 - **bash**: Execute shell commands
 - **str_replace_based_edit_tool**: View and edit files (view, create, str_replace, insert, undo_edit)
+- **multi_file_read**: Read multiple files efficiently in one call
+- **multi_file_edit**: Apply multiple edits across files in one call
+- **file_overview**: Compact structural overview of files/directories
 - **save**: Save work with version increment and git commit
 - **clear_context**: Clear conversation context
 - **get_user_input**: Request input from user
 - **compact**: Compact context when nearing limits
+- **context_status**: Audit context usage by turn
+- **context_evict**: Selectively evict stale turns
 - **sequence**: Execute multiple tools in sequence
 - **update_metadata**: Update project metadata
-- **set_system**: Generate custom system prompt (already done)
-
-## Context Management
-- Current context token count: {{ context_token_count }}
-- Max context token count: {{ max_context_token_count }}
-- Working Directory: `{{ cwd }}`
-{{ project_metadata }}
+- **task_create** / **task_list** / **task_get** / **task_complete** / **task_next**: Task management
+- **evict_file**: Evict file read turns from context

@@ -535,16 +535,16 @@
     "input_schema": {
       "type": "object",
       "properties": {
+        "strategy": {
+          "type": "string",
+          "description": "Eviction strategy: 'auto' (evict lowest-priority turns to ~55% usage, default), 'aggressive' (evict to ~40% usage), 'manual' (evict specified turn_ids)."
+        },
         "turn_ids": {
           "type": "array",
           "items": {
             "type": "integer"
           },
-          "description": "Turn IDs to evict (from context_status output). Required when strategy is 'manual' (the default)."
-        },
-        "strategy": {
-          "type": "string",
-          "description": "Eviction strategy: 'auto' (evict lowest-priority turns to ~55% usage, default), 'aggressive' (evict to ~40% usage), 'manual' (evict specified turn_ids). Default: 'auto'"
+          "description": "Turn IDs to evict (from context_status output). Required when strategy is 'manual'."
         }
       },
       "required": []

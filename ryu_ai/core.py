@@ -49,6 +49,14 @@ class Ryu:
         cost = resp.get("cost", {})
         if cost:
             self.session_cost += cost.get("total_cost", 0.0)
+            return
+        usage = resp.get("usage", {})
+        if usage:
+            input_tokens = usage.get("input_tokens", 0)
+            output_tokens = usage.get("output_tokens", 0)
+            if input_tokens or output_tokens:
+                estimated_cost = (input_tokens * 0.5 + output_tokens * 1.5) / 1_000_000
+                self.session_cost += estimated_cost
 
     # ── system mode ────────────────────────────────────────────────────
     def get_system_mode(self) -> str:
@@ -78,6 +86,8 @@ class Ryu:
             return self._cmd_backend(arg)
         elif cmd == "/backends":
             return self._cmd_backends()
+        elif cmd == "/region":
+            return self._cmd_region(arg)
         elif cmd == "/status":
             return self._cmd_status()
         elif cmd == "/context":
@@ -227,6 +237,35 @@ class Ryu:
             lines.append(f"  {name}{marker}")
         return "\n".join(lines)
 
+    def _cmd_region(self, arg: str) -> str:
+        from .backends import BedrockBackend
+        if not isinstance(self.api, BedrockBackend):
+            return "Region rotation is only available for the Bedrock backend."
+        be = self.api
+        prefixes = be.CROSS_REGION_PREFIXES
+        current_prefix = prefixes[be._prefix_idx]
+        current_region = be._regions[be._region_idx]
+        if arg == "rotate":
+            new_region, new_prefix = be._rotate_region()
+            return (
+                f"Rotated: region={new_region} prefix={new_prefix}\n"
+                f"(was: region={current_region} prefix={current_prefix})"
+            )
+        if arg == "list":
+            lines = ["Bedrock regions:"]
+            for i, r in enumerate(be._regions):
+                marker = " ← active" if i == be._region_idx else ""
+                lines.append(f"  {r}{marker}")
+            lines.append(f"\nCurrent prefix: {current_prefix}.")
+            lines.append(f"Prefix rotation order: {' → '.join(p + '.' for p in prefixes)}")
+            return "\n".join(lines)
+        return (
+            f"Bedrock region: {current_region}  prefix: {current_prefix}.\n"
+            f"Regions: {', '.join(be._regions)}\n"
+            f"\n  /region list      Show all regions\n"
+            f"  /region rotate    Force rotate to next prefix/region"
+        )
+
     def _cmd_project(self) -> str:
         cfg = self.config
         cmds = cfg.get_effective_commands()
@@ -261,14 +300,23 @@ class Ryu:
         self.context_mgr.index_turns(self.messages)
         n_turns = len(self.context_mgr.turns)
         n_evicted = sum(1 for t in self.context_mgr.turns if t.evicted)
-        return (
-            f"backend: {self.api.backend_name}\n"
-            f"model:   {self.config.model}\n"
-            f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)\n"
-            f"turns:   {n_turns} ({n_evicted} evicted)\n"
-            f"cost:    ${self.session_cost:.4f}\n"
-            f"mode:    {self.get_system_mode_display()}"
-        )
+        lines = [
+            f"backend: {self.api.backend_name}",
+            f"model:   {self.config.model}",
+        ]
+        from .backends import BedrockBackend
+        if isinstance(self.api, BedrockBackend):
+            be = self.api
+            pfx = be.CROSS_REGION_PREFIXES[be._prefix_idx]
+            rgn = be._regions[be._region_idx]
+            lines.append(f"region:  {rgn} (prefix: {pfx}.)")
+        lines.extend([
+            f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",
+            f"turns:   {n_turns} ({n_evicted} evicted)",
+            f"cost:    ${self.session_cost:.4f}",
+            f"mode:    {self.get_system_mode_display()}",
+        ])
+        return "\n".join(lines)
 
     @staticmethod
     def _cmd_help() -> str:
@@ -283,6 +331,9 @@ class Ryu:
             "  /models refresh      Refresh model list from API\n"
             "  /backend [name]      Show or switch the API backend\n"
             "  /backends            List available backends\n"
+            "  /region              Show Bedrock region/prefix (Bedrock only)\n"
+            "  /region list         List all configured Bedrock regions\n"
+            "  /region rotate       Force rotate to next Bedrock region/prefix\n"
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
@@ -480,7 +531,9 @@ class Ryu:
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
 
-        is_first_message = len(self.messages) <= 1
+        is_first_message = not any(
+            msg.get("role") == "assistant" for msg in self.messages
+        )
 
         if custom_prompt_path.exists():
             base_system = custom_prompt_path.read_text()
@@ -570,7 +623,12 @@ class Ryu:
                     tool_uses.append(block)
 
             stop_reason = resp.get("stop_reason")
-            if not tool_uses or stop_reason in ("end_turn", "stop_sequence"):
+            if not tool_uses:
+                break
+            if stop_reason in ("end_turn", "stop_sequence"):
+                self.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
+                if not self.messages[-1]["content"]:
+                    self.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
                 break
 
             tool_results = []

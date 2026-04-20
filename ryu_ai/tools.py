@@ -12,7 +12,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-
 from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
 from .tasks import TaskManager
@@ -161,6 +160,9 @@ class ToolExecutor:
                     return result
                 if result.startswith("__COMPACT__:"):
                     results.append(f"{tool_name}: Compaction triggered")
+                    return result
+                if result.startswith("__FINISH__:"):
+                    results.append(f"{tool_name}: Finished")
                     return result
                 results.append(f"{tool_name}: {result}")
                 if result.startswith("Error") or "failed" in result.lower():
@@ -508,7 +510,6 @@ class ToolExecutor:
         return f"Task {task_id} marked complete" + (f": {result}" if result else "") + commit_info
 
     def _auto_commit_task(self, task_id: str, title: str) -> str:
-        """Silently git-add-and-commit if there are pending changes."""
         cwd = Path.cwd()
         try:
             status = subprocess.run(
@@ -525,7 +526,7 @@ class ToolExecutor:
             )
             if commit.returncode == 0:
                 return f" | committed: {msg}"
-        except Exception:
+        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             pass
         return ""
 
@@ -598,10 +599,9 @@ class ToolExecutor:
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"
-        return out.strip()
+        return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
 
     def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
-        """Execute a configured project build/run/test command."""
         cmds = self.config.get_effective_commands()
         base_cmd = cmds.get(cmd_name, "")
         if not base_cmd:
@@ -611,11 +611,14 @@ class ToolExecutor:
             )
         extra_args = inp.get("args", "").strip()
         full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
-        result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+        try:
+            result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+        except subprocess.TimeoutExpired:
+            return f"Error: '{cmd_name}' command timed out after {self.config.shell_timeout}s: {full_cmd}"
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"
-        return out.strip()
+        return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
 
     def _exec_file_overview(self, inp: dict) -> str:
         path = inp.get("path", "")
@@ -678,7 +681,8 @@ class ToolExecutor:
             if str(ep) not in self._undo_history:
                 self._undo_history[str(ep)] = []
             self._undo_history[str(ep)].append(content)
-            ep.write_text(content.replace(old, new, 1))
+            new_content = content.replace(old, new, 1)
+            ep.write_text(new_content)
             results.append(f"Edit {i + 1} ({ep}): OK")
         return "\n".join(results)
 
@@ -702,13 +706,16 @@ class ToolExecutor:
             p = Path(path).expanduser()
             if not p.exists():
                 return f"Error: '{p}' does not exist"
+            if p.is_dir():
+                return f"Error: '{p}' is a directory. Use file_overview for directories."
             content = p.read_text()
             view_range = inp.get("view_range")
             if view_range and len(view_range) == 2:
                 lines = content.splitlines()
                 start = max(1, view_range[0]) - 1
                 end = min(len(lines), view_range[1])
-                return "\n".join(lines[start:end])
+                numbered = [f"{i + start + 1:>6}\t{line}" for i, line in enumerate(lines[start:end])]
+                return "\n".join(numbered)
             return content
         elif cmd == "create":
             p = Path(path).expanduser()
@@ -719,7 +726,8 @@ class ToolExecutor:
                     self._undo_history[str(p)] = []
                 self._undo_history[str(p)].append(p.read_text())
             p.write_text(text)
-            return f"File created: {p}"
+            line_count = len(text.splitlines())
+            return f"File created: {p} ({line_count} lines)"
         elif cmd == "str_replace":
             p = Path(path).expanduser()
             if not p.exists():
@@ -780,7 +788,7 @@ class ToolExecutor:
         result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
             return f"git add failed: {result.stderr}"
-        result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
+        result = subprocess.run(["git", "commit", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
             return f"git commit failed: {result.stderr}"
         self._append_changelog(cwd, version, msg)
@@ -845,6 +853,9 @@ class ToolExecutor:
             if result.startswith("__COMPACT__:"):
                 results.append(f"Step {i + 1} ({tool_name}): Compaction triggered")
                 return result
+            if result.startswith("__FINISH__:"):
+                results.append(f"Step {i + 1} ({tool_name}): Finished")
+                return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
             if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
                 break
@@ -903,18 +914,18 @@ class ToolExecutor:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
-        ryu_dir = Path(__file__).parent.resolve()
+        repo_dir = Path(__file__).parent.parent.resolve()
         cwd = Path.cwd().resolve()
-        is_ryu_project = cwd == ryu_dir or cwd.is_relative_to(ryu_dir)
+        is_ryu_project = cwd == repo_dir or cwd.is_relative_to(repo_dir)
 
         if is_ryu_project:
-            lint_result = subprocess.run(["ruff", "check", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=60)
+            lint_result = subprocess.run(["ruff", "check", "."], cwd=repo_dir, capture_output=True, text=True, timeout=60)
             if lint_result.returncode != 0:
                 lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
                 return f"Lint failed - aborting finish:\n{lint_output}"
             smoke_result = subprocess.run(
                 [sys.executable, "-c", "import ryu_ai; import tui"],
-                cwd=ryu_dir, capture_output=True, text=True, timeout=30,
+                cwd=repo_dir, capture_output=True, text=True, timeout=30,
             )
             if smoke_result.returncode != 0:
                 smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
@@ -935,7 +946,7 @@ class ToolExecutor:
         if result.returncode != 0:
             return f"git commit failed: {result.stderr}"
         if is_ryu_project:
-            result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=ryu_dir, capture_output=True, text=True, timeout=120)
+            result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
             if result.returncode != 0:
                 return f"Saved [{version}] but pip install failed: {result.stderr}"
         self.messages = []

@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import Config, MODEL_ALIASES, BEDROCK_PRICING
+from .config import BEDROCK_PRICING, MODEL_ALIASES, Config
 from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
@@ -258,6 +258,11 @@ def _openai_format_response(resp: Any) -> dict[str, Any]:
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
         if input_tokens or output_tokens:
             result["usage"] = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+    native_cost = getattr(resp, "x_openrouter", None)
+    if native_cost:
+        gen_cost = getattr(native_cost, "generation_price", None)
+        if gen_cost is not None:
+            result["cost"] = {"total_cost": float(gen_cost)}
     return result
 
 
@@ -487,13 +492,18 @@ class GoogleBackend(Backend):
 
 class BedrockBackend(Backend):
     """Talks to AWS Bedrock via the boto3 SDK using the Converse API.
-    
-    The Converse API uses the same message format as Anthropic's API,
-    which makes conversion straightforward. Supports function calling (tools).
+
+    Supports cross-region inference profile rotation: on daily-quota
+    ThrottlingException the backend swaps the model-ID prefix
+    (us. → eu. → ap. → us. …) *and* the boto3 region, then retries.
+    Configure ``bedrock_regions`` in config for the pool of regions
+    (default: ``["us-east-1", "us-west-2", "eu-west-1"]``).
     """
-    
-    MAX_429_RETRIES = 5
-    RETRY_429_SLEEP = 5
+
+    CROSS_REGION_PREFIXES = ["us", "eu", "ap"]
+    DEFAULT_REGIONS = ["us-east-1", "us-west-2", "eu-west-1"]
+    MAX_THROTTLE_ROTATIONS = 6
+    RETRY_THROTTLE_SLEEP = 3
     MAX_CONNECTION_RETRIES = 3
     RETRY_BACKOFF = [2, 5, 10]
 
@@ -507,78 +517,112 @@ class BedrockBackend(Backend):
                 "The 'boto3' package is required for the Bedrock backend.\n"
                 "Install it with: pip install boto3"
             )
-        
+
+        self._boto3 = boto3
         self._botocore = botocore
 
-        # Determine auth mode from environment/config
         bearer_token = (config.bedrock_api_key or
                         os.environ.get("BEDROCK_API_KEY", "") or
                         os.environ.get("AWS_BEARER_TOKEN_BEDROCK", ""))
 
         if bearer_token:
-            # Bearer token auth - set the env var that botocore 1.34+ recognizes
             os.environ["AWS_BEARER_TOKEN_BEDROCK"] = bearer_token
-            # Also set a dummy access/secret key to satisfy botocore's credential chain
             os.environ["AWS_ACCESS_KEY_ID"] = os.environ.get("AWS_ACCESS_KEY_ID", bearer_token)
             os.environ["AWS_SECRET_ACCESS_KEY"] = os.environ.get("AWS_SECRET_ACCESS_KEY", bearer_token)
 
-        session_kwargs: dict[str, Any] = {}
+        self._session_base: dict[str, Any] = {}
         access_key = config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID", "")
         secret_key = config.aws_secret_access_key or os.environ.get("AWS_SECRET_ACCESS_KEY", "")
         session_token = config.aws_session_token or os.environ.get("AWS_SESSION_TOKEN", "")
-        region = config.aws_region or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1"))
+        if access_key and secret_key:
+            self._session_base["aws_access_key_id"] = access_key
+            self._session_base["aws_secret_access_key"] = secret_key
+        if session_token:
+            self._session_base["aws_session_token"] = session_token
 
-        # endpoint_url is NOT a valid Session() kwarg — store separately for client() call
         self._endpoint_url = (config.bedrock_endpoint_url or
                               os.environ.get("BEDROCK_ENDPOINT_URL", "") or
                               os.environ.get("AWS_BEDROCK_ENDPOINT", "")) or None
 
-        if access_key and secret_key:
-            session_kwargs["aws_access_key_id"] = access_key
-            session_kwargs["aws_secret_access_key"] = secret_key
-        if session_token:
-            session_kwargs["aws_session_token"] = session_token
-        if region:
-            session_kwargs["region_name"] = region
+        primary_region = (config.aws_region or
+                          os.environ.get("AWS_DEFAULT_REGION",
+                                         os.environ.get("AWS_REGION", "us-east-1")))
+        self._regions: list[str] = list(config.bedrock_regions) if config.bedrock_regions else []
+        if primary_region not in self._regions:
+            self._regions.insert(0, primary_region)
+        if len(self._regions) < 2:
+            for r in self.DEFAULT_REGIONS:
+                if r not in self._regions:
+                    self._regions.append(r)
 
-        self._session = boto3.Session(**session_kwargs)
-        self._client = None  # lazy-cached; recreated if endpoint changes
+        self._region_idx: int = 0
+        self._prefix_idx: int = self._detect_initial_prefix()
+        self._clients: dict[str, Any] = {}
+
+    def _detect_initial_prefix(self) -> int:
+        model_id = self._resolve_model()
+        for i, pfx in enumerate(self.CROSS_REGION_PREFIXES):
+            if model_id.startswith(pfx + "."):
+                return i
+        return 0
 
     @property
     def backend_name(self) -> str:
         return "bedrock"
 
-    def _get_client(self):
-        if self._client is None:
+    def _get_client(self, region: str | None = None):
+        region = region or self._regions[self._region_idx]
+        if region not in self._clients:
+            session = self._boto3.Session(**{**self._session_base, "region_name": region})
             kwargs: dict[str, Any] = {"service_name": "bedrock-runtime"}
             if self._endpoint_url:
                 kwargs["endpoint_url"] = self._endpoint_url
-            self._client = self._session.client(**kwargs)
-        return self._client
+            self._clients[region] = session.client(**kwargs)
+        return self._clients[region]
 
     def _resolve_model(self) -> str:
-        """Resolve model alias to full model ID at call time."""
         model = self.config.model
         bedrock_aliases = MODEL_ALIASES.get("bedrock", {})
         return bedrock_aliases.get(model, model)
 
+    def _reprefix_model(self, model_id: str, new_prefix: str) -> str:
+        for pfx in self.CROSS_REGION_PREFIXES:
+            if model_id.startswith(pfx + "."):
+                return new_prefix + "." + model_id[len(pfx) + 1:]
+        return new_prefix + "." + model_id
+
+    def _rotate_region(self) -> tuple[str, str]:
+        self._prefix_idx = (self._prefix_idx + 1) % len(self.CROSS_REGION_PREFIXES)
+        new_prefix = self.CROSS_REGION_PREFIXES[self._prefix_idx]
+        if self._prefix_idx == 0:
+            self._region_idx = (self._region_idx + 1) % len(self._regions)
+        new_region = self._regions[self._region_idx]
+        return new_region, new_prefix
+
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
-        retries_429 = 0
+        throttle_rotations = 0
         retries_conn = 0
-        
+
         while True:
             try:
                 return self._send_message_impl(messages, system)
             except self._botocore.exceptions.ClientError as e:
                 error_code = e.response["Error"]["Code"]
                 error_msg = str(e)
-                
+
                 if error_code == "ThrottlingException" or "429" in error_msg:
-                    retries_429 += 1
-                    if retries_429 >= self.MAX_429_RETRIES:
-                        raise Exception(f"Bedrock throttling after {retries_429} retries: {error_msg}") from e
-                    log.warning("Bedrock 429 throttled, retry %d/%d, sleeping %ds", retries_429, self.MAX_429_RETRIES, self.RETRY_429_SLEEP)
-                    time.sleep(self.RETRY_429_SLEEP)
+                    throttle_rotations += 1
+                    if throttle_rotations >= self.MAX_THROTTLE_ROTATIONS:
+                        raise Exception(
+                            f"Bedrock throttling after {throttle_rotations} region rotations: {error_msg}"
+                        ) from e
+                    new_region, new_prefix = self._rotate_region()
+                    log.warning(
+                        "Bedrock throttled (%s), rotating to region=%s prefix=%s (attempt %d/%d)",
+                        error_code, new_region, new_prefix,
+                        throttle_rotations, self.MAX_THROTTLE_ROTATIONS,
+                    )
+                    time.sleep(self.RETRY_THROTTLE_SLEEP)
                 else:
                     raise
             except self._botocore.exceptions.ConnectionError as e:
@@ -590,8 +634,12 @@ class BedrockBackend(Backend):
                 time.sleep(sleep_time)
 
     def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
-        client = self._get_client()
+        region = self._regions[self._region_idx]
+        client = self._get_client(region)
         model_id = self._resolve_model()
+        prefix = self.CROSS_REGION_PREFIXES[self._prefix_idx]
+        model_id = self._reprefix_model(model_id, prefix)
+
         bedrock_messages = self._to_bedrock_messages(messages)
         tools_cfg = getattr(self.config, "tools", []) or []
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
@@ -713,7 +761,13 @@ class BedrockBackend(Backend):
 
         # ── Cost accounting ──
         usage = response.get("usage", {})
-        pricing = BEDROCK_PRICING.get(model_id, {})
+        pricing_key = model_id
+        if not BEDROCK_PRICING.get(pricing_key):
+            for pfx in ("us", "eu", "ap"):
+                if model_id.startswith(pfx + "."):
+                    pricing_key = "us." + model_id[len(pfx) + 1:]
+                    break
+        pricing = BEDROCK_PRICING.get(pricing_key, {})
         if usage and pricing:
             input_tokens = usage.get("inputTokens", 0)
             output_tokens = usage.get("outputTokens", 0)

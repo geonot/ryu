@@ -9,9 +9,9 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import ScrollableContainer, Vertical
-from textual.widgets import Static, TextArea, Collapsible
-from textual.message import Message
 from textual.markup import escape
+from textual.message import Message
+from textual.widgets import Collapsible, Static, TextArea
 
 from ryu_ai import Ryu
 
@@ -402,9 +402,12 @@ class RyuTUI(App):
                 self.ryu._record_cost(resp)
             except Exception as e:
                 self._add_message(f"API error: {str(e)}", "assistant")
+                self._set_processing(False)
                 return
 
             await self._handle_response(resp)
+        except Exception as e:
+            self._add_message(f"Internal error: {str(e)}", "assistant")
         finally:
             self._set_processing(False)
 
@@ -484,6 +487,18 @@ class RyuTUI(App):
                     context_cleared = True
                     break
 
+                if result.startswith("__FOCUS_TASK__:"):
+                    focus_msg = result[len("__FOCUS_TASK__:"):]
+                    self.ryu.messages = []
+                    self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": focus_msg}]})
+                    self._update_tool(tb, "Context cleared and focused on task")
+                    pane = self.query_one("#conversation", ConversationPane)
+                    pane.remove_children()
+                    self._add_message("Context focused on task.", "assistant")
+                    self._update_status()
+                    self._process_message("Focused on task. Begin work.")
+                    return
+
                 if result.startswith("__FINISH__:"):
                     finish_msg = result[len("__FINISH__:"):]
                     self._update_tool(tb, f"Finished: {finish_msg}")
@@ -507,8 +522,6 @@ class RyuTUI(App):
                 break
 
             if compaction_triggered:
-                # TUI-native compaction: save summary, reset messages, continue in TUI loop
-                from datetime import datetime
                 ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
                 path = self.ryu.config.get_context_dir() / f"compaction_{ts}.txt"
                 path.write_text(compaction_summary)
@@ -566,6 +579,7 @@ class RyuTUI(App):
 
 def main() -> None:
     import argparse
+
     from ryu_ai import Ryu as RyuCLI
     
     parser = argparse.ArgumentParser(description="Ryu AI agent")
