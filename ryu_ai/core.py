@@ -13,7 +13,7 @@ from typing import Any, List
 import yaml
 
 from .backends import Backend, OpenRouterBackend, create_backend
-from .config import BACKEND_NAMES, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
+from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
 from .context import ContextManager
 from .tools import ToolExecutor
 
@@ -27,12 +27,11 @@ class Ryu:
         if not allow_user_input:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
         self.api: Backend = create_backend(self.config)
-        # Resolve short model alias for initial backend (config.yml may store a short alias)
         _aliases = MODEL_ALIASES.get(self.api.backend_name, {})
         if self.config.model in _aliases:
             self.config.model = _aliases[self.config.model]
         elif not self.config.model and _aliases:
-            _default_alias = "opus" if self.api.backend_name == "bedrock" else "elephant" if self.api.backend_name == "openrouter" else "sonnet"
+            _default_alias = "sonnet" if self.api.backend_name in ("bedrock", "aws") else "elephant" if self.api.backend_name == "openrouter" else "sonnet"
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.messages: List[dict[str, Any]] = []
         self._undo_history: dict[str, list[str]] = {}
@@ -86,6 +85,10 @@ class Ryu:
             return self._cmd_backend(arg)
         elif cmd == "/backends":
             return self._cmd_backends()
+        elif cmd == "/provider":
+            return self._cmd_provider(arg)
+        elif cmd == "/geo":
+            return self._cmd_geo(arg)
         elif cmd == "/region":
             return self._cmd_region(arg)
         elif cmd == "/status":
@@ -100,15 +103,27 @@ class Ryu:
 
     def _cmd_model(self, arg: str) -> str:
         if not arg:
+            from .backends import BedrockBackend
+            if isinstance(self.api, BedrockBackend):
+                return (
+                    f"Current model: {self.config.model}\n"
+                    f"Full model ID: {self.api.build_model_id()}\n"
+                    f"Provider: {self.api.provider} | Geo: {self.api.geo} | Region: {self.api.region}"
+                )
             return f"Current model: {self.config.model} (backend: {self.api.backend_name})"
         backend_key = self.api.backend_name
         aliases = MODEL_ALIASES.get(backend_key, {})
         if arg in aliases:
             resolved = aliases[arg]
             self.config.model = resolved
+            from .backends import BedrockBackend
+            if isinstance(self.api, BedrockBackend):
+                return f"Model set to {resolved} (alias '{arg}')\nFull ID: {self.api.build_model_id()}"
             return f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
-        # treat as a raw model identifier
         self.config.model = arg
+        from .backends import BedrockBackend
+        if isinstance(self.api, BedrockBackend):
+            return f"Model set to {arg}\nFull ID: {self.api.build_model_id()}"
         return f"Model set to {arg} (raw, backend: {backend_key})"
 
     def _cmd_models(self, arg: str = "") -> str:
@@ -223,7 +238,7 @@ class Ryu:
             # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
             self.config.model = new_aliases[current_alias]
         elif new_aliases:
-            _default_alias = "opus" if new_backend_key in ("bedrock", "aws") else "elephant" if new_backend_key == "openrouter" else "sonnet"
+            _default_alias = "sonnet" if new_backend_key in ("bedrock", "aws") else "elephant" if new_backend_key == "openrouter" else "sonnet"
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
         return (
             f"Backend switched to {new_backend_key}\n"
@@ -237,33 +252,71 @@ class Ryu:
             lines.append(f"  {name}{marker}")
         return "\n".join(lines)
 
+    def _cmd_provider(self, arg: str) -> str:
+        from .backends import BedrockBackend
+        if not isinstance(self.api, BedrockBackend):
+            return "Provider setting is only available for the Bedrock backend."
+        be = self.api
+        if not arg:
+            return f"Current provider: {be.provider}\nFull model ID: {be.build_model_id()}"
+        be.provider = arg
+        return f"Provider set to {arg}\nFull model ID: {be.build_model_id()}"
+
+    def _cmd_geo(self, arg: str) -> str:
+        from .backends import BedrockBackend
+        if not isinstance(self.api, BedrockBackend):
+            return "Geography setting is only available for the Bedrock backend."
+        be = self.api
+        if not arg:
+            return (
+                f"Current geography: {be.geo}\n"
+                f"Available: {', '.join(BEDROCK_GEOGRAPHIES)}\n"
+                f"Full model ID: {be.build_model_id()}"
+            )
+        if arg not in BEDROCK_GEOGRAPHIES:
+            return f"Unknown geography '{arg}'. Available: {', '.join(BEDROCK_GEOGRAPHIES)}"
+        be.geo = arg
+        return f"Geography set to {arg}\nFull model ID: {be.build_model_id()}"
+
     def _cmd_region(self, arg: str) -> str:
         from .backends import BedrockBackend
         if not isinstance(self.api, BedrockBackend):
-            return "Region rotation is only available for the Bedrock backend."
+            return "Region setting is only available for the Bedrock backend."
         be = self.api
-        prefixes = be.CROSS_REGION_PREFIXES
-        current_prefix = prefixes[be._prefix_idx]
-        current_region = be._regions[be._region_idx]
-        if arg == "rotate":
-            new_region, new_prefix = be._rotate_region()
+        current_region = be.region
+        current_geo = be.geo
+        if not arg:
             return (
-                f"Rotated: region={new_region} prefix={new_prefix}\n"
-                f"(was: region={current_region} prefix={current_prefix})"
+                f"Current region: {current_region}\n"
+                f"Current geo: {current_geo}\n"
+                f"Available regions: {', '.join(BEDROCK_REGIONS)}\n"
+                f"Full model ID: {be.build_model_id()}"
             )
         if arg == "list":
             lines = ["Bedrock regions:"]
-            for i, r in enumerate(be._regions):
-                marker = " ← active" if i == be._region_idx else ""
+            for r in be._regions:
+                marker = " ← active" if r == current_region else ""
                 lines.append(f"  {r}{marker}")
-            lines.append(f"\nCurrent prefix: {current_prefix}.")
-            lines.append(f"Prefix rotation order: {' → '.join(p + '.' for p in prefixes)}")
+            lines.append(f"\nGeography: {current_geo}")
+            lines.append(f"Full model ID: {be.build_model_id()}")
             return "\n".join(lines)
+        if arg == "rotate":
+            new_region, new_geo, new_model_id = be._rotate_on_throttle()
+            return (
+                f"Rotated: region={new_region} geo={new_geo}\n"
+                f"Full model ID: {new_model_id}\n"
+                f"(was: region={current_region} geo={current_geo})"
+            )
+        if arg in BEDROCK_REGIONS or arg.startswith("us-") or arg.startswith("eu-") or arg.startswith("ap-"):
+            be.region = arg
+            return f"Region set to {arg}\nFull model ID: {be.build_model_id()}"
         return (
-            f"Bedrock region: {current_region}  prefix: {current_prefix}.\n"
-            f"Regions: {', '.join(be._regions)}\n"
-            f"\n  /region list      Show all regions\n"
-            f"  /region rotate    Force rotate to next prefix/region"
+            f"Unknown region '{arg}'.\n"
+            f"Available: {', '.join(BEDROCK_REGIONS)}\n"
+            f"  /region              Show current region\n"
+            f"  /region <region>     Set region (e.g., us-east-2)\n"
+            f"  /region list         List all regions\n"
+            f"  /region rotate       Force rotate geo/region"
         )
 
     def _cmd_project(self) -> str:
@@ -307,9 +360,10 @@ class Ryu:
         from .backends import BedrockBackend
         if isinstance(self.api, BedrockBackend):
             be = self.api
-            pfx = be.CROSS_REGION_PREFIXES[be._prefix_idx]
-            rgn = be._regions[be._region_idx]
-            lines.append(f"region:  {rgn} (prefix: {pfx}.)")
+            lines.append(f"provider: {be.provider}")
+            lines.append(f"geo:     {be.geo}")
+            lines.append(f"region:  {be.region}")
+            lines.append(f"full ID: {be.build_model_id()}")
         lines.extend([
             f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",
             f"turns:   {n_turns} ({n_evicted} evicted)",
@@ -331,9 +385,11 @@ class Ryu:
             "  /models refresh      Refresh model list from API\n"
             "  /backend [name]      Show or switch the API backend\n"
             "  /backends            List available backends\n"
-            "  /region              Show Bedrock region/prefix (Bedrock only)\n"
+            "  /provider [name]     Show or set Bedrock provider (e.g., anthropic)\n"
+            "  /geo [name]          Show or set Bedrock geography (none|us|global)\n"
+            "  /region [name]       Show or set Bedrock region (e.g., us-east-2)\n"
             "  /region list         List all configured Bedrock regions\n"
-            "  /region rotate       Force rotate to next Bedrock region/prefix\n"
+            "  /region rotate       Force rotate to next Bedrock geo/region\n"
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"

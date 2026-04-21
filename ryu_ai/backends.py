@@ -12,7 +12,16 @@ from typing import Any
 
 import httpx
 
-from .config import BEDROCK_PRICING, MODEL_ALIASES, Config
+from .config import (
+    BEDROCK_DEFAULT_GEO,
+    BEDROCK_DEFAULT_PROVIDER,
+    BEDROCK_DEFAULT_REGION,
+    BEDROCK_GEOGRAPHIES,
+    BEDROCK_PRICING,
+    BEDROCK_REGIONS,
+    MODEL_ALIASES,
+    Config,
+)
 from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
@@ -493,16 +502,16 @@ class GoogleBackend(Backend):
 class BedrockBackend(Backend):
     """Talks to AWS Bedrock via the boto3 SDK using the Converse API.
 
-    Supports cross-region inference profile rotation: on daily-quota
-    ThrottlingException the backend swaps the model-ID prefix
-    (us. → eu. → ap. → us. …) *and* the boto3 region, then retries.
-    Configure ``bedrock_regions`` in config for the pool of regions
-    (default: ``["us-east-1", "us-west-2", "eu-west-1"]``).
+    Model identifier format: {geo.}{provider}.{model}
+    - geo: none (no prefix), us (us.), global (global.)
+    - provider: anthropic, meta, qwen, etc.
+    - model: claude-sonnet-4-6-v1, etc.
+
+    On quota/throttle errors, cycles through all geographies for the current
+    region, then advances to the next region and cycles geos again.
     """
 
-    CROSS_REGION_PREFIXES = ["us", "eu", "ap"]
-    DEFAULT_REGIONS = ["us-east-1", "us-west-2", "eu-west-1"]
-    MAX_THROTTLE_ROTATIONS = 6
+    MAX_THROTTLE_ROTATIONS = 12
     RETRY_THROTTLE_SLEEP = 3
     MAX_CONNECTION_RETRIES = 3
     RETRY_BACKOFF = [2, 5, 10]
@@ -540,44 +549,74 @@ class BedrockBackend(Backend):
         if session_token:
             self._session_base["aws_session_token"] = session_token
 
-        self._endpoint_url = (config.bedrock_endpoint_url or
-                              os.environ.get("BEDROCK_ENDPOINT_URL", "") or
-                              os.environ.get("AWS_BEDROCK_ENDPOINT", "")) or None
+        self._provider: str = config.bedrock_provider or BEDROCK_DEFAULT_PROVIDER
+        self._geo: str = config.bedrock_geo or BEDROCK_DEFAULT_GEO
+        if self._geo not in BEDROCK_GEOGRAPHIES:
+            self._geo = BEDROCK_DEFAULT_GEO
+
+        self._geos: list[str] = list(BEDROCK_GEOGRAPHIES)
+        self._geo_idx: int = self._geos.index(self._geo)
 
         primary_region = (config.aws_region or
                           os.environ.get("AWS_DEFAULT_REGION",
-                                         os.environ.get("AWS_REGION", "us-east-1")))
-        self._regions: list[str] = list(config.bedrock_regions) if config.bedrock_regions else []
+                                         os.environ.get("AWS_REGION", ""))) or BEDROCK_DEFAULT_REGION
+        self._regions: list[str] = list(config.bedrock_regions) if config.bedrock_regions else list(BEDROCK_REGIONS)
         if primary_region not in self._regions:
             self._regions.insert(0, primary_region)
-        if len(self._regions) < 2:
-            for r in self.DEFAULT_REGIONS:
-                if r not in self._regions:
-                    self._regions.append(r)
+        self._region_idx: int = self._regions.index(primary_region) if primary_region in self._regions else 0
 
-        self._region_idx: int = 0
-        self._prefix_idx: int = self._detect_initial_prefix()
         self._clients: dict[str, Any] = {}
-
-    def _detect_initial_prefix(self) -> int:
-        model_id = self._resolve_model()
-        for i, pfx in enumerate(self.CROSS_REGION_PREFIXES):
-            if model_id.startswith(pfx + "."):
-                return i
-        return 0
 
     @property
     def backend_name(self) -> str:
         return "bedrock"
 
+    @property
+    def provider(self) -> str:
+        return self._provider
+
+    @provider.setter
+    def provider(self, value: str) -> None:
+        self._provider = value
+
+    @property
+    def geo(self) -> str:
+        return self._geos[self._geo_idx]
+
+    @geo.setter
+    def geo(self, value: str) -> None:
+        if value not in self._geos:
+            raise ValueError(f"Unknown geography '{value}'. Available: {', '.join(self._geos)}")
+        self._geo_idx = self._geos.index(value)
+
+    @property
+    def region(self) -> str:
+        return self._regions[self._region_idx]
+
+    @region.setter
+    def region(self, value: str) -> None:
+        if value not in self._regions:
+            self._regions.append(value)
+        self._region_idx = self._regions.index(value)
+        self._clients.pop(value, None)
+
+    def _get_endpoint_url(self, region: str) -> str:
+        custom = (self.config.bedrock_endpoint_url or
+                  os.environ.get("BEDROCK_ENDPOINT_URL", "") or
+                  os.environ.get("AWS_BEDROCK_ENDPOINT", ""))
+        if custom:
+            return custom
+        return f"https://bedrock-runtime.{region}.amazonaws.com"
+
     def _get_client(self, region: str | None = None):
         region = region or self._regions[self._region_idx]
         if region not in self._clients:
             session = self._boto3.Session(**{**self._session_base, "region_name": region})
-            kwargs: dict[str, Any] = {"service_name": "bedrock-runtime"}
-            if self._endpoint_url:
-                kwargs["endpoint_url"] = self._endpoint_url
-            self._clients[region] = session.client(**kwargs)
+            endpoint_url = self._get_endpoint_url(region)
+            self._clients[region] = session.client(
+                service_name="bedrock-runtime",
+                endpoint_url=endpoint_url,
+            )
         return self._clients[region]
 
     def _resolve_model(self) -> str:
@@ -585,19 +624,17 @@ class BedrockBackend(Backend):
         bedrock_aliases = MODEL_ALIASES.get("bedrock", {})
         return bedrock_aliases.get(model, model)
 
-    def _reprefix_model(self, model_id: str, new_prefix: str) -> str:
-        for pfx in self.CROSS_REGION_PREFIXES:
-            if model_id.startswith(pfx + "."):
-                return new_prefix + "." + model_id[len(pfx) + 1:]
-        return new_prefix + "." + model_id
+    def build_model_id(self) -> str:
+        model = self._resolve_model()
+        geo = self._geos[self._geo_idx]
+        geo_prefix = "" if geo == "none" else geo + "."
+        return f"{geo_prefix}{self._provider}.{model}"
 
-    def _rotate_region(self) -> tuple[str, str]:
-        self._prefix_idx = (self._prefix_idx + 1) % len(self.CROSS_REGION_PREFIXES)
-        new_prefix = self.CROSS_REGION_PREFIXES[self._prefix_idx]
-        if self._prefix_idx == 0:
+    def _rotate_on_throttle(self) -> tuple[str, str, str]:
+        self._geo_idx = (self._geo_idx + 1) % len(self._geos)
+        if self._geo_idx == 0:
             self._region_idx = (self._region_idx + 1) % len(self._regions)
-        new_region = self._regions[self._region_idx]
-        return new_region, new_prefix
+        return self._regions[self._region_idx], self._geos[self._geo_idx], self.build_model_id()
 
     def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
         throttle_rotations = 0
@@ -610,16 +647,16 @@ class BedrockBackend(Backend):
                 error_code = e.response["Error"]["Code"]
                 error_msg = str(e)
 
-                if error_code == "ThrottlingException" or "429" in error_msg:
+                if error_code == "ThrottlingException" or "429" in error_msg or "quota" in error_msg.lower():
                     throttle_rotations += 1
                     if throttle_rotations >= self.MAX_THROTTLE_ROTATIONS:
                         raise Exception(
-                            f"Bedrock throttling after {throttle_rotations} region rotations: {error_msg}"
+                            f"Bedrock throttling after {throttle_rotations} rotations across all geos/regions: {error_msg}"
                         ) from e
-                    new_region, new_prefix = self._rotate_region()
+                    new_region, new_geo, new_model_id = self._rotate_on_throttle()
                     log.warning(
-                        "Bedrock throttled (%s), rotating to region=%s prefix=%s (attempt %d/%d)",
-                        error_code, new_region, new_prefix,
+                        "Bedrock throttled (%s), rotating to region=%s geo=%s model=%s (attempt %d/%d)",
+                        error_code, new_region, new_geo, new_model_id,
                         throttle_rotations, self.MAX_THROTTLE_ROTATIONS,
                     )
                     time.sleep(self.RETRY_THROTTLE_SLEEP)
@@ -636,9 +673,7 @@ class BedrockBackend(Backend):
     def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
         region = self._regions[self._region_idx]
         client = self._get_client(region)
-        model_id = self._resolve_model()
-        prefix = self.CROSS_REGION_PREFIXES[self._prefix_idx]
-        model_id = self._reprefix_model(model_id, prefix)
+        model_id = self.build_model_id()
 
         bedrock_messages = self._to_bedrock_messages(messages)
         tools_cfg = getattr(self.config, "tools", []) or []
@@ -762,11 +797,10 @@ class BedrockBackend(Backend):
         # ── Cost accounting ──
         usage = response.get("usage", {})
         pricing_key = model_id
-        if not BEDROCK_PRICING.get(pricing_key):
-            for pfx in ("us", "eu", "ap"):
-                if model_id.startswith(pfx + "."):
-                    pricing_key = "us." + model_id[len(pfx) + 1:]
-                    break
+        for pfx in ("us", "global"):
+            if model_id.startswith(pfx + "."):
+                pricing_key = model_id[len(pfx) + 1:]
+                break
         pricing = BEDROCK_PRICING.get(pricing_key, {})
         if usage and pricing:
             input_tokens = usage.get("inputTokens", 0)
