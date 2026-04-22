@@ -136,8 +136,10 @@ class Config:
     aws_region: str = ""
     bedrock_endpoint_url: str = ""
     bedrock_regions: list[str] = field(default_factory=list)
-    bedrock_provider: str = "anthropic"
-    bedrock_geo: str = "global"
+    provider: str = "anthropic"
+    geo: str = "global"
+    bedrock_provider: str = ""
+    bedrock_geo: str = ""
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0

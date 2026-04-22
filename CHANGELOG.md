@@ -1,4 +1,5 @@
 # Changelog
+- **[95]** (2026-04-22 17:13) Update bedrock defaults: backend=bedrock, model=anthropic.claude-sonnet-4-6, geo=global, provider=anthropic; drop -v1 from sonnet alias and pricing key
 - **[94]** (2026-04-21 04:00) Add bedrock provider/geo/region configuration with quota rotation
 
 - /provider command: set bedrock model provider (anthropic, meta, qwen, etc.)

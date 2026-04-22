@@ -549,8 +549,8 @@ class BedrockBackend(Backend):
         if session_token:
             self._session_base["aws_session_token"] = session_token
 
-        self._provider: str = config.bedrock_provider or BEDROCK_DEFAULT_PROVIDER
-        self._geo: str = config.bedrock_geo or BEDROCK_DEFAULT_GEO
+        self._provider: str = config.bedrock_provider or config.provider or BEDROCK_DEFAULT_PROVIDER
+        self._geo: str = config.bedrock_geo or config.geo or BEDROCK_DEFAULT_GEO
         if self._geo not in BEDROCK_GEOGRAPHIES:
             self._geo = BEDROCK_DEFAULT_GEO
 
