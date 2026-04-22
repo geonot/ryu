@@ -84,7 +84,7 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
 
 _MODEL_BEDROCK_ALIASES: dict[str, str] = {
     "opus": "claude-opus-4-6-v1",
-    "sonnet": "claude-sonnet-4-6-v1",
+    "sonnet": "claude-sonnet-4-6",
     "haiku": "claude-3-5-haiku-20241022-v1",
 }
 
@@ -96,7 +96,7 @@ _GOOGLE_ALIASES: dict[str, str] = {
 
 BEDROCK_GEOGRAPHIES: list[str] = ["none", "us", "global"]
 BEDROCK_REGIONS: list[str] = ["us-east-1", "us-east-2", "us-west-1", "us-west-2"]
-BEDROCK_DEFAULT_GEO = "none"
+BEDROCK_DEFAULT_GEO = "global"
 BEDROCK_DEFAULT_REGION = "us-east-2"
 BEDROCK_DEFAULT_PROVIDER = "anthropic"
 BEDROCK_DEFAULT_MODEL = "claude-sonnet-4-6"
@@ -104,7 +104,7 @@ BEDROCK_DEFAULT_MODEL = "claude-sonnet-4-6"
 # Pricing in USD per 1M tokens (keyed by provider.model, no geo prefix)
 BEDROCK_PRICING: dict[str, dict[str, float]] = {
     "anthropic.claude-opus-4-6-v1": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
-    "anthropic.claude-sonnet-4-6-v1": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    "anthropic.claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
     "anthropic.claude-3-5-haiku-20241022-v1": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
 }
 
@@ -122,8 +122,8 @@ BACKEND_NAMES = list(MODEL_ALIASES.keys())
 class Config:
     proxy_subdomains: list[str] = field(default_factory=list)
     current_proxy_index: int = 0
-    backend: str = "openrouter"
-    model: str = "openrouter/elephant-alpha"
+    backend: str = "bedrock"
+    model: str = "anthropic.claude-sonnet-4-6"
     openrouter_api_key: str = ""
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
@@ -136,8 +136,8 @@ class Config:
     aws_region: str = ""
     bedrock_endpoint_url: str = ""
     bedrock_regions: list[str] = field(default_factory=list)
-    bedrock_provider: str = ""
-    bedrock_geo: str = ""
+    bedrock_provider: str = "anthropic"
+    bedrock_geo: str = "global"
     max_tokens: int = 0
     max_context_token_count: int = 0
     max_response_token_count: int = 0

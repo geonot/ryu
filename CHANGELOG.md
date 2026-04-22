@@ -1,4 +1,16 @@
 # Changelog
+- **[94]** (2026-04-21 04:00) Add bedrock provider/geo/region configuration with quota rotation
+
+- /provider command: set bedrock model provider (anthropic, meta, qwen, etc.)
+- /geo command: set geography prefix (none, us, global)
+- /region command: set/list/rotate AWS region (us-east-1, us-east-2, us-west-1, us-west-2)
+- Model ID format: {geo.}{provider}.{model} (e.g., us.anthropic.claude-sonnet-4-6-v1)
+- Endpoint auto-generated: https://bedrock-runtime.{region}.amazonaws.com
+- Quota rotation: cycles all geos per region, then next region, across all 4 regions
+- Defaults: region=us-east-2, geo=none, provider=anthropic, model=claude-sonnet-4-6
+- Model aliases now store just model names (e.g., claude-sonnet-4-6-v1)
+- Pricing keys updated to provider.model format (no geo prefix)
+- Config supports bedrock_provider and bedrock_geo fields
 - **[93]** (2026-04-20 09:08) Removed `:free` from the default openrouter model configuration. Three changes were made:
 
 1. **`ryu_ai/config.py`** (line 119): Changed default model from `"openrouter/elephant-alpha:free"` to `"openrouter/elephant-alpha"`
