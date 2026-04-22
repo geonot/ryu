@@ -156,6 +156,7 @@ class Config:
     shell_timeout: int = 120
     api_read_timeout: float = 300.0
     api_connect_timeout: float = 30.0
+    api_write_timeout: float = 120.0
     dangerous_commands: str = "warn"  # warn | block | allow
     # ── project identity ──────────────────────────────────────────────
     project_name: str = ""

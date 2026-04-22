@@ -1,4 +1,5 @@
 # Changelog
+- **[97]** (2026-04-22 23:24) config: normalize and validate provider/geo during Config.load()
 - **[96]** (2026-04-22 17:17) add top-level provider/geo config fields with defaults anthropic/global
 - **[95]** (2026-04-22 17:13) Update bedrock defaults: backend=bedrock, model=anthropic.claude-sonnet-4-6, geo=global, provider=anthropic; drop -v1 from sonnet alias and pricing key
 - **[94]** (2026-04-21 04:00) Add bedrock provider/geo/region configuration with quota rotation

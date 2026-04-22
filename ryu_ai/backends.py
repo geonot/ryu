@@ -49,7 +49,9 @@ class ExeDevBackend(Backend):
     MAX_503_RETRIES = 3
     RETRY_503_SLEEP = 30
     MAX_CONNECT_RETRIES = 3
+    MAX_TIMEOUT_RETRIES = 5
     CONNECT_RETRY_BACKOFF = [2, 5, 10]
+    TIMEOUT_RETRY_BACKOFF = [5, 10, 20, 30, 60]
 
     def __init__(self, config: Config):
         self.config = config
@@ -77,8 +79,9 @@ class ExeDevBackend(Backend):
         retries_402 = 0
         retries_503 = 0
         retries_connect = 0
+        retries_timeout = 0
 
-        timeout = httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=30.0, pool=30.0)
+        timeout = httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=self.config.api_write_timeout, pool=30.0)
         with httpx.Client(timeout=timeout) as client:
             while True:
                 proxy_url = self.config.get_proxy_url()
@@ -97,14 +100,14 @@ class ExeDevBackend(Backend):
                     time.sleep(sleep_time)
                     continue
                 except httpx.TimeoutException as e:
-                    retries_connect += 1
-                    if retries_connect >= self.MAX_CONNECT_RETRIES:
+                    retries_timeout += 1
+                    if retries_timeout >= self.MAX_TIMEOUT_RETRIES:
                         timeout_type = type(e).__name__
                         raise Exception(
-                            f"{timeout_type} after {retries_connect} retries to {proxy_url}: {e}\n"
+                            f"{timeout_type} after {retries_timeout} retries to {proxy_url}: {e}\n"
                             "The server may be overloaded or unreachable."
                         ) from e
-                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
+                    sleep_time = self.TIMEOUT_RETRY_BACKOFF[min(retries_timeout - 1, len(self.TIMEOUT_RETRY_BACKOFF) - 1)]
                     new_url = self.config.rotate_proxy()
                     log.warning("Timeout to %s (%s), rotating to %s, sleeping %ds", proxy_url, type(e).__name__, new_url, sleep_time)
                     time.sleep(sleep_time)
@@ -301,7 +304,7 @@ class OpenRouterBackend(Backend):
         self.client = _openai.OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=api_key,
-            timeout=config.api_read_timeout,
+            timeout=httpx.Timeout(connect=config.api_connect_timeout, read=config.api_read_timeout, write=config.api_write_timeout, pool=30.0),
         )
         self.registry = get_openrouter_registry()
         self.registry.load()
@@ -414,7 +417,7 @@ class GoogleBackend(Backend):
         self.client = _openai.OpenAI(
             api_key=api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=self.config.api_read_timeout,
+            timeout=httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=self.config.api_write_timeout, pool=30.0),
         )
 
     def _rotate_key(self) -> str:
@@ -613,9 +616,14 @@ class BedrockBackend(Backend):
         if region not in self._clients:
             session = self._boto3.Session(**{**self._session_base, "region_name": region})
             endpoint_url = self._get_endpoint_url(region)
+            boto_config = self._botocore.config.Config(
+                connect_timeout=self.config.api_connect_timeout,
+                read_timeout=self.config.api_read_timeout,
+            )
             self._clients[region] = session.client(
                 service_name="bedrock-runtime",
                 endpoint_url=endpoint_url,
+                config=boto_config,
             )
         return self._clients[region]
 
