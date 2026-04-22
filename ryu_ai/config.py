@@ -249,6 +249,22 @@ class Config:
         )
         log.setLevel(level)
 
+        # Normalize provider (bedrock_provider takes precedence over provider)
+        effective_provider = (cfg.bedrock_provider or cfg.provider or BEDROCK_DEFAULT_PROVIDER).strip().lower()
+        cfg.provider = effective_provider
+        cfg.bedrock_provider = effective_provider
+
+        # Normalize and validate geo (bedrock_geo takes precedence over geo)
+        effective_geo = (cfg.bedrock_geo or cfg.geo or BEDROCK_DEFAULT_GEO).strip().lower()
+        if effective_geo not in BEDROCK_GEOGRAPHIES:
+            log.warning(
+                "Config: geo '%s' is not valid (must be one of %s), defaulting to '%s'",
+                effective_geo, BEDROCK_GEOGRAPHIES, BEDROCK_DEFAULT_GEO,
+            )
+            effective_geo = BEDROCK_DEFAULT_GEO
+        cfg.geo = effective_geo
+        cfg.bedrock_geo = effective_geo
+
         # Validate critical numeric fields — silently missing configs cause cryptic API errors
         if cfg.max_tokens <= 0:
             log.warning("Config: max_tokens is %d — API calls will fail. Set 'max_tokens' in ~/.ryu/config.yml", cfg.max_tokens)
