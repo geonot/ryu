@@ -1715,3 +1715,337 @@ target documented in §9.
 *Section 6: The Agentic Operation Model →*
 
 ---
+
+## 6. The Agentic Operation Model
+
+The format specification in §4 and §5 defines *what* CBMF contains. This section defines *how*
+an AI agent uses it. The agentic operation model is not a normative requirement of the format —
+a CBMF file is valid regardless of how it is consumed — but it is the design target against
+which every format decision was evaluated. A tooling team building a CBMF-native agent, or an
+agent team integrating CBMF into an existing system, should treat this section as the reference
+architecture.
+
+---
+
+### 6.1 The Three-Phase Cycle
+
+Every CBMF-enabled agent task follows a three-phase cycle: **Orient → Navigate → Act**. The
+phases are not strictly sequential — real agent behavior is iterative — but each phase has a
+distinct character, distinct context budget, and distinct interaction mode with the CBMF file.
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                    CBMF-Enabled Agent Task Cycle                    │
+│                                                                     │
+│  ┌───────────────┐    ┌────────────────┐    ┌───────────────────┐  │
+│  │  1. ORIENT    │───▶│  2. NAVIGATE   │───▶│    3. ACT         │  │
+│  │               │    │                │    │                   │  │
+│  │  Load CBMF    │    │  Path queries  │    │  Read source      │  │
+│  │  summary view │    │  Neighborhood  │    │  (targeted, few   │  │
+│  │               │    │  traversal     │    │   files)          │  │
+│  │  Budget:      │    │                │    │  Write/modify     │  │
+│  │  ~2k–8k tokens│    │  Budget:       │    │                   │  │
+│  │               │    │  ~1k–5k tokens │    │  Budget:          │  │
+│  │               │    │  per query     │    │  ~5k–40k tokens   │  │
+│  └───────────────┘    └────────────────┘    └───────────────────┘  │
+│                                                                     │
+│  Total orientation + navigation: ~5k–20k tokens                    │
+│  vs. source-reading equivalent: ~50k–200k+ tokens                  │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Phase 1: Orient
+
+**Goal.** Acquire a working model of the codebase's structure sufficient to understand where the
+relevant code lives and what the key relationships are.
+
+**CBMF interaction.** The agent loads the CBMF `containment` tree and/or issues a top-level
+prefix scan. For small-to-medium codebases (< 50k LOC), the agent may load the entire
+`containment` tree into context as a structured prompt prefix. For large codebases, it loads
+only the top-level module list plus summary views of modules relevant to the task.
+
+**Output of orientation.** A set of candidate paths — modules, classes, and functions that are
+likely relevant to the task. These candidates inform Phase 2.
+
+**Concrete agent behavior:**
+
+```
+Task: "Add rate limiting to the API authentication endpoints."
+
+Orient:
+1. Load CBMF module list → identify candidates:
+   - "api.auth" (summary: "Authentication routes and middleware")
+   - "api.middleware" (summary: "Request middleware pipeline")
+   - "services.auth" (summary: "Authentication business logic")
+   - "config.rate_limits" (summary: "Rate limiting configuration constants")
+
+2. Prefix scan "api.auth" → get summary views of all classes/functions:
+   - api.auth.login_handler (summary: "Handles POST /auth/login")
+   - api.auth.logout_handler (summary: "Handles POST /auth/logout")
+   - api.auth.token_refresh (summary: "Refreshes an expiring JWT token")
+   - api.auth.AuthMiddleware (summary: "JWT validation middleware")
+
+Context consumed: ~800 tokens (module list + api.auth summary scan)
+```
+
+Compare: navigating to the same understanding via raw file reads would consume the full text of
+`api/auth/__init__.py`, `api/middleware.py`, and likely `services/auth/service.py` —
+approximately 8,000–15,000 tokens for a medium-sized Flask or FastAPI application.
+
+#### Phase 2: Navigate
+
+**Goal.** Resolve the precise scope of the task: which symbols must be read, which must be
+modified, what is the blast radius of any change.
+
+**CBMF interaction.** The agent issues targeted graph queries using the candidate paths from
+Phase 1. Typical query patterns:
+
+- **Caller discovery**: neighborhood query on a function, direction=incoming, kind=calls
+  → "who calls this function?"
+- **Dependency chain**: neighborhood query, direction=outgoing, kind=calls, then follow
+  transitively to a depth the task requires
+- **Interface contract**: exact lookup on an interface + prefix scan for implementors
+  → "what classes implement this interface, and what methods must I update?"
+- **Inheritance tree**: neighborhood query, kind=inherits, then recursive expansion
+  → "what is the full class hierarchy under this base class?"
+
+**Output of navigation.** A scoped work plan: exactly which files must be read and which
+symbols must be modified, with line ranges for each. The agent can produce this plan entirely
+from CBMF data, without reading a single source file.
+
+**Concrete agent behavior (continuing from Orient example):**
+
+```
+Navigate:
+1. Exact lookup "api.auth.AuthMiddleware" →
+   Full view: class with methods [__init__, __call__, validate_token]
+   line_range: [45, 112]
+
+2. Neighborhood query "api.auth.AuthMiddleware.__call__", kind=calls →
+   Outgoing: services.auth.verify_token, services.auth.decode_jwt
+   
+3. Exact lookup "services.auth.verify_token" →
+   Full view: parameters=[token:str], return_type=AuthResult,
+   raises=[InvalidTokenError, ExpiredTokenError]
+   line_range: [23, 67]
+
+4. Neighborhood query "api.auth.login_handler", kind=calls →
+   Outgoing: services.auth.authenticate_user, utils.jwt.create_token
+
+5. Resolve partial "rate_limit" →
+   Candidates: [api.middleware.RateLimitMiddleware, config.rate_limits.DEFAULT_LIMIT,
+               utils.redis.rate_limiter.check_rate_limit]
+
+Context consumed (queries 1-5): ~1,200 tokens of CBMF data
+
+Work plan produced:
+- Read: api/auth/__init__.py lines 45-112 (AuthMiddleware.__call__)
+- Read: api/middleware.py (RateLimitMiddleware — assess integration point)
+- Modify: api/auth/__init__.py, api/middleware.py
+- Verify: no callers of AuthMiddleware.__call__ outside api.auth module ✓
+```
+
+The agent now has a precise, verified work plan from ~2,000 total tokens of CBMF interaction,
+before reading a single source file.
+
+#### Phase 3: Act
+
+**Goal.** Read the specific source files at the specific line ranges identified in Phase 2, then
+write or modify code.
+
+**CBMF interaction.** Minimal — the agent may issue one or two confirmatory lookups if
+discoveries in the source code suggest an unexpected dependency. Primarily the agent is reading
+and writing source.
+
+**Source reads are now targeted and bounded.** Because Phase 2 produced exact file paths and
+line ranges, the agent reads only the sections of source it needs. For the rate-limiting task:
+- `api/auth/__init__.py` lines 45–112: ~800 tokens
+- `api/middleware.py` (full, to understand RateLimitMiddleware structure): ~600 tokens
+
+Total source read: ~1,400 tokens. Total task context: ~3,500 tokens before writing begins.
+
+**The critical invariant.** Under the CBMF model, the agent *never* reads source for orientation
+purposes. Source is read exactly once, for exactly the lines required, immediately before
+modifying them. This invariant, if enforced by the agent architecture, guarantees the context
+efficiency gains summarized in §1.5.
+
+---
+
+### 6.2 The Five Standard Agent Queries
+
+The following five queries cover the vast majority of agent navigation needs. A CBMF file that
+satisfies these five queries satisfies the agent operability contract (Principle 5, §3).
+
+**Q1: Module inventory**
+> "What modules does this codebase contain, and what does each do?"
+
+```
+Operation:  Prefix scan of root ("") with view=summary
+Returns:    All module nodes with path + summary
+Tokens:     ~20 tokens per module; 50-module codebase = ~1,000 tokens
+```
+
+**Q2: Class surface**
+> "What are the public methods of class X, and what do they do?"
+
+```
+Operation:  Prefix scan of class path with visibility=public, view=summary
+Returns:    All public method nodes under the class
+Tokens:     ~30 tokens per method; 10-method class = ~300 tokens
+```
+
+**Q3: Caller graph**
+> "What calls function X?"
+
+```
+Operation:  Neighborhood query on X, kind=calls, direction=incoming
+Returns:    All method/function nodes that have a "calls" edge targeting X
+Tokens:     ~25 tokens per caller; 10 callers = ~250 tokens
+```
+
+**Q4: Full signature**
+> "What is the complete signature of function X, including types, defaults, and exceptions?"
+
+```
+Operation:  Exact lookup of X, view=full
+Returns:    Full node record with parameters[], return_type, raises[]
+Tokens:     ~80–150 tokens for a typical function
+```
+
+**Q5: Inheritance and implementation tree**
+> "What classes implement interface I, and what classes inherit from class C?"
+
+```
+Operation:  Neighborhood query on I, kind=implements, direction=incoming
+            + Neighborhood query on C, kind=inherits, direction=incoming
+Returns:    All implementors and subclasses
+Tokens:     ~25 tokens per class; 5 implementors = ~125 tokens
+```
+
+---
+
+### 6.3 CBMF Server Mode
+
+For codebases too large for direct file loading (> ~50k LOC), CBMF operates in *server mode*.
+A CBMF server is a process that:
+
+1. Loads a CBMF file (or `.cbmfl` streaming variant) into an indexed in-memory graph
+2. Exposes the four path operations from §5.3 as an HTTP API
+3. Optionally exposes a graph traversal API for multi-hop queries
+
+The agent interacts with the CBMF server via tool calls rather than loading the file directly
+into context. This allows the graph to be arbitrarily large while the agent's per-query context
+cost remains bounded.
+
+**Minimum viable CBMF server HTTP API:**
+
+```http
+GET  /node/{path}                      -- Exact lookup
+GET  /nodes?prefix={p}&view={v}        -- Prefix scan
+GET  /edges?node={p}&kind={k}&dir={d}  -- Neighborhood query
+GET  /resolve?partial={p}              -- Partial path resolution
+GET  /stats                            -- File metadata (project info, node/edge counts)
+GET  /health                           -- Liveness check
+```
+
+All endpoints return `Content-Type: application/json`. Error responses use standard HTTP status
+codes: 404 for not-found, 400 for malformed path, 200 for success.
+
+**Agent tool definition (OpenAI-compatible function call schema):**
+
+```json
+{
+  "name": "cbmf_query",
+  "description": "Query the codebase structure map. Use for orientation, symbol lookup, caller discovery, and navigation before reading source files.",
+  "parameters": {
+    "type": "object",
+    "required": ["operation"],
+    "properties": {
+      "operation": {
+        "type": "string",
+        "enum": ["lookup", "scan", "edges", "resolve"],
+        "description": "lookup=exact path, scan=prefix list, edges=neighbors, resolve=partial match"
+      },
+      "path": {
+        "type": "string",
+        "description": "Exact or partial CBMF path (e.g. 'services.billing.InvoiceService.generate_pdf')"
+      },
+      "edge_kind": {
+        "type": "string",
+        "enum": ["calls", "imports", "inherits", "implements", "overrides", "references", "contains"],
+        "description": "Filter edges by kind (for 'edges' operation)"
+      },
+      "direction": {
+        "type": "string",
+        "enum": ["incoming", "outgoing", "both"],
+        "default": "both",
+        "description": "Edge direction relative to 'path' node"
+      },
+      "view": {
+        "type": "string",
+        "enum": ["summary", "full"],
+        "default": "full",
+        "description": "summary=compact list, full=all fields including signature"
+      }
+    }
+  }
+}
+```
+
+---
+
+### 6.4 Context Budget Management
+
+A CBMF-aware agent runtime SHOULD enforce a context budget protocol:
+
+**Budget allocation (recommended defaults):**
+
+| Phase | Token budget | CBMF operations | Source reads |
+|---|---|---|---|
+| Orient | 8,000 | Unlimited | None |
+| Navigate | 10,000 | Unlimited | None |
+| Act | Remaining | Confirmatory only | Targeted, bounded |
+| Reserve | 20% of window | — | — |
+
+**Budget guardrails the agent runtime SHOULD enforce:**
+1. Do not read a source file if the CBMF file has not been queried for the relevant symbol first.
+2. Do not read more than 500 lines of source without a CBMF navigation step confirming the read
+   is necessary.
+3. If a source read reveals an unexpected dependency, issue a CBMF navigation query before
+   proceeding — do not chase the dependency by reading more source.
+
+These guardrails are not part of the CBMF format specification. They are RECOMMENDED agent
+runtime behaviors that maximally exploit CBMF's context efficiency guarantees.
+
+---
+
+### 6.5 Failure Modes and Graceful Degradation
+
+CBMF does not eliminate all context challenges; it changes their character. Agents SHOULD
+handle these known degradation scenarios:
+
+**Stale CBMF.** If the CBMF file was generated before recent source changes, paths may be
+outdated (line ranges shifted, methods renamed). The `generated_at` field and `vcs_commit`
+field allow the agent to detect staleness. Agents SHOULD warn the user if CBMF is more than
+24 hours old or if the current VCS commit does not match `project.vcs_commit`.
+
+**Missing type information.** For dynamically typed code without annotations, many `type` and
+`return_type` fields will be `"unknown"`. Agents MUST NOT infer types from context — they MUST
+use the source file for any type-dependent decision when CBMF types are `"unknown"`.
+
+**External symbol stubs.** Calls to external library functions are represented as stubs (§5.6).
+Agents encountering a stub node for a called function SHOULD retrieve the library's official
+documentation via a separate tool call rather than attempting to infer the behavior from the
+CBMF stub.
+
+**Very deep call graphs.** Some tasks require following a call chain 10+ hops deep (debugging
+a data corruption that originates deep in the call stack). CBMF neighborhood queries support
+traversal, but agents SHOULD limit transitive expansion to a maximum depth (recommended: 5
+hops) to prevent context explosion. Beyond 5 hops, the agent SHOULD surface the intermediate
+call chain to the user and request guidance.
+
+---
+
+*Section 7: Worked Examples →*
+
+---

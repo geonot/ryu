@@ -1,11 +1,15 @@
 title: 'Section 6: The Agentic Operation Model'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-04-22T17:19:14'
-updated_at: '2026-04-22T17:19:14'
-result: ''
+updated_at: '2026-04-22T17:38:17'
+result: 'Section 6 written: three-phase Orient/Navigate/Act cycle with ASCII diagram
+  and token budgets, concrete worked example (rate limiting task) tracing all three
+  phases, five standard agent queries with token cost estimates, CBMF server mode
+  with minimum viable HTTP API and OpenAI-compatible tool schema, context budget management
+  guardrails, and five graceful degradation scenarios.'
 description: 'Describe how an AI agent uses CBMF: the three-phase cycle (orient, navigate,
   act), how it replaces context inflation, how agents fetch only what they need, tool
   API design for agents.'
