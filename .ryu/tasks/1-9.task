@@ -1,11 +1,12 @@
 title: 'L8: Document DANGEROUS_COMMAND_PATTERNS tradeoff in config.py'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-04-22T17:59:40'
-updated_at: '2026-04-22T17:59:40'
-result: ''
+updated_at: '2026-04-22T18:09:44'
+result: Replaced DANGEROUS_COMMAND_PATTERNS comment with detailed tradeoff note; fixed
+  rm regex to use word-boundary \brm\b approach
 description: config.py DANGEROUS_COMMAND_PATTERNS is intentionally minimal (catches
   rm -rf variants but not subtler risks). Add a comment documenting this as an intentional
   tradeoff (security vs. usability) and noting the regex fix for the rm pattern word
