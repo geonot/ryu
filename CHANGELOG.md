@@ -1,4 +1,5 @@
 # Changelog
+- **[99]** (2026-04-23 00:23) fix: guard against non-dict items in multi_file_edit edits array
 - **[98]** (2026-04-22 23:31) fix write timeouts causing agent failures on large file writes
 
 - add api_write_timeout config field (default 120s, was hardcoded 30s)

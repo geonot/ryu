@@ -653,11 +653,28 @@ class ToolExecutor:
 
     def _exec_multi_file_edit(self, inp: dict) -> str:
         edits = inp.get("edits") or []
+        # If the model passed edits as a JSON string, parse it
+        if isinstance(edits, str):
+            import json as _json
+            try:
+                edits = _json.loads(edits)
+            except Exception:
+                return "Error: 'edits' is a string and could not be parsed as JSON"
         if not edits:
             return "Error: No edits provided"
         continue_on_error = inp.get("continue_on_error", False)
         results: list[str] = []
         for i, edit in enumerate(edits):
+            # If individual edit is a JSON string, parse it
+            if isinstance(edit, str):
+                import json as _json
+                try:
+                    edit = _json.loads(edit)
+                except Exception:
+                    results.append(f"Edit {i + 1}: Error: item is a string and could not be parsed as JSON: {edit!r:.80}")
+                    if not continue_on_error:
+                        break
+                    continue
             if not isinstance(edit, dict):
                 results.append(f"Edit {i + 1}: Error: expected a dict but got {type(edit).__name__!r}")
                 if not continue_on_error:
