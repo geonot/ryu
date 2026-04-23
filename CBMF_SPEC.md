@@ -915,3 +915,449 @@ justified by at least one principle, it does not belong in the normative schema.
 *Section 4: Format Specification →*
 
 ---
+
+## 4. Format Specification
+
+This section defines CBMF version 0.1 normatively. All CBMF-compliant files MUST conform to
+the schema described here. Generators MUST populate all `required` fields. Consumers MUST
+tolerate unknown fields in `optional` or `attributes` positions — forward-compatibility
+requires treating unknown fields as opaque rather than as errors.
+
+The key words MUST, MUST NOT, REQUIRED, SHOULD, SHOULD NOT, RECOMMENDED, MAY, and OPTIONAL
+in this section are to be interpreted as described in RFC 2119.
+
+---
+
+### 4.1 File Structure
+
+A CBMF document is a single JSON object. The top-level structure is:
+
+```
+CbmfDocument {
+    cbmf_version   : string          -- REQUIRED. Semver string, e.g. "0.1.0"
+    generated_at   : string          -- REQUIRED. ISO 8601 UTC timestamp
+    generator      : GeneratorInfo   -- REQUIRED. Tool that produced this file
+    project        : ProjectInfo     -- REQUIRED. Codebase metadata
+    nodes          : Node[]          -- REQUIRED. All symbol nodes
+    edges          : Edge[]          -- REQUIRED. All relationship edges
+    containment    : ContainmentTree -- OPTIONAL. Derived human-readable tree
+}
+```
+
+**Normative JSON Schema (top level):**
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cbmf.dev/schema/0.1/cbmf.json",
+  "title": "CbmfDocument",
+  "type": "object",
+  "required": ["cbmf_version", "generated_at", "generator", "project", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "cbmf_version":  { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "generated_at":  { "type": "string", "format": "date-time" },
+    "generator":     { "$ref": "#/$defs/GeneratorInfo" },
+    "project":       { "$ref": "#/$defs/ProjectInfo" },
+    "nodes":         { "type": "array", "items": { "$ref": "#/$defs/Node" } },
+    "edges":         { "type": "array", "items": { "$ref": "#/$defs/Edge" } },
+    "containment":   { "$ref": "#/$defs/ContainmentTree" }
+  }
+}
+```
+
+---
+
+### 4.2 GeneratorInfo and ProjectInfo
+
+```
+GeneratorInfo {
+    name     : string   -- REQUIRED. e.g. "cbmf-python", "cbmf-go"
+    version  : string   -- REQUIRED. Semver of the generator tool
+    language : string   -- REQUIRED. Primary language, ISO 639 tag or IANA name
+                        --   e.g. "python", "typescript", "go", "rust", "java"
+}
+
+ProjectInfo {
+    name       : string    -- REQUIRED. Project/repository name
+    root       : string    -- REQUIRED. Absolute or relative root path of the source tree
+    vcs_commit : string    -- RECOMMENDED. Git commit SHA (or equivalent)
+    vcs_branch : string    -- OPTIONAL. Branch name at generation time
+    total_nodes: integer   -- REQUIRED. Count of nodes[] for integrity verification
+    total_edges: integer   -- REQUIRED. Count of edges[] for integrity verification
+}
+```
+
+The `root` field establishes the base path for all relative file paths in module nodes.
+All `file` fields on `Module` nodes MUST be relative to this root.
+
+---
+
+### 4.3 Node Schema
+
+All nodes share a common base schema. Specific node kinds extend this base with additional
+required and optional fields.
+
+#### 4.3.1 NodeBase (common to all node kinds)
+
+```
+NodeBase {
+    id         : string       -- REQUIRED. Globally unique, stable identifier.
+                              --   Format: UUIDv5 derived from (project_root + cbmf_path)
+                              --   Stable across regenerations as long as path is unchanged.
+    kind       : NodeKind     -- REQUIRED. One of: "module" | "class" | "interface"
+                              --   | "function" | "method" | "variable"
+    path       : string       -- REQUIRED. Dot-separated fully qualified path.
+                              --   See §5 for construction rules.
+    name       : string       -- REQUIRED. Simple (unqualified) symbol name.
+    summary    : string       -- REQUIRED. One-sentence agent-readable description.
+                              --   Max 200 characters. Generator MUST produce this
+                              --   from the docstring or, if absent, from name+signature.
+    line_range : [int, int]   -- REQUIRED. [first_line, last_line], 1-indexed, inclusive.
+    visibility : Visibility   -- REQUIRED. "public" | "protected" | "private" | "internal"
+    is_abstract: boolean      -- REQUIRED. True if the symbol has no concrete implementation
+                              --   in this node (abstract class, interface method, etc.)
+    attributes : object       -- OPTIONAL. Arbitrary string→string map for language-specific
+                              --   annotations (decorators, pragmas, annotations, etc.)
+}
+```
+
+**On `id` stability.** Node IDs are UUIDv5 (namespace: `6ba7b810-9dad-11d1-80b4-00c04fd430c8`)
+computed over the string `{project.root}::{node.path}`. This ensures:
+- IDs are stable across regenerations for unchanged symbols
+- IDs are globally unique across CBMF files (different projects produce different IDs)
+- IDs can be computed independently by any tool that knows the project root and symbol path
+
+**On `summary` generation.** The generator MUST apply the following priority order:
+1. First sentence of the symbol's docstring/JSDoc/Javadoc comment, truncated to 200 chars.
+2. If no docstring: `"<NodeKind> <name>(<param_types>) -> <return_type>"` for callables.
+3. If neither: `"<NodeKind> <name>"`.
+
+The summary MUST NOT be empty.
+
+#### 4.3.2 Module Node
+
+```
+Module extends NodeBase {
+    kind     : "module"    -- fixed
+    file     : string      -- REQUIRED. Relative path to source file (from project.root).
+    language : string      -- REQUIRED. Language of this file (may differ from project language
+                           --   in polyglot repos).
+    loc      : integer     -- RECOMMENDED. Lines of code (non-blank, non-comment).
+    complexity: integer    -- OPTIONAL. Aggregate cyclomatic complexity of all callables.
+}
+```
+
+A `module` node represents a single source file. In languages with package/namespace concepts
+(Java, Go, C#), the module node represents the file; the package is encoded in the `path` prefix.
+
+#### 4.3.3 Class Node
+
+```
+Class extends NodeBase {
+    kind         : "class"     -- fixed
+    is_dataclass : boolean     -- OPTIONAL. True if this is a record/dataclass/struct
+                               --   (Python @dataclass, Kotlin data class, Rust struct, etc.)
+    type_params  : string[]    -- OPTIONAL. Generic type parameter names, e.g. ["T", "K", "V"]
+}
+```
+
+#### 4.3.4 Interface Node
+
+```
+Interface extends NodeBase {
+    kind        : "interface"   -- fixed
+    type_params : string[]      -- OPTIONAL. Generic type parameter names.
+}
+```
+
+`interface` nodes represent abstract type contracts: Java/TypeScript `interface`, Python
+`Protocol`, Rust `trait`, Go `interface`, Haskell `typeclass`. The `is_abstract` field on
+`NodeBase` is always `true` for `interface` nodes.
+
+#### 4.3.5 Function Node
+
+```
+Function extends NodeBase {
+    kind        : "function"   -- fixed
+    parameters  : Parameter[]  -- REQUIRED. Ordered list of parameters.
+    return_type : TypeExpr     -- REQUIRED. Return type expression. "void" / "None" / "unit"
+                               --   for procedures. "unknown" if type cannot be determined.
+    is_async    : boolean      -- REQUIRED. True for async/coroutine functions.
+    is_generator: boolean      -- REQUIRED. True for generator/iterator functions.
+    raises      : string[]     -- RECOMMENDED. Exception/error types this function may raise,
+                               --   extracted from docstring or type annotations.
+    complexity  : integer      -- OPTIONAL. McCabe cyclomatic complexity.
+}
+
+Parameter {
+    name         : string     -- REQUIRED.
+    type         : TypeExpr   -- REQUIRED. "unknown" if not determinable.
+    default      : string     -- OPTIONAL. String representation of the default value.
+    is_variadic  : boolean    -- REQUIRED. True for *args / ...rest / vararg.
+    is_keyword   : boolean    -- REQUIRED. True for **kwargs / keyword-only params.
+}
+
+TypeExpr : string
+    -- A canonical string representation of a type.
+    -- MUST be human-readable and unambiguous within the language.
+    -- Examples: "str", "int | None", "List[User]", "Dict[str, Any]",
+    --           "Promise<Response>", "Option<Box<dyn Error>>", "chan<- int"
+    -- Generators SHOULD normalize to the language's canonical form.
+    -- "unknown" is the reserved value for undeterminable types.
+```
+
+#### 4.3.6 Method Node
+
+```
+Method extends Function {
+    kind        : "method"     -- fixed (overrides Function's kind)
+    is_static   : boolean      -- REQUIRED. True for static/class methods.
+    is_property : boolean      -- REQUIRED. True for property getters/setters.
+    is_constructor: boolean    -- REQUIRED. True for __init__ / constructor / new methods.
+    is_override : boolean      -- RECOMMENDED. True if this method overrides a parent method.
+                               --   MUST be consistent with the presence of an "overrides" edge.
+}
+```
+
+`Method` extends `Function` — all `Function` fields apply. The distinction is that a `method`
+node always has a `contains` edge from a parent `class` or `interface` node.
+
+#### 4.3.7 Variable Node
+
+```
+Variable extends NodeBase {
+    kind       : "variable"   -- fixed
+    type       : TypeExpr     -- REQUIRED. "unknown" if not determinable.
+    is_const   : boolean      -- REQUIRED. True for compile-time constants.
+    value      : string       -- OPTIONAL. String representation of the value, for constants.
+                              --   MUST be omitted for non-constant variables.
+}
+```
+
+`variable` nodes represent module-level variables, constants, and type aliases. Class-level
+attributes are NOT represented as `variable` nodes in v0.1; they appear in the `attributes`
+map of the parent `class` node under the key `"fields"` as a JSON-encoded array.
+
+---
+
+### 4.4 Edge Schema
+
+```
+Edge {
+    id       : string    -- REQUIRED. UUIDv5 over "{source_id}::{kind}::{target_id}".
+                         --   Stable for the same relationship across regenerations.
+    kind     : EdgeKind  -- REQUIRED. See §4.4.1.
+    source   : string    -- REQUIRED. Node ID of the relationship's origin.
+    target   : string    -- REQUIRED. Node ID of the relationship's destination.
+    metadata : object    -- OPTIONAL. Kind-specific metadata. See §4.4.2.
+}
+```
+
+#### 4.4.1 Edge Kinds
+
+| Kind | Source | Target | Semantics |
+|---|---|---|---|
+| `contains` | module / class / interface | any node | Source lexically contains target (ownership) |
+| `imports` | module | module | Source file imports/requires target file |
+| `calls` | function / method | function / method | Source invokes target |
+| `inherits` | class | class | Source extends target (single or multiple) |
+| `implements` | class | interface | Source fulfills target's contract |
+| `overrides` | method | method | Source overrides target in a parent class |
+| `references` | function / method / variable | any node | Source uses target without calling it |
+
+**Directionality convention.** All edges are directed source → target. The semantics of
+"source" and "target" follow the natural English reading of the edge kind:
+- "module A **imports** module B" → source=A, target=B
+- "class Dog **inherits** class Animal" → source=Dog, target=Animal
+- "method `pay` **calls** method `charge`" → source=pay, target=charge
+
+**On `references` edges.** A `references` edge captures non-call structural usage: a function
+that accepts a class as a parameter type, a variable annotated with an interface type, a
+`isinstance()` check. These are weaker than `calls` edges and OPTIONAL in v0.1. Generators
+SHOULD emit them when derivable from static analysis; consumers MUST NOT require them.
+
+#### 4.4.2 Edge Metadata
+
+Each edge kind supports specific metadata fields:
+
+```
+calls metadata {
+    call_count    : integer   -- OPTIONAL. Number of call sites (if source calls target
+                              --   multiple times in its body).
+    is_conditional: boolean   -- OPTIONAL. True if the call is inside a conditional branch.
+    line           : integer  -- RECOMMENDED. Line number of the primary call site.
+}
+
+imports metadata {
+    symbols    : string[]    -- OPTIONAL. Specific symbols imported (e.g. ["User", "Session"])
+                             --   Empty or absent means wildcard/namespace import.
+    is_dynamic : boolean     -- OPTIONAL. True for runtime imports (importlib, require(), etc.)
+}
+
+inherits metadata {
+    is_mixin   : boolean     -- OPTIONAL. True for mixin-style multiple inheritance.
+    mro_index  : integer     -- OPTIONAL. Position in MRO (Python-specific; attributes map).
+}
+
+overrides metadata {
+    is_final   : boolean     -- OPTIONAL. True if this override cannot itself be overridden.
+}
+```
+
+---
+
+### 4.5 ContainmentTree (Optional Derived Structure)
+
+```
+ContainmentTree {
+    root    : ContainmentNode[]   -- Top-level module nodes
+}
+
+ContainmentNode {
+    id       : string              -- Node ID (reference to nodes[])
+    path     : string              -- Node path
+    kind     : NodeKind
+    name     : string
+    summary  : string
+    children : ContainmentNode[]   -- Nested contained symbols
+}
+```
+
+The `containment` field is a denormalized, human-readable tree representation derived from the
+`contains` edges in the graph. It is provided for inspection and for simplified loading by
+agents that do not need full graph traversal. It is OPTIONAL and MUST be consistent with the
+`contains` edges in `edges[]` when present. If any conflict exists between the `containment`
+tree and the canonical `edges[]`, the `edges[]` MUST be treated as authoritative.
+
+---
+
+### 4.6 Complete Schema Reference (Consolidated)
+
+The following is the full normative JSON Schema for CBMF 0.1. This schema is the definitive
+reference for validation. Generators MUST produce files that validate against this schema.
+Consumers MAY validate incoming files before processing.
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cbmf.dev/schema/0.1/cbmf.json",
+  "title": "CbmfDocument",
+  "type": "object",
+  "required": ["cbmf_version", "generated_at", "generator", "project", "nodes", "edges"],
+  "properties": {
+    "cbmf_version": { "type": "string" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "generator": {
+      "type": "object",
+      "required": ["name", "version", "language"],
+      "properties": {
+        "name":     { "type": "string" },
+        "version":  { "type": "string" },
+        "language": { "type": "string" }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["name", "root", "total_nodes", "total_edges"],
+      "properties": {
+        "name":        { "type": "string" },
+        "root":        { "type": "string" },
+        "vcs_commit":  { "type": "string" },
+        "vcs_branch":  { "type": "string" },
+        "total_nodes": { "type": "integer", "minimum": 0 },
+        "total_edges": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "path", "name", "summary", "line_range",
+                     "visibility", "is_abstract"],
+        "properties": {
+          "id":          { "type": "string", "format": "uuid" },
+          "kind":        { "type": "string",
+                           "enum": ["module","class","interface",
+                                    "function","method","variable"] },
+          "path":        { "type": "string" },
+          "name":        { "type": "string" },
+          "summary":     { "type": "string", "maxLength": 200 },
+          "line_range":  { "type": "array", "items": { "type": "integer" },
+                           "minItems": 2, "maxItems": 2 },
+          "visibility":  { "type": "string",
+                           "enum": ["public","protected","private","internal"] },
+          "is_abstract": { "type": "boolean" },
+          "attributes":  { "type": "object" },
+          "file":        { "type": "string" },
+          "language":    { "type": "string" },
+          "loc":         { "type": "integer" },
+          "complexity":  { "type": "integer" },
+          "is_dataclass":{ "type": "boolean" },
+          "type_params": { "type": "array", "items": { "type": "string" } },
+          "parameters":  { "type": "array" },
+          "return_type": { "type": "string" },
+          "is_async":    { "type": "boolean" },
+          "is_generator":{ "type": "boolean" },
+          "raises":      { "type": "array", "items": { "type": "string" } },
+          "is_static":   { "type": "boolean" },
+          "is_property": { "type": "boolean" },
+          "is_constructor": { "type": "boolean" },
+          "is_override": { "type": "boolean" },
+          "type":        { "type": "string" },
+          "is_const":    { "type": "boolean" },
+          "value":       { "type": "string" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "source", "target"],
+        "properties": {
+          "id":       { "type": "string", "format": "uuid" },
+          "kind":     { "type": "string",
+                        "enum": ["contains","imports","calls","inherits",
+                                 "implements","overrides","references"] },
+          "source":   { "type": "string", "format": "uuid" },
+          "target":   { "type": "string", "format": "uuid" },
+          "metadata": { "type": "object" }
+        }
+      }
+    }
+  }
+}
+```
+
+---
+
+### 4.7 Encoding, Size, and Streaming
+
+**Encoding.** CBMF files MUST be UTF-8 encoded. JSON MUST be valid per RFC 8259. Files MAY be
+pretty-printed (human inspection) or minified (production use). The canonical serialization for
+hashing and signing is minified JSON with keys sorted lexicographically.
+
+**Size guidance.** Generators SHOULD target the following file sizes:
+
+| Codebase scale | LOC range | Target CBMF size | Max CBMF size |
+|---|---|---|---|
+| Small | < 5,000 | < 50 KB | 200 KB |
+| Medium | 5,000–50,000 | 50–500 KB | 2 MB |
+| Large | 50,000–500,000 | 500 KB–5 MB | 20 MB |
+| Very large | > 500,000 | CBMF server mode | N/A |
+
+For very large codebases, the full CBMF file is not intended for direct agent context loading.
+Instead, a CBMF server (§6.3) exposes the graph via a query API. The CBMF file serves as the
+server's backing store.
+
+**Streaming.** Generators producing very large CBMF files MAY emit a streaming variant: a
+JSON-Lines format where each line is either a `Node` or `Edge` object, preceded by a single-
+line header object. The streaming format uses the file extension `.cbmfl` (CBMF Lines).
+Standard CBMF (`.cbmf`) is always a single JSON object.
+
+---
+
+*Section 5: Path Addressing System →*
+
+---

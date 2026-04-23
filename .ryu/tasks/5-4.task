@@ -1,11 +1,15 @@
 title: 'Section 4: Format Specification'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-04-22T17:19:14'
-updated_at: '2026-04-22T17:19:14'
-result: ''
+updated_at: '2026-04-22T17:35:43'
+result: 'Section 4 written: full normative format specification covering CbmfDocument
+  root schema, GeneratorInfo/ProjectInfo, all six node kinds (Module, Class, Interface,
+  Function, Method, Variable) with Parameter and TypeExpr, all seven edge kinds with
+  metadata schemas, ContainmentTree derived structure, consolidated JSON Schema, encoding/size/streaming
+  guidance. All fields marked REQUIRED/RECOMMENDED/OPTIONAL per RFC 2119.'
 description: 'Formal schema: node types (Module, Class, Function, Method), edge types
   (calls, imports, inherits, overrides, composes), fields, JSON Schema, BNF for path
   addressing, line range anchors.'
