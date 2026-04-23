@@ -1361,3 +1361,357 @@ Standard CBMF (`.cbmf`) is always a single JSON object.
 *Section 5: Path Addressing System →*
 
 ---
+
+## 5. Path Addressing System
+
+The path addressing system is CBMF's most agent-facing feature. It is the mechanism by which
+natural language symbol references — "update `billing.InvoiceService.generate_pdf`," "check
+all callers of `auth.verify_token`" — become precise, unambiguous lookups into the CBMF graph.
+Getting this right is a prerequisite for agent operability. A path addressing system that is
+ambiguous, non-deterministic, or difficult to construct from natural language defeats the purpose
+of the format.
+
+---
+
+### 5.1 Path Grammar
+
+A CBMF path is a dot-separated sequence of *path components*. The grammar is:
+
+```
+path          ::= component ("." component)*
+component     ::= identifier | disambiguator
+identifier    ::= [a-zA-Z_][a-zA-Z0-9_]*
+disambiguator ::= identifier "[" qualifier "]"
+qualifier     ::= overload_index | line_anchor | anon_anchor
+overload_index::= "overload:" [0-9]+
+line_anchor   ::= "line:" [0-9]+
+anon_anchor   ::= "lambda:" [0-9]+ | "closure:" [0-9]+ | "comprehension:" [0-9]+
+```
+
+**Examples of valid paths:**
+
+```
+myapp                                          -- module
+myapp.utils                                   -- submodule
+myapp.models.User                             -- class
+myapp.models.User.save                        -- method
+myapp.models.User.__init__                    -- constructor method
+myapp.services.billing.InvoiceService         -- class in nested module
+myapp.services.billing.InvoiceService.generate_pdf  -- method
+myapp.utils.parse[overload:0]                 -- first overload of parse()
+myapp.utils.parse[overload:1]                 -- second overload
+myapp.handlers.process.<lambda:42>            -- anonymous lambda at line 42
+myapp.config.MAX_RETRIES                      -- module-level constant
+```
+
+---
+
+### 5.2 Path Construction Rules
+
+Generators MUST construct paths according to the following deterministic rules. Given these
+rules, any tool or agent can compute the expected path for a symbol independently of the CBMF
+file.
+
+#### Rule 1: Module path from file path
+
+The path prefix for a module is derived from its file path relative to `project.root` by:
+1. Strip the file extension.
+2. Replace all path separators (`/`, `\`) with `.`.
+3. Remove any trailing `__init__` component (for Python packages).
+4. Replace any non-identifier characters in directory or file names with `_`.
+
+```
+project.root = "/repo/src"
+
+file: "services/billing/invoice.py"  →  path: "services.billing.invoice"
+file: "services/billing/__init__.py" →  path: "services.billing"
+file: "models/user_model.py"         →  path: "models.user_model"
+file: "api/v2/routes.ts"             →  path: "api.v2.routes"
+file: "cmd/server/main.go"           →  path: "cmd.server.main"
+```
+
+#### Rule 2: Class and interface path
+
+A class or interface's path is its module path + "." + its simple name.
+
+```
+module path: "services.billing.invoice"
+class name:  "InvoiceService"
+→ path:      "services.billing.invoice.InvoiceService"
+```
+
+For nested classes (classes defined inside classes), each nesting level adds a component:
+
+```
+outer class: "services.billing.invoice.InvoiceService"
+inner class: "LineItem"
+→ path:      "services.billing.invoice.InvoiceService.LineItem"
+```
+
+#### Rule 3: Function and method path
+
+A function's path is its module path + "." + its simple name.
+A method's path is its class path + "." + its simple name.
+
+```
+module path: "utils.validators"
+function:    "validate_email"
+→ path:      "utils.validators.validate_email"
+
+class path:  "services.billing.invoice.InvoiceService"
+method:      "generate_pdf"
+→ path:      "services.billing.invoice.InvoiceService.generate_pdf"
+```
+
+#### Rule 4: Overloaded symbols
+
+When two or more symbols in the same scope share the same name (overloaded functions, same-named
+methods in the same class), paths are disambiguated by appending `[overload:N]` where N is the
+0-indexed position in source order (top to bottom in the file).
+
+```
+class path:  "utils.parser.Parser"
+methods:     "parse" (line 40), "parse" (line 55)  -- TypeScript overloads
+→ paths:     "utils.parser.Parser.parse[overload:0]"
+             "utils.parser.Parser.parse[overload:1]"
+```
+
+Generators MUST assign overload indices in source order. Consumers MUST use the overload index
+when a path is ambiguous without it.
+
+#### Rule 5: Anonymous symbols
+
+Anonymous callables (lambdas, closures, comprehensions) receive a generated path component
+encoding their kind and starting line number.
+
+```
+module path: "handlers.event"
+function:    "process_events" (contains a lambda at line 88)
+→ lambda path: "handlers.event.process_events.<lambda:88>"
+
+class path:  "workers.pipeline.Stage"
+method:      "run" (contains a closure at line 201)
+→ closure path: "workers.pipeline.Stage.run.<closure:201>"
+```
+
+If multiple anonymous symbols of the same kind appear on the same line (unusual but possible),
+a secondary 0-indexed counter is appended: `<lambda:88:0>`, `<lambda:88:1>`.
+
+#### Rule 6: Module-level variables and constants
+
+Variables follow the same rule as functions: module path + "." + name.
+
+```
+module path: "config.settings"
+variable:    "MAX_RETRIES"
+→ path:      "config.settings.MAX_RETRIES"
+```
+
+---
+
+### 5.3 Path Addressing Operations
+
+Agents interact with CBMF via four path operations. These operations define the query surface
+of both direct CBMF file access and the CBMF server API (§6.3).
+
+#### Operation 1: Exact Lookup
+
+Retrieve the node at a given exact path.
+
+```
+GET /node/{path}
+
+Examples:
+  GET /node/services.billing.invoice.InvoiceService.generate_pdf
+  GET /node/utils.validators.validate_email
+```
+
+Returns: the full node record, including all fields.
+
+An exact lookup MUST return exactly one node or a `not_found` error. It MUST NOT return
+multiple nodes.
+
+#### Operation 2: Prefix Scan
+
+Retrieve all nodes whose path begins with a given prefix. This is the "list all symbols
+in module X" or "list all methods of class Y" query.
+
+```
+GET /nodes?prefix={path_prefix}
+
+Examples:
+  GET /nodes?prefix=services.billing.invoice
+  → Returns all nodes in the billing.invoice module
+
+  GET /nodes?prefix=services.billing.invoice.InvoiceService
+  → Returns InvoiceService itself and all its methods
+```
+
+Returns: a list of node records (full or summary view — see §5.4).
+
+Prefix scans MUST be evaluated against the `path` field, treating `.` as a component separator
+rather than a character match. The path `services.billing.invoice_util` MUST NOT match the
+prefix `services.billing.invoice`.
+
+#### Operation 3: Neighborhood Query
+
+Retrieve all edges connected to a given node, optionally filtered by edge kind.
+
+```
+GET /edges?node={path}&kind={edge_kind}
+
+Examples:
+  GET /edges?node=services.billing.invoice.InvoiceService.generate_pdf&kind=calls
+  → Returns all "calls" edges where source or target is generate_pdf
+
+  GET /edges?node=models.User&kind=inherits
+  → Returns inherits edges for User
+
+  GET /edges?node=auth.verify_token&direction=incoming&kind=calls
+  → Returns all nodes that call auth.verify_token
+```
+
+Parameters:
+- `node`: REQUIRED. Exact path of the subject node.
+- `kind`: OPTIONAL. Filter by edge kind. Omit for all edges.
+- `direction`: OPTIONAL. `"outgoing"` (source=subject), `"incoming"` (target=subject),
+  or `"both"` (default).
+
+#### Operation 4: Partial Path Resolution
+
+When an agent provides an incomplete or ambiguous path (e.g., just `"InvoiceService"` without
+the module prefix), the resolver returns candidate matches ranked by specificity.
+
+```
+GET /resolve?partial={partial_path}
+
+Examples:
+  GET /resolve?partial=InvoiceService
+  → Returns all nodes whose path ends with "InvoiceService"
+
+  GET /resolve?partial=billing.InvoiceService
+  → Returns all nodes matching "*.billing.InvoiceService"
+```
+
+Returns: ranked list of `{ path, node_id, summary }` records, most specific first.
+
+Specificity ranking:
+1. Exact match (highest)
+2. Suffix match with fewest leading components omitted
+3. Component substring match (lowest)
+
+---
+
+### 5.4 Summary View vs. Full View
+
+To control context token usage, nodes can be returned in two views:
+
+**Summary view** (for listing and orientation):
+```json
+{
+  "id":         "...",
+  "kind":       "method",
+  "path":       "services.billing.invoice.InvoiceService.generate_pdf",
+  "name":       "generate_pdf",
+  "summary":    "Generates a PDF invoice for the given order ID.",
+  "line_range": [145, 189],
+  "visibility": "public"
+}
+```
+
+**Full view** (for inspection and action-planning):
+```json
+{
+  "id":          "...",
+  "kind":        "method",
+  "path":        "services.billing.invoice.InvoiceService.generate_pdf",
+  "name":        "generate_pdf",
+  "summary":     "Generates a PDF invoice for the given order ID.",
+  "line_range":  [145, 189],
+  "visibility":  "public",
+  "is_abstract": false,
+  "is_static":   false,
+  "is_property": false,
+  "is_constructor": false,
+  "is_async":    true,
+  "is_generator":false,
+  "is_override": false,
+  "parameters": [
+    { "name": "order_id", "type": "UUID",    "is_variadic": false, "is_keyword": false },
+    { "name": "template", "type": "str | None", "default": "None",
+      "is_variadic": false, "is_keyword": false },
+    { "name": "options",  "type": "Dict[str, Any]", "default": "{}",
+      "is_variadic": false, "is_keyword": true }
+  ],
+  "return_type": "bytes",
+  "raises":      ["InvoiceNotFoundError", "PDFRenderError"],
+  "complexity":  7,
+  "attributes":  { "decorator": "@require_billing_role" }
+}
+```
+
+The `?view=summary` and `?view=full` query parameters control which view is returned.
+Default is `full` for exact lookups, `summary` for prefix scans and resolutions.
+
+---
+
+### 5.5 Path Stability Contract
+
+Generators MUST honor the following stability guarantees to enable cross-session agent
+reasoning:
+
+1. **Rename stability.** If a symbol is not renamed or moved between two CBMF generations,
+   its path MUST be identical in both.
+
+2. **Overload index stability.** Overload indices MUST be assigned in source order and MUST
+   remain stable as long as no new overloads are inserted before an existing one. If an overload
+   is inserted at position N, indices N and above MUST be incremented.
+
+3. **Anonymous symbol stability.** Anonymous symbol paths are tied to line numbers and MUST
+   change when the symbol moves in the file. Agents SHOULD NOT cache anonymous symbol paths
+   across regenerations.
+
+4. **ID stability.** Node IDs (UUIDv5) are derived from paths (§4.3.1) and therefore inherit
+   path stability. A stable path implies a stable ID.
+
+5. **Deprecation notice.** When a symbol is removed, generators SHOULD emit a `tombstone` entry
+   in a separate `tombstones[]` array (OPTIONAL v0.1 extension) recording the removed path and
+   the CBMF generation in which it last appeared.
+
+---
+
+### 5.6 Cross-Codebase Path References
+
+In v0.1, CBMF paths are scoped to a single `project.root`. References to external symbols
+(third-party library calls, system library functions) are represented as `stub` nodes —
+placeholder nodes with `kind: "function"` (or appropriate kind), `summary: "[external]"`, and
+an `attributes` entry `{ "is_external": "true", "package": "<package name>" }`.
+
+Stub nodes are included in the `nodes[]` array and referenced by `calls`, `imports`, and
+`implements` edges exactly like local nodes. Their paths follow a convention:
+
+```
+<package_name>.<symbol_path>
+
+Examples:
+  stdlib.os.path.join
+  requests.Session.get
+  numpy.ndarray
+  @angular/core.Component
+```
+
+The `__external__` prefix in paths is reserved for packages whose names cannot be resolved to a
+canonical identifier:
+
+```
+__external__.unknown.SomeClass
+```
+
+Cross-codebase federation (linking multiple CBMF files into a unified graph) is an explicit v0.2
+target documented in §9.
+
+---
+
+*Section 6: The Agentic Operation Model →*
+
+---
