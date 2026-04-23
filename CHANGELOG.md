@@ -1,4 +1,5 @@
 # Changelog
+- **[100]** (2026-04-23 00:25) fix: handle string-typed edits/items in multi_file_edit (str has no attribute get)
 - **[99]** (2026-04-23 00:23) fix: guard against non-dict items in multi_file_edit edits array
 - **[98]** (2026-04-22 23:31) fix write timeouts causing agent failures on large file writes
 
