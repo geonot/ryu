@@ -296,3 +296,394 @@ versioned, and the schema is designed to be forward-compatible with future node 
 *Section 2: Prior Art Survey →*
 
 ---
+
+## 2. Prior Art Survey
+
+The problem of representing codebase structure for machine consumption is not new. Since the
+early 1970s, software tools have attempted to build navigable indexes of source code —
+first for human-operated editors, then for IDEs, and most recently for language-aware developer
+tooling. CBMF is not proposed in ignorance of this history. It is proposed because each prior
+system made design choices that were correct for its era and use case, and those choices
+collectively leave a gap that only a purpose-built agent-oriented format can fill.
+
+This section surveys the most relevant prior systems, characterizes their design intent, and
+states precisely what each fails to provide for the agentic coding use case.
+
+---
+
+### 2.1 ctags / Universal Ctags (1978–present)
+
+**What it is.** `ctags`, originally written by Ken Arnold in 1978, generates a flat index file
+(the `tags` file) mapping symbol names to file paths and line numbers. `Universal Ctags` is the
+actively maintained fork, supporting over 100 languages via regex-based and parser-based
+extraction.
+
+**Design intent.** Navigate from a symbol name to its definition — specifically, to support the
+`:tag` command in `vi`. The target user is a human pressing a keyboard shortcut; the target
+latency is milliseconds.
+
+**What it captures:**
+- Symbol name → file path + line number
+- Symbol kind (function, class, macro, variable, etc.)
+- Optional: scope (which class or namespace a symbol belongs to)
+- Optional: signature (some language parsers)
+
+**What it misses for CBMF purposes:**
+
+1. **No edge representation.** `ctags` is a symbol *index*, not a graph. It records where
+   symbols are defined but has no concept of who calls whom, what imports what, or which class
+   inherits from which base. The caller/callee relationship — arguably the most important
+   structural relationship for agentic reasoning — is entirely absent.
+
+2. **No type information.** The `tags` file format has a `typeref` extension field, but it is
+   sparsely populated and non-normative. There is no standardized representation of parameter
+   types, return types, or generic bounds.
+
+3. **No docstring or summary extraction.** `ctags` records line numbers, not semantics. An agent
+   cannot ask "what does this function do?" without reading the raw source.
+
+4. **Name-keyed, not path-addressed.** Tags files use flat symbol names as keys. In any
+   non-trivial codebase, symbol names collide (`get`, `update`, `validate` appear hundreds of
+   times). Navigation requires disambiguation by file path, which requires knowing the file path
+   — which requires knowing the structure, which is the problem we are trying to solve.
+
+5. **Regex-based parsers are unsound.** For languages where Universal Ctags falls back to regex
+   (as opposed to proper parsers), the output is approximate. Macros, decorators, metaprogramming,
+   and generated code all produce incorrect or missing entries.
+
+**Verdict.** ctags is a symbol *locator* for human editors. It is a useful primitive but not a
+foundation for agent-navigable structural representation.
+
+---
+
+### 2.2 Language Server Protocol (LSP) — Microsoft, 2016
+
+**What it is.** LSP is a JSON-RPC protocol that standardizes the interface between editors/IDEs
+(clients) and language-specific analysis servers (servers). It enables features like
+autocomplete, go-to-definition, find-references, hover documentation, and rename refactoring —
+across all editors that implement the client side.
+
+**Design intent.** Decouple language intelligence from editor implementation. The target users
+are human developers interacting with an IDE in real time; the target latency is tens to hundreds
+of milliseconds per request.
+
+**What it captures (via server computation):**
+- Symbol definitions and references (textDocument/definition, textDocument/references)
+- Hover documentation including type signatures and docstrings
+- Workspace symbol search
+- Call hierarchy (incoming/outgoing calls) — added in LSP 3.16
+- Type hierarchy (supertypes/subtypes) — added in LSP 3.17
+- Semantic tokens (fine-grained syntax classification)
+
+**What it misses for CBMF purposes:**
+
+1. **Process-bound, not portable.** LSP is a *protocol*, not a *format*. There is no LSP file
+   you can serialize, commit to a repository, distribute to an agent, and query offline. Accessing
+   LSP data requires spawning a language server process, establishing a JSON-RPC connection,
+   sending requests, and waiting for responses. This is appropriate for an IDE; it is a
+   prohibitive operational dependency for an AI agent navigating a codebase in a sandboxed
+   environment or a CI context where a language server may not be available.
+
+2. **Request granularity is file-local.** LSP requests operate on text document positions
+   (`textDocument/URI` + line + column). Getting a full codebase-level call graph requires issuing
+   one request per symbol, per file — thousands of round trips, with no bulk query API.
+
+3. **No persistent snapshot.** LSP servers maintain in-memory state tied to open editor sessions.
+   There is no supported mechanism to serialize the full analysis state into a portable artifact.
+   Every agent session must re-warm the language server.
+
+4. **Server quality is highly variable.** The richness of LSP data depends entirely on the
+   quality of the language server implementation. `rust-analyzer` returns excellent type
+   information; many community language servers for Python (before `pyright`), Ruby, and PHP
+   returned incomplete or incorrect results for years. CBMF, generated from a dedicated extractor,
+   can enforce completeness guarantees that LSP cannot.
+
+5. **Not designed for whole-codebase graph export.** While LSP 3.16+ added call hierarchy, it
+   was designed for on-demand, user-initiated queries ("show me callers of this function as I
+   browse"). Exporting the complete call graph for a 500-function module is not a supported or
+   efficient use case.
+
+**Verdict.** LSP is the most capable existing system for language-aware code intelligence, and
+CBMF generators SHOULD use LSP-compatible language servers as a backend where available. But
+LSP is a runtime protocol, not a portable artifact format. CBMF occupies the complementary
+role: the serialized, offline, agent-consumable snapshot that LSP can help generate.
+
+---
+
+### 2.3 Language Server Index Format (LSIF) — Microsoft, 2019
+
+**What it is.** LSIF is a static dump format for LSP data — a JSON-Lines file encoding the
+same graph that LSP servers compute dynamically, persisted to disk for offline consumption.
+It was designed primarily to power code navigation in web-based code hosting (GitHub, Sourcegraph,
+GitLab) without requiring a live language server.
+
+**Design intent.** Enable code intelligence features (hover, go-to-definition, find-references)
+in static code hosting contexts. Target users are human developers browsing code on the web.
+
+**What it captures:**
+- Documents (files), ranges (spans within files)
+- Definition edges (range → definition range)
+- Reference edges (range → all reference ranges)
+- Hover results (documentation, type signatures as rendered Markdown)
+- Diagnostic results
+- Implementation edges (interface → implementations)
+
+**What it misses for CBMF purposes:**
+
+1. **Optimized for position-lookup, not graph traversal.** LSIF's data model is range-centric:
+   everything is anchored to a `(file, line, column)` range. To find "all callers of function X,"
+   an LSIF consumer must: locate the definition range of X, find the `referenceResult` vertex
+   connected to it, iterate all reference ranges. This is an O(n) scan over the LSIF file with
+   no indexing. For agent graph queries ("give me all callers of X as a list"), LSIF is the wrong
+   data structure.
+
+2. **No semantic node types.** LSIF has no concept of "this range is a function with these
+   parameters and this return type." It has ranges and hover text (Markdown strings). The hover
+   text for a function in LSIF is a rendered Markdown blob — a human-readable string, not a
+   machine-parseable signature record. An agent parsing LSIF hover text to extract argument types
+   is doing string parsing of rendered documentation, which is fragile and language-specific.
+
+3. **Enormous file sizes.** LSIF files for large codebases are massive. The LSIF export for the
+   TypeScript compiler itself (roughly 150k lines) produces a multi-gigabyte LSIF file because
+   every reference range for every occurrence of every symbol is recorded. This is useful for
+   web-based hover functionality; it is unusable as an agent context artifact.
+
+4. **No call graph representation.** LSIF records *references* (all places a symbol appears) but
+   not *calls* (the directional relationship "function A invokes function B with these arguments").
+   This distinction matters: a symbol can be referenced without being called (passed as a
+   callback, stored in a data structure, used in a type annotation). CBMF needs the call graph,
+   not the reference graph.
+
+5. **No docstring summarization.** Hover text is a rendered documentation string, not a
+   structured summary. CBMF treats the docstring summary as a first-class field — a concise,
+   agent-readable description of what a symbol does, not a raw docstring dump.
+
+**Verdict.** LSIF is the closest prior art to CBMF's positioning as a serialized, offline code
+intelligence artifact. CBMF acknowledges LSIF as its most direct predecessor and improves on it
+on four axes: semantic node types, graph-query optimization, agent-scale compactness, and
+call-graph representation. CBMF generators SHOULD leverage LSIF as an intermediate representation
+where language toolchains support it.
+
+---
+
+### 2.4 tree-sitter (GitHub, 2018)
+
+**What it is.** tree-sitter is a parser-generator framework and incremental parsing library.
+It produces concrete syntax trees (CSTs) from source code with sub-millisecond latency and
+error recovery, supporting over 100 languages. It is the parsing foundation for Neovim, GitHub's
+code search, and many AI coding tools.
+
+**Design intent.** Provide fast, accurate, error-tolerant parsing as a universal library primitive.
+tree-sitter produces syntax trees; what you do with them is up to the consumer.
+
+**What it captures (as a library, not a format):**
+- Full concrete syntax trees (every token, every delimiter, every comment)
+- Node types per language grammar
+- Incremental re-parsing on edit (for editor integration)
+- Pattern matching via tree-sitter query language (S-expression patterns)
+
+**What it misses for CBMF purposes:**
+
+1. **tree-sitter produces CSTs, not semantic graphs.** A CST is a faithful representation of the
+   source text — every parenthesis, every comma, every whitespace-significant token is a node.
+   This is ideal for syntax highlighting and incremental parsing; it is the wrong granularity for
+   agent reasoning. An agent asking "what is the signature of `UserService.delete_user`?" does not
+   want a 40-node CST subtree — it wants a structured record with name, parameters, types, and
+   docstring.
+
+2. **No cross-file analysis.** tree-sitter is a single-file, syntax-level tool. It has no concept
+   of imports, of symbol resolution across files, or of the relationship between a function call
+   site and its definition in another module. Cross-file analysis requires a semantic layer built
+   on top.
+
+3. **No type inference.** tree-sitter grammars capture syntactic type annotations (if present)
+   but perform no type inference. In Python, the argument type of a function that lacks
+   annotations is unknown to tree-sitter. CBMF requires type information from semantic analysis.
+
+4. **No output format.** tree-sitter is a library, not a serialization standard. There is no
+   canonical format for "a tree-sitter analysis of this codebase." Different consumers build
+   different schemas on top of tree-sitter, producing a fragmentation problem that CBMF resolves.
+
+**Verdict.** tree-sitter is the ideal parsing backbone for CBMF *generators* — fast, accurate,
+language-agnostic parsing with a rich query language for symbol extraction. CBMF generators
+SHOULD use tree-sitter (or equivalent) as their first-pass parser. But tree-sitter itself is not
+a codebase representation format; it is a parsing primitive that CBMF builds upon.
+
+---
+
+### 2.5 OpenGrok (Sun Microsystems / Oracle, 2006)
+
+**What it is.** OpenGrok is a source code search and cross-reference engine, originally built
+for navigating the OpenSolaris source tree. It indexes large codebases and provides a web
+interface for cross-reference navigation, text search, and history browsing.
+
+**Design intent.** Enable human developers to navigate very large source trees (millions of
+lines) via a web browser. Optimized for read-heavy, cross-reference workloads.
+
+**What it captures:**
+- Full-text search index (Lucene-based)
+- Cross-reference index: symbol definitions and usages by file and line
+- Directory and file tree browsing
+- VCS history integration (blame, log, diff)
+
+**What it misses for CBMF purposes:**
+
+1. **Server-bound, not portable.** OpenGrok is an indexing and serving system. Its indexes are
+   opaque Lucene structures; there is no documented format for extracting its cross-reference
+   graph as a portable artifact.
+
+2. **Text-search granularity.** OpenGrok's cross-references are text-based (all occurrences of
+   the string "delete_user"), not semantically resolved. A reference to `delete_user` in a
+   comment, a string literal, and a call site are indistinguishable in the index.
+
+3. **No type information, no signatures, no call graph.** OpenGrok is a documentation and
+   navigation system, not a semantic analysis system. It answers "where does this name appear?"
+   not "what is the relationship between these two symbols?"
+
+4. **Not agent-operable.** OpenGrok is a web application. An agent would need to make HTTP
+   requests to an OpenGrok server, scrape HTML, and parse the results — a brittle integration
+   with no machine-readable API.
+
+**Verdict.** OpenGrok solves the large-codebase navigation problem for human developers in a
+browser, not for AI agents in a context window. It is not a relevant foundation for CBMF but
+confirms the universal need that CBMF addresses: at scale, codebase structure must be indexed,
+not read raw.
+
+---
+
+### 2.6 Kythe (Google, 2015)
+
+**What it is.** Kythe is a framework for building cross-reference and code intelligence systems
+over very large codebases. It defines a language-agnostic graph schema for code facts (the
+"Kythe schema"), a set of indexer tools for major languages (C++, Java, Go, Python, TypeScript),
+and a serving infrastructure for querying the resulting graph.
+
+**Design intent.** Power cross-reference and semantic analysis at Google's monorepo scale (billions
+of lines). Target users are Google engineers and internal tools requiring high-fidelity semantic
+analysis.
+
+**What it captures (schema):**
+- Nodes: files, packages, named entities (functions, classes, variables, parameters)
+- Facts on nodes: node kind, complete name, type, documentation
+- Edges: defines, ref, ref/call, ref/init, extends, overrides, generates, satisfies
+- Anchors: byte-range positions in source files, linked to nodes via defines/ref edges
+
+**What it misses for CBMF purposes:**
+
+1. **Operational complexity is prohibitive.** Running Kythe requires language-specific
+   indexers, a serving pipeline (LevelDB or Bigtable), and a GraphStore query layer. The
+   operational overhead is appropriate for a company running it at Google scale with dedicated
+   infrastructure. It is not viable for a developer team wanting to generate a codebase map in
+   a CI pipeline in under 30 seconds.
+
+2. **No portable single-file format.** Kythe's storage format is a GraphStore (a key-value store
+   with a specialized schema). There is a protobuf serialization format for Kythe entries
+   (`kythe/proto/storage.proto`), but it is not designed for direct agent consumption — it is an
+   internal storage format.
+
+3. **Not designed for context-window consumption.** Kythe's outputs are designed for serving
+   infrastructure queries, not for loading into an AI context window. A full Kythe graph for a
+   medium codebase would be gigabytes of protobuf.
+
+4. **Schema complexity exceeds agent needs.** Kythe's schema has 40+ edge kinds and extensive
+   support for language-specific features (generated code, macros, template instantiation). This
+   richness is valuable at Google scale; for CBMF, it is noise that degrades the signal-to-noise
+   ratio of agent context.
+
+**Verdict.** Kythe is the most semantically complete prior art for CBMF's graph model. Its node
+and edge taxonomy directly informed CBMF's design. However, Kythe optimizes for infrastructure-
+scale serving while CBMF optimizes for portable, agent-consumable artifacts. CBMF is to Kythe
+what SQLite is to Oracle: deliberately constrained, deployable anywhere, and good enough for 99%
+of real-world use cases.
+
+---
+
+### 2.7 Call Graph Tools: Doxygen, Understand, CodeChef, Sourcetrail
+
+A family of tools generates call graphs and dependency graphs for specific languages or general
+purposes. Representative examples:
+
+- **Doxygen**: Documentation generator that produces call/caller graphs as Graphviz `.dot` files
+  for C, C++, and related languages. Output is visualization-oriented (SVG/PNG), not
+  machine-parseable for agent queries. No structured serialization of the graph.
+
+- **Scitools Understand**: Commercial static analysis suite producing call graphs, dependency
+  graphs, and metrics for C/C++, Java, Python, and others. Excellent analysis quality but
+  proprietary format, license-gated, and not designed for AI agent integration.
+
+- **Sourcetrail** (discontinued 2021): Open-source code exploration tool generating a navigable
+  graph of symbols and dependencies. Stored in a SQLite database with a documented schema —
+  notably, the most agent-accessible prior art in this category. Discontinued without a
+  successor; the SQLite schema was not designed for portability or agent consumption.
+
+- **python-call-graph, pycallgraph2, py2neo**: Language-specific call graph generators for
+  Python. Produce Graphviz or Neo4j graphs from runtime tracing or static analysis. Runtime
+  tracing produces dynamic call graphs (accurate but not static); static analysis variants are
+  approximate and miss dynamic dispatch. No standard output format.
+
+**What these tools collectively miss:**
+
+They are all point tools for a single language or a single concern (visualization, metrics,
+documentation). None produces a comprehensive, language-agnostic, structured artifact that
+combines signatures + relationships + docstring summaries + line ranges in a single portable
+file. Each solves a fragment of what CBMF solves holistically.
+
+---
+
+### 2.8 Emerging AI-Specific Approaches
+
+Several recent systems have recognized the same gap CBMF addresses and proposed partial
+solutions:
+
+- **Aider's repo-map (2023)**: Aider generates a "repository map" — a structured text summary of
+  files and their key symbols, formatted as a prompt prefix for the LLM. This is conceptually
+  aligned with CBMF's orientation role but is a free-text format (not a structured schema),
+  lacks edge representation, and is designed for a single tool's prompt architecture rather than
+  as a portable interoperability standard.
+
+- **Sourcegraph Cody's context engine**: Embeds code chunks into vectors and retrieves them
+  per-query. As analyzed in §1.2 (Strategy B), this has the structural blindness failure mode.
+  Sourcegraph's more recent "symbol graph" work moves toward explicit graph retrieval, but is
+  tied to the Sourcegraph platform rather than exposed as an open format.
+
+- **OpenAI Codex / GitHub Copilot context construction**: Proprietary heuristics for selecting
+  relevant files and snippets to prepend to prompts. Not a documented or portable format;
+  optimized for single-completion rather than multi-step agentic workflows.
+
+- **Microsoft's CodeBERT / GraphCodeBERT**: Research models incorporating data flow graphs and
+  AST structure into code embeddings. These inform the embedding-augmented extension point in
+  CBMF v0.2 but are not navigable representations in the CBMF sense — they produce dense
+  vectors, not traversable graphs.
+
+---
+
+### 2.9 The Gap Matrix
+
+The following table summarizes what each prior system provides against CBMF's core requirements:
+
+| Requirement | ctags | LSP | LSIF | tree-sitter | Kythe | Aider repo-map | **CBMF** |
+|---|---|---|---|---|---|---|---|
+| Portable file artifact | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✓ |
+| Language-agnostic | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Typed signatures | ✗ | ✓* | ~† | ✗ | ✓ | ✗ | ✓ |
+| Docstring summaries | ✗ | ✓* | ~† | ✗ | ✓ | ~ | ✓ |
+| Call graph edges | ✗ | ✓* | ✗ | ✗ | ✓ | ✗ | ✓ |
+| Import/dep edges | ✗ | ✓* | ✗ | ✗ | ✓ | ✗ | ✓ |
+| Inheritance edges | ✗ | ✓* | ~ | ✗ | ✓ | ✗ | ✓ |
+| Path addressing | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ |
+| Agent-scale compact | ✓ | N/A | ✗ | N/A | ✗ | ✓ | ✓ |
+| Normative schema | ~ | ✓ | ✓ | N/A | ✓ | ✗ | ✓ |
+| Offline / no server | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓ |
+| Graph-query ready | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✓ |
+
+*Via live server process only — not portable  
+†As rendered Markdown strings, not structured records
+
+The gap is clear: no existing system satisfies all twelve requirements simultaneously. CBMF is
+designed to fill the full matrix.
+
+---
+
+*Section 3: Core Design Principles →*
+
+---
