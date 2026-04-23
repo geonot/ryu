@@ -1,0 +1,10 @@
+title: 'Section 3: Core Design Principles'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: 'Enumerate and justify the core design principles: graph-first, path-addressability,
+  precision, language-agnosticism, agent operability.'

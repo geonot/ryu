@@ -1,0 +1,11 @@
+title: 'Section 6: The Agentic Operation Model'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: 'Describe how an AI agent uses CBMF: the three-phase cycle (orient, navigate,
+  act), how it replaces context inflation, how agents fetch only what they need, tool
+  API design for agents.'

@@ -1,4 +1,11 @@
 # Changelog
+- **[98]** (2026-04-22 23:31) fix write timeouts causing agent failures on large file writes
+
+- add api_write_timeout config field (default 120s, was hardcoded 30s)
+- separate timeout retry counter from connect retry counter in ExeDevBackend
+- timeout now retries up to 5x with backoff [5,10,20,30,60]s vs connect retries 3x
+- apply proper httpx.Timeout to OpenRouter and Google backends (was just a float = total timeout)
+- apply botocore.config.Config with connect/read timeouts to Bedrock boto3 client
 - **[97]** (2026-04-22 23:24) config: normalize and validate provider/geo during Config.load()
 - **[96]** (2026-04-22 17:17) add top-level provider/geo config fields with defaults anthropic/global
 - **[95]** (2026-04-22 17:13) Update bedrock defaults: backend=bedrock, model=anthropic.claude-sonnet-4-6, geo=global, provider=anthropic; drop -v1 from sonnet alias and pricing key

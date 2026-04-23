@@ -357,11 +357,15 @@ class ContextManager:
                         paths.append(p)
                 elif name == "multi_file_read":
                     for f in (inp.get("files") or []):
+                        if not isinstance(f, dict):
+                            continue
                         p = f.get("path", "")
                         if p:
                             paths.append(p)
                 elif name == "multi_file_edit":
                     for e in (inp.get("edits") or []):
+                        if not isinstance(e, dict):
+                            continue
                         p = e.get("path", "")
                         if p:
                             paths.append(p)

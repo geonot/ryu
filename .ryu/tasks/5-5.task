@@ -1,0 +1,11 @@
+title: 'Section 5: Path Addressing System'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: Define the deterministic, human-readable path addressing system. Ambiguity
+  resolution, partial paths, wildcard queries, and how agents use paths to request
+  exactly the right context slice.

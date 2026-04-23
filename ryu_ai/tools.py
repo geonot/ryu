@@ -658,6 +658,11 @@ class ToolExecutor:
         continue_on_error = inp.get("continue_on_error", False)
         results: list[str] = []
         for i, edit in enumerate(edits):
+            if not isinstance(edit, dict):
+                results.append(f"Edit {i + 1}: Error: expected a dict but got {type(edit).__name__!r}")
+                if not continue_on_error:
+                    break
+                continue
             ep = Path(edit.get("path", "")).expanduser()
             if not ep.exists():
                 results.append(f"Edit {i + 1}: Error: '{ep}' not found")

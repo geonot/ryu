@@ -1,0 +1,11 @@
+title: 'Section 8: Tooling & Implementation Guide'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: 'How to build a CBMF generator: tree-sitter parsing pipeline, incremental
+  update strategy, storage formats (JSON, MessagePack, SQLite), and integration points
+  (LSP, CI, IDE).'

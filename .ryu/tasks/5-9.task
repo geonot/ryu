@@ -1,0 +1,10 @@
+title: 'Section 9: Open Questions & Future Work'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: Unresolved design questions, extension vectors (runtime call graphs,
+  semantic embeddings, test coverage anchors, change frequency), and community process.

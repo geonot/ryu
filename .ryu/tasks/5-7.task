@@ -1,0 +1,11 @@
+title: 'Section 7: Worked Examples'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:19:14'
+updated_at: '2026-04-22T17:19:14'
+result: ''
+description: 'Two full worked examples: (1) a medium Python web service, (2) a large
+  multi-module TypeScript monorepo. Show the CBMF output and agent navigation trace
+  for a realistic task.'
