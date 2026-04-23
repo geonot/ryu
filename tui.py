@@ -247,7 +247,12 @@ class RyuTUI(App):
 
     def __init__(self) -> None:
         super().__init__()
-        self.ryu = Ryu()
+        self._startup_error: str | None = None
+        try:
+            self.ryu: Ryu | None = Ryu()
+        except Exception as e:
+            self.ryu = None
+            self._startup_error = str(e)
         self._version = self._get_version()
         self._waiting_for_input = False
         self._input_event: asyncio.Event | None = None
@@ -265,12 +270,26 @@ class RyuTUI(App):
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
     def compose(self) -> ComposeResult:
-        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=self.ryu.get_system_mode(), backend=self.ryu.api.backend_name, model=self.ryu.config.model)
+        sys_mode = self.ryu.get_system_mode() if self.ryu else "error"
+        backend = self.ryu.api.backend_name if self.ryu else ""
+        model = self.ryu.config.model if self.ryu else ""
+        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=sys_mode, backend=backend, model=model)
         yield ConversationPane(id="conversation")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
 
     def on_mount(self) -> None:
+        if self._startup_error:
+            pane = self.query_one("#conversation", ConversationPane)
+            block = Static(
+                f"Startup error — could not initialise Ryu:\n\n{self._startup_error}\n\nFix the error above and restart.",
+                markup=False,
+            )
+            block.styles.color = "#ff4444"
+            block.styles.margin = (1, 0)
+            pane.mount(block)
+            self.query_one("#user-input", ChatInput).disabled = True
+            return
         self._show_startup_config()
         self.query_one("#user-input", ChatInput).focus()
         self.set_interval(30, self._refresh_clock)

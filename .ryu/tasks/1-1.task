@@ -1,0 +1,13 @@
+title: 'H3: Fix retries_timeout never resetting on success in ExeDevBackend'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:59:40'
+updated_at: '2026-04-22T18:09:44'
+result: Added retries_timeout = 0 to the 200-response reset block in ExeDevBackend.send_message
+description: In backends.py ExeDevBackend.send_message, retries_timeout is never reset
+  to 0 after a successful 200 response. Over a long session with interspersed timeouts
+  and successes, the counter accumulates until it hits MAX_TIMEOUT_RETRIES and terminates
+  the session prematurely. Add `retries_timeout = 0` alongside the existing reset
+  of retries_connect after a successful response.

@@ -40,6 +40,9 @@ class Ryu:
         self.context_mgr = ContextManager(self.config, self.api)
         self.tool_executor = ToolExecutor(self)
         self.config.ensure_dirs()
+        # System-prompt file cache (invalidated by mtime)
+        self._system_prompt_cache: str | None = None
+        self._system_prompt_mtime: float = 0.0
         # Cache the initial mode by building the system prompt once
         self._build_system_prompt()
 
@@ -537,6 +540,9 @@ class Ryu:
         mode_path.write_text(f"custom:{domain}")
 
         self.system_mode = "custom"
+        # Invalidate the system-prompt cache so the new file is picked up immediately
+        self._system_prompt_cache = None
+        self._system_prompt_mtime = 0.0
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
@@ -584,6 +590,15 @@ class Ryu:
         focus_message = "\n".join(lines)
         return f"__FOCUS_TASK__:{focus_message}"
 
+    def _read_custom_system_prompt(self, path: Path) -> str:
+        """Return system_prompt.txt contents, using mtime-based cache to avoid
+        redundant disk reads on every message in a long session."""
+        mtime = path.stat().st_mtime
+        if self._system_prompt_cache is None or mtime != self._system_prompt_mtime:
+            self._system_prompt_cache = path.read_text()
+            self._system_prompt_mtime = mtime
+        return self._system_prompt_cache
+
     def _build_system_prompt(self) -> str:
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
 
@@ -592,7 +607,7 @@ class Ryu:
         )
 
         if custom_prompt_path.exists():
-            base_system = custom_prompt_path.read_text()
+            base_system = self._read_custom_system_prompt(custom_prompt_path)
             self.system_mode = "custom"
         elif is_first_message and self.config.planner_prompt_template:
             base_system = self.config.planner_prompt_template
@@ -691,7 +706,7 @@ class Ryu:
             context_cleared = False
             compaction_triggered = False
             compaction_summary = ""
-            for tool_use in tool_uses:
+            for tool_idx, tool_use in enumerate(tool_uses):
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
                 tool_input = tool_use.get("input", {}) or {}
@@ -704,6 +719,9 @@ class Ryu:
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
+                    # Stub out any remaining tool_uses so the message list stays valid
+                    for pending in tool_uses[tool_idx + 1:]:
+                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
                     break
 
                 if tool_name == "compact":
@@ -720,6 +738,9 @@ class Ryu:
                         log.info("Compact result: %s", result)
                         print(f"[result] {result}")
                         tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
+                    # Stub out any remaining tool_uses
+                    for pending in tool_uses[tool_idx + 1:]:
+                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
                     break
 
                 tool_desc = te.format_tool_call(tool_name, tool_input)
@@ -732,6 +753,8 @@ class Ryu:
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
+                    for pending in tool_uses[tool_idx + 1:]:
+                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
                     break
 
                 if result.startswith("__FOCUS_TASK__:"):
@@ -756,6 +779,8 @@ class Ryu:
                     log.info("Compacting context")
                     print("[result] Compacting context...")
                     compaction_triggered = True
+                    for pending in tool_uses[tool_idx + 1:]:
+                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
                     break
 
                 if result:

@@ -1,0 +1,11 @@
+title: 'L5: Extract shared _git_save helper from _exec_save and _exec_upgrade'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-04-22T17:59:40'
+updated_at: '2026-04-22T17:59:40'
+result: ''
+description: tools.py _exec_save and _exec_upgrade share ~25 lines of duplicated git/VERSION
+  logic. Extract a shared _git_save(cwd, version_file, msg) helper method to reduce
+  duplication.

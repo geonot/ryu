@@ -1,0 +1,12 @@
+title: 'M4: Cache system_prompt.txt reads in core.py'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-04-22T17:59:40'
+updated_at: '2026-04-22T17:59:40'
+result: ''
+description: 'core.py _build_system_prompt reads system_prompt.txt from disk on every
+  send_user_message call. For long sessions (200+ turns) this is hundreds of unnecessary
+  disk reads. Add mtime-based cache: store _system_prompt_cache and _system_prompt_mtime
+  on the Ryu instance, re-read only when the file''s mtime changes.'

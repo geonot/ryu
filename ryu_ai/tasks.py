@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import re as _re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+log = logging.getLogger("ryu")
 
 
 class TaskManager:
@@ -28,7 +31,8 @@ class TaskManager:
         content = path.read_text()
         try:
             task = yaml.safe_load(content) or {}
-        except yaml.YAMLError:
+        except yaml.YAMLError as e:
+            log.warning("Failed to parse task file %s: %s", path, e)
             task = {}
         task["id"] = path.stem
         task.setdefault("title", "Untitled")

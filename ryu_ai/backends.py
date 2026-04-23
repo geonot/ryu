@@ -130,6 +130,7 @@ class ExeDevBackend(Backend):
                 if resp.status_code == 200:
                     retries_429 = 0
                     retries_402 = 0
+                    retries_timeout = 0
                     return resp.json()
 
                 if resp.status_code == 429:

@@ -1,0 +1,12 @@
+title: 'M5: Handle Ryu() construction failure gracefully in TUI startup'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-04-22T17:59:40'
+updated_at: '2026-04-22T17:59:40'
+result: ''
+description: tui.py RyuTUI.__init__ calls Ryu() without a try/except. If ~/.ryu/config.yml
+  is missing, a FileNotFoundError crashes the Textual app before the UI is visible.
+  Wrap the Ryu() construction in a try/except, store the error, and display it in
+  on_mount before exiting gracefully.

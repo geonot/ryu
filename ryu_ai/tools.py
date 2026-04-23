@@ -518,7 +518,7 @@ class ToolExecutor:
             )
             if status.returncode != 0 or not status.stdout.strip():
                 return ""
-            subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True, timeout=15)
+            subprocess.run(["git", "add", ".ryu/tasks/"], cwd=cwd, capture_output=True, text=True, timeout=15)
             msg = f"task {task_id}: {title}"
             commit = subprocess.run(
                 ["git", "commit", "-m", msg],
@@ -794,12 +794,14 @@ class ToolExecutor:
         else:
             return f"Error: Unknown editor command '{cmd}'"
 
-    def _exec_save(self, inp: dict) -> str:
-        msg = inp.get("message", "")
-        if not msg:
-            return "Error: No message provided"
-        cwd = Path.cwd().resolve()
-        version_file = cwd / "VERSION"
+    # ── shared git/VERSION helper ──────────────────────────────────────
+    def _git_save(self, cwd: Path, version_file: Path, msg: str) -> tuple[int, str]:
+        """Increment VERSION, stage all changes, and commit.
+
+        Returns ``(version, commit_message)`` on success; raises on git failure.
+        The caller is responsible for adding changelog entries and any extra
+        post-commit steps (e.g. pip install).
+        """
         try:
             version = int(version_file.read_text().strip())
         except (FileNotFoundError, ValueError):
@@ -809,10 +811,21 @@ class ToolExecutor:
         commit_msg = f"[{version}] {msg}"
         result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
-            return f"git add failed: {result.stderr}"
+            raise RuntimeError(f"git add failed: {result.stderr}")
         result = subprocess.run(["git", "commit", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
-            return f"git commit failed: {result.stderr}"
+            raise RuntimeError(f"git commit failed: {result.stderr}")
+        return version, commit_msg
+
+    def _exec_save(self, inp: dict) -> str:
+        msg = inp.get("message", "")
+        if not msg:
+            return "Error: No message provided"
+        cwd = Path.cwd().resolve()
+        try:
+            version, commit_msg = self._git_save(cwd, cwd / "VERSION", msg)
+        except RuntimeError as e:
+            return str(e)
         self._append_changelog(cwd, version, msg)
         return f"Saved: {commit_msg}"
 
@@ -888,20 +901,10 @@ class ToolExecutor:
         if not msg:
             return "Error: No message provided"
         repo_dir = Path(__file__).parent.parent.resolve()
-        version_file = repo_dir / "VERSION"
         try:
-            version = int(version_file.read_text().strip())
-        except (FileNotFoundError, ValueError):
-            version = 0
-        version += 1
-        version_file.write_text(str(version) + "\n")
-        commit_msg = f"[{version}] {msg}"
-        result = subprocess.run(["git", "add", "--all"], cwd=repo_dir, capture_output=True, text=True)
-        if result.returncode != 0:
-            return f"git add failed: {result.stderr}"
-        result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=repo_dir, capture_output=True, text=True)
-        if result.returncode != 0:
-            return f"git commit failed: {result.stderr}"
+            version, commit_msg = self._git_save(repo_dir, repo_dir / "VERSION", msg)
+        except RuntimeError as e:
+            return str(e)
         result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             return f"Saved [{version}] but pip install failed: {result.stderr}"
@@ -955,18 +958,9 @@ class ToolExecutor:
 
         version_file = cwd / "VERSION"
         try:
-            version = int(version_file.read_text().strip())
-        except (FileNotFoundError, ValueError):
-            version = 0
-        version += 1
-        version_file.write_text(str(version) + "\n")
-        commit_msg = f"[{version}] {msg}"
-        result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
-        if result.returncode != 0:
-            return f"git add failed: {result.stderr}"
-        result = subprocess.run(["git", "commit", "-a", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
-        if result.returncode != 0:
-            return f"git commit failed: {result.stderr}"
+            version, commit_msg = self._git_save(cwd, version_file, msg)
+        except RuntimeError as e:
+            return str(e)
         if is_ryu_project:
             result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
             if result.returncode != 0:

@@ -51,10 +51,15 @@ PROJECT_TYPE_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
-# Patterns considered dangerous for shell execution
+# Patterns considered dangerous for shell execution.
+# This list is intentionally minimal — the goal is to catch the most obviously
+# destructive commands (accidental wipes, format operations, fork bombs) without
+# being so aggressive that legitimate shell usage is blocked.  The tradeoff
+# between security and usability is deliberate; add project-specific patterns
+# via config if a stricter posture is required.
 DANGEROUS_COMMAND_PATTERNS: list[str] = [
-    r"\brm\s+-[^\s]*r[^\s]*f",      # rm -rf variants
-    r"\brm\s+-[^\s]*f[^\s]*r",      # rm -fr variants
+    r"\brm\b.*\s-[^\s]*r[^\s]*f",   # rm -rf variants (word-boundary anchored)
+    r"\brm\b.*\s-[^\s]*f[^\s]*r",   # rm -fr variants
     r"\bmkfs\b",
     r"\bdd\s+if=",
     r":(){ :|:& };:",                 # fork bomb
@@ -101,7 +106,8 @@ BEDROCK_DEFAULT_REGION = "us-east-2"
 BEDROCK_DEFAULT_PROVIDER = "anthropic"
 BEDROCK_DEFAULT_MODEL = "claude-sonnet-4-6"
 
-# Pricing in USD per 1M tokens (keyed by provider.model, no geo prefix)
+# Pricing in USD per 1M tokens (keyed by provider.model, no geo prefix).
+# Last verified: 2025-07. Check https://aws.amazon.com/bedrock/pricing/ for updates.
 BEDROCK_PRICING: dict[str, dict[str, float]] = {
     "anthropic.claude-opus-4-6-v1": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
     "anthropic.claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},

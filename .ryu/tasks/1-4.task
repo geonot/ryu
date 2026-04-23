@@ -1,0 +1,11 @@
+title: 'M6: Limit git add scope in _auto_commit_task to .ryu/tasks/'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-04-22T17:59:40'
+updated_at: '2026-04-22T17:59:40'
+result: ''
+description: tools.py _auto_commit_task runs `git add --all` before committing, which
+  bundles unrelated dirty files into task completion commits. Change to `git add .ryu/tasks/`
+  so only task YAML files are staged in auto-commits.
