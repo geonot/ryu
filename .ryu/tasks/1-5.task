@@ -1,11 +1,12 @@
 title: 'M3: Handle orphaned tool_use blocks when clear_context/compact fires mid-turn'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-04-22T17:59:40'
-updated_at: '2026-04-22T17:59:40'
-result: ''
+updated_at: '2026-04-22T18:09:44'
+result: Tool loop now tracks tool_idx; all break paths emit stub tool_results for
+  pending tool_uses via tool_uses[tool_idx+1:]
 description: In core.py send_user_message, when a model returns multiple tool_use
   blocks and one of them signals clear_context or compact, the loop breaks without
   appending tool_result entries for the remaining tool_uses. Some API providers error
