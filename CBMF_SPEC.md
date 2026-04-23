@@ -2621,3 +2621,465 @@ write code, not to understand architecture. This is the correct division of labo
 *Section 8: Tooling & Implementation Guide →*
 
 ---
+
+## 8. Tooling & Implementation Guide
+
+A specification is only as useful as the tooling built against it. This section provides a
+practical implementation guide for two distinct implementor audiences: teams building **CBMF
+generators** (tools that extract CBMF from source code), and teams building **CBMF consumers**
+(agents, servers, and IDEs that load and query CBMF files). Both audiences should be able to
+begin implementation immediately after reading this section.
+
+---
+
+### 8.1 CBMF Generator Architecture
+
+A CBMF generator transforms a source tree into a CBMF document. The canonical pipeline has
+four stages:
+
+```
+Source Tree
+     │
+     ▼
+┌─────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
+│  1. Parse   │────▶│  2. Extract  │────▶│  3. Resolve  │────▶│  4. Emit     │
+│             │     │              │     │              │     │              │
+│  tree-sitter│     │ Symbol walk  │     │ Cross-file   │     │ Node/Edge    │
+│  (per file) │     │ → Node recs  │     │ reference    │     │ serializer   │
+│             │     │ → Local edge │     │ resolution   │     │ → .cbmf file │
+│             │     │   candidates │     │ → Final edges│     │              │
+└─────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
+```
+
+#### Stage 1: Parse
+
+For each source file, produce a syntax tree. **tree-sitter** is the recommended parser
+backend for v0.1 generators:
+
+- Language-agnostic API; 100+ language grammars available
+- Sub-millisecond parse time per file (suitable for large codebases)
+- Error recovery: produces a partial tree on syntax errors rather than failing
+- Query language (S-expression patterns) for symbol extraction
+
+For languages where a higher-quality language-specific parser is available (e.g., `rustc`'s
+`syn`, TypeScript's compiler API, Python's `ast` module), generators SHOULD prefer the
+language-native AST for richer type information, falling back to tree-sitter for languages
+without a quality native option.
+
+**Parallelism.** Parse all files in parallel (one goroutine/thread per file). Parse is
+embarrassingly parallel; generators for large codebases SHOULD saturate available CPU cores.
+
+#### Stage 2: Extract
+
+Walk each file's syntax tree and produce:
+- A `Node` record for each symbol (module, class, interface, function, method, variable)
+- **Local** edge candidates: `contains` edges (from tree structure), and `calls` edge
+  candidates within the same file (symbol name references — not yet resolved to node IDs)
+
+**Symbol extraction patterns (tree-sitter queries, Python example):**
+
+```scheme
+; Class definitions
+(class_definition
+  name: (identifier) @class.name
+  body: (block) @class.body) @class.def
+
+; Function definitions (module-level)
+(function_definition
+  name: (identifier) @func.name
+  parameters: (parameters) @func.params
+  return_type: (type)? @func.return
+  body: (block) @func.body) @func.def
+
+; Method definitions (inside class body)
+(class_definition
+  body: (block
+    (function_definition
+      name: (identifier) @method.name
+      parameters: (parameters) @method.params) @method.def))
+
+; Import statements
+(import_from_statement
+  module_name: (dotted_name) @import.module
+  name: [(dotted_name)(aliased_import)] @import.symbol)
+
+; Function calls (local edge candidates)
+(call
+  function: [(identifier)(attribute)] @call.target)
+```
+
+**Summary generation.** During extraction, for each callable node, the generator MUST produce
+a `summary` string. The summary pipeline:
+
+```
+1. Locate the node's docstring (first string literal in body, or JSDoc comment above)
+2. Extract first sentence (split on '. ' or '\n')
+3. Truncate to 200 characters
+4. If no docstring: format as "<NodeKind> <name>(<param_types>) -> <return_type>"
+5. If parameters/types unknown: "<NodeKind> <name>"
+```
+
+Generators SHOULD use a local NLP library (e.g., `spacy`, `nltk`) for sentence boundary
+detection in docstrings, rather than naive `. ` splitting, to handle abbreviations and edge
+cases correctly.
+
+#### Stage 3: Resolve
+
+Cross-file resolution is the most complex stage. It transforms local edge candidates (symbolic
+references by name) into resolved edges (node ID → node ID pairs).
+
+**Import resolution.** Build an import graph from all `import` statements. Resolve each import
+to a module node ID using the module path derivation rules from §5.2 (Rule 1). For unresolved
+imports (third-party packages), create stub nodes (§5.6).
+
+**Call resolution algorithm:**
+
+```
+for each call candidate (caller_node_id, callee_name_str, call_line):
+    1. Search the caller's scope (local variables, parameters) for callee_name_str.
+       If found as a parameter with a known type, resolve to that type's method.
+    
+    2. Search the caller's class scope (if caller is a method) for callee_name_str.
+       If found, resolve to the matching method node in the same class.
+    
+    3. Search imported names in the caller's module.
+       If callee_name_str matches an imported symbol, resolve to that node.
+    
+    4. Search all exported names in the entire codebase.
+       If exactly one match: resolve to that node.
+       If multiple matches: resolve to all; emit one edge per match
+         with metadata {"ambiguous": "true"}.
+    
+    5. If still unresolved: create stub node, emit edge to stub.
+```
+
+**Type-guided resolution (RECOMMENDED).** For typed languages (TypeScript, Java, Rust),
+generators SHOULD perform type-guided resolution: use the inferred or declared type of the
+receiver object to resolve method calls without ambiguity. This requires using the language's
+type checker (TypeScript compiler API, `mypy`, `rustc`) as a resolution backend. Generators
+that do not implement type-guided resolution SHOULD emit `"type_resolution": "name_only"` in
+`generator.attributes` to inform consumers.
+
+#### Stage 4: Emit
+
+Serialize the node list and edge list to JSON. Compute:
+- Node IDs (UUIDv5 per §4.3.1)
+- Edge IDs (UUIDv5 per §4.4)
+- `total_nodes` and `total_edges` for integrity verification
+- `containment` tree (optional; derived from `contains` edges)
+- File-level metadata (`generated_at`, `vcs_commit` from git)
+
+**Emit performance targets:**
+- Minified JSON output (strip whitespace for production files)
+- For codebases > 50k nodes: emit `.cbmfl` streaming format (one JSON-Lines entry per
+  node or edge) to avoid loading the full document into emitter memory
+
+---
+
+### 8.2 Incremental Update Strategy
+
+Full regeneration is acceptable for small codebases (< 5k LOC: < 1 second). For larger
+codebases, generators SHOULD implement incremental updates to keep the CBMF file fresh after
+each source change without full reanalysis.
+
+**Incremental update protocol:**
+
+```
+1. File change detected (inotify / fsevents / VCS hook)
+2. Identify changed files F = {f₁, f₂, ...}
+3. Remove all nodes whose module path matches any file in F
+4. Remove all edges whose source or target node was removed in step 3
+5. Re-run stages 1–3 for changed files only
+6. Re-run cross-file resolution for:
+   - All symbols in changed files
+   - All symbols that had edges to removed nodes (their call edges may now be stale)
+7. Insert new nodes and edges
+8. Update project.total_nodes, project.total_edges, generated_at, vcs_commit
+9. Write updated CBMF file
+```
+
+**Affected-symbol propagation.** Step 6 requires tracking which nodes had edges into the
+changed files. Generators SHOULD maintain an inverted index: `file_path → set(node_ids that
+reference this file)` to efficiently find the propagation frontier.
+
+**Incremental update latency targets:**
+
+| Change scope | Target latency |
+|---|---|
+| Single file changed | < 500 ms |
+| 5–10 files changed | < 2 s |
+| 50+ files changed (e.g. large merge) | Full regeneration acceptable |
+
+---
+
+### 8.3 Storage Formats
+
+CBMF documents MAY be stored in alternative formats for performance-sensitive use cases. The
+canonical format (`.cbmf`, JSON) is always the normative format; alternative formats are
+derived from it.
+
+#### JSON (canonical, `.cbmf`)
+
+- Human-readable, universally supported
+- Suitable for files up to ~20 MB
+- Compress with gzip for transport: CBMF JSON achieves 85–92% compression ratio
+  (symbol names and paths are highly repetitive)
+
+#### MessagePack (`.cbmfp`)
+
+- Binary encoding of the same JSON structure
+- 40–60% smaller than minified JSON without compression
+- Suitable for mobile or embedded agent runtimes where JSON parsing overhead matters
+- Generators MAY emit MessagePack as an alternative; the schema is identical
+
+#### SQLite (`.cbmfdb`)
+
+- Recommended for CBMF server mode (codebases > 50k nodes)
+- Schema: one table per node kind + one `edges` table + `metadata` key-value table
+- Enables SQL queries directly over the graph (e.g., `SELECT * FROM methods WHERE complexity > 10`)
+- Supports indexed lookups by `path` (B-tree index), `kind`, `visibility`
+- The CBMF server reference implementation uses SQLite as its backing store
+
+**Recommended SQLite schema:**
+
+```sql
+CREATE TABLE metadata (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE nodes (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    path        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    line_start  INTEGER NOT NULL,
+    line_end    INTEGER NOT NULL,
+    visibility  TEXT NOT NULL,
+    is_abstract INTEGER NOT NULL DEFAULT 0,
+    file        TEXT,
+    language    TEXT,
+    loc         INTEGER,
+    complexity  INTEGER,
+    -- function/method fields
+    parameters  TEXT,   -- JSON array
+    return_type TEXT,
+    is_async    INTEGER,
+    raises      TEXT,   -- JSON array
+    is_static   INTEGER,
+    -- variable fields
+    type        TEXT,
+    is_const    INTEGER,
+    -- extension
+    attributes  TEXT    -- JSON object
+);
+
+CREATE INDEX nodes_path_idx ON nodes(path);
+CREATE INDEX nodes_kind_idx ON nodes(kind);
+CREATE INDEX nodes_file_idx ON nodes(file);
+
+CREATE TABLE edges (
+    id       TEXT PRIMARY KEY,
+    kind     TEXT NOT NULL,
+    source   TEXT NOT NULL REFERENCES nodes(id),
+    target   TEXT NOT NULL REFERENCES nodes(id),
+    metadata TEXT  -- JSON object
+);
+
+CREATE INDEX edges_source_idx ON edges(source);
+CREATE INDEX edges_target_idx ON edges(target);
+CREATE INDEX edges_kind_idx   ON edges(kind);
+CREATE INDEX edges_src_kind_idx ON edges(source, kind);
+CREATE INDEX edges_tgt_kind_idx ON edges(target, kind);
+```
+
+The composite indexes `(source, kind)` and `(target, kind)` are critical for neighborhood
+queries — they allow O(log n) lookup of "all `calls` edges from node X" rather than a full
+table scan.
+
+---
+
+### 8.4 CI/CD Integration
+
+CBMF files SHOULD be generated and committed to the repository as part of the CI pipeline.
+This ensures the CBMF file is always up-to-date with the source at every commit.
+
+**Recommended CI workflow:**
+
+```yaml
+# .github/workflows/cbmf.yml (GitHub Actions example)
+name: Generate CBMF
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  cbmf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Install cbmf-python
+        run: pip install cbmf-python
+      
+      - name: Generate CBMF
+        run: |
+          cbmf generate \
+            --root . \
+            --output .cbmf/codebase.cbmf \
+            --vcs-commit ${{ github.sha }} \
+            --vcs-branch ${{ github.ref_name }}
+      
+      - name: Validate CBMF
+        run: cbmf validate .cbmf/codebase.cbmf
+      
+      - name: Commit CBMF (main branch only)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config --local user.email "cbmf-bot@ci"
+          git config --local user.name "CBMF Bot"
+          git add .cbmf/codebase.cbmf
+          git diff --staged --quiet || git commit -m "chore: update CBMF [skip ci]"
+          git push
+```
+
+**Pre-commit hook (fast incremental):**
+
+```bash
+#!/bin/bash
+# .git/hooks/post-commit
+cbmf update \
+  --root . \
+  --output .cbmf/codebase.cbmf \
+  --changed-files $(git diff-tree --no-commit-id -r --name-only HEAD) \
+  --vcs-commit $(git rev-parse HEAD)
+```
+
+Generators SHOULD provide both `generate` (full rebuild) and `update` (incremental) commands.
+The `update` command SHOULD be fast enough to run as a post-commit hook (< 1 second for
+single-file changes).
+
+---
+
+### 8.5 Language-Specific Generator Notes
+
+#### Python
+
+- **Primary parser**: `tree-sitter-python` + `ast` module for type annotation parsing
+- **Type resolution backend**: `mypy` in daemon mode (fast incremental type checking)
+- **Special cases**:
+  - `@property` decorators: set `is_property=true` on the getter method node
+  - `@classmethod` / `@staticmethod`: set `is_static=true`
+  - `@dataclass`: set `is_dataclass=true` on the class node
+  - `__all__` exports: use to determine `visibility` for module-level symbols
+  - Decorators: capture all decorator names in `attributes.decorator` (comma-separated)
+  - Protocol classes: emit as `interface` nodes (kind=`interface`)
+
+#### TypeScript / JavaScript
+
+- **Primary parser**: TypeScript compiler API (`ts-morph` wrapper recommended)
+  — provides full type resolution without a separate type checker pass
+- **Special cases**:
+  - `interface` declarations: emit as `interface` nodes
+  - `type` aliases: emit as `variable` nodes with `is_const=true`
+  - `async function*` (async generators): set both `is_async=true` and `is_generator=true`
+  - NestJS / Angular decorators: capture in `attributes.decorator`
+  - `export default`: set `visibility=public`, add `"default_export": "true"` to `attributes`
+  - Declaration merging: merge nodes with the same path, union their edge sets
+
+#### Go
+
+- **Primary parser**: `go/ast` package (standard library)
+- **Special cases**:
+  - Packages map to module nodes; files within a package produce `contains` edges from the
+    package module node to their symbols
+  - Interfaces: emit as `interface` nodes
+  - Embedded structs: emit `inherits` edges (Go embedding is structural inheritance)
+  - Methods on non-struct types: still emit as `method` nodes with appropriate class parent
+  - Unexported symbols (lowercase): `visibility=private`
+  - Goroutine spawns (`go func()`): emit a `calls` edge with `metadata.is_goroutine=true`
+
+#### Rust
+
+- **Primary parser**: `syn` crate (proc-macro parsing) or `rust-analyzer` LSP backend
+- **Special cases**:
+  - `trait` declarations: emit as `interface` nodes
+  - `impl Trait for Type`: emit `implements` edge from Type to Trait
+  - `impl Type` blocks: emit `contains` edges from the type's `class` node to methods
+  - Generic parameters: populate `type_params` on class/interface nodes
+  - `pub(crate)`, `pub(super)`: map to `visibility=internal`
+  - Lifetime parameters: include in `type_params` with `'` prefix (e.g., `["'a", "T"]`)
+  - Macros: emit as `function` nodes with `attributes.is_macro="true"`
+
+#### Java / Kotlin
+
+- **Primary parser**: `tree-sitter-java` / `tree-sitter-kotlin` or JavaParser library
+- **Special cases**:
+  - Packages: the package declaration determines the path prefix (not the file path)
+  - Annotations: capture in `attributes.annotation` (comma-separated)
+  - Inner classes: nest via `contains` edges and path components
+  - `@Override`: set `is_override=true`, emit `overrides` edge if the parent method is resolvable
+  - Checked exceptions: include in `raises[]`
+  - `default` interface methods: set `is_abstract=false` on the method node
+
+---
+
+### 8.6 Reference Implementation Structure
+
+The reference CBMF generator for Python (`cbmf-python`) is structured as:
+
+```
+cbmf-python/
+├── src/
+│   ├── cbmf/
+│   │   ├── generator.py        -- Orchestration: stages 1–4
+│   │   ├── parser.py           -- tree-sitter wrapper + ast fallback
+│   │   ├── extractor.py        -- Symbol extraction (stage 2)
+│   │   ├── resolver.py         -- Cross-file resolution (stage 3)
+│   │   ├── emitter.py          -- JSON/SQLite serialization (stage 4)
+│   │   ├── summarizer.py       -- Docstring → one-sentence summary
+│   │   ├── incrementor.py      -- Incremental update logic
+│   │   ├── validator.py        -- JSON Schema validation
+│   │   └── server.py           -- CBMF server HTTP API (Flask/FastAPI)
+│   └── cli.py                  -- `cbmf generate|update|validate|serve` commands
+├── tests/
+│   ├── fixtures/               -- Sample Python projects of various scales
+│   └── test_*.py
+├── schema/
+│   └── cbmf-0.1.json           -- Normative JSON Schema (copy)
+└── pyproject.toml
+```
+
+**CLI interface:**
+
+```bash
+# Full generation
+cbmf generate --root /path/to/project --output project.cbmf
+
+# Incremental update
+cbmf update --root /path/to/project --output project.cbmf \
+  --changed-files src/services/auth.py src/models/user.py
+
+# Validate a CBMF file
+cbmf validate project.cbmf
+
+# Start a CBMF server
+cbmf serve --file project.cbmf --port 8765
+
+# Convert formats
+cbmf convert project.cbmf --format sqlite --output project.cbmfdb
+
+# Query from command line (for debugging)
+cbmf query project.cbmf --path "services.auth.AuthService.verify_token"
+cbmf query project.cbmf --prefix "services.auth" --view summary
+cbmf query project.cbmf --edges "services.auth.AuthService.verify_token" --kind calls
+```
+
+---
+
+*Section 9: Open Questions & Future Work →*
+
+---
