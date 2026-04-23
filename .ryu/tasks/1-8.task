@@ -1,11 +1,12 @@
 title: 'L6: Add verification date and AWS pricing URL to BEDROCK_PRICING in config.py'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-04-22T17:59:40'
-updated_at: '2026-04-22T17:59:40'
-result: ''
+updated_at: '2026-04-22T18:09:44'
+result: 'Added ''Last verified: 2025-07'' date and AWS pricing URL to BEDROCK_PRICING
+  comment'
 description: config.py BEDROCK_PRICING hardcodes prices for three models with no date
   or source. Add a comment with the date last verified and a link to the AWS pricing
   page so future maintainers know when to refresh.
