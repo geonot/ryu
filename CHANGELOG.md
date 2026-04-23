@@ -1,4 +1,5 @@
 # Changelog
+- **[102]** (2026-04-23 00:45) Complete CBMF_SPEC.md: add abstract, conclusion, appendices, clean all scaffolding
 - **[101]** (2026-04-23 00:28) Add CBMF_SPEC.md with Section 1: Motivation & Problem Statement
 - **[100]** (2026-04-23 00:25) fix: handle string-typed edits/items in multi_file_edit (str has no attribute get)
 - **[99]** (2026-04-23 00:23) fix: guard against non-dict items in multi_file_edit edits array
