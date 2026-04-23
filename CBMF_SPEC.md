@@ -3083,3 +3083,253 @@ cbmf query project.cbmf --edges "services.auth.AuthService.verify_token" --kind 
 *Section 9: Open Questions & Future Work →*
 
 ---
+
+## 9. Open Questions & Future Work
+
+No specification of this scope is complete at first draft. CBMF v0.1 resolves the core design
+questions with principled answers but deliberately defers a set of harder problems to later
+versions. This section documents those open questions honestly — both to set expectations for
+implementors and to invite the technical community to contribute solutions. For each question,
+we characterize the difficulty, the stakes, and the directions we consider most promising.
+
+---
+
+### 9.1 Open Design Questions
+
+#### Q1: Dynamic Dispatch and Runtime Call Graphs
+
+**The problem.** Static call graphs miss dynamically resolved calls: virtual method dispatch,
+duck typing, higher-order functions, dependency injection, and event-driven architectures. In a
+FastAPI application, the handler that responds to `POST /users` is registered at runtime via
+decorator; in a Java Spring application, the `@Autowired` bean that gets injected is determined
+by the dependency injection container. Static analysis cannot reliably resolve these.
+
+**The stakes.** For many modern codebases, 20–40% of the meaningful call relationships are
+dynamically dispatched. A CBMF file that omits these edges is structurally incomplete for
+agent reasoning about those codebases.
+
+**Promising directions:**
+- *Runtime tracing with static annotation*: instrument the application, capture dynamic calls
+  during test execution, and annotate the static CBMF with runtime-observed edges tagged
+  `"source": "runtime"`. This requires test coverage but produces high-confidence edges.
+- *Framework-specific resolvers*: implement framework-aware resolution for popular DI containers
+  (Spring, NestJS, FastAPI) that can statically resolve the most common patterns.
+- *Probability-weighted edges*: for unresolved dynamic calls, emit edges with a `confidence`
+  field (0.0–1.0) derived from type analysis. Agents can query by confidence threshold.
+
+**Status for v0.1.** Out of scope. The `attributes` map on edge nodes MAY be used by generators
+to annotate edges with `"resolution": "static"` or `"resolution": "dynamic_observed"` as a
+non-normative extension.
+
+---
+
+#### Q2: Semantic Embeddings as CBMF Annotations
+
+**The problem.** CBMF's one-sentence summary supports *categorical* similarity ("what does
+this do, roughly?") but not *semantic* similarity ("find me all functions that do something
+similar to X"). For tasks like "find a utility function that already does what I need," or
+"identify functions likely affected by a semantic change to this interface," vector embeddings
+on nodes would enable semantic search over the graph.
+
+**The stakes.** Embedding-augmented CBMF would unify the structural precision of CBMF with
+the semantic recall of RAG, eliminating the need for a separate vector store in many agentic
+workflows.
+
+**Promising directions:**
+- Add an optional `embedding` field (array of floats) to the `NodeBase` schema.
+- Standardize the embedding model name and dimension in `generator.attributes`.
+- Define a semantic similarity operation (`GET /similar?path=X&k=10`) in the CBMF server API.
+- Allow hybrid queries: semantic search with graph constraints ("find functions semantically
+  similar to X that are callers of Y").
+
+**Open questions:**
+- Which embedding model(s) should be normative vs. implementation-defined?
+- How does embedding staleness interact with incremental CBMF updates?
+- Should embedding generation be a first-class generator responsibility or a post-processing
+  step by a separate tool?
+
+**Status for v0.1.** Out of scope. The `attributes` map MAY be used to attach embeddings as
+serialized JSON arrays by generators that choose to do so, with no normative semantics.
+
+---
+
+#### Q3: Test Coverage Anchors
+
+**The problem.** An agent modifying a function needs to know: does this function have test
+coverage, and which test functions exercise it? Without this, agents make changes blindly —
+they cannot verify correctness against existing tests or know which tests to run after a change.
+
+**The stakes.** Test-aware CBMF would enable agents to follow a "modify → verify" loop with
+explicit test anchoring, dramatically improving the reliability of agentic code changes.
+
+**Proposed v0.2 extension:**
+
+```
+CoverageAnnotation {
+    kind         : "coverage"
+    source_node  : string   -- Node ID of the production symbol
+    test_node    : string   -- Node ID of the test function
+    coverage_pct : number   -- 0–100, line coverage of source_node by test_node
+    covered_lines: [int]    -- Specific lines covered
+}
+```
+
+Coverage annotations would be emitted as entries in a separate `coverage[]` array in the
+CBMF document, populated by running the test suite with coverage instrumentation and joining
+the results to the node graph.
+
+**Open questions:**
+- Coverage data becomes stale faster than structural data. What invalidation semantics apply?
+- Branch coverage vs. line coverage vs. mutation coverage — which to standardize?
+- How to represent parameterized tests that cover the same function at multiple argument sets?
+
+---
+
+#### Q4: Change Frequency and Churn Signals
+
+**The problem.** Not all code is equal in terms of volatility. A utility function that has
+been stable for three years and a business logic handler that changes every sprint require
+different levels of caution from a modifying agent. VCS history contains this signal, but it
+is not currently surfaced in any code intelligence format.
+
+**Proposed v0.2 extension:**
+
+```
+ChangeSignal (optional field on NodeBase) {
+    commit_count_90d : integer  -- Commits touching this symbol in past 90 days
+    last_changed_at  : string   -- ISO 8601 timestamp of last modification
+    churn_percentile : number   -- 0–100, relative to codebase (100 = most changed)
+    authors_90d      : integer  -- Distinct authors touching this symbol in 90 days
+}
+```
+
+An agent querying a high-churn symbol should factor that into its change planning ("this
+function changes frequently — check with the team before modifying its interface").
+
+**Open questions:**
+- How to attribute changes to symbols when a commit modifies many symbols at once?
+- Git blame is line-based; CBMF symbols are range-based. Mapping requires care at boundaries.
+- Privacy: author-level signals may be sensitive in enterprise deployments.
+
+---
+
+#### Q5: Multi-Repository and Monorepo Federation
+
+**The problem.** Modern software systems span multiple repositories (microservices,
+shared libraries, platform services). A CBMF file for one repository may reference symbols
+in another (via package imports), but v0.1 represents cross-repo dependencies only as stubs.
+Full structural understanding requires federating multiple CBMF files into a unified graph.
+
+**Proposed v0.2 extension — CBMF Federation:**
+
+```
+FederatedCbmf {
+    members : FederationMember[]
+}
+
+FederationMember {
+    project_name : string
+    cbmf_url     : string   -- URL or path to member CBMF file
+    path_prefix  : string   -- Prefix for this member's paths in the federated graph
+}
+```
+
+A federated CBMF server resolves cross-member edges by loading all member CBMF files and
+joining stub nodes (stubs in member A that match real nodes in member B) via path matching.
+
+**Open questions:**
+- Version conflicts: member A depends on v1.2 of a library; member B depends on v2.0. How
+  should the federated graph represent this?
+- Circular dependencies between repositories: not uncommon in monorepos.
+- Federated query latency: multi-member neighborhood queries require fan-out to multiple servers.
+
+---
+
+#### Q6: Semantic Versioning of CBMF Relative to Source
+
+**The problem.** When a CBMF file is loaded by an agent, the agent commits to acting on the
+structural information it contains. If the CBMF is stale — the source has changed since
+generation — the agent may write code targeting line ranges that have shifted or signatures
+that have changed. This is a correctness risk.
+
+**Proposed mechanism:** CBMF files include a `source_hash` per module node — a hash of the
+source file's content at generation time. Agents SHOULD check `source_hash` against the current
+file hash before using any node's `line_range` for a write operation.
+
+```
+Module node extension:
+    source_hash : string  -- SHA-256 of file content at generation time
+```
+
+If the hash does not match, the agent SHOULD re-read the file and SHOULD trigger incremental
+CBMF regeneration for that file before proceeding.
+
+**Open questions:**
+- Hash granularity: whole-file hash vs. per-symbol content hash?
+- In a CBMF server environment, should the server automatically invalidate and regenerate
+  stale module nodes when a file watcher detects a change?
+
+---
+
+### 9.2 Known Limitations of v0.1
+
+Beyond the open questions above, the following are known, accepted limitations of CBMF v0.1
+that implementors should be aware of:
+
+1. **No runtime type information.** Type fields reflect static analysis only. In Python, Go,
+   and JavaScript, many types are `"unknown"` in highly dynamic code. Agents must fall back
+   to source-reading for type-dependent decisions on untyped code.
+
+2. **No class-level field/attribute representation.** Instance variables and class attributes
+   are stored in the `attributes.fields` map as a JSON string, not as first-class nodes.
+   This limits navigation to class-level fields (no field-level `line_range` or `type` nodes).
+   Promoted to first-class nodes in v0.2.
+
+3. **Single-language per CBMF file.** Polyglot files (e.g., `.tsx`, Python with inline SQL,
+   Jupyter notebooks with markdown + Python) require per-language generators with a merge step.
+   No standard merge protocol is defined in v0.1.
+
+4. **No macro/metaprogramming expansion.** Code generated by macros, annotations, or
+   metaprogramming frameworks (Rust macros, Java annotation processors, Python metaclasses)
+   may not appear in the CBMF file if it is not visible to static analysis. Generators SHOULD
+   document their macro expansion capabilities.
+
+5. **Anonymous symbols have unstable paths.** As noted in §5.5, anonymous symbol paths include
+   line numbers and change when the enclosing code shifts. Agents SHOULD NOT cache or serialize
+   anonymous symbol paths across CBMF regenerations.
+
+---
+
+### 9.3 Community Process and Governance
+
+CBMF is proposed as an open standard. For a standard to succeed, it needs a governance process
+that is lightweight enough to move quickly but rigorous enough to prevent fragmentation.
+
+**Proposed process for v0.1 → v0.2 and beyond:**
+
+1. **Issue tracking**: All proposed changes, clarifications, and additions are tracked as
+   GitHub issues in the reference repository (`cbmf/spec`). Labels distinguish: `bug`
+   (spec ambiguity), `extension` (new feature), `discussion` (open question).
+
+2. **Change proposals (CPs)**: Non-trivial changes require a written Change Proposal — a
+   short document (300–500 words) stating the problem, the proposed change, and the tradeoffs.
+   CPs are reviewed by the specification editors for alignment with the five design principles.
+
+3. **Reference implementation as ground truth**: When the spec text is ambiguous, the behavior
+   of `cbmf-python` (the reference generator) and the reference CBMF server is normative.
+   All other implementations are conformance-tested against the reference.
+
+4. **Versioning policy**: CBMF versions follow semantic versioning. Patch versions (0.1.x)
+   fix spec ambiguities without schema changes. Minor versions (0.x.0) add optional fields
+   or new node/edge kinds (backward-compatible). Major versions (x.0.0) may change required
+   fields or remove deprecated features (breaking change, requires migration tooling).
+
+5. **Conformance test suite**: The reference repository MUST maintain a conformance test suite
+   — a set of sample codebases and their expected CBMF outputs. Any generator claiming CBMF
+   compliance must pass the conformance suite.
+
+---
+
+*Section 10: Abstract & Appendices →*
+
+---
