@@ -687,3 +687,231 @@ designed to fill the full matrix.
 *Section 3: Core Design Principles →*
 
 ---
+
+## 3. Core Design Principles
+
+CBMF's format specification does not emerge from arbitrary choices. Every structural decision
+is governed by a small set of explicit, prioritized design principles. These principles exist to
+resolve conflicts — when two reasonable design options are in tension, the principles provide a
+deterministic decision procedure. They also serve as a litmus test for future extensions: a
+proposed addition to the format must be justified against these principles or explicitly
+acknowledged as a deliberate tension with them.
+
+There are five principles, ordered by precedence. When two principles conflict, the lower-
+numbered principle wins.
+
+---
+
+### Principle 1: Graph-First
+
+**Statement.** CBMF is a directed graph. Every design decision must be evaluated in terms of
+its graph semantics. Nodes and edges are the primary abstractions; everything else is annotation.
+
+**Justification.** A codebase is fundamentally relational. A function is not meaningful in
+isolation — it is meaningful in the context of what it calls, what calls it, what module it
+belongs to, and what interface it implements. Flat formats (ctags, directory listings) lose
+these relationships. Hierarchical formats (ASTs, file trees) capture *containment* but not
+*invocation*, *inheritance*, or *dependency* — the relationships that actually determine whether
+a change is safe.
+
+The graph model is also the natural fit for the two core agent operations: **traversal**
+(follow the call chain from this entry point to the database layer) and **neighborhood query**
+(what are all nodes directly connected to this node?). Both are O(1) or O(degree) in a
+properly indexed graph; both are O(n) in a flat or hierarchical format.
+
+**Implications for the format:**
+- Nodes and edges are first-class citizens with their own identity (stable IDs).
+- Every relationship between symbols is an edge with a typed kind — never encoded implicitly in
+  a field value (e.g., not `"parent_class": "BaseModel"` — instead an `inherits` edge from the
+  child node to the parent node).
+- The serialization format preserves the graph structure explicitly (separate node list and
+  edge list) rather than embedding relationships inside node records via nesting.
+
+**Known tension.** A pure graph serialization (node list + edge list) is less human-readable at
+a glance than a nested hierarchical JSON where a class contains its methods. CBMF resolves this
+tension by providing both: the canonical graph representation (nodes + edges) plus a
+`containment_tree` convenience structure for human inspection. The graph is normative; the tree
+is derived and informational.
+
+---
+
+### Principle 2: Path-Addressability
+
+**Statement.** Every symbol in a CBMF file must be reachable via a deterministic, human-readable
+path string. Path strings must be constructible from the symbol's name and its containment
+context alone — without consulting the graph.
+
+**Justification.** Agents communicate about symbols using natural language: "update
+`billing.InvoiceService.generate_pdf`," "add a parameter to `auth.tokens.validate`." Path
+strings are the bridge between natural language symbol references and CBMF graph nodes. Without
+a canonical path addressing system, agents must search for symbols by name (which may be
+ambiguous) or by node ID (which is opaque to natural language).
+
+Path-addressability also enables the CBMF server model (§6): an agent can request a node by
+path (`GET /node/auth.tokens.validate`) without loading the entire CBMF file into context.
+This is the key mechanism that allows CBMF to scale to repositories with hundreds of thousands
+of symbols while keeping agent context bounded.
+
+**Implications for the format:**
+- Every node has a `path` field: a dot-separated string uniquely identifying it within the
+  codebase (e.g., `services.user.UserService.delete_user`).
+- Paths are constructed by the generator from the module path, class name (if applicable), and
+  symbol name — deterministically, without relying on graph traversal.
+- The path is stable across CBMF regenerations as long as the symbol is not renamed or moved.
+- Paths for overloaded symbols (same name, different signatures) are disambiguated by a
+  canonical suffix (see §5 for the full path addressing specification).
+
+**Known tension.** In languages with anonymous functions, closures, or generated symbols
+(JavaScript callbacks, Python list comprehensions, Rust closures), a unique human-readable path
+may not be naturally constructable. CBMF v0.1 handles this by requiring that anonymous symbols
+be assigned a generated path component (e.g., `module.outer_function.<lambda:42>`) that encodes
+the line number to ensure uniqueness. These paths are stable within a version but may change
+across edits — acceptable for their limited use case.
+
+---
+
+### Principle 3: Precision Over Verbosity
+
+**Statement.** Every field in a CBMF node or edge must earn its place by answering a specific
+agent query that cannot be answered without it. When a field can be derived from other fields
+via a trivial computation, it must not appear in the normative schema.
+
+**Justification.** Context tokens are the scarcest resource in the agentic coding use case (§1).
+Every byte in a CBMF file that does not carry decision-relevant information for an agent is a
+byte of waste. Unlike human-readable documentation (where repetition aids comprehension), CBMF
+is consumed by machines that do not benefit from redundancy.
+
+This principle acts as a bloat filter. Prior formats — LSIF in particular — became unwieldy
+because every source location, every hover text, every diagnostic was recorded regardless of
+whether it contributed to structural reasoning. CBMF deliberately excludes:
+
+- Raw docstring text (replaced by a concise `summary` field — one sentence or less)
+- Full type expressions when a simplified canonical form suffices
+- Source text snippets (source is a retrieval target, not a CBMF citizen)
+- Redundant cross-reference entries (if A calls B, record one `calls` edge; do not also record
+  B in a `callers` list on A's node — that list is derivable from the edge set)
+
+**Implications for the format:**
+- The schema is defined with a minimal required field set. Optional fields exist for enrichment
+  (complexity scores, change frequency) but are clearly marked as non-normative extensions.
+- Docstrings are not stored verbatim. The generator is responsible for producing a one-sentence
+  `summary` from the docstring (or from the function signature + name if no docstring exists).
+- Line ranges are stored as `[start, end]` integer pairs — not as full location objects with
+  file URIs repeated on every node (the file URI is on the module node; all child nodes inherit
+  it by containment).
+
+**Known tension.** "Precision over verbosity" may sacrifice recall in edge cases: a one-sentence
+summary may lose nuance present in a 10-line docstring. CBMF resolves this by design — the
+summary is for orientation, and agents that need full docstring detail are expected to read the
+source file at the path indicated by the node's `line_range`. The summary is not a replacement
+for the docstring; it is a navigation aid.
+
+---
+
+### Principle 4: Language-Agnosticism
+
+**Statement.** The CBMF schema must be expressible for any general-purpose programming language
+without requiring language-specific node types or edge kinds. Language-specific semantics (e.g.,
+Python decorators, Rust traits, Haskell type classes) are captured via a generic `attributes`
+map, not via dedicated schema fields.
+
+**Justification.** A standard that only works for one language is a tool, not a standard. The
+value of CBMF is that an agent architecture built against it can navigate Python codebases, Go
+services, TypeScript frontends, and Java backends using identical code paths. This requires a
+schema that abstracts over language-specific concepts at the right level.
+
+The key insight is that most language-specific features map onto a small number of universal
+semantic relationships:
+- Python protocols, Java interfaces, Go interfaces, Rust traits → `implements` edges
+- Python `@classmethod`, Java `static`, Rust `impl` blocks → `is_static: bool` flag on method nodes
+- Python `@property`, C# properties → `is_property: bool` flag on method nodes
+- Python decorators, Java annotations → entries in the `attributes` map
+
+**Implications for the format:**
+- Node kinds are: `module`, `class`, `function`, `method`, `interface` (abstract type), and
+  `variable` (module-level constants and type aliases). No language-specific node kinds.
+- Edge kinds are: `imports`, `calls`, `inherits`, `implements`, `overrides`, `contains`,
+  `references` (non-call usage). No language-specific edge kinds.
+- The `attributes` map on any node accepts arbitrary string key-value pairs for
+  language-specific annotations. These are non-normative and not traversed by standard
+  agent queries, but are preserved for language-specific tooling.
+
+**Known tension.** Some languages have structural features that do not map cleanly onto this
+universal set. Rust's lifetimes, Haskell's type classes, C++ templates, and SQL stored
+procedures all present edge cases. CBMF v0.1 acknowledges these as known gaps and documents
+recommended mappings in the Language Profiles appendix (§A). The principle is not that all
+languages are identical — it is that the *core schema* remains stable across languages, and
+language-specific richness flows through the extension mechanism.
+
+---
+
+### Principle 5: Agent Operability
+
+**Statement.** Every design decision must be evaluated against the question: *can an AI agent
+use this to reason, navigate, and act without reading raw source?* A design that requires
+source-reading for any query answerable from structural information fails this principle.
+
+**Justification.** This is the terminal purpose of CBMF. Principles 1–4 are in service of
+Principle 5. A format that is a beautiful graph (Principle 1) but requires a 2 GB file to load
+(violating Principle 3) is not agent-operable. A format that is compact and portable but uses
+opaque node IDs instead of path addresses (violating Principle 2) requires agents to search
+rather than navigate.
+
+Agent operability has four specific sub-requirements:
+
+**5a. Loadability.** A CBMF file for a medium codebase (up to ~50k lines) must fit in an agent
+context window as a usable artifact — meaning the full file (or a summary view generated from
+it) is under 15,000 tokens. This is the token budget target for the orientation phase. Larger
+codebases are served by the CBMF server model (§6), which allows selective node/edge loading.
+
+**5b. Self-describing.** A CBMF file must contain enough metadata to be interpreted without
+external documentation. The `cbmf_version`, `language`, `generator`, and `generated_at` fields
+on the root object provide this context. An agent encountering a CBMF file for the first time
+must be able to understand its structure from the file alone.
+
+**5c. Query-complete for orientation.** The standard set of agent orientation queries — "what
+modules exist?", "what are the public methods of class X?", "who calls function Y?", "what does
+function Z's signature look like?" — must be answerable from the CBMF file without reading source.
+This is the operability contract: generators that produce CBMF files must populate the fields
+required to answer these queries.
+
+**5d. Action-enabling.** CBMF must provide the information needed to scope and plan code
+modifications — specifically, the `line_range` for every symbol (so the agent knows exactly
+where to write), the full signature (so the agent knows what the interface contract is), and
+the caller/callee graph (so the agent knows the blast radius of any change). These three
+capabilities together define the minimum viable CBMF for agentic code modification.
+
+**Implications for the format:**
+- The `line_range` field is **required** on all nodes. An agent cannot write code without knowing
+  where in the file to write it.
+- The `summary` field is **required** on all function, method, class, and module nodes. An agent
+  cannot reason about whether to interact with a symbol without a minimal semantic description.
+- Signature fields (`parameters`, `return_type`) are required on function and method nodes.
+- The normative CBMF schema designates fields as `required`, `recommended`, or `optional`, with
+  clear documentation of which agent queries each field enables.
+
+---
+
+### 3.1 Principle Interaction Summary
+
+The five principles form a coherent decision framework, not an independent checklist:
+
+| Decision | Governing Principle(s) |
+|---|---|
+| Nodes + edges instead of nested JSON | P1 (Graph-First) |
+| `path` field on every node | P2 (Path-Addressability) |
+| One-sentence `summary` instead of raw docstring | P3 (Precision) + P5 (Agent Operability) |
+| No language-specific node kinds | P4 (Language-Agnosticism) |
+| `line_range` required on all nodes | P5d (Action-enabling) |
+| `attributes` map for language extensions | P4 + P3 |
+| CBMF server model for large codebases | P5a (Loadability) |
+| Canonical graph + derived containment tree | P1 + P5b (Self-describing) |
+
+When an extension to CBMF is proposed, it must be evaluated against this table. If it cannot be
+justified by at least one principle, it does not belong in the normative schema.
+
+---
+
+*Section 4: Format Specification →*
+
+---
