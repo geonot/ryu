@@ -2049,3 +2049,575 @@ call chain to the user and request guidance.
 *Section 7: Worked Examples →*
 
 ---
+
+## 7. Worked Examples
+
+Theory is necessary but insufficient. This section grounds the CBMF specification in two
+complete worked examples: a medium-scale Python web service and a large TypeScript monorepo.
+For each, we show (1) a representative subset of the CBMF document the generator would produce,
+and (2) a full agent navigation trace for a realistic modification task. The traces demonstrate
+every CBMF operation defined in §5.3 in context, and quantify the context savings relative to
+the source-reading approach.
+
+---
+
+### 7.1 Example 1: Python Web Service
+
+#### 7.1.1 Codebase Description
+
+**Project:** `Meridian` — a Python REST API for a project management SaaS application.  
+**Scale:** ~8,200 lines of code across 34 files.  
+**Stack:** FastAPI, SQLAlchemy, Pydantic, PostgreSQL, Redis.  
+**Structure:**
+
+```
+meridian/
+├── api/
+│   ├── __init__.py
+│   ├── routes/
+│   │   ├── projects.py     (Project CRUD endpoints)
+│   │   ├── tasks.py        (Task CRUD endpoints)
+│   │   └── users.py        (User management endpoints)
+│   └── middleware/
+│       ├── auth.py         (JWT auth middleware)
+│       └── rate_limit.py   (Redis-backed rate limiter)
+├── services/
+│   ├── project_service.py
+│   ├── task_service.py
+│   └── notification_service.py
+├── models/
+│   ├── base.py
+│   ├── project.py
+│   ├── task.py
+│   └── user.py
+├── schemas/
+│   ├── project_schemas.py
+│   └── task_schemas.py
+└── config.py
+```
+
+#### 7.1.2 CBMF Document (Representative Excerpt)
+
+```json
+{
+  "cbmf_version": "0.1.0",
+  "generated_at": "2025-09-14T08:32:11Z",
+  "generator": {
+    "name": "cbmf-python",
+    "version": "0.1.0",
+    "language": "python"
+  },
+  "project": {
+    "name": "meridian",
+    "root": "/repo",
+    "vcs_commit": "a4f8e2c1",
+    "vcs_branch": "main",
+    "total_nodes": 187,
+    "total_edges": 341
+  },
+  "nodes": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440001",
+      "kind": "module",
+      "path": "meridian.services.task_service",
+      "name": "task_service",
+      "summary": "Business logic for task creation, update, assignment, and completion.",
+      "line_range": [1, 241],
+      "visibility": "public",
+      "is_abstract": false,
+      "file": "meridian/services/task_service.py",
+      "language": "python",
+      "loc": 198
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440010",
+      "kind": "class",
+      "path": "meridian.services.task_service.TaskService",
+      "name": "TaskService",
+      "summary": "Manages task lifecycle operations against the database and event bus.",
+      "line_range": [22, 241],
+      "visibility": "public",
+      "is_abstract": false
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440011",
+      "kind": "method",
+      "path": "meridian.services.task_service.TaskService.create_task",
+      "name": "create_task",
+      "summary": "Creates a new task and sends a creation event to the notification bus.",
+      "line_range": [45, 89],
+      "visibility": "public",
+      "is_abstract": false,
+      "is_static": false,
+      "is_property": false,
+      "is_constructor": false,
+      "is_async": true,
+      "is_generator": false,
+      "is_override": false,
+      "parameters": [
+        { "name": "self",    "type": "TaskService",       "is_variadic": false, "is_keyword": false },
+        { "name": "project_id", "type": "UUID",           "is_variadic": false, "is_keyword": false },
+        { "name": "payload", "type": "TaskCreateSchema",  "is_variadic": false, "is_keyword": false },
+        { "name": "created_by", "type": "UUID",           "is_variadic": false, "is_keyword": false }
+      ],
+      "return_type": "Task",
+      "raises": ["ProjectNotFoundError", "PermissionDeniedError"],
+      "complexity": 5
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440012",
+      "kind": "method",
+      "path": "meridian.services.task_service.TaskService.assign_task",
+      "name": "assign_task",
+      "summary": "Assigns a task to a user, validating project membership and sending notification.",
+      "line_range": [91, 134],
+      "visibility": "public",
+      "is_abstract": false,
+      "is_static": false,
+      "is_property": false,
+      "is_constructor": false,
+      "is_async": true,
+      "is_generator": false,
+      "is_override": false,
+      "parameters": [
+        { "name": "self",    "type": "TaskService", "is_variadic": false, "is_keyword": false },
+        { "name": "task_id", "type": "UUID",        "is_variadic": false, "is_keyword": false },
+        { "name": "assignee_id", "type": "UUID",    "is_variadic": false, "is_keyword": false },
+        { "name": "actor_id", "type": "UUID",       "is_variadic": false, "is_keyword": false }
+      ],
+      "return_type": "Task",
+      "raises": ["TaskNotFoundError", "UserNotFoundError", "PermissionDeniedError"],
+      "complexity": 7
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440020",
+      "kind": "module",
+      "path": "meridian.services.notification_service",
+      "name": "notification_service",
+      "summary": "Async notification dispatch to email, webhook, and in-app channels.",
+      "line_range": [1, 155],
+      "visibility": "public",
+      "is_abstract": false,
+      "file": "meridian/services/notification_service.py",
+      "language": "python",
+      "loc": 127
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440021",
+      "kind": "class",
+      "path": "meridian.services.notification_service.NotificationService",
+      "name": "NotificationService",
+      "summary": "Routes task and project events to appropriate notification channels.",
+      "line_range": [18, 155],
+      "visibility": "public",
+      "is_abstract": false
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440022",
+      "kind": "method",
+      "path": "meridian.services.notification_service.NotificationService.send_task_event",
+      "name": "send_task_event",
+      "summary": "Dispatches a task lifecycle event to all subscribed notification channels.",
+      "line_range": [44, 91],
+      "visibility": "public",
+      "is_abstract": false,
+      "is_static": false,
+      "is_async": true,
+      "is_generator": false,
+      "is_property": false,
+      "is_constructor": false,
+      "is_override": false,
+      "parameters": [
+        { "name": "self",       "type": "NotificationService", "is_variadic": false, "is_keyword": false },
+        { "name": "event_type", "type": "TaskEventType",       "is_variadic": false, "is_keyword": false },
+        { "name": "task",       "type": "Task",                "is_variadic": false, "is_keyword": false },
+        { "name": "actor_id",   "type": "UUID",                "is_variadic": false, "is_keyword": false }
+      ],
+      "return_type": "None",
+      "raises": ["NotificationDeliveryError"],
+      "complexity": 8
+    }
+  ],
+  "edges": [
+    {
+      "id": "660e8400-e29b-41d4-a716-446655440101",
+      "kind": "calls",
+      "source": "550e8400-e29b-41d4-a716-446655440011",
+      "target": "550e8400-e29b-41d4-a716-446655440022",
+      "metadata": { "line": 82, "is_conditional": false }
+    },
+    {
+      "id": "660e8400-e29b-41d4-a716-446655440102",
+      "kind": "calls",
+      "source": "550e8400-e29b-41d4-a716-446655440012",
+      "target": "550e8400-e29b-41d4-a716-446655440022",
+      "metadata": { "line": 128, "is_conditional": true }
+    },
+    {
+      "id": "660e8400-e29b-41d4-a716-446655440103",
+      "kind": "contains",
+      "source": "550e8400-e29b-41d4-a716-446655440010",
+      "target": "550e8400-e29b-41d4-a716-446655440011",
+      "metadata": {}
+    },
+    {
+      "id": "660e8400-e29b-41d4-a716-446655440104",
+      "kind": "contains",
+      "source": "550e8400-e29b-41d4-a716-446655440010",
+      "target": "550e8400-e29b-41d4-a716-446655440012",
+      "metadata": {}
+    }
+  ]
+}
+```
+
+*(Full CBMF for Meridian: 187 nodes, 341 edges. Excerpt shows 6 nodes and 4 edges.)*
+
+#### 7.1.3 Agent Task: Add an `audit_trail` parameter
+
+**Task:** "Add an `audit_trail: bool = True` parameter to `TaskService.create_task` and
+`TaskService.assign_task`. When `True`, log the operation to the audit table. Propagate the
+parameter to all callers."
+
+**Phase 1 — Orient (CBMF queries only):**
+
+```
+Q: Prefix scan "meridian.services.task_service", view=summary
+A: TaskService (class), TaskService.create_task, TaskService.assign_task,
+   TaskService.complete_task, TaskService.delete_task, TaskService.get_task,
+   TaskService.list_tasks
+   → 7 nodes, ~200 tokens
+
+Q: Resolve partial "audit"
+A: No existing audit-related nodes found.
+   → Confirms audit_table integration is new work.
+```
+
+**Phase 2 — Navigate (CBMF queries only):**
+
+```
+Q: Neighborhood "meridian.services.task_service.TaskService.create_task",
+   kind=calls, direction=incoming
+A: 
+   - meridian.api.routes.tasks.create_task_endpoint (line 67)
+   - meridian.api.routes.tasks.bulk_create_tasks (line 112)
+   → 2 callers
+
+Q: Neighborhood "meridian.services.task_service.TaskService.assign_task",
+   kind=calls, direction=incoming
+A:
+   - meridian.api.routes.tasks.assign_task_endpoint (line 145)
+   - meridian.services.project_service.ProjectService.create_project_with_defaults (line 203)
+   → 2 callers
+
+Q: Exact lookup "meridian.api.routes.tasks.bulk_create_tasks", view=full
+A: parameters=[project_id:UUID, payloads:List[TaskCreateSchema], created_by:UUID],
+   return_type=List[Task], line_range=[112, 141]
+   → Confirms it calls create_task in a loop; audit_trail will need to pass through.
+
+Q: Exact lookup "meridian.services.project_service.ProjectService.create_project_with_defaults",
+   view=full
+A: parameters=[owner_id:UUID, template:ProjectTemplate | None], return_type=Project,
+   line_range=[199, 234]
+   → Internal call; audit_trail should default to True here, no API exposure needed.
+```
+
+**Work plan (from CBMF alone, before reading source):**
+
+```
+Files to read:
+1. meridian/services/task_service.py lines 45–134    (create_task + assign_task bodies)
+2. meridian/api/routes/tasks.py lines 67–141         (create_task_endpoint + bulk_create)
+3. meridian/api/routes/tasks.py lines 145–175        (assign_task_endpoint)
+4. meridian/services/project_service.py lines 199–234 (create_project_with_defaults)
+
+Files to modify: task_service.py, api/routes/tasks.py, services/project_service.py
+New dependency needed: meridian.models (audit table model — check if exists)
+```
+
+**Phase 3 — Act:** Agent reads the 4 targeted ranges (~2,200 tokens combined) and makes
+precise, informed changes.
+
+**Token accounting:**
+
+| Step | Source-reading approach | CBMF approach |
+|---|---|---|
+| Orientation | Read 34 files (guessing) ≈ 98,000 tokens | Prefix scan ≈ 200 tokens |
+| Caller discovery (create_task) | grep + read caller files ≈ 6,000 tokens | Neighborhood query ≈ 150 tokens |
+| Caller discovery (assign_task) | grep + read caller files ≈ 7,500 tokens | Neighborhood query ≈ 150 tokens |
+| Signature confirmation | Already in memory ≈ 0 | Exact lookup ≈ 120 tokens |
+| **Total before writing** | **~111,500 tokens** | **~620 tokens** |
+| Source reads for modification | ~2,200 tokens | ~2,200 tokens |
+| **Grand total** | **~113,700 tokens** | **~2,820 tokens** |
+
+**40× context reduction.** The agent using CBMF spends 2.5% of the tokens to reach the same
+state of understanding as an agent that reads source directly — and the CBMF-guided agent's
+understanding is *more complete* (it didn't miss the `project_service` caller that grep might
+not have caught with a naive pattern).
+
+---
+
+### 7.2 Example 2: TypeScript Monorepo
+
+#### 7.2.1 Codebase Description
+
+**Project:** `Nexus` — a TypeScript monorepo for a real-time collaboration platform.  
+**Scale:** ~47,000 lines of code across 6 packages, 218 files.  
+**Stack:** Node.js, NestJS, TypeScript, GraphQL (Apollo), Prisma, WebSockets, Redis.  
+**Structure (abridged):**
+
+```
+packages/
+├── api/           (NestJS GraphQL API — 18,000 LOC)
+├── realtime/      (WebSocket server — 9,000 LOC)
+├── worker/        (Background job processor — 7,000 LOC)
+├── shared/        (Shared types, utilities — 6,000 LOC)
+├── db/            (Prisma schema + migrations — 4,500 LOC)
+└── client/        (React client — 2,500 LOC, excluded from CBMF v0.1)
+```
+
+At 47,000 LOC this codebase is in CBMF server mode territory for direct file loading.
+The CBMF file contains 1,247 nodes and 2,891 edges.
+
+#### 7.2.2 Representative CBMF Nodes (TypeScript-specific features)
+
+```json
+{
+  "id": "770e8400-e29b-41d4-a716-446655440001",
+  "kind": "interface",
+  "path": "packages.shared.src.types.collaboration.CollaborationSession",
+  "name": "CollaborationSession",
+  "summary": "Represents an active real-time collaboration session with participant and document state.",
+  "line_range": [14, 38],
+  "visibility": "public",
+  "is_abstract": true,
+  "type_params": [],
+  "attributes": {
+    "exported": "true"
+  }
+}
+```
+
+```json
+{
+  "id": "770e8400-e29b-41d4-a716-446655440010",
+  "kind": "class",
+  "path": "packages.api.src.modules.collaboration.CollaborationService",
+  "name": "CollaborationService",
+  "summary": "NestJS service managing session lifecycle, presence tracking, and conflict resolution.",
+  "line_range": [22, 318],
+  "visibility": "public",
+  "is_abstract": false,
+  "attributes": {
+    "decorator": "@Injectable()",
+    "nestjs_module": "CollaborationModule"
+  }
+}
+```
+
+```json
+{
+  "id": "770e8400-e29b-41d4-a716-446655440011",
+  "kind": "method",
+  "path": "packages.api.src.modules.collaboration.CollaborationService.resolveConflict",
+  "name": "resolveConflict",
+  "summary": "Applies operational transform to resolve a document edit conflict between two sessions.",
+  "line_range": [187, 241],
+  "visibility": "public",
+  "is_abstract": false,
+  "is_static": false,
+  "is_property": false,
+  "is_constructor": false,
+  "is_async": true,
+  "is_generator": false,
+  "is_override": false,
+  "parameters": [
+    { "name": "sessionId",  "type": "string",        "is_variadic": false, "is_keyword": false },
+    { "name": "localOp",    "type": "Operation",      "is_variadic": false, "is_keyword": false },
+    { "name": "remoteOp",   "type": "Operation",      "is_variadic": false, "is_keyword": false },
+    { "name": "options",    "type": "ConflictResolveOptions | undefined",
+      "default": "undefined", "is_variadic": false, "is_keyword": false }
+  ],
+  "return_type": "Promise<ResolvedOperation>",
+  "raises": ["SessionNotFoundError", "ConflictResolutionError"],
+  "complexity": 14,
+  "attributes": {
+    "decorator": "@Span('collaboration.resolveConflict')"
+  }
+}
+```
+
+```json
+{
+  "id": "770e8400-e29b-41d4-a716-446655440020",
+  "kind": "class",
+  "path": "packages.realtime.src.gateway.CollaborationGateway",
+  "name": "CollaborationGateway",
+  "summary": "WebSocket gateway handling real-time document sync, cursor sharing, and presence events.",
+  "line_range": [18, 287],
+  "visibility": "public",
+  "is_abstract": false,
+  "attributes": {
+    "decorator": "@WebSocketGateway({ namespace: '/collab' })",
+    "implements": "OnGatewayConnection, OnGatewayDisconnect"
+  }
+}
+```
+
+**Edge examples showing cross-package relationships:**
+
+```json
+[
+  {
+    "id": "880e8400-e29b-41d4-a716-446655440001",
+    "kind": "implements",
+    "source": "770e8400-e29b-41d4-a716-446655440010",
+    "target": "770e8400-e29b-41d4-a716-446655440001",
+    "metadata": {}
+  },
+  {
+    "id": "880e8400-e29b-41d4-a716-446655440002",
+    "kind": "calls",
+    "source": "770e8400-e29b-41d4-a716-446655440030",
+    "target": "770e8400-e29b-41d4-a716-446655440011",
+    "metadata": { "line": 112, "is_conditional": false }
+  },
+  {
+    "id": "880e8400-e29b-41d4-a716-446655440003",
+    "kind": "imports",
+    "source": "770e8400-e29b-41d4-a716-446655440020",
+    "target": "770e8400-e29b-41d4-a716-446655440010",
+    "metadata": { "symbols": ["CollaborationService"] }
+  }
+]
+```
+
+#### 7.2.3 Agent Task: Propagate a new `clientVersion` field
+
+**Task:** "The `CollaborationSession` interface needs a `clientVersion: string` field. Add it
+to the interface, update all implementations, and update all places that construct or validate
+a `CollaborationSession` object."
+
+This is a cross-package, cross-service change — exactly the kind of task that exhausts agents
+operating without a map.
+
+**Phase 1 — Orient (CBMF server queries):**
+
+```
+Q: Exact lookup "packages.shared.src.types.collaboration.CollaborationSession"
+A: Interface, public, 11 fields (from line_range 14–38)
+   → Baseline: I know what I'm changing and where it lives.
+
+Q: Resolve partial "CollaborationSession"
+A: 
+   packages.shared.src.types.collaboration.CollaborationSession           (interface)
+   packages.api.src.modules.collaboration.CollaborationService             (class — implements it)
+   packages.realtime.src.gateway.CollaborationGateway                      (class — uses it)
+   packages.api.src.modules.collaboration.resolvers.CollaborationResolver  (class — uses it)
+   packages.worker.src.jobs.SessionCleanupJob                              (class — uses it)
+   packages.shared.src.validation.validateCollaborationSession             (function — validates it)
+   → 5 implementors/consumers, across 4 packages. Scope confirmed.
+```
+
+**Phase 2 — Navigate (CBMF server queries):**
+
+```
+Q: Neighborhood "packages.shared.src.types.collaboration.CollaborationSession",
+   kind=implements, direction=incoming
+A: [CollaborationService, CollaborationGateway]
+   → 2 direct implementors.
+
+Q: Neighborhood "packages.shared.src.types.collaboration.CollaborationSession",
+   kind=references, direction=incoming
+A: [CollaborationResolver, SessionCleanupJob, validateCollaborationSession,
+    packages.api.src.modules.collaboration.dto.CreateSessionInput,
+    packages.api.src.modules.collaboration.dto.SessionResponse]
+   → 5 additional consumers, including two DTO classes.
+
+Q: Exact lookup "packages.shared.src.validation.validateCollaborationSession", view=full
+A: parameters=[session: unknown], return_type: "session is CollaborationSession",
+   line_range=[12, 44]
+   → Type guard function. Must add clientVersion to Zod schema inside.
+
+Q: Exact lookup "packages.api.src.modules.collaboration.dto.CreateSessionInput", view=full
+A: class, is_dataclass=false, attributes={"decorator": "@InputType()"},
+   line_range=[8, 29]
+   → GraphQL input type. Must add @Field() clientVersion.
+
+Q: Prefix scan "packages.api.src.modules.collaboration.CollaborationService",
+   kind=method, view=summary
+A: [createSession, joinSession, leaveSession, resolveConflict, getSessionState,
+    updatePresence, broadcastOperation] → 7 methods
+
+Q: Neighborhood "packages.api.src.modules.collaboration.CollaborationService.createSession",
+   view=full
+A: parameters=[input: CreateSessionInput, userId: string],
+   return_type: "Promise<CollaborationSession>", line_range=[45, 89]
+   → Creates and returns CollaborationSession. Must populate clientVersion.
+```
+
+**Work plan (from CBMF alone):**
+
+```
+Files to modify (8 files across 4 packages):
+1. packages/shared/src/types/collaboration.ts        lines 14–38   [add field to interface]
+2. packages/shared/src/validation/*.ts               lines 12–44   [add to Zod schema]
+3. packages/api/src/modules/collaboration/service.ts lines 45–89   [createSession body]
+4. packages/api/src/modules/collaboration/dto/*.ts   lines 8–29    [CreateSessionInput DTO]
+5. packages/api/src/modules/collaboration/dto/*.ts   (SessionResponse DTO — add field)
+6. packages/api/src/modules/collaboration/resolver.ts               [pass through to DTO]
+7. packages/realtime/src/gateway/collaboration.ts                   [gateway constructor]
+8. packages/worker/src/jobs/session-cleanup.ts                      [uses session object]
+
+Cross-package impact confirmed. Change is additive (new required field) — all consumers
+must be updated before any deployment.
+```
+
+**Token accounting (47,000 LOC codebase):**
+
+| Step | Source-reading approach | CBMF server approach |
+|---|---|---|
+| Orientation (cross-package) | Manual grep + read 218 files? Impossible. Partial read ≈ 60,000 tokens | 3 CBMF queries ≈ 800 tokens |
+| Implementor discovery | grep "CollaborationSession" → noise + 10+ file reads ≈ 22,000 tokens | implements + references queries ≈ 400 tokens |
+| DTO and validator identification | Guesswork or missed entirely | Neighborhood queries ≈ 300 tokens |
+| Scope confirmation | Incomplete — likely missed SessionCleanupJob | Complete — 8 files identified |
+| **Total pre-write** | **~82,000 tokens (incomplete)** | **~1,500 tokens (complete)** |
+| Source reads for modification | ~7,500 tokens (8 targeted files) | ~7,500 tokens |
+| **Grand total** | **~89,500 tokens + missed changes** | **~9,000 tokens, complete** |
+
+The CBMF approach not only uses **10× less context** — it produces a *more complete* change
+plan. The source-reading approach would almost certainly miss the `SessionCleanupJob` consumer,
+leading to a runtime crash in the worker package post-deployment.
+
+---
+
+### 7.3 Cross-Example Observations
+
+These two examples surface four patterns that hold across all CBMF-enabled agent tasks:
+
+**1. Caller/consumer discovery is always the critical win.** In both examples, the most context-
+expensive step under the source-reading model is discovering all places that depend on the
+symbol being changed. CBMF's `calls` and `references` edge traversal reduces this from an O(n)
+grep over the entire codebase to an O(degree) graph lookup. On a 47k-LOC codebase, the
+difference is ~22,000 tokens vs. ~400 tokens.
+
+**2. Cross-package visibility is qualitatively different.** A source-reading agent working on
+the TypeScript monorepo cannot efficiently discover that a change in `packages/shared` affects
+`packages/worker` — these are separate package directories. CBMF edges span packages by design
+(the edge graph is the whole codebase, not per-package). This is a qualitative correctness
+improvement, not just a efficiency gain.
+
+**3. The agent's scope confirmation step becomes reliable.** In both examples, Phase 2 ends with
+a complete, verified list of files to modify. Under the source-reading model, the agent cannot
+know when its discovery is complete — there might always be one more grep match it hasn't seen.
+CBMF's finite, complete graph gives the agent a *termination condition* for discovery.
+
+**4. Source reads remain necessary but become bounded.** CBMF does not eliminate source reads —
+it changes their character from *exploratory* to *confirmatory*. The agent reads source to
+write code, not to understand architecture. This is the correct division of labor.
+
+---
+
+*Section 8: Tooling & Implementation Guide →*
+
+---

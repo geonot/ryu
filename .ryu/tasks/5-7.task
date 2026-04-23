@@ -1,11 +1,15 @@
 title: 'Section 7: Worked Examples'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-04-22T17:19:14'
-updated_at: '2026-04-22T17:19:14'
-result: ''
+updated_at: '2026-04-22T17:40:07'
+result: 'Section 7 written: two full worked examples — (1) Meridian Python/FastAPI
+  8.2k LOC with complete CBMF JSON excerpt and agent trace showing 40× token reduction;
+  (2) Nexus TypeScript monorepo 47k LOC with cross-package CBMF nodes/edges and agent
+  trace showing 10× reduction plus qualitative correctness improvement. Four cross-example
+  observations distilled.'
 description: 'Two full worked examples: (1) a medium Python web service, (2) a large
   multi-module TypeScript monorepo. Show the CBMF output and agent navigation trace
   for a realistic task.'
