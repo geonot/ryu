@@ -1,23 +1,62 @@
 # Codebase Map Format (CBMF)
 ### A Structured, Language-Agnostic Standard for AI-Navigable Codebase Representation
 
-**Status:** Draft  
+**Status:** Draft — Request for Comment  
 **Version:** 0.1.0  
 **Authors:** CBMF Working Group  
+**Repository:** https://github.com/cbmf/spec  
+**License:** CC BY 4.0  
+
+---
+
+## Abstract
+
+AI coding agents operating on large software systems face a fundamental constraint: the
+context window. To reason about a codebase, agents currently read raw source files — an
+approach whose token cost grows quadratically with task complexity, crowding out the context
+budget available for actual code generation. On a 50,000-line codebase, an agent performing a
+non-trivial refactor may consume over 100,000 tokens before writing a single line of code —
+and still produce an incomplete change plan because its discovery process was unbounded.
+
+This document specifies the **Codebase Map Format (CBMF)**, a structured, language-agnostic
+representation of codebases designed for machine consumption by AI coding agents. CBMF models
+a codebase as a directed graph: nodes are symbols (modules, classes, interfaces, functions,
+methods, variables) and edges are relationships (imports, calls, inherits, implements,
+overrides). Every symbol is reachable via a deterministic, human-readable path address.
+Signatures, docstring summaries, line ranges, and complexity metrics are first-class fields.
+
+A CBMF-enabled agent follows a three-phase cycle — **Orient, Navigate, Act** — loading
+compact graph data for orientation (~2,000–8,000 tokens) and issuing targeted graph queries
+for navigation, then reading raw source only for the specific symbols it will modify. Across
+two worked examples, CBMF reduces the context cost of pre-write discovery by 10–40× while
+simultaneously improving change completeness (by exposing cross-package dependency edges
+invisible to source-reading approaches).
+
+CBMF v0.1 defines the node schema, edge schema, path grammar, JSON serialization format,
+SQLite storage schema, and a normative CBMF server API. It is designed to be implemented in
+an afternoon by any team with tree-sitter familiarity, and consumed by any agent architecture
+that supports tool calls. The specification is offered as an open standard with a public
+community process.
 
 ---
 
 ## Table of Contents
 
 1. [Motivation & Problem Statement](#1-motivation--problem-statement)
-2. Prior Art Survey *(forthcoming)*
-3. Core Design Principles *(forthcoming)*
-4. Format Specification *(forthcoming)*
-5. Path Addressing System *(forthcoming)*
-6. The Agentic Operation Model *(forthcoming)*
-7. Worked Examples *(forthcoming)*
-8. Tooling & Implementation Guide *(forthcoming)*
-9. Open Questions & Future Work *(forthcoming)*
+2. [Prior Art Survey](#2-prior-art-survey)
+3. [Core Design Principles](#3-core-design-principles)
+4. [Format Specification](#4-format-specification)
+5. [Path Addressing System](#5-path-addressing-system)
+6. [The Agentic Operation Model](#6-the-agentic-operation-model)
+7. [Worked Examples](#7-worked-examples)
+8. [Tooling & Implementation Guide](#8-tooling--implementation-guide)
+9. [Open Questions & Future Work](#9-open-questions--future-work)
+10. [Conclusion](#10-conclusion)
+
+**Appendices**
+- [Appendix A: Quick Reference — Node & Edge Kinds](#appendix-a-quick-reference)
+- [Appendix B: CBMF vs. Prior Art Comparison Table](#appendix-b-cbmf-vs-prior-art)
+- [Appendix C: Normative References](#appendix-c-normative-references)
 
 ---
 
@@ -290,10 +329,6 @@ Section 9:
 
 The design of v0.1 deliberately reserves extension points for all of these. The format is
 versioned, and the schema is designed to be forward-compatible with future node and edge types.
-
----
-
-*Section 2: Prior Art Survey →*
 
 ---
 
@@ -684,10 +719,6 @@ designed to fill the full matrix.
 
 ---
 
-*Section 3: Core Design Principles →*
-
----
-
 ## 3. Core Design Principles
 
 CBMF's format specification does not emerge from arbitrary choices. Every structural decision
@@ -909,10 +940,6 @@ The five principles form a coherent decision framework, not an independent check
 
 When an extension to CBMF is proposed, it must be evaluated against this table. If it cannot be
 justified by at least one principle, it does not belong in the normative schema.
-
----
-
-*Section 4: Format Specification →*
 
 ---
 
@@ -1358,10 +1385,6 @@ Standard CBMF (`.cbmf`) is always a single JSON object.
 
 ---
 
-*Section 5: Path Addressing System →*
-
----
-
 ## 5. Path Addressing System
 
 The path addressing system is CBMF's most agent-facing feature. It is the mechanism by which
@@ -1712,10 +1735,6 @@ target documented in §9.
 
 ---
 
-*Section 6: The Agentic Operation Model →*
-
----
-
 ## 6. The Agentic Operation Model
 
 The format specification in §4 and §5 defines *what* CBMF contains. This section defines *how*
@@ -2043,10 +2062,6 @@ a data corruption that originates deep in the call stack). CBMF neighborhood que
 traversal, but agents SHOULD limit transitive expansion to a maximum depth (recommended: 5
 hops) to prevent context explosion. Beyond 5 hops, the agent SHOULD surface the intermediate
 call chain to the user and request guidance.
-
----
-
-*Section 7: Worked Examples →*
 
 ---
 
@@ -2618,10 +2633,6 @@ write code, not to understand architecture. This is the correct division of labo
 
 ---
 
-*Section 8: Tooling & Implementation Guide →*
-
----
-
 ## 8. Tooling & Implementation Guide
 
 A specification is only as useful as the tooling built against it. This section provides a
@@ -3080,10 +3091,6 @@ cbmf query project.cbmf --edges "services.auth.AuthService.verify_token" --kind 
 
 ---
 
-*Section 9: Open Questions & Future Work →*
-
----
-
 ## 9. Open Questions & Future Work
 
 No specification of this scope is complete at first draft. CBMF v0.1 resolves the core design
@@ -3330,6 +3337,193 @@ that is lightweight enough to move quickly but rigorous enough to prevent fragme
 
 ---
 
-*Section 10: Abstract & Appendices →*
+## 10. Conclusion
+
+Software is getting larger faster than context windows are getting wider. The fundamental
+mismatch between codebase scale and the token budget available to an AI agent is not a
+temporary limitation to be patched by bigger models — it is a structural property of the
+problem. Reading source code for orientation is a category error: raw text is the highest-
+fidelity but lowest-density representation of code structure, and orientation requires density,
+not fidelity.
+
+CBMF is a bet that the right response to this mismatch is a new artifact class: the codebase
+map. Not a documentation site, not an IDE index, not a vector store — a structured, portable,
+machine-readable graph that an agent can load in seconds, query in milliseconds, and use to
+plan precise, complete, safe code changes before touching a single source file.
+
+The case for CBMF rests on three claims, each substantiated in the preceding sections:
+
+**1. The problem is real and quantifiable.** §1 established that source-reading approaches
+scale quadratically with task complexity. On a 50k-LOC TypeScript monorepo, a cross-package
+interface change consumed ~82,000 tokens of pre-write discovery under the source-reading
+model. Under CBMF, the same discovery required ~1,500 tokens — and was more complete.
+The difference is not a rounding error; it is the difference between viable and unviable
+at commercial scale.
+
+**2. No existing system fills the gap.** §2 surveyed eight prior systems across four decades.
+Each was correctly designed for its era and use case. ctags is for editor navigation. LSP is
+for interactive IDE intelligence. LSIF is for static code hosting. Kythe is for Google-scale
+infrastructure. None produces a portable, compact, graph-structured artifact with agent-
+semantics (summaries, signatures, call graphs, path addressing) in a single file an agent can
+load cold. The gap is real, documented, and addressable.
+
+**3. The design is principled and implementable.** §3–§8 specify CBMF with enough precision
+that a generator can be built today. The five design principles provide a decision procedure
+for every ambiguous design choice. The four-stage generator pipeline maps onto existing tools
+(tree-sitter, mypy, TypeScript compiler API) that language tooling teams already use. The
+CBMF server API is six endpoints. The SQLite schema is twenty lines. This is not a research
+proposal — it is an engineering specification.
+
+### What We Are Asking For
+
+CBMF v0.1 is a Request for Comment. We are asking for three things from the community:
+
+**From language tooling teams:** Build generators. The reference generator `cbmf-python` is
+the starting point; generators for Go, TypeScript, Rust, and Java are the immediate priority.
+Each generator should run the conformance test suite and report results. Feedback on the path
+construction rules, the type expression format, and the edge resolution algorithm is especially
+valuable at this stage.
+
+**From AI agent teams:** Build against the CBMF server API. The three-phase Orient/Navigate/Act
+cycle (§6) is a proposed architecture, not a decree — agent teams will discover what works and
+what does not in practice. Measurement of actual context reduction ratios, changes in task
+completion rates, and failure mode characterization will inform v0.2.
+
+**From the broader community:** Challenge the design. The five principles in §3 are explicit so
+they can be argued with. If there is a design choice in §4–§5 that fails a principle without
+justification, or a principle that should be replaced with a better one, the spec is
+stronger for the challenge. The open questions in §9 are genuine — solutions to the dynamic
+dispatch problem, the embedding integration question, and the multi-repo federation problem
+will determine whether CBMF becomes the foundation for the next generation of AI-assisted
+software engineering or a well-intentioned footnote.
+
+The map is drawn. The territory awaits.
 
 ---
+
+## Appendix A: Quick Reference
+
+### A.1 Node Kinds
+
+| Kind | Represents | Key additional fields |
+|---|---|---|
+| `module` | Source file / compilation unit | `file`, `language`, `loc` |
+| `class` | Class or struct definition | `type_params`, `is_dataclass` |
+| `interface` | Interface, Protocol, Trait, Typeclass | `type_params` |
+| `function` | Module-level function | `parameters`, `return_type`, `is_async`, `raises` |
+| `method` | Class or interface method | All function fields + `is_static`, `is_property`, `is_constructor`, `is_override` |
+| `variable` | Module-level variable or constant | `type`, `is_const`, `value` |
+
+### A.2 Edge Kinds
+
+| Kind | Source → Target | Semantics |
+|---|---|---|
+| `contains` | module/class/interface → any | Lexical containment (ownership) |
+| `imports` | module → module | File-level import/require |
+| `calls` | function/method → function/method | Invocation |
+| `inherits` | class → class | Extends / subclasses |
+| `implements` | class → interface | Fulfills contract |
+| `overrides` | method → method | Overrides parent method |
+| `references` | function/method/variable → any | Non-call structural usage |
+
+### A.3 Required Fields by Node Kind
+
+| Field | module | class | interface | function | method | variable |
+|---|---|---|---|---|---|---|
+| `id` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `kind` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `path` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `name` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `summary` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `line_range` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `visibility` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `is_abstract` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `file` | ✓ | — | — | — | — | — |
+| `language` | ✓ | — | — | — | — | — |
+| `parameters` | — | — | — | ✓ | ✓ | — |
+| `return_type` | — | — | — | ✓ | ✓ | — |
+| `is_async` | — | — | — | ✓ | ✓ | — |
+| `is_generator` | — | — | — | ✓ | ✓ | — |
+| `is_static` | — | — | — | — | ✓ | — |
+| `is_property` | — | — | — | — | ✓ | — |
+| `is_constructor` | — | — | — | — | ✓ | — |
+| `type` | — | — | — | — | — | ✓ |
+| `is_const` | — | — | — | — | — | ✓ |
+
+### A.4 Path Construction Quick Reference
+
+```
+file path → module path:
+  src/services/auth.py  →  services.auth
+  src/models/__init__.py → models
+
+class:   {module_path}.{ClassName}
+method:  {class_path}.{method_name}
+function:{module_path}.{function_name}
+variable:{module_path}.{VARIABLE_NAME}
+overload:{base_path}[overload:N]       (N = 0-indexed source order)
+lambda:  {parent_path}.<lambda:LINE>
+```
+
+---
+
+## Appendix B: CBMF vs. Prior Art
+
+| Requirement | ctags | LSP | LSIF | tree-sitter | Kythe | Aider repo-map | **CBMF v0.1** |
+|---|---|---|---|---|---|---|---|
+| Portable file artifact | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | **✓** |
+| Language-agnostic | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | **✓** |
+| Typed signatures | ✗ | ✓† | ~‡ | ✗ | ✓ | ✗ | **✓** |
+| Docstring summaries | ✗ | ✓† | ~‡ | ✗ | ✓ | ~ | **✓** |
+| Call graph edges | ✗ | ✓† | ✗ | ✗ | ✓ | ✗ | **✓** |
+| Import/dep edges | ✗ | ✓† | ✗ | ✗ | ✓ | ✗ | **✓** |
+| Inheritance edges | ✗ | ✓† | ~ | ✗ | ✓ | ✗ | **✓** |
+| Path addressing | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | **✓** |
+| Agent-scale compact | ✓ | N/A | ✗ | N/A | ✗ | ✓ | **✓** |
+| Normative schema | ~ | ✓ | ✓ | N/A | ✓ | ✗ | **✓** |
+| Offline / no server | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | **✓** |
+| Graph-query ready | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | **✓** |
+
+†Via live language server process only — not portable as a static artifact  
+‡As rendered Markdown strings in hover text, not structured records
+
+---
+
+## Appendix C: Normative References
+
+The following documents and standards are referenced normatively in this specification.
+Implementors MUST be familiar with their relevant sections.
+
+1. **RFC 2119** — Bradner, S. "Key words for use in RFCs to Indicate Requirement Levels."
+   IETF, March 1997. https://datatracker.ietf.org/doc/html/rfc2119
+
+2. **RFC 8259** — Bray, T. "The JavaScript Object Notation (JSON) Data Interchange Format."
+   IETF, December 2017. https://datatracker.ietf.org/doc/html/rfc8259
+
+3. **JSON Schema Draft 2020-12** — Wright, A., Andrews, H., Hutton, B. et al.
+   https://json-schema.org/draft/2020-12/schema
+
+4. **ISO/IEC 9075** — SQL standard (for SQLite conformance in CBMF storage format).
+
+5. **UUIDv5 (RFC 4122)** — Leach, P., Mealling, M., Salz, R. "A Universally Unique
+   IDentifier (UUID) URN Namespace." IETF, July 2005.
+   https://datatracker.ietf.org/doc/html/rfc4122
+
+6. **tree-sitter** — Brunsfeld, M. et al. https://tree-sitter.github.io/tree-sitter/
+
+7. **Language Server Protocol Specification 3.17** — Microsoft.
+   https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
+
+8. **LSIF Specification** — Microsoft.
+   https://microsoft.github.io/language-server-protocol/specifications/lsif/0.6.0/specification/
+
+9. **Kythe Schema** — Google. https://kythe.io/docs/schema/
+
+10. **Liu, N. F. et al.** "Lost in the Middle: How Language Models Use Long Contexts."
+    arXiv:2307.03172, 2023.
+
+---
+
+*End of CBMF Specification v0.1.0*  
+*CBMF Working Group — https://github.com/cbmf/spec*
+
