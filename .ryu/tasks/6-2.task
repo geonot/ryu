@@ -1,12 +1,13 @@
 title: Implement /package slash command in core.py
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by:
 - 6-1
 created_at: '2026-05-01T01:36:42'
-updated_at: '2026-05-01T01:36:42'
-result: ''
+updated_at: '2026-05-01T01:39:41'
+result: Added _apply_package(), _cmd_package(), _cmd_packages(); wired into handle_slash_command();
+  updated /help
 description: Add _cmd_package(arg) and _cmd_packages() methods. /package <name> applies
   the named package (switches backend, model, provider, geo, region). /packages lists
   all defined packages with active marker. Wire into handle_slash_command(). Update
