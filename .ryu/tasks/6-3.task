@@ -1,0 +1,14 @@
+title: Apply default_package at startup in Ryu.__init__
+status: pending
+atomic: true
+priority: high
+blocked_by:
+- 6-1
+- 6-2
+created_at: '2026-05-01T01:36:42'
+updated_at: '2026-05-01T01:36:42'
+result: ''
+description: After Config.load() and create_backend(), if config.default_package is
+  set and a matching package exists, call _apply_package() to set model/provider/geo/region.
+  This ensures the default package is active from session start without needing a
+  slash command.
