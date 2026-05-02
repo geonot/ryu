@@ -1,0 +1,418 @@
+"""FreebieClient: waterfall LLM caller across ranked free OpenRouter models.
+
+Design contract
+---------------
+* On first call, loads the ranked list from FreeModelStore.
+* Iterates models best-first.
+* On *any* transient failure (rate-limit, 429, 502, 503, timeout, connection
+  error, upstream-provider error) the current model is immediately blacklisted
+  for the session and the next model is tried — **no sleep, no retry**.
+* On hard errors (e.g. 401 invalid key, malformed request) the error is raised
+  immediately; they are not recoverable via model rotation.
+* If all models are exhausted, raises ``FreebieExhaustedError``.
+
+Typical usage
+-------------
+    from ryu_ai.freebie import FreebieClient
+
+    client = FreebieClient(api_key="sk-or-...")
+    response = client.complete(
+        messages=[{"role": "user", "content": "Hello!"}],
+        system="You are helpful.",
+        max_tokens=512,
+    )
+    print(response["content"])
+    print("Used model:", response["model_used"])
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Iterator
+
+import httpx
+
+from .models import RankedFreeModel
+from .store import FreeModelStore
+
+log = logging.getLogger("ryu.freebie")
+
+OR_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+# HTTP status codes that indicate a transient upstream issue — rotate immediately.
+_TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+
+# Timeout for a single completion request (seconds).
+_DEFAULT_TIMEOUT = 120.0
+
+
+class FreebieExhaustedError(RuntimeError):
+    """Raised when all ranked free models have been tried and failed."""
+
+    def __init__(self, tried: list[str]) -> None:
+        self.tried = tried
+        super().__init__(
+            f"All {len(tried)} free model(s) failed or are rate-limited: "
+            + ", ".join(tried[:5])
+            + (" …" if len(tried) > 5 else "")
+        )
+
+
+class FreebieClient:
+    """Waterfall LLM client across ranked free OpenRouter models.
+
+    Parameters
+    ----------
+    api_key:
+        OpenRouter API key.
+    store:
+        FreeModelStore instance (created with default path if not provided).
+    timeout:
+        Per-request timeout in seconds.
+    tools_required:
+        If True, only consider models that advertise tool/function calling.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        store: FreeModelStore | None = None,
+        timeout: float = _DEFAULT_TIMEOUT,
+        tools_required: bool = False,
+    ) -> None:
+        self.api_key = api_key
+        self.timeout = timeout
+        self.tools_required = tools_required
+
+        self._store = store or FreeModelStore()
+        self._store.load()
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.7,
+        tools: list[dict[str, Any]] | None = None,
+        stream: bool = False,
+    ) -> dict[str, Any]:
+        """Send *messages* to the best available free model.
+
+        Returns a dict with keys:
+            content (str):       The model's text reply.
+            model_used (str):    The model ID that produced the response.
+            usage (dict):        Token counts from the API.
+            tried (list[str]):   All models attempted (for diagnostics).
+        """
+        ranked = self._store.get_ranked(tools_required=bool(tools) or self.tools_required)
+        if not ranked:
+            # Try loading in case store was empty on init
+            self._store.load()
+            ranked = self._store.get_ranked(tools_required=bool(tools) or self.tools_required)
+        if not ranked:
+            raise FreebieExhaustedError([])
+
+        tried: list[str] = []
+        for model in ranked:
+            tried.append(model.id)
+            log.debug("freebie: trying model %s", model.id)
+            try:
+                result = self._call(
+                    model.id,
+                    messages=messages,
+                    system=system,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    tools=tools,
+                )
+                result["tried"] = tried
+                log.info("freebie: success with %s (tried %d)", model.id, len(tried))
+                return result
+            except _TransientError as exc:
+                log.info("freebie: %s transient failure (%s), advancing to next", model.id, exc)
+                self._store.mark_session_failure(model.id)
+                continue
+            except Exception as exc:
+                # Hard / unexpected error — surface it immediately
+                log.warning("freebie: hard error from %s: %s", model.id, exc)
+                raise
+
+        raise FreebieExhaustedError(tried)
+
+    def complete_stream(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.7,
+    ) -> Iterator[tuple[str, str]]:
+        """Streaming variant.  Yields ``(chunk_text, model_id)`` tuples.
+
+        Falls back through ranked models on transient errors.  If a stream
+        begins but then breaks mid-way through, the partial result is lost and
+        the next model is tried from scratch.
+        """
+        ranked = self._store.get_ranked(tools_required=self.tools_required)
+        if not ranked:
+            self._store.load()
+            ranked = self._store.get_ranked(tools_required=self.tools_required)
+        if not ranked:
+            raise FreebieExhaustedError([])
+
+        tried: list[str] = []
+        for model in ranked:
+            tried.append(model.id)
+            try:
+                yield from self._call_stream(
+                    model.id,
+                    messages=messages,
+                    system=system,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
+                return  # stream completed successfully
+            except _TransientError as exc:
+                log.info("freebie stream: %s transient failure (%s), advancing", model.id, exc)
+                self._store.mark_session_failure(model.id)
+                continue
+            except Exception:
+                raise
+
+        raise FreebieExhaustedError(tried)
+
+    # ── Store / session management ────────────────────────────────────────────
+
+    def reset_session(self) -> None:
+        """Clear the session blacklist (e.g. to retry after a quiet period)."""
+        self._store.clear_session_failures()
+
+    def get_ranked(self) -> list[RankedFreeModel]:
+        return self._store.get_ranked(tools_required=self.tools_required)
+
+    def status(self) -> str:
+        ranked = self._store.get_ranked(tools_required=self.tools_required)
+        failed = self._store.session_failures
+        lines = [
+            f"FreebieClient: {len(ranked)} models available, {len(failed)} session failures",
+        ]
+        if failed:
+            lines.append("  Session blacklist: " + ", ".join(sorted(failed)))
+        if ranked:
+            lines.append(f"  Next model: {ranked[0].id} (score {ranked[0].composite_score:.1f})")
+        return "\n".join(lines)
+
+    # ── Internal HTTP calls ───────────────────────────────────────────────────
+
+    def _build_messages(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None,
+    ) -> list[dict[str, Any]]:
+        """Convert Anthropic-style messages to OpenAI chat format."""
+        out: list[dict[str, Any]] = []
+        if system:
+            out.append({"role": "system", "content": system})
+        for msg in messages:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                out.append({"role": role, "content": content})
+                continue
+            # Handle Anthropic block arrays
+            if isinstance(content, list):
+                text_parts: list[str] = []
+                tool_results: list[dict[str, Any]] = []
+                for block in content:
+                    bt = block.get("type")
+                    if bt == "text":
+                        text_parts.append(block.get("text", ""))
+                    elif bt == "tool_result":
+                        tool_results.append({
+                            "role": "tool",
+                            "tool_call_id": block.get("tool_use_id", ""),
+                            "content": block.get("content", ""),
+                        })
+                    elif bt == "tool_use":
+                        pass  # handled via assistant tool_calls
+                if tool_results:
+                    out.extend(tool_results)
+                if text_parts:
+                    out.append({"role": role, "content": "\n".join(text_parts)})
+            else:
+                out.append({"role": role, "content": str(content)})
+        return out
+
+    def _call(
+        self,
+        model_id: str,
+        messages: list[dict[str, Any]],
+        system: str | None,
+        max_tokens: int,
+        temperature: float,
+        tools: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        oai_messages = self._build_messages(messages, system)
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "messages": oai_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.get("name", ""),
+                        "description": t.get("description", ""),
+                        "parameters": t.get("input_schema", t.get("parameters", {})),
+                    },
+                }
+                for t in tools
+            ]
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = httpx.post(
+                OR_CHAT_URL,
+                json=payload,
+                headers=headers,
+                timeout=self.timeout,
+            )
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            raise _TransientError(str(exc)) from exc
+
+        _check_status(resp)
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise _TransientError(f"Invalid JSON response: {exc}") from exc
+
+        # OpenRouter sometimes returns HTTP 200 with an error object
+        if "error" in data:
+            err = data["error"]
+            code = err.get("code", 0)
+            msg = err.get("message", str(err))
+            if code in (429, 500, 502, 503, 504) or "rate" in msg.lower():
+                raise _TransientError(f"API error {code}: {msg}")
+            raise RuntimeError(f"API error {code}: {msg}")
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise _TransientError("Empty choices in response")
+
+        choice = choices[0]
+        finish = choice.get("finish_reason", "")
+        if finish == "error":
+            raise _TransientError("finish_reason=error")
+
+        message = choice.get("message", {})
+        content = message.get("content", "") or ""
+
+        # Handle tool calls
+        tool_calls_raw = message.get("tool_calls") or []
+        tool_calls_out: list[dict[str, Any]] = []
+        for tc in tool_calls_raw:
+            try:
+                args = json.loads(tc.get("function", {}).get("arguments", "{}"))
+            except (json.JSONDecodeError, TypeError):
+                args = {}
+            tool_calls_out.append({
+                "id": tc.get("id", ""),
+                "name": tc.get("function", {}).get("name", ""),
+                "input": args,
+            })
+
+        return {
+            "content": content,
+            "tool_calls": tool_calls_out,
+            "model_used": model_id,
+            "usage": data.get("usage", {}),
+            "finish_reason": finish,
+        }
+
+    def _call_stream(
+        self,
+        model_id: str,
+        messages: list[dict[str, Any]],
+        system: str | None,
+        max_tokens: int,
+        temperature: float,
+    ) -> Iterator[tuple[str, str]]:
+        oai_messages = self._build_messages(messages, system)
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "messages": oai_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        try:
+            with httpx.stream(
+                "POST",
+                OR_CHAT_URL,
+                json=payload,
+                headers=headers,
+                timeout=self.timeout,
+            ) as resp:
+                _check_status(resp)
+                for line in resp.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        return
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    if "error" in chunk:
+                        err = chunk["error"]
+                        code = err.get("code", 0)
+                        msg = err.get("message", str(err))
+                        if code in (429, 500, 502, 503, 504) or "rate" in msg.lower():
+                            raise _TransientError(f"Stream error {code}: {msg}")
+                        raise RuntimeError(f"Stream error {code}: {msg}")
+                    delta = (
+                        chunk.get("choices", [{}])[0]
+                        .get("delta", {})
+                        .get("content", "") or ""
+                    )
+                    if delta:
+                        yield delta, model_id
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            raise _TransientError(str(exc)) from exc
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+class _TransientError(Exception):
+    """Internal signal: this model should be skipped, try the next one."""
+
+
+def _check_status(resp: httpx.Response) -> None:
+    """Raise _TransientError on recoverable HTTP errors, RuntimeError on hard ones."""
+    if resp.status_code in _TRANSIENT_HTTP:
+        raise _TransientError(f"HTTP {resp.status_code}")
+    if resp.status_code == 401:
+        raise RuntimeError("OpenRouter: invalid API key (HTTP 401)")
+    if resp.status_code == 400:
+        # Could be a model-specific issue; treat as transient so we try next
+        raise _TransientError(f"HTTP 400: {resp.text[:200]}")
+    if resp.status_code != 200:
+        raise _TransientError(f"HTTP {resp.status_code}")

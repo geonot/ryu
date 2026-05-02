@@ -20,7 +20,7 @@ ryu-ai = "tui:main"
 ryu-cli = "ryu_ai.core:main"
 
 [tool.setuptools]
-packages = ["ryu_ai"]
+packages = ["ryu_ai", "ryu_ai.freebie"]
 py-modules = ["tui"]
 
 [tool.setuptools.package-data]

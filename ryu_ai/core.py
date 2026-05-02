@@ -122,6 +122,12 @@ class Ryu:
             return self._cmd_project()
         elif cmd == "/help":
             return self._cmd_help()
+        elif cmd == "/free":
+            return self._cmd_free(arg)
+        elif cmd == "/free-refresh":
+            return self._cmd_free_refresh(arg)
+        elif cmd == "/freebie":
+            return self._cmd_freebie(arg)
         return None  # not a known command
 
     def _cmd_model(self, arg: str) -> str:
@@ -502,6 +508,106 @@ class Ryu:
             lines.append(f"package: {self.active_package}")
         return "\n".join(lines)
 
+    # ── freebie commands ──────────────────────────────────────────────
+
+    def _cmd_free(self, arg: str) -> str:
+        """List the current ranked free model table."""
+        try:
+            from .freebie import FreeModelStore
+        except ImportError as exc:
+            return f"freebie package unavailable: {exc}"
+        store = FreeModelStore()
+        store.load()
+        if store.is_empty():
+            return (
+                "No free model rankings found.\n"
+                "Run /free-refresh to fetch and benchmark free models."
+            )
+        active = getattr(self.config, "model", "")
+        limit = int(arg) if arg.isdigit() else 30
+        return store.format_table(limit=limit, active_model=active)
+
+    def _cmd_free_refresh(self, arg: str) -> str:
+        """Fetch + benchmark + rank all free OpenRouter models.
+
+        Usage:
+            /free-refresh            full benchmark run
+            /free-refresh fast       skip probes, rank by context length only
+        """
+        try:
+            from .freebie import refresh_free_models, FreeModelStore
+            from .backends import OpenRouterBackend
+        except ImportError as exc:
+            return f"freebie package unavailable: {exc}"
+
+        if not isinstance(self.api, OpenRouterBackend):
+            return "freebie requires the openrouter backend (switch with /backend openrouter)."
+
+        api_key = self.config.openrouter_api_key
+        if not api_key:
+            import os
+            api_key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            return "No OpenRouter API key found. Set openrouter_api_key in ~/.ryu/config.yml."
+
+        skip_probe = arg.strip().lower() in ("fast", "skip", "quick")
+        messages: list[str] = []
+
+        def _progress(msg: str) -> None:
+            messages.append(msg)
+            # Live-print so the user can see progress in the REPL
+            print(f"[freebie] {msg}")
+
+        store = FreeModelStore()
+        ranked, summary = refresh_free_models(
+            api_key,
+            store=store,
+            progress=_progress,
+            skip_probe=skip_probe,
+        )
+        if not ranked:
+            return f"Refresh failed: {summary}"
+        return (
+            f"{summary}\n"
+            + store.format_table(limit=20, active_model=getattr(self.config, 'model', ''))
+        )
+
+    def _cmd_freebie(self, arg: str) -> str:
+        """Show FreebieClient session status."""
+        try:
+            from .freebie import FreeModelStore
+        except ImportError as exc:
+            return f"freebie package unavailable: {exc}"
+
+        sub = arg.strip().lower()
+        store = FreeModelStore()
+        store.load()
+
+        if sub == "reset":
+            store.clear_session_failures()
+            return "Session blacklist cleared."
+
+        ranked = store.get_ranked()
+        failed = store.session_failures
+        lines = [
+            f"freebie status: {len(ranked)} models available, "
+            f"{len(store.get_all_ranked()) - len(ranked)} session-blacklisted",
+        ]
+        if failed:
+            lines.append("  Blacklisted this session: " + ", ".join(sorted(failed)))
+        if ranked:
+            top = ranked[0]
+            lines.append(
+                f"  Best available: {top.id}  "
+                f"(score {top.composite_score:.1f}: "
+                f"qual={top.quality_score:.1f} tput={top.throughput_score:.1f} "
+                f"avail={top.availability_score:.1f})"
+            )
+        if store.is_stale():
+            lines.append("  ⚠ Rankings are stale — run /free-refresh to update.")
+        lines.append("  /freebie reset    clear session blacklist")
+        return "\n".join(lines)
+
     @staticmethod
     def _cmd_help() -> str:
         return (
@@ -525,6 +631,11 @@ class Ryu:
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
+            "  /free [N]            Show ranked free model list (top N, default 30)\n"
+            "  /free-refresh        Fetch + benchmark all free OpenRouter models\n"
+            "  /free-refresh fast   Fast refresh: skip probes, rank by context length\n"
+            "  /freebie             Show FreebieClient session status\n"
+            "  /freebie reset       Clear the session model blacklist\n"
             "  /help                Show this help"
         )
 

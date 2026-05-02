@@ -17,6 +17,11 @@ ryu_ai.egg-info/dependency_links.txt
 ryu_ai.egg-info/entry_points.txt
 ryu_ai.egg-info/requires.txt
 ryu_ai.egg-info/top_level.txt
+ryu_ai/freebie/__init__.py
+ryu_ai/freebie/client.py
+ryu_ai/freebie/models.py
+ryu_ai/freebie/ranker.py
+ryu_ai/freebie/store.py
 ryu_ai/templates/crashover_prompt.txt
 ryu_ai/templates/custom_prompt_meta.txt
 ryu_ai/templates/custom_prompt_tools_section.txt
