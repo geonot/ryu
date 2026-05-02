@@ -1,11 +1,13 @@
 title: 'Build freebie/ranker.py: fetch, benchmark, and rank free models'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-05-01T19:34:37'
-updated_at: '2026-05-01T19:34:37'
-result: ''
+updated_at: '2026-05-01T19:38:51'
+result: 'Created ryu_ai/freebie/ranker.py: async parallel probing (quality 3-Q battery
+  + streaming throughput measurement), composite scoring (quality*0.6 + availability*0.2
+  + throughput*0.2), fast-path skip_probe mode, full refresh_free_models() entrypoint'
 description: 'Create ryu_ai/freebie/ranker.py with:
 
   - fetch_free_models(): calls OpenRouter API, filters prompt_price==0 && completion_price==0
