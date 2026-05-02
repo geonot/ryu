@@ -18,6 +18,7 @@ slow.  A progress callback is accepted so callers can stream status updates.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import time
 from typing import Any, Callable
@@ -102,7 +103,7 @@ def refresh_free_models(
         return ranked, f"Ranked {len(ranked)} free models (no probe, ordered by context length)."
 
     _prog(f"Probing {len(free_raw)} models (concurrency={concurrency})…")
-    ranked = asyncio.run(
+    ranked = _run_probe_sync(
         _probe_all(free_raw, api_key, concurrency=concurrency, progress=_prog)
     )
 
@@ -118,6 +119,46 @@ def refresh_free_models(
     )
     _prog(msg)
     return ranked, msg
+
+
+# ── Async runner ─────────────────────────────────────────────────────────────
+
+def _run_probe_sync(coro: Any) -> Any:
+    """Run *coro* synchronously, safe whether or not a loop is already running.
+
+    ``asyncio.run()`` raises RuntimeError when called from within a running
+    event loop (e.g. when the TUI drives us via ``asyncio.to_thread``).  In
+    that case we spin up a *new* event loop in a dedicated daemon thread and
+    block until it finishes, keeping the caller's thread free of loop
+    ownership.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop is None:
+        # No running loop — plain asyncio.run() is fine.
+        return asyncio.run(coro)
+
+    # A loop is already running (e.g. Textual TUI).  Execute the coroutine in
+    # a fresh thread that owns its own event loop so we don't interfere.
+    result: list[Any] = []
+    exc_box: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            result.append(asyncio.run(coro))
+        except BaseException as e:  # noqa: BLE001
+            exc_box.append(e)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(_runner)
+        future.result()  # blocks until the thread finishes
+
+    if exc_box:
+        raise exc_box[0]
+    return result[0]
 
 
 # ── Fetch ────────────────────────────────────────────────────────────────────

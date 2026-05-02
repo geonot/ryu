@@ -1,4 +1,5 @@
 # Changelog
+- **[106]** (2026-05-02 03:19) task_complete/finish show summary card, /reload and /rollback slash commands
 - **[105]** (2026-05-02 02:39) feat: add freebie package — free OpenRouter model manager with waterfall fallback
 
 - ryu_ai/freebie/__init__.py: clean public API (FreebieClient, refresh_free_models, get_ranked_free_models)
