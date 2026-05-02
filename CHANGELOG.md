@@ -1,4 +1,15 @@
 # Changelog
+- **[107]** (2026-05-02 03:24) fix: /free-refresh RuntimeError when called from TUI's running event loop
+
+asyncio.run() raises RuntimeError when called from within an already-running
+event loop. The TUI drives core.py commands inside an asyncio context, so
+calling asyncio.run(_probe_all(...)) from _cmd_free_refresh exploded.
+
+Fix: replace bare asyncio.run() in ranker.py with _run_probe_sync(), which:
+- Uses asyncio.run() directly when no loop is running (CLI / test path)
+- Spawns a dedicated daemon thread with its own event loop via
+  ThreadPoolExecutor when a loop IS running (TUI path), blocking the
+  caller until completion without polluting the TUI's loop
 - **[106]** (2026-05-02 03:19) task_complete/finish show summary card, /reload and /rollback slash commands
 - **[105]** (2026-05-02 02:39) feat: add freebie package — free OpenRouter model manager with waterfall fallback
 

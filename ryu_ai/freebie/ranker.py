@@ -42,13 +42,116 @@ _DEFAULT_CONCURRENCY = 4
 # Timeout for a single probe HTTP call (generous for slow free models).
 _PROBE_TIMEOUT = 60.0  # seconds
 
-# Quality probe: three short questions the model should answer correctly.
-_QUALITY_QUESTIONS = [
-    "What is 17 × 23?",
-    "If all bloops are razzles and all razzles are lazzles, are all bloops lazzles? Answer yes or no.",
-    "What is the chemical symbol for gold?",
+# ── Quality probe battery ────────────────────────────────────────────────────
+# Each entry: (question_text, checker_fn)
+# checker_fn(response_lower: str) -> float in [0.0, 1.0]
+#
+# The battery spans multiple difficulty tiers and skill dimensions so that
+# models which answer all easy questions correctly still spread out on the
+# harder / more nuanced ones.
+
+def _exact(fragments: list[str]):
+    """All fragments must appear → 1.0, else 0.0."""
+    def _check(r: str) -> float:
+        return 1.0 if all(f in r for f in fragments) else 0.0
+    return _check
+
+def _any_of(fragments: list[str]):
+    """At least one fragment must appear → 1.0, else 0.0."""
+    def _check(r: str) -> float:
+        return 1.0 if any(f in r for f in fragments) else 0.0
+    return _check
+
+def _not_contains(bad: list[str], good: list[str]):
+    """Good fragment present AND none of the bad ones → 1.0."""
+    def _check(r: str) -> float:
+        has_good = any(g in r for g in good)
+        has_bad = any(b in r for b in bad)
+        return 1.0 if has_good and not has_bad else 0.0
+    return _check
+
+def _number_close(target: float, tolerance: float = 0.01):
+    """Extract the first numeric token; award 1.0 if within tolerance * target."""
+    import re as _re
+    def _check(r: str) -> float:
+        nums = _re.findall(r"-?\d+(?:\.\d+)?", r)
+        for n in nums:
+            try:
+                if abs(float(n) - target) <= max(tolerance * abs(target), 1e-6):
+                    return 1.0
+            except ValueError:
+                pass
+        return 0.0
+    return _check
+
+# (question, weight, checker)
+# Weights sum to 10.0 so raw_score == normalised_score_out_of_10.
+_QUALITY_BATTERY: list[tuple[str, float, object]] = [
+    # ── Tier 1: Basic factual (weight 0.5 each) ──────────────────────────────
+    (
+        "What is the chemical symbol for gold? Reply with the symbol only.",
+        0.5,
+        _any_of(["au"]),
+    ),
+    (
+        "What is the capital of France? One word answer.",
+        0.5,
+        _any_of(["paris"]),
+    ),
+    # ── Tier 2: Arithmetic (weight 1.0 each) ─────────────────────────────────
+    (
+        "What is 17 × 23? Reply with the number only.",
+        1.0,
+        _number_close(391),
+    ),
+    (
+        "What is 144 ÷ 12? Reply with the number only.",
+        1.0,
+        _number_close(12),
+    ),
+    (
+        "What is 2 to the power of 10? Reply with the number only.",
+        1.0,
+        _number_close(1024),
+    ),
+    # ── Tier 3: Logic / reasoning (weight 1.5 each) ──────────────────────────
+    (
+        "If all bloops are razzles and all razzles are lazzles, are all bloops lazzles? "
+        "Answer with a single word: yes or no.",
+        1.5,
+        _not_contains(["no"], ["yes"]),
+    ),
+    (
+        "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. "
+        "How much does the ball cost in cents? Reply with the number only.",
+        1.5,
+        _number_close(5),
+    ),
+    # ── Tier 4: Instruction-following precision (weight 1.5 each) ────────────
+    (
+        "List exactly the three primary colours of light. "
+        "Use a comma-separated list, nothing else.",
+        1.5,
+        _exact(["red", "green", "blue"]),
+    ),
+    (
+        "Respond with ONLY the word 'acknowledged' — no punctuation, no other words.",
+        1.5,
+        _not_contains([" ", "."], ["acknowledged"]),
+    ),
 ]
-_QUALITY_EXPECTED = ["391", "yes", "au"]   # lowercase fragment that must appear
+
+# Total weight — used for normalisation.
+_BATTERY_TOTAL_WEIGHT: float = sum(w for _, w, _ in _QUALITY_BATTERY)
+
+# Single prompt that bundles all questions to minimise API round-trips.
+_QUALITY_PROMPT: str = (
+    "Answer each numbered question EXACTLY as instructed. "
+    "Output ONLY the answers, one per line, in the same order.\n\n"
+    + "\n".join(
+        f"{i+1}. {q}" for i, (q, _, _) in enumerate(_QUALITY_BATTERY)
+    )
+)
 
 # Short prompt used to measure throughput/TTFT.
 _THROUGHPUT_PROMPT = (
@@ -176,13 +279,30 @@ def _fetch_model_list(api_key: str) -> list[dict[str, Any]] | None:
 
 
 def _is_free(raw: dict[str, Any]) -> bool:
+    """Return True iff the model is zero-cost AND text-in / text-out only.
+
+    Multimodal models (image/audio/video input or non-text output) are excluded
+    because ryu only sends text and multimodal endpoints sometimes behave
+    differently when probed without their native media types.
+    """
     pricing = raw.get("pricing", {}) or {}
     try:
         prompt_p = float(pricing.get("prompt", 1) or 1)
         completion_p = float(pricing.get("completion", 1) or 1)
     except (TypeError, ValueError):
         return False
-    return prompt_p == 0.0 and completion_p == 0.0
+    if prompt_p != 0.0 or completion_p != 0.0:
+        return False
+
+    # Modality check: only accept "text->text" (exact) or missing/unknown.
+    arch = raw.get("architecture", {}) or {}
+    modality: str = (arch.get("modality") or "text->text").lower()
+    # Accept plain text->text; reject anything with image/audio/video on either side.
+    non_text_signals = ("image", "audio", "video", "file")
+    if any(sig in modality for sig in non_text_signals):
+        return False
+
+    return True
 
 
 def _raw_to_base(raw: dict[str, Any]) -> RankedFreeModel:
@@ -263,40 +383,48 @@ async def _run_probes(model_id: str, api_key: str) -> ProbeDetail:
 # ── Quality probe ─────────────────────────────────────────────────────────────
 
 async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
-    """Ask three questions and heuristically score the answers.
+    """Send the full quality battery in a single API call and score responses.
 
-    We avoid calling a separate LLM judge (which would cost money / quota) and
-    instead do simple keyword matching for well-defined correct answers.  A full
-    judge pass can be added later by extending this function.
+    Each question has an individual weight; partial credit is awarded so scores
+    spread continuously across 0–10 rather than clustering at 0 or 10.
+
+    Scoring:
+        raw_score = Σ(weight_i * checker_i(answer_i))
+        quality_raw = (raw_score / _BATTERY_TOTAL_WEIGHT) * 10.0
     """
     detail = ProbeDetail()
-    messages = [
-        {
-            "role": "user",
-            "content": (
-                "Answer each question concisely on its own line:\n"
-                + "\n".join(f"{i+1}. {q}" for i, q in enumerate(_QUALITY_QUESTIONS))
-            ),
-        }
-    ]
+    messages = [{"role": "user", "content": _QUALITY_PROMPT}]
     try:
         payload = {
             "model": model_id,
             "messages": messages,
-            "max_tokens": 100,
+            "max_tokens": 256,
             "temperature": 0,
         }
         resp_text, _ = await _post_chat(api_key, payload)
         detail.responded = True
+
         lines = [ln.strip().lower() for ln in resp_text.splitlines() if ln.strip()]
-        # Try to match each expected answer to any response line
-        score = 0.0
-        responses = []
-        for expected, q in zip(_QUALITY_EXPECTED, _QUALITY_QUESTIONS):
-            matched = any(expected in line for line in lines)
-            score += 10.0 / len(_QUALITY_EXPECTED) if matched else 0.0
-            responses.append(resp_text[:120])
-        detail.quality_raw = round(score, 2)
+        responses: list[str] = []
+        raw_score = 0.0
+
+        for idx, (_, weight, checker) in enumerate(_QUALITY_BATTERY):
+            # Best-effort line alignment: use the idx-th non-empty line, or fall
+            # back to scanning all lines for the first match.
+            candidate = lines[idx] if idx < len(lines) else ""
+            credit = checker(candidate)  # type: ignore[operator]
+            # If aligned line scored 0, give the model a chance via full-scan
+            # (handles models that emit extra blank lines or preamble).
+            if credit == 0.0:
+                for line in lines:
+                    alt = checker(line)  # type: ignore[operator]
+                    if alt > 0.0:
+                        credit = alt
+                        break
+            raw_score += weight * credit
+            responses.append(candidate[:120])
+
+        detail.quality_raw = round((raw_score / _BATTERY_TOTAL_WEIGHT) * 10.0, 2)
         detail.quality_responses = responses
     except Exception as exc:
         detail.error = str(exc)[:200]

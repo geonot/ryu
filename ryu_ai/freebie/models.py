@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 # Bump this when the probe methodology changes so stale scores are invalidated.
-PROBE_VERSION = "1"
+PROBE_VERSION = "2"
 
 
 @dataclass

@@ -70,6 +70,11 @@ class FreeModelStore:
     def get_ranked(self, tools_required: bool = False) -> list[RankedFreeModel]:
         """Return models sorted best-first, excluding session failures.
 
+        Only text->text models are ever returned; multimodal endpoints are
+        filtered at ranking time (``_is_free``) but we guard here as well
+        so that any models stored under an older probe version are also
+        excluded from active use.
+
         Args:
             tools_required: if True, only include models that advertise tool
                             support (supports_tools=True).
@@ -78,12 +83,17 @@ class FreeModelStore:
             m for m in self._models
             if m.id not in self._session_failures
             and (not tools_required or m.supports_tools)
+            and _is_text_only(m.modality)
         ]
         return sorted(out, key=lambda m: m.composite_score, reverse=True)
 
     def get_all_ranked(self) -> list[RankedFreeModel]:
-        """All models sorted best-first (including session failures)."""
-        return sorted(self._models, key=lambda m: m.composite_score, reverse=True)
+        """All text->text models sorted best-first (including session failures)."""
+        return sorted(
+            [m for m in self._models if _is_text_only(m.modality)],
+            key=lambda m: m.composite_score,
+            reverse=True,
+        )
 
     def is_stale(self) -> bool:
         """True if scores are older than SCORE_TTL or the store is empty."""
@@ -132,6 +142,13 @@ class FreeModelStore:
         if len(models) > limit:
             lines.append(f"  ... and {len(models) - limit} more")
         return "\n".join(lines)
+
+
+def _is_text_only(modality: str) -> bool:
+    """Return True iff the modality string represents pure text-in / text-out."""
+    m = (modality or "text->text").lower()
+    non_text = ("image", "audio", "video", "file")
+    return not any(sig in m for sig in non_text)
 
 
 def _human_age(seconds: float) -> str:
