@@ -10,6 +10,66 @@ from typing import Any
 
 import yaml
 
+# ── Package: a named configuration bundle ─────────────────────────────────────
+
+@dataclass
+class Package:
+    """A named bundle of backend/model/routing settings.
+
+    Defined under the ``packages:`` key in config YAML::
+
+        packages:
+          prime:
+            backend: bedrock
+            model: opus
+            provider: anthropic
+            geo: us
+            region: us-east-2
+          fast:
+            backend: bedrock
+            model: haiku
+            geo: global
+
+    Only fields explicitly present in the YAML are applied when the package
+    is activated; omitted fields are left at their current values.
+    """
+    name: str
+    backend: str | None = None
+    model: str | None = None
+    provider: str | None = None
+    geo: str | None = None
+    region: str | None = None
+    max_tokens: int | None = None
+
+    @classmethod
+    def from_dict(cls, name: str, data: dict[str, Any]) -> "Package":
+        return cls(
+            name=name,
+            backend=data.get("backend"),
+            model=data.get("model"),
+            provider=data.get("provider"),
+            geo=data.get("geo"),
+            region=data.get("region"),
+            max_tokens=int(data["max_tokens"]) if "max_tokens" in data else None,
+        )
+
+    def summary(self) -> str:
+        """Return a compact one-line description of the package settings."""
+        parts: list[str] = []
+        if self.backend:
+            parts.append(f"backend={self.backend}")
+        if self.model:
+            parts.append(f"model={self.model}")
+        if self.provider:
+            parts.append(f"provider={self.provider}")
+        if self.geo:
+            parts.append(f"geo={self.geo}")
+        if self.region:
+            parts.append(f"region={self.region}")
+        if self.max_tokens:
+            parts.append(f"max_tokens={self.max_tokens}")
+        return ", ".join(parts) if parts else "(empty)"
+
 log = logging.getLogger("ryu")
 
 # ── Project type presets ──────────────────────────────────────────────────────
@@ -69,12 +129,6 @@ DANGEROUS_COMMAND_PATTERNS: list[str] = [
 ]
 
 # ── Backend registry: model short-name → technical name per backend ──
-_EXE_DEV_ALIASES: dict[str, str] = {
-    "opus": "claude-opus-4-6",
-    "sonnet": "claude-sonnet-4-20250514",
-    "haiku": "claude-3-5-haiku-20241022",
-}
-
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "opus": "anthropic/claude-opus-4.6",
@@ -115,7 +169,6 @@ BEDROCK_PRICING: dict[str, dict[str, float]] = {
 }
 
 MODEL_ALIASES: dict[str, dict[str, str]] = {
-    "exe.dev": _EXE_DEV_ALIASES,
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
     "bedrock": dict(_MODEL_BEDROCK_ALIASES),
     "google": dict(_GOOGLE_ALIASES),
@@ -126,8 +179,6 @@ BACKEND_NAMES = list(MODEL_ALIASES.keys())
 
 @dataclass
 class Config:
-    proxy_subdomains: list[str] = field(default_factory=list)
-    current_proxy_index: int = 0
     backend: str = "bedrock"
     model: str = "anthropic.claude-sonnet-4-6"
     openrouter_api_key: str = ""
@@ -164,6 +215,9 @@ class Config:
     api_connect_timeout: float = 30.0
     api_write_timeout: float = 120.0
     dangerous_commands: str = "warn"  # warn | block | allow
+    # ── packages (named config bundles) ──────────────────────────────
+    packages: dict[str, "Package"] = field(default_factory=dict)
+    default_package: str = ""
     # ── project identity ──────────────────────────────────────────────
     project_name: str = ""
     project_type: str = ""  # rust | python | node | web-fullstack | go | java | cpp
@@ -171,18 +225,6 @@ class Config:
     build_command: str = ""
     run_command: str = ""
     test_command: str = ""
-
-    def get_proxy_url(self) -> str:
-        if not self.proxy_subdomains:
-            raise ValueError("No proxy subdomains configured")
-        subdomain = self.proxy_subdomains[self.current_proxy_index % len(self.proxy_subdomains)]
-        return f"https://{subdomain}.exe.xyz:8080"
-
-    def rotate_proxy(self) -> str:
-        if not self.proxy_subdomains:
-            raise ValueError("No proxy subdomains configured")
-        self.current_proxy_index = (self.current_proxy_index + 1) % len(self.proxy_subdomains)
-        return self.get_proxy_url()
 
     def get_context_dir(self) -> Path:
         return self.data_root / "context"
@@ -213,14 +255,19 @@ class Config:
 
         user_data = yaml.safe_load(user_config.read_text()) or {}
         for k, v in user_data.items():
-            if hasattr(cfg, k):
+            if k == "packages" and isinstance(v, dict):
+                cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+            elif hasattr(cfg, k):
                 setattr(cfg, k, v)
 
         project_config = project_config_path or (Path.cwd() / ".ryu" / "config.yml")
         if project_config.exists():
             project_data = yaml.safe_load(project_config.read_text()) or {}
             for k, v in project_data.items():
-                if hasattr(cfg, k):
+                if k == "packages" and isinstance(v, dict):
+                    # Project-level packages merge with (and override) user-level packages
+                    cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+                elif hasattr(cfg, k):
                     setattr(cfg, k, v)
 
         package_templates = Path(__file__).parent / "templates"

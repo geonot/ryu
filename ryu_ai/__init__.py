@@ -3,7 +3,6 @@
 from .backends import (
     Backend,
     BedrockBackend,
-    ExeDevBackend,
     GoogleBackend,
     OpenRouterBackend,
     create_backend,
@@ -17,7 +16,7 @@ from .tasks import TaskManager
 from .tools import ToolExecutor
 
 __all__ = [
-    "Backend", "BedrockBackend", "ExeDevBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
+    "Backend", "BedrockBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
     "BACKEND_NAMES", "Config", "MODEL_ALIASES",
     "ContextManager", "ConversationTurn",
     "Ryu", "main",

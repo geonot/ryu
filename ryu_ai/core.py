@@ -12,8 +12,8 @@ from typing import Any, List
 
 import yaml
 
-from .backends import Backend, OpenRouterBackend, create_backend
-from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config
+from .backends import Backend, create_backend
+from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
 from .context import ContextManager
 from .tools import ToolExecutor
 
@@ -45,6 +45,22 @@ class Ryu:
         self._system_prompt_mtime: float = 0.0
         # Cache the initial mode by building the system prompt once
         self._build_system_prompt()
+
+        # ── Active package tracking ────────────────────────────────────
+        # Populated by _apply_package(); None means no package active yet.
+        self.active_package: str | None = None
+
+        # Apply default_package if configured
+        if self.config.default_package:
+            pkg = self.config.packages.get(self.config.default_package)
+            if pkg:
+                self._apply_package(pkg)
+                log.info("Loaded default package '%s'", pkg.name)
+            else:
+                log.warning(
+                    "default_package '%s' not found in packages config",
+                    self.config.default_package,
+                )
 
     # ── cost tracking ─────────────────────────────────────────────────
     def _record_cost(self, resp: dict[str, Any]) -> None:
@@ -94,6 +110,10 @@ class Ryu:
             return self._cmd_geo(arg)
         elif cmd == "/region":
             return self._cmd_region(arg)
+        elif cmd == "/package":
+            return self._cmd_package(arg)
+        elif cmd == "/packages":
+            return self._cmd_packages()
         elif cmd == "/status":
             return self._cmd_status()
         elif cmd == "/context":
@@ -133,6 +153,7 @@ class Ryu:
         backend_key = self.api.backend_name
 
         # For openrouter: rich sub-commands
+        from .backends import OpenRouterBackend
         if backend_key == "openrouter" and isinstance(self.api, OpenRouterBackend):
             reg = self.api.registry
             parts = arg.split(None, 1) if arg else []
@@ -322,6 +343,110 @@ class Ryu:
             f"  /region rotate       Force rotate geo/region"
         )
 
+    # ── package commands ───────────────────────────────────────────────
+
+    def _apply_package(self, pkg: "Package") -> str:
+        """Apply a Package's settings to the live config + backend.
+
+        Returns a multi-line status string describing what changed.
+        """
+        lines: list[str] = [f"Package '{pkg.name}' applied:"]
+
+        # ── Backend switch (must happen first so model aliases resolve correctly) ──
+        if pkg.backend and pkg.backend != self.api.backend_name:
+            result = self._cmd_backend(pkg.backend)
+            lines.append(f"  {result.splitlines()[0]}")  # first line of backend switch msg
+
+        # ── Provider (Bedrock-only) ───────────────────────────────────────────────
+        if pkg.provider:
+            from .backends import BedrockBackend
+            if isinstance(self.api, BedrockBackend):
+                self.api.provider = pkg.provider
+                self.config.provider = pkg.provider
+                lines.append(f"  provider → {pkg.provider}")
+
+        # ── Geo (Bedrock-only) ────────────────────────────────────────────────────
+        if pkg.geo:
+            from .backends import BedrockBackend
+            if isinstance(self.api, BedrockBackend):
+                from .config import BEDROCK_GEOGRAPHIES
+                if pkg.geo in BEDROCK_GEOGRAPHIES:
+                    self.api.geo = pkg.geo
+                    self.config.geo = pkg.geo
+                    lines.append(f"  geo      → {pkg.geo}")
+                else:
+                    lines.append(f"  geo      → '{pkg.geo}' invalid (ignored)")
+
+        # ── Region (Bedrock-only) ─────────────────────────────────────────────────
+        if pkg.region:
+            from .backends import BedrockBackend
+            if isinstance(self.api, BedrockBackend):
+                self.api.region = pkg.region
+                self.config.aws_region = pkg.region
+                lines.append(f"  region   → {pkg.region}")
+
+        # ── Model (resolved via alias table for current backend) ──────────────────
+        if pkg.model:
+            result = self._cmd_model(pkg.model)
+            lines.append(f"  {result.splitlines()[0]}")
+
+        # ── max_tokens override ───────────────────────────────────────────────────
+        if pkg.max_tokens:
+            self.config.max_tokens = pkg.max_tokens
+            lines.append(f"  max_tokens → {pkg.max_tokens}")
+
+        # ── Show the resolved Bedrock model ID ────────────────────────────────────
+        from .backends import BedrockBackend
+        if isinstance(self.api, BedrockBackend):
+            lines.append(f"  full ID  → {self.api.build_model_id()}")
+
+        self.active_package = pkg.name
+        return "\n".join(lines)
+
+    def _cmd_package(self, arg: str) -> str:
+        """Switch to a named package, or show the active package if no arg."""
+        if not arg:
+            if self.active_package:
+                pkg = self.config.packages.get(self.active_package)
+                summary = pkg.summary() if pkg else "(definition not found)"
+                return f"Active package: {self.active_package} — {summary}"
+            return (
+                "No package active.\n"
+                "Use /package <name> to activate one.\n"
+                "Use /packages to list available packages."
+            )
+
+        name = arg.strip()
+        pkg = self.config.packages.get(name)
+        if pkg is None:
+            available = ", ".join(self.config.packages) or "(none)"
+            return f"Package '{name}' not found. Available: {available}"
+
+        return self._apply_package(pkg)
+
+    def _cmd_packages(self) -> str:
+        """List all defined packages."""
+        pkgs = self.config.packages
+        if not pkgs:
+            return (
+                "No packages defined.\n\n"
+                "Add a 'packages:' section to ~/.ryu/config.yml or .ryu/config.yml:\n\n"
+                "  packages:\n"
+                "    prime:\n"
+                "      backend: bedrock\n"
+                "      model: opus\n"
+                "      provider: anthropic\n"
+                "      geo: us\n\n"
+                "  default_package: prime"
+            )
+        lines = ["Packages:"]
+        for name, pkg in pkgs.items():
+            active = " ← active" if name == self.active_package else ""
+            default = " [default]" if name == self.config.default_package else ""
+            lines.append(f"  {name}{active}{default}")
+            lines.append(f"    {pkg.summary()}")
+        return "\n".join(lines)
+
     def _cmd_project(self) -> str:
         cfg = self.config
         cmds = cfg.get_effective_commands()
@@ -373,12 +498,16 @@ class Ryu:
             f"cost:    ${self.session_cost:.4f}",
             f"mode:    {self.get_system_mode_display()}",
         ])
+        if self.active_package:
+            lines.append(f"package: {self.active_package}")
         return "\n".join(lines)
 
     @staticmethod
     def _cmd_help() -> str:
         return (
             "Slash commands:\n"
+            "  /package [name]      Activate a named config package (or show active)\n"
+            "  /packages            List all defined packages\n"
             "  /model [name]        Show or set the model (alias or raw name)\n"
             "  /models              List model aliases for the current backend\n"
             "  /models <query>      Search models by name\n"

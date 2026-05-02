@@ -1,4 +1,4 @@
-"""Backend ABC and concrete implementations (exe.dev, OpenRouter)."""
+"""Backend ABC and concrete implementations (OpenRouter, Google, Bedrock)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from .config import (
     Config,
 )
 from .models import get_openrouter_registry
-
 log = logging.getLogger("ryu")
 
 
@@ -41,129 +40,6 @@ class Backend(ABC):
     @property
     @abstractmethod
     def backend_name(self) -> str: ...
-
-
-class ExeDevBackend(Backend):
-    MAX_429_RETRIES_PER_SUBDOMAIN = 1
-    MAX_402_RETRIES_PER_SUBDOMAIN = 1
-    MAX_503_RETRIES = 3
-    RETRY_503_SLEEP = 30
-    MAX_CONNECT_RETRIES = 3
-    MAX_TIMEOUT_RETRIES = 5
-    CONNECT_RETRY_BACKOFF = [2, 5, 10]
-    TIMEOUT_RETRY_BACKOFF = [5, 10, 20, 30, 60]
-
-    def __init__(self, config: Config):
-        self.config = config
-
-    @property
-    def backend_name(self) -> str:
-        return "exe.dev"
-
-    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
-        tools = getattr(self.config, "tools", [])
-        api_tools = [{k: v for k, v in t.items() if k != "composed"} for t in tools]
-        payload = {
-            "model": self.config.model,
-            "max_tokens": self.config.max_tokens,
-            "tools": api_tools,
-            "messages": messages,
-        }
-        if system:
-            payload["system"] = system
-
-        num_subdomains = len(self.config.proxy_subdomains)
-        max_429_total = num_subdomains * self.MAX_429_RETRIES_PER_SUBDOMAIN
-        max_402_total = num_subdomains * self.MAX_402_RETRIES_PER_SUBDOMAIN
-        retries_429 = 0
-        retries_402 = 0
-        retries_503 = 0
-        retries_connect = 0
-        retries_timeout = 0
-
-        timeout = httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=self.config.api_write_timeout, pool=30.0)
-        with httpx.Client(timeout=timeout) as client:
-            while True:
-                proxy_url = self.config.get_proxy_url()
-                try:
-                    resp = client.post(proxy_url, json=payload, headers={"Content-Type": "application/json"})
-                except httpx.ConnectError as e:
-                    retries_connect += 1
-                    if retries_connect >= self.MAX_CONNECT_RETRIES:
-                        raise Exception(
-                            f"Connection failed after {retries_connect} retries to {proxy_url}: {e}\n"
-                            "Check that the proxy host is reachable and DNS resolves correctly."
-                        ) from e
-                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
-                    new_url = self.config.rotate_proxy()
-                    log.warning("Connection error to %s (%s), rotating to %s, sleeping %ds", proxy_url, e, new_url, sleep_time)
-                    time.sleep(sleep_time)
-                    continue
-                except httpx.TimeoutException as e:
-                    retries_timeout += 1
-                    if retries_timeout >= self.MAX_TIMEOUT_RETRIES:
-                        timeout_type = type(e).__name__
-                        raise Exception(
-                            f"{timeout_type} after {retries_timeout} retries to {proxy_url}: {e}\n"
-                            "The server may be overloaded or unreachable."
-                        ) from e
-                    sleep_time = self.TIMEOUT_RETRY_BACKOFF[min(retries_timeout - 1, len(self.TIMEOUT_RETRY_BACKOFF) - 1)]
-                    new_url = self.config.rotate_proxy()
-                    log.warning("Timeout to %s (%s), rotating to %s, sleeping %ds", proxy_url, type(e).__name__, new_url, sleep_time)
-                    time.sleep(sleep_time)
-                    continue
-                except httpx.NetworkError as e:
-                    retries_connect += 1
-                    if retries_connect >= self.MAX_CONNECT_RETRIES:
-                        raise Exception(
-                            f"Network error after {retries_connect} retries to {proxy_url}: {e}\n"
-                            "Check your network connection."
-                        ) from e
-                    sleep_time = self.CONNECT_RETRY_BACKOFF[min(retries_connect - 1, len(self.CONNECT_RETRY_BACKOFF) - 1)]
-                    new_url = self.config.rotate_proxy()
-                    log.warning("Network error to %s (%s), rotating to %s, sleeping %ds", proxy_url, e, new_url, sleep_time)
-                    time.sleep(sleep_time)
-                    continue
-
-                retries_connect = 0
-
-                if resp.status_code == 200:
-                    retries_429 = 0
-                    retries_402 = 0
-                    retries_timeout = 0
-                    return resp.json()
-
-                if resp.status_code == 429:
-                    retries_429 += 1
-                    if retries_429 >= max_429_total:
-                        detail = resp.text[:500] if resp.text else "(empty)"
-                        raise Exception(f"API error 429 after {retries_429} retries across all subdomains: {detail}")
-                    old_url = proxy_url
-                    new_url = self.config.rotate_proxy()
-                    log.warning("429 from %s, rotating to %s", old_url, new_url)
-                    continue
-
-                if resp.status_code == 402:
-                    retries_402 += 1
-                    if retries_402 >= max_402_total:
-                        detail = resp.text[:500] if resp.text else "(empty)"
-                        raise Exception(f"API error 402 after {retries_402} retries across all subdomains: {detail}")
-                    old_url = proxy_url
-                    new_url = self.config.rotate_proxy()
-                    log.warning("402 from %s, rotating to %s", old_url, new_url)
-                    continue
-
-                if resp.status_code == 503:
-                    retries_503 += 1
-                    if retries_503 >= self.MAX_503_RETRIES:
-                        detail = resp.text[:500] if resp.text else "(empty)"
-                        raise Exception(f"API error 503 after {retries_503} retries: {detail}")
-                    log.warning("503 from %s, sleeping %ds", proxy_url, self.RETRY_503_SLEEP)
-                    time.sleep(self.RETRY_503_SLEEP)
-                    continue
-
-                detail = resp.text[:500] if resp.text else "(empty)"
-                raise Exception(f"API error {resp.status_code}: {detail}")
 
 
 # ── Shared OpenAI-format conversion helpers (used by OpenRouter and Google) ──
@@ -855,9 +731,7 @@ class BedrockBackend(Backend):
 
 def create_backend(config: Config) -> Backend:
     name = config.backend.lower().strip()
-    if name in ("exe.dev", "exe", "exedev"):
-        return ExeDevBackend(config)
-    elif name in ("openrouter", "or"):
+    if name in ("openrouter", "or"):
         return OpenRouterBackend(config)
     elif name in ("google", "gemini"):
         return GoogleBackend(config)

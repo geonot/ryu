@@ -91,7 +91,7 @@ class ChatInput(TextArea):
 
 
 class StatusBar(Static):
-    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0) -> None:
+    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0, active_package: str = "") -> None:
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
@@ -99,6 +99,7 @@ class StatusBar(Static):
         self._backend = backend
         self._model = model
         self._cost = cost
+        self._active_package = active_package
         super().__init__(self._format())
 
     def _format(self) -> str:
@@ -113,6 +114,8 @@ class StatusBar(Static):
             cwd_display = "…" + cwd_display[-29:]
         parts = []
         parts.append(f"v{self._version}")
+        if self._active_package:
+            parts.append(f"pkg:{self._active_package}")
         if self._backend:
             parts.append(f"{self._backend}:{model_short}")
         parts.append(f"sys:{self._sys_mode}")
@@ -122,7 +125,7 @@ class StatusBar(Static):
         parts.append(date_str)
         return " │ ".join(parts)
 
-    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None, cost: float | None = None) -> None:
+    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None, cost: float | None = None, active_package: str | None = None) -> None:
         if version is not None:
             self._version = version
         if cwd is not None:
@@ -137,6 +140,8 @@ class StatusBar(Static):
             self._model = model
         if cost is not None:
             self._cost = cost
+        if active_package is not None:
+            self._active_package = active_package
         self.update(self._format())
 
 
@@ -341,6 +346,7 @@ class RyuTUI(App):
             backend=self.ryu.api.backend_name,
             model=self.ryu.config.model,
             cost=self.ryu.session_cost,
+            active_package=self.ryu.active_package or "",
         )
 
     def _add_message(self, content: str, role: str) -> None:

@@ -1,4 +1,5 @@
 # Changelog
+- **[103]** (2026-04-23 01:09) Fix all review.md issues: H3 retries_timeout reset, M5 TUI startup error handling, M4 system prompt cache, M6 git add scope, M3 orphaned tool_use stubs, L4 YAML parse warning, L5 _git_save helper, L6 BEDROCK_PRICING date, L8 dangerous command docs
 - **[102]** (2026-04-23 00:45) Complete CBMF_SPEC.md: add abstract, conclusion, appendices, clean all scaffolding
 - **[101]** (2026-04-23 00:28) Add CBMF_SPEC.md with Section 1: Motivation & Problem Statement
 - **[100]** (2026-04-23 00:25) fix: handle string-typed edits/items in multi_file_edit (str has no attribute get)
