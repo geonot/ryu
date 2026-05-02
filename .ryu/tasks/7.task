@@ -1,0 +1,22 @@
+title: 'Build freebie package: free OpenRouter model manager with smart fallback'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-05-01T19:34:11'
+updated_at: '2026-05-01T19:34:11'
+result: ''
+description: 'Create ryu_ai/freebie/ package that:
+
+  1. Fetches all free models from OpenRouter API
+
+  2. Benchmarks/ranks them (quality probe + throughput measurement)
+
+  3. Maintains a persistent ranked list at ~/.ryu/freebie_models.json
+
+  4. Provides FreebieClient that auto-cascades through ranked free models on rate-limit/failure
+
+  5. Integrates /free-refresh slash command into core.py
+
+  6. Never retries failed/rate-limited models - immediately advances to next ranked
+  model'
