@@ -50,29 +50,40 @@ _PROBE_TIMEOUT = 60.0  # seconds
 # models which answer all easy questions correctly still spread out on the
 # harder / more nuanced ones.
 
+
 def _exact(fragments: list[str]):
     """All fragments must appear → 1.0, else 0.0."""
+
     def _check(r: str) -> float:
         return 1.0 if all(f in r for f in fragments) else 0.0
+
     return _check
+
 
 def _any_of(fragments: list[str]):
     """At least one fragment must appear → 1.0, else 0.0."""
+
     def _check(r: str) -> float:
         return 1.0 if any(f in r for f in fragments) else 0.0
+
     return _check
+
 
 def _not_contains(bad: list[str], good: list[str]):
     """Good fragment present AND none of the bad ones → 1.0."""
+
     def _check(r: str) -> float:
         has_good = any(g in r for g in good)
         has_bad = any(b in r for b in bad)
         return 1.0 if has_good and not has_bad else 0.0
+
     return _check
+
 
 def _number_close(target: float, tolerance: float = 0.01):
     """Extract the first numeric token; award 1.0 if within tolerance * target."""
     import re as _re
+
     def _check(r: str) -> float:
         nums = _re.findall(r"-?\d+(?:\.\d+)?", r)
         for n in nums:
@@ -82,7 +93,9 @@ def _number_close(target: float, tolerance: float = 0.01):
             except ValueError:
                 pass
         return 0.0
+
     return _check
+
 
 # (question, weight, checker)
 # Weights sum to 10.0 so raw_score == normalised_score_out_of_10.
@@ -139,6 +152,50 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         1.5,
         _not_contains([" ", "."], ["acknowledged"]),
     ),
+    # ── Tier 5: Multi-step logic & problem solving (weight 2.0 each) ──────────
+    (
+        "You have 3 boxes. One contains only apples, one contains only oranges, "
+        "and one contains both apples and oranges. All boxes are mislabeled. "
+        "What is the minimum number of fruits you must pick to correctly relabel "
+        "all boxes? Reply with the number only.",
+        2.0,
+        _number_close(1),
+    ),
+    (
+        "If today is Monday, what day is it three days after the day before "
+        "yesterday? One word answer, lowercase.",
+        2.0,
+        _any_of(["sunday"]),
+    ),
+    (
+        "A family has 4 daughters and each daughter has 1 brother. "
+        "How many children are there in the family total? Reply with the number only.",
+        2.0,
+        _number_close(5),
+    ),
+    # ── Tier 5: Nuanced reasoning (weight 2.0 each) ────────────────────────────
+    (
+        "Which word does not belong with the others: apple, banana, carrot, grape, "
+        "orange? One word answer, lowercase.",
+        2.0,
+        _any_of(["carrot"]),
+    ),
+    # ── Tier 6: Coding / algorithms (weight 2.5 each) ─────────────────────────
+    (
+        "Write a Python function that reverses a string without using slicing. "
+        "Use only a for loop and string concatenation. "
+        "Do not import any modules. Include the 'def' line and use 'return'.",
+        2.5,
+        _not_contains(["[::-1]", "reversed(", "import"], ["def", "return", "for"]),
+    ),
+    # ── Tier 6: Creative constraint task (weight 2.5 each) ─────────────────────
+    (
+        "Write a 4-line poem about AI where each line starts with a consecutive "
+        "letter from A to D. Format as: A[line] B[line] C[line] D[line] — each "
+        "on its own line, no extra text before or after.",
+        2.5,
+        _exact(["A", "B", "C", "D"]),
+    ),
 ]
 
 # Total weight — used for normalisation.
@@ -148,15 +205,11 @@ _BATTERY_TOTAL_WEIGHT: float = sum(w for _, w, _ in _QUALITY_BATTERY)
 _QUALITY_PROMPT: str = (
     "Answer each numbered question EXACTLY as instructed. "
     "Output ONLY the answers, one per line, in the same order.\n\n"
-    + "\n".join(
-        f"{i+1}. {q}" for i, (q, _, _) in enumerate(_QUALITY_BATTERY)
-    )
+    + "\n".join(f"{i + 1}. {q}" for i, (q, _, _) in enumerate(_QUALITY_BATTERY))
 )
 
 # Short prompt used to measure throughput/TTFT.
-_THROUGHPUT_PROMPT = (
-    "Count from 1 to 20, one number per line, nothing else."
-)
+_THROUGHPUT_PROMPT = "Count from 1 to 20, one number per line, nothing else."
 
 # Normalisation ceiling: models faster than this get a score of 10.
 _MAX_TOKENS_PER_SEC = 80.0
@@ -166,6 +219,7 @@ ProgressCB = Callable[[str], None]
 
 
 # ── Public entry point ───────────────────────────────────────────────────────
+
 
 def refresh_free_models(
     api_key: str,
@@ -203,7 +257,10 @@ def refresh_free_models(
     if skip_probe:
         ranked = _rank_without_probe(free_raw)
         store.save(ranked)
-        return ranked, f"Ranked {len(ranked)} free models (no probe, ordered by context length)."
+        return (
+            ranked,
+            f"Ranked {len(ranked)} free models (no probe, ordered by context length).",
+        )
 
     _prog(f"Probing {len(free_raw)} models (concurrency={concurrency})…")
     ranked = _run_probe_sync(
@@ -225,6 +282,7 @@ def refresh_free_models(
 
 
 # ── Async runner ─────────────────────────────────────────────────────────────
+
 
 def _run_probe_sync(coro: Any) -> Any:
     """Run *coro* synchronously, safe whether or not a loop is already running.
@@ -265,6 +323,7 @@ def _run_probe_sync(coro: Any) -> Any:
 
 
 # ── Fetch ────────────────────────────────────────────────────────────────────
+
 
 def _fetch_model_list(api_key: str) -> list[dict[str, Any]] | None:
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -323,6 +382,7 @@ def _raw_to_base(raw: dict[str, Any]) -> RankedFreeModel:
 
 # ── Fast ranking (no probe) ───────────────────────────────────────────────────
 
+
 def _rank_without_probe(raw_models: list[dict[str, Any]]) -> list[RankedFreeModel]:
     models = [_raw_to_base(r) for r in raw_models]
     max_ctx = max((m.context_length for m in models), default=1) or 1
@@ -331,12 +391,13 @@ def _rank_without_probe(raw_models: list[dict[str, Any]]) -> list[RankedFreeMode
         m.quality_score = 0.0
         m.throughput_score = 0.0
         m.availability_score = 0.0
-        m.composite_score = ctx_score * 0.5   # rough proxy
+        m.composite_score = ctx_score * 0.5  # rough proxy
         m.last_tested = time.time()
     return sorted(models, key=lambda m: (-m.composite_score, m.id))
 
 
 # ── Async probing ─────────────────────────────────────────────────────────────
+
 
 async def _probe_all(
     raw_models: list[dict[str, Any]],
@@ -351,7 +412,7 @@ async def _probe_all(
     async def probe_one(raw: dict[str, Any]) -> RankedFreeModel:
         model = _raw_to_base(raw)
         async with sem:
-            progress(f"  [{done[0]+1}/{total}] Probing {model.id}…")
+            progress(f"  [{done[0] + 1}/{total}] Probing {model.id}…")
             detail = await _run_probes(model.id, api_key)
             done[0] += 1
         model.probe = detail
@@ -381,6 +442,7 @@ async def _run_probes(model_id: str, api_key: str) -> ProbeDetail:
 
 
 # ── Quality probe ─────────────────────────────────────────────────────────────
+
 
 async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
     """Send the full quality battery in a single API call and score responses.
@@ -434,6 +496,7 @@ async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
 
 # ── Throughput probe ──────────────────────────────────────────────────────────
 
+
 async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
     """Measure TTFT and tokens/sec via a streaming request."""
     detail = ProbeDetail()
@@ -454,7 +517,9 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
     token_count = 0
     try:
         async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
-            async with client.stream("POST", OR_CHAT_URL, json=payload, headers=headers) as resp:
+            async with client.stream(
+                "POST", OR_CHAT_URL, json=payload, headers=headers
+            ) as resp:
                 if resp.status_code != 200:
                     detail.error = f"HTTP {resp.status_code}"
                     return detail
@@ -466,13 +531,15 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
                         break
                     try:
                         import json as _json
+
                         chunk = _json.loads(data_str)
                     except Exception:
                         continue
                     delta = (
                         chunk.get("choices", [{}])[0]
                         .get("delta", {})
-                        .get("content", "") or ""
+                        .get("content", "")
+                        or ""
                     )
                     if delta:
                         if ttft is None:
@@ -491,6 +558,7 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
 
 
 # ── Shared HTTP helper ────────────────────────────────────────────────────────
+
 
 async def _post_chat(
     api_key: str, payload: dict[str, Any]
@@ -514,6 +582,7 @@ async def _post_chat(
 
 
 # ── Score application ─────────────────────────────────────────────────────────
+
 
 def _apply_scores(model: RankedFreeModel, detail: ProbeDetail) -> None:
     """Populate model score fields from a completed ProbeDetail."""
