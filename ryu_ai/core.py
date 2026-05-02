@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, List
@@ -128,6 +129,10 @@ class Ryu:
             return self._cmd_free_refresh(arg)
         elif cmd == "/freebie":
             return self._cmd_freebie(arg)
+        elif cmd == "/reload":
+            return self._cmd_reload()
+        elif cmd == "/rollback":
+            return self._cmd_rollback()
         return None  # not a known command
 
     def _cmd_model(self, arg: str) -> str:
@@ -636,8 +641,59 @@ class Ryu:
             "  /free-refresh fast   Fast refresh: skip probes, rank by context length\n"
             "  /freebie             Show FreebieClient session status\n"
             "  /freebie reset       Clear the session model blacklist\n"
+            "  /reload              Reinstall ryu (pip install -e .) and restart\n"
+            "  /rollback            Revert last git commit, reinstall, and restart\n"
             "  /help                Show this help"
         )
+
+    # ── reload / rollback ─────────────────────────────────────────────
+
+    def _cmd_reload(self) -> str:
+        """Reinstall ryu from source then exec-replace the current process."""
+        repo_dir = Path(__file__).parent.parent.resolve()
+        pip = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-e", "."],
+            cwd=repo_dir, capture_output=True, text=True, timeout=120,
+        )
+        if pip.returncode != 0:
+            return f"pip install failed — aborting reload:\n{pip.stderr.strip()}"
+        # Re-exec the current process with the same arguments so the TUI
+        # picks up the freshly-installed code.
+        return "__RELOAD__"
+
+    def _cmd_rollback(self) -> str:
+        """Revert the last git commit (soft reset), reinstall, and restart."""
+        repo_dir = Path(__file__).parent.parent.resolve()
+
+        # Find current HEAD so we can report what we're rolling back
+        head = subprocess.run(
+            ["git", "log", "--oneline", "-1"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=15,
+        )
+        head_line = head.stdout.strip() if head.returncode == 0 else "unknown"
+
+        # Hard reset to one commit prior — keeps working tree clean
+        reset = subprocess.run(
+            ["git", "reset", "--hard", "HEAD~1"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=15,
+        )
+        if reset.returncode != 0:
+            return f"git reset failed:\n{reset.stderr.strip()}"
+
+        pip = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-e", "."],
+            cwd=repo_dir, capture_output=True, text=True, timeout=120,
+        )
+        if pip.returncode != 0:
+            return f"Rolled back but pip install failed:\n{pip.stderr.strip()}"
+
+        # Report what we landed on
+        new_head = subprocess.run(
+            ["git", "log", "--oneline", "-1"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=15,
+        )
+        new_line = new_head.stdout.strip() if new_head.returncode == 0 else "unknown"
+        return f"__ROLLBACK__:Rolled back from: {head_line}\nNow at:         {new_line}"
 
     # ── REPL ──────────────────────────────────────────────────────────
     def repl(self) -> None:

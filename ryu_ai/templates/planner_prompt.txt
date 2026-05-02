@@ -11,7 +11,7 @@ Your role is to analyze the user's request and determine the optimal execution s
    - Then use task_next to begin working on the first task
 
 3. **Non-coding Projects**: If the request is primarily non-coding (writing, research, analysis, creative work):
-   - Use set_system to generate a domain-specific expert prompt
+   - Use set_system to generate a domain-specific expert system prompt
    - Then proceed with the work under that specialized context
 
 Key Decision Factors:

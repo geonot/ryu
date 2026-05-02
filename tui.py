@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -69,6 +71,13 @@ class ToolBlock(Static):
 
 class ConversationPane(ScrollableContainer):
     pass
+
+
+class SummaryCard(Static):
+    """Displayed after task_complete / finish — shows work summary + version."""
+
+    def __init__(self, content: str) -> None:
+        super().__init__(content, markup=False)
 
 
 class ChatInput(TextArea):
@@ -203,6 +212,15 @@ class RyuTUI(App):
     ToolOutput {
         color: #888899;
         background: #0a0a12;
+    }
+    
+    SummaryCard {
+        width: 100%;
+        margin: 1 0 0 0;
+        padding: 0 1;
+        color: #00ff88;
+        border: solid #00ff88;
+        border-title-color: #00ff88;
     }
     
     Collapsible {
@@ -357,6 +375,14 @@ class RyuTUI(App):
         pane.mount(block)
         pane.scroll_end(animate=False)
 
+    def _add_summary_card(self, content: str, title: str = "complete") -> None:
+        """Mount a green summary card — used for task_complete and finish."""
+        pane = self.query_one("#conversation", ConversationPane)
+        card = SummaryCard(content)
+        card.border_title = title
+        pane.mount(card)
+        pane.scroll_end(animate=False)
+
     def _add_tool(self, tool_name: str, output: str | None = None) -> ToolBlock:
         pane = self.query_one("#conversation", ConversationPane)
         block = ToolBlock(tool_name, output)
@@ -366,6 +392,11 @@ class RyuTUI(App):
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
         block.update_output(output)
+
+    def _do_restart(self) -> None:
+        """Re-exec the current process to pick up newly installed code."""
+        self.exit()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
 
     def _set_processing(self, active: bool) -> None:
         self._processing = active
@@ -399,6 +430,17 @@ class RyuTUI(App):
             result = self.ryu.handle_slash_command(text)
             if result is not None:
                 self._add_message(text, "user")
+                if result == "__RELOAD__":
+                    self._add_summary_card("Reinstalled ryu — restarting...", title="reload")
+                    self._update_status()
+                    self.set_timer(0.4, self._do_restart)
+                    return
+                if result.startswith("__ROLLBACK__:"):
+                    body = result[len("__ROLLBACK__:"):]
+                    self._add_summary_card(body, title="rollback")
+                    self._update_status()
+                    self.set_timer(0.4, self._do_restart)
+                    return
                 self._add_message(result, "assistant")
                 self._update_status()
                 return
@@ -525,10 +567,21 @@ class RyuTUI(App):
                     return
 
                 if result.startswith("__FINISH__:"):
-                    finish_msg = result[len("__FINISH__:"):]
-                    self._update_tool(tb, f"Finished: {finish_msg}")
-                    context_cleared = True
-                    break
+                    summary_body = result[len("__FINISH__:"):]
+                    self._update_tool(tb, "Finished ✓")
+                    self._add_summary_card(summary_body, title="finish")
+                    self._update_status()
+                    # Context preserved — just stop the loop
+                    return
+
+                if result.startswith("__TASK_DONE__:"):
+                    summary_body = result[len("__TASK_DONE__:"):]
+                    self._update_tool(tb, "Task complete ✓")
+                    self._add_summary_card(summary_body, title="task complete")
+                    self._update_status()
+                    # Deliver result back to the model so it knows completion succeeded
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": summary_body})
+                    continue
 
                 if result.startswith("__COMPACT__:"):
                     compaction_summary = result[len("__COMPACT__:"):]
@@ -541,6 +594,7 @@ class RyuTUI(App):
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
 
             if context_cleared:
+                # clear_context was explicitly called — wipe the screen
                 pane = self.query_one("#conversation", ConversationPane)
                 pane.remove_children()
                 self._update_status()

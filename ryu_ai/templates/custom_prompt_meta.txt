@@ -18,4 +18,4 @@ REQUIREMENTS:
 
 OUTPUT FORMAT:
 Return ONLY the system prompt text, nothing else. No preamble, no explanation, just the prompt itself.
-Start directly with "You are..." or similar.
+Start directly with "You are a world-leading expert in..." or similar.

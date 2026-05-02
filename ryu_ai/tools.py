@@ -164,6 +164,9 @@ class ToolExecutor:
                 if result.startswith("__FINISH__:"):
                     results.append(f"{tool_name}: Finished")
                     return result
+                if result.startswith("__TASK_DONE__:"):
+                    results.append(f"{tool_name}: Task complete")
+                    return result
                 results.append(f"{tool_name}: {result}")
                 if result.startswith("Error") or "failed" in result.lower():
                     break
@@ -506,28 +509,64 @@ class ToolExecutor:
             task.get("created_at"),
         )
         tm.update_parent_status(task_id)
-        commit_info = self._auto_commit_task(task_id, task.get("title", ""))
-        return f"Task {task_id} marked complete" + (f": {result}" if result else "") + commit_info
+
+        # ── Bump version, commit everything, pip install ──────────────
+        cwd = Path.cwd().resolve()
+        repo_dir = Path(__file__).parent.parent.resolve()
+        is_ryu = cwd == repo_dir or cwd.is_relative_to(repo_dir)
+        version_file = cwd / "VERSION"
+        commit_line = ""
+        new_version = None
+        try:
+            commit_msg = f"task {task_id}: {task.get('title', '')}"
+            new_version, full_commit = self._git_save(cwd, version_file, commit_msg)
+            commit_line = f"\nCommitted: {full_commit}"
+            if is_ryu:
+                pip = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-e", "."],
+                    cwd=repo_dir, capture_output=True, text=True, timeout=120,
+                )
+                if pip.returncode == 0:
+                    commit_line += "\nReinstalled: pip install -e . ✓"
+                else:
+                    commit_line += f"\npip install failed: {pip.stderr.strip()}"
+        except RuntimeError:
+            # Nothing to commit or git unavailable — soft failure
+            pass
+
+        summary = self._build_task_summary(task_id, task, result, new_version)
+        return f"__TASK_DONE__:{summary}"
+
+    def _build_task_summary(
+        self, task_id: str, task: dict, result: str, version: int | None
+    ) -> str:
+        """Build the completion summary card returned to the TUI."""
+        title = task.get("title", "Untitled")
+        ver_line = f"v{version}" if version else ""
+        lines = [
+            "─" * 52,
+            f"✓ Task {task_id} Complete  {ver_line}".strip(),
+            f"  {title}",
+            "─" * 52,
+        ]
+        if result:
+            # Wrap result lines neatly
+            for ln in result.splitlines():
+                lines.append(f"  {ln}")
+        # Show pending sibling / parent tasks at a glance
+        tm = self.task_mgr
+        pending = [
+            t for t in tm.get_all_tasks()
+            if t.get("status") not in ("complete",) and t.get("id") != task_id
+        ]
+        if pending:
+            lines.append("")
+            lines.append(f"  {len(pending)} task(s) remaining")
+        lines.append("─" * 52)
+        return "\n".join(lines)
 
     def _auto_commit_task(self, task_id: str, title: str) -> str:
-        cwd = Path.cwd()
-        try:
-            status = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=cwd, capture_output=True, text=True, timeout=10,
-            )
-            if status.returncode != 0 or not status.stdout.strip():
-                return ""
-            subprocess.run(["git", "add", ".ryu/tasks/"], cwd=cwd, capture_output=True, text=True, timeout=15)
-            msg = f"task {task_id}: {title}"
-            commit = subprocess.run(
-                ["git", "commit", "-m", msg],
-                cwd=cwd, capture_output=True, text=True, timeout=15,
-            )
-            if commit.returncode == 0:
-                return f" | committed: {msg}"
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            pass
+        """Legacy helper kept for any external callers; now a no-op."""
         return ""
 
     def _exec_task_next(self) -> str:
@@ -891,6 +930,9 @@ class ToolExecutor:
             if result.startswith("__FINISH__:"):
                 results.append(f"Step {i + 1} ({tool_name}): Finished")
                 return result
+            if result.startswith("__TASK_DONE__:"):
+                results.append(f"Step {i + 1} ({tool_name}): Task complete")
+                return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
             if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
                 break
@@ -961,10 +1003,47 @@ class ToolExecutor:
             version, commit_msg = self._git_save(cwd, version_file, msg)
         except RuntimeError as e:
             return str(e)
+
+        pip_status = ""
         if is_ryu_project:
-            result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
-            if result.returncode != 0:
-                return f"Saved [{version}] but pip install failed: {result.stderr}"
-        self.messages = []
+            pip_result = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-e", "."],
+                cwd=repo_dir, capture_output=True, text=True, timeout=120,
+            )
+            if pip_result.returncode != 0:
+                return f"Saved [{version}] but pip install failed: {pip_result.stderr}"
+            pip_status = "pip install -e . ✓"
+
         self._append_changelog(cwd, version, msg)
-        return f"__FINISH__:{commit_msg}"
+
+        # Build rich summary — context is preserved (not cleared)
+        summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
+        return f"__FINISH__:{summary}"
+
+    def _build_finish_summary(
+        self, msg: str, version: int, commit_msg: str, pip_status: str, cwd: Path
+    ) -> str:
+        """Compose the completion summary card displayed in the TUI."""
+        lines = [
+            "─" * 52,
+            f"✓ Finished  v{version}",
+            "─" * 52,
+            f"  {msg}",
+            "",
+            f"  commit : {commit_msg}",
+        ]
+        if pip_status:
+            lines.append(f"  install: {pip_status}")
+        # Count pending tasks if a task store exists
+        try:
+            tm = self.task_mgr
+            pending = [
+                t for t in tm.get_all_tasks()
+                if t.get("status") not in ("complete",)
+            ]
+            if pending:
+                lines.append(f"  pending: {len(pending)} task(s) remaining")
+        except Exception:
+            pass
+        lines.append("─" * 52)
+        return "\n".join(lines)

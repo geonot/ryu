@@ -1,4 +1,13 @@
 # Changelog
+- **[105]** (2026-05-02 02:39) feat: add freebie package — free OpenRouter model manager with waterfall fallback
+
+- ryu_ai/freebie/__init__.py: clean public API (FreebieClient, refresh_free_models, get_ranked_free_models)
+- ryu_ai/freebie/models.py: RankedFreeModel + ProbeDetail dataclasses with full serialisation
+- ryu_ai/freebie/store.py: FreeModelStore — load/save ~/.ryu/freebie_models.json, session blacklist, format_table
+- ryu_ai/freebie/ranker.py: async parallel probing (quality battery + throughput stream), composite scoring (quality×0.6 + availability×0.2 + throughput×0.2), fast skip_probe mode
+- ryu_ai/freebie/client.py: FreebieClient waterfall — immediate-skip on rate-limit/502/503/timeout, session blacklist, streaming support, FreebieExhaustedError
+- core.py: /free, /free-refresh, /free-refresh fast, /freebie, /freebie reset slash commands
+- pyproject.toml: added ryu_ai.freebie subpackage
 - **[104]** (2026-05-02 01:10) remove ExeDevBackend + finish /package system
 - **[103]** (2026-04-23 01:09) Fix all review.md issues: H3 retries_timeout reset, M5 TUI startup error handling, M4 system prompt cache, M6 git add scope, M3 orphaned tool_use stubs, L4 YAML parse warning, L5 _git_save helper, L6 BEDROCK_PRICING date, L8 dangerous command docs
 - **[102]** (2026-04-23 00:45) Complete CBMF_SPEC.md: add abstract, conclusion, appendices, clean all scaffolding
