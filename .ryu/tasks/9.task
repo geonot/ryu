@@ -4,22 +4,11 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-05-01T20:59:29'
-updated_at: '2026-05-01T21:03:18'
-result: "Enhanced the evaluation battery in ryu_ai/freebie/ranker.py from 8 to 15\
-  \ questions (totaling 23.0 weight) with better differentiation across difficulty\
-  \ tiers:\n\n- Tier 1 (Basic Factual, 0.5 weight): 2 questions unchanged\n- Tier\
-  \ 2 (Arithmetic, 1.0 weight): 3 questions unchanged  \n- Tier 3 (Logic/Reasoning,\
-  \ 1.5 weight): 2 questions unchanged\n- Tier 4 (Instruction-following, 1.5 weight):\
-  \ 2 questions unchanged\n- **NEW Tier 5 - Multi-step Logic (2.0 weight): 3 questions**\
-  \ (boxes/oranges, Monday calculation, daughters/brothers)\n- **NEW Tier 5 - Nuanced\
-  \ Reasoning (2.0 weight): 1 question** (odd-one-out categorization)\n- **NEW Tier\
-  \ 6 - Coding/Algorithms (2.5 weight): 1 question** (Python string reversal without\
-  \ slicing)\n- **NEW Tier 6 - Creative Constraint (2.5 weight): 1 question** (4-line\
-  \ AI poem A-D format)\n\nThe harder tiers (5-6) represent 56.5% of total weight,\
-  \ creating ~2.2-point spread (7.83-10.0) for models that handle advanced reasoning,\
-  \ coding, and creative tasks correctly. All checkers use existing helper functions\
-  \ (_number_close, _any_of, _exact, _not_contains), prompt generation automatically\
-  \ includes all 15 questions, and ruff lint/format checks pass."
+updated_at: '2026-05-01T21:03:24'
+result: Enhanced evaluation battery from 8 to 15 questions. Added Tier 5 (multi-step
+  logic, nuanced reasoning) and Tier 6 (coding, creative) questions with higher weights
+  (2.0-2.5) for better differentiation among top performers. Hard tiers represent
+  56.5% of weight, creating 2.2-point spread (7.83-10.0). All checks pass.
 description: Expand the quality probe battery with more questions across additional
   difficulty tiers and skill dimensions. Current battery has 8 questions (weights
   totaling 10.0). Need to add more nuanced questions for harder tiers and additional
