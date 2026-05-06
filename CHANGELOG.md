@@ -1,4 +1,5 @@
 # Changelog
+- **[113]** (2026-05-06 05:16) feat: implement ryu_ai/client.py — Settings, ChatResponse, RyuClient
 - **[109]** (2026-05-02 03:50) freebie: granular quality battery (9 questions, weighted) + text->text-only filter
 - **[107]** (2026-05-02 03:24) fix: /free-refresh RuntimeError when called from TUI's running event loop
 
