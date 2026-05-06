@@ -3,6 +3,7 @@ pyproject.toml
 tui.py
 ryu_ai/__init__.py
 ryu_ai/backends.py
+ryu_ai/client.py
 ryu_ai/config.py
 ryu_ai/context.py
 ryu_ai/core.py
