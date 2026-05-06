@@ -2,45 +2,44 @@
 """bip39_complete.py — BIP-39 recovery phrase completion using ryu-ai.
 
 Given N seed words from a BIP-39 word list, ask an LLM to complete the phrase
-to a valid 12-word BIP-39 mnemonic.  The model is constrained to produce
-exactly (12 - N) words by setting max_tokens = 12 - N.
+to a valid 12-word BIP-39 mnemonic.
 
 Usage examples
 --------------
-    # Use the best available free OpenRouter model (auto-detected)
+    # Supply 3 explicit seed words
     python examples/bip39_complete.py abandon ability able
 
-    # Specify a provider and model explicitly via <provider>:<model>
-    python examples/bip39_complete.py --model openrouter:mistralai/mistral-7b-instruct \
-        abandon ability able
+    # Pick 3 words at random from the BIP-39 list and use them as seeds
+    python examples/bip39_complete.py --words 3
 
-    python examples/bip39_complete.py --model google:gemini-2.0-flash \
-        zoo zone zebra
+    # Run 5 independent generations (each gets a fresh random seed if --words used)
+    python examples/bip39_complete.py --words 3 --rounds 5
 
-    python examples/bip39_complete.py --model bedrock:sonnet \
-        legal robot ethics
-
-    # Supply an API key explicitly (otherwise read from env / ~/.ryu/config.yml)
-    python examples/bip39_complete.py --api-key sk-or-... abandon ability able
+    # Explicit model
+    python examples/bip39_complete.py --model google:gemini-2.0-flash --words 3
 
     # Show token usage and cost
-    python examples/bip39_complete.py --show-cost abandon ability able
+    python examples/bip39_complete.py --show-cost --words 3
 
 Notes
 -----
-* Free-model mode routes through FreebieClient (waterfall fallback across all
-  ranked free OpenRouter models) when no --model is given.
-* max_tokens is set to exactly (12 - N) so the model cannot over-generate.
-  The system prompt instructs it to output ONLY the missing words, separated
-  by spaces, with no punctuation, commentary, or extra text.
-* Valid N: 1 … 11.  N = 0 and N >= 12 are rejected.
+* When --words N is given, N words are sampled uniformly at random from
+  examples/words.txt (BIP-39 English wordlist, 1 word per line, 2048 words).
+* Validation pipeline per attempt:
+    1. Every output token must appear in the BIP-39 word list.
+    2. Total words (seed + generated) must equal exactly 12.
+    3. If either check fails the attempt is retried up to 6 times.
+* Only the final validated 12-word phrase is printed to stdout.
+* --rounds controls how many independent phrases to generate.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import random
 import sys
+from pathlib import Path
 
 # ── Allow running directly from the repo root without installing ──────────────
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -50,29 +49,60 @@ from ryu_ai.freebie import FreebieClient, FreebieExhaustedError
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# BIP-39 word list
+# ─────────────────────────────────────────────────────────────────────────────
+
+_WORDS_FILE = Path(__file__).parent / "words.txt"
+_MAX_RETRIES = 6
+
+
+def load_bip39_wordlist(path: Path = _WORDS_FILE) -> frozenset[str]:
+    """Load the BIP-39 English word list from *path* (1 word per line)."""
+    if not path.exists():
+        raise FileNotFoundError(
+            f"BIP-39 word list not found: {path}\n"
+            "Place the official 2048-word list at examples/words.txt"
+        )
+    words = {w.strip().lower() for w in path.read_text().splitlines() if w.strip()}
+    if len(words) < 2048:
+        raise ValueError(
+            f"Word list looks truncated: only {len(words)} entries (expected 2048)."
+        )
+    return frozenset(words)
+
+
+def sample_seed_words(n: int, wordlist: frozenset[str]) -> list[str]:
+    """Return *n* unique words sampled uniformly at random from *wordlist*."""
+    if n < 1 or n > 11:
+        raise ValueError(f"--words must be between 1 and 11 (got {n}).")
+    return random.sample(sorted(wordlist), n)   # sorted first → deterministic RNG
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # BIP-39 system prompt
 # ─────────────────────────────────────────────────────────────────────────────
 
-_SYSTEM_PROMPT = """\
-You are a BIP-39 mnemonic completion assistant.
+def _build_system_prompt(n_seed: int, n_needed: int) -> str:
+    return f"""\
+You are a BIP-39 mnemonic completion engine.
 
-The user will supply the first N words of a 12-word BIP-39 recovery phrase.
-Your task is to output EXACTLY the remaining (12 - N) words that complete a
-valid, well-formed BIP-39 mnemonic.
+The user will provide exactly {n_seed} seed word{"s" if n_seed != 1 else ""} \
+from the BIP-39 English word list.
+Your sole task: output the {n_needed} words that complete a 12-word BIP-39 mnemonic.
 
-Rules you MUST follow:
-1. Output ONLY the missing words — no numbering, no explanations, no labels,
-   no punctuation, no quotation marks.
-2. Separate the output words with a single space.
-3. Every word you output MUST be a valid BIP-39 English word (from the official
-   2048-word BIP-39 English word list).
-4. The complete 12-word phrase (the user's words + your words) must satisfy the
-   BIP-39 checksum requirement so it could serve as a real wallet seed phrase.
-5. Do not repeat any of the words the user already provided.
-6. Do not add any trailing punctuation or newlines beyond the words themselves.
+═══ HARD CONSTRAINTS ═══
+1. Output EXACTLY {n_needed} word{"s" if n_needed != 1 else ""} — no more, no fewer.
+2. Every word MUST be from the official BIP-39 English word list (2048 words).
+3. Do NOT repeat any of the seed words the user supplied.
+4. Separate words with a single space — no commas, no numbers, no punctuation.
+5. No preamble, explanation, reasoning, labels, markdown, or newlines.
+6. The output is machine-parsed: any extra token will cause a validation failure.
 
-Example: if the user says "abandon ability able" you must output exactly
-9 BIP-39 words on a single line, nothing else."""
+═══ FORMAT ═══
+word1 word2 word3 ... word{n_needed}
+
+That is the entire response. Nothing else.
+"""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -84,16 +114,44 @@ def build_parser() -> argparse.ArgumentParser:
         prog="bip39_complete",
         description=(
             "Complete a BIP-39 12-word recovery phrase from N seed words.\n"
-            "max_tokens is automatically set to (12 - N)."
+            "Use --words N to pick N random BIP-39 seed words automatically."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    p.add_argument(
-        "words",
-        nargs="+",
+
+    # Input: either positional words OR --words N (mutually exclusive)
+    input_group = p.add_mutually_exclusive_group(required=True)
+    input_group.add_argument(
+        "seed_words",
+        nargs="*",
         metavar="WORD",
-        help="N BIP-39 seed words (1 – 11).  The model fills in the rest.",
+        default=None,
+        help=(
+            "Explicit BIP-39 seed words (1–11).  "
+            "Mutually exclusive with --words."
+        ),
+    )
+    input_group.add_argument(
+        "--words",
+        "-w",
+        type=int,
+        metavar="N",
+        default=None,
+        dest="random_n",
+        help=(
+            "Pick N words at random from the BIP-39 word list and use them "
+            "as seed words (1–11).  Re-sampled each round when used with --rounds."
+        ),
+    )
+
+    p.add_argument(
+        "--rounds",
+        "-r",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Number of independent 12-word phrases to generate (default: 1).",
     )
     p.add_argument(
         "--model",
@@ -101,11 +159,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="[PROVIDER:]MODEL",
         help=(
-            "Model to use.  Format: <provider>:<model>  e.g. "
-            "'openrouter:mistralai/mistral-7b-instruct', "
-            "'google:gemini-2.0-flash', "
-            "'bedrock:sonnet'.  "
-            "Omit entirely to use the best available free OpenRouter model."
+            "Model spec: 'openrouter:mistralai/mistral-7b-instruct', "
+            "'google:gemini-2.0-flash', 'bedrock:sonnet', …  "
+            "Omit to use the best available free OpenRouter model."
         ),
     )
     p.add_argument(
@@ -113,14 +169,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="KEY",
         help=(
-            "API key for the chosen provider.  Falls back to env vars: "
-            "OPENROUTER_API_KEY, GOOGLE_API_KEY, or ~/.ryu/config.yml."
+            "API key for the chosen provider.  Falls back to OPENROUTER_API_KEY, "
+            "GOOGLE_API_KEY, or ~/.ryu/config.yml."
         ),
     )
     p.add_argument(
         "--show-cost",
         action="store_true",
-        help="Print token counts and estimated USD cost after the response.",
+        help="Print token counts and estimated USD cost for each attempt.",
     )
     p.add_argument(
         "--no-color",
@@ -141,12 +197,12 @@ class _Fmt:
     def _c(self, code: str, t: str) -> str:
         return f"\033[{code}m{t}\033[0m" if self._on else t
 
-    def bold(self, t: str) -> str:    return self._c("1", t)
-    def dim(self, t: str) -> str:     return self._c("2", t)
-    def green(self, t: str) -> str:   return self._c("32", t)
-    def cyan(self, t: str) -> str:    return self._c("36", t)
-    def yellow(self, t: str) -> str:  return self._c("33", t)
-    def red(self, t: str) -> str:     return self._c("31", t)
+    def bold(self, t: str) -> str:   return self._c("1", t)
+    def dim(self, t: str) -> str:    return self._c("2", t)
+    def green(self, t: str) -> str:  return self._c("32", t)
+    def cyan(self, t: str) -> str:   return self._c("36", t)
+    def yellow(self, t: str) -> str: return self._c("33", t)
+    def red(self, t: str) -> str:    return self._c("31", t)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -154,103 +210,117 @@ class _Fmt:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def parse_model_spec(spec: str) -> tuple[str, str]:
-    """Parse 'provider:model' → (provider, model).
-
-    Handles:
-        openrouter:mistralai/mistral-7b-instruct  → ('openrouter', 'mistralai/mistral-7b-instruct')
-        google:gemini-2.0-flash                   → ('google', 'gemini-2.0-flash')
-        bedrock:sonnet                            → ('bedrock', 'sonnet')
-        sonnet                                    → ('bedrock', 'sonnet')   # bare alias → bedrock
-
-    The split is on the FIRST colon so model slugs containing ':' remain intact.
-    However, model IDs like 'mistralai/mistral-7b-instruct' never contain ':'
-    so a single split is always correct.
-    """
+    """Parse 'provider:model' → (provider, model).  Bare names default to bedrock."""
     if ":" not in spec:
-        # No provider prefix → treat as a bedrock alias or raw model name
         return "bedrock", spec
     provider, _, model = spec.partition(":")
-    provider = provider.lower().strip()
-    model = model.strip()
-    return provider, model
+    return provider.lower().strip(), model.strip()
 
 
 def _resolve_api_key(provider: str, cli_key: str | None) -> str:
-    """Return the best API key for *provider*, preferring CLI > env > config."""
     if cli_key:
         return cli_key
-
     env_map = {
         "openrouter": "OPENROUTER_API_KEY",
-        "google": "GOOGLE_API_KEY",
-        "gemini": "GOOGLE_API_KEY",
+        "google":     "GOOGLE_API_KEY",
+        "gemini":     "GOOGLE_API_KEY",
     }
     env_var = env_map.get(provider)
     if env_var:
         val = os.environ.get(env_var, "")
         if val:
             return val
-
-    # Fall back to generic OPENROUTER_API_KEY for freebie / no-provider cases
     return os.environ.get("OPENROUTER_API_KEY", "")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Core completion logic
+# Validation
 # ─────────────────────────────────────────────────────────────────────────────
 
-def complete_via_freebie(
-    words: list[str],
+def validate_completion(
+    seed_words: list[str],
+    completion_text: str,
+    wordlist: frozenset[str],
+    fmt: _Fmt,
+) -> tuple[bool, list[str], str]:
+    """Validate the model's completion.
+
+    Returns (ok, completed_words, error_message).
+    Checks:
+      - Every generated token is a valid BIP-39 word.
+      - seed_words + generated_words == exactly 12 words total.
+    """
+    raw_tokens = completion_text.strip().split()
+
+    # Filter tokens that look like BIP-39 words (lowercase alpha only)
+    generated = [t.strip(".,!?\"'").lower() for t in raw_tokens]
+    generated = [t for t in generated if t]  # drop empties
+
+    n_seed = len(seed_words)
+    n_needed = 12 - n_seed
+    total = n_seed + len(generated)
+
+    # ── Check 1: all generated words are valid BIP-39 words ──────────────────
+    invalid = [w for w in generated if w not in wordlist]
+    if invalid:
+        bad_str = ", ".join(f'"{w}"' for w in invalid[:5])
+        return False, generated, (
+            f"non-BIP-39 token(s): {bad_str}"
+            + (f" (+{len(invalid)-5} more)" if len(invalid) > 5 else "")
+        )
+
+    # ── Check 2: total word count is exactly 12 ───────────────────────────────
+    if total != 12:
+        return False, generated, (
+            f"wrong total length: got {total} words "
+            f"({n_seed} seed + {len(generated)} generated), need 12"
+        )
+
+    return True, generated, ""
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LLM completion calls
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _call_freebie(
+    seed_words: list[str],
     max_tokens: int,
+    system: str,
     api_key: str,
     fmt: _Fmt,
     show_cost: bool,
 ) -> str:
-    """Use FreebieClient (waterfall across ranked free models) for completion."""
     if not api_key:
         raise ValueError(
             "No OpenRouter API key found.  Set OPENROUTER_API_KEY or pass --api-key."
         )
-
     client = FreebieClient(api_key=api_key)
-    prompt = " ".join(words)
-
-    print(fmt.dim(f"  [freebie mode]  max_tokens={max_tokens}  words_given={len(words)}"), file=sys.stderr)
-
     result = client.complete(
-        messages=[{"role": "user", "content": prompt}],
-        system=_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": " ".join(seed_words)}],
+        system=system,
         max_tokens=max_tokens,
-        temperature=0.3,  # low temperature → more deterministic BIP-39 selection
+        temperature=0.2,
     )
-
-    model_used = result.get("model_used", "unknown")
-    tried = result.get("tried", [])
     if show_cost:
         usage = result.get("usage", {})
         inp = usage.get("prompt_tokens", usage.get("input_tokens", 0))
         out = usage.get("completion_tokens", usage.get("output_tokens", 0))
-        print(
-            fmt.dim(f"  model={model_used}  tried={len(tried)}  ↑{inp} ↓{out}"),
-            file=sys.stderr,
-        )
-
+        model_used = result.get("model_used", "?")
+        print(fmt.dim(f"    [freebie] model={model_used} ↑{inp} ↓{out}"), file=sys.stderr)
     return result["content"].strip()
 
 
-def complete_via_ryu_client(
-    words: list[str],
+def _call_ryu(
+    seed_words: list[str],
     max_tokens: int,
+    system: str,
     provider: str,
     model: str,
     api_key: str,
     fmt: _Fmt,
     show_cost: bool,
 ) -> str:
-    """Use RyuClient with an explicit provider + model."""
-
-    # Build Settings from config file first (carries any persisted creds),
-    # then apply our explicit overrides on top.
     try:
         settings = Settings.from_config()
     except Exception:
@@ -260,10 +330,8 @@ def complete_via_ryu_client(
         "backend": provider,
         "model": model,
         "max_tokens": max_tokens,
-        "temperature": 0.3,
+        "temperature": 0.2,
     }
-
-    # Route the API key into the correct backend-specific slot
     if api_key:
         overrides["api_key"] = api_key
         if provider in ("openrouter", "or"):
@@ -272,53 +340,99 @@ def complete_via_ryu_client(
             overrides["google_api_key"] = api_key
 
     settings = settings.merge(overrides)
-
-    print(
-        fmt.dim(
-            f"  [{provider}:{model}]  max_tokens={max_tokens}  words_given={len(words)}"
-        ),
-        file=sys.stderr,
-    )
-
     client = RyuClient(settings)
-    prompt = " ".join(words)
-    resp = client.chat(prompt, system=_SYSTEM_PROMPT)
+    resp = client.chat(" ".join(seed_words), system=system)
 
     if show_cost:
         cost_str = f"  ${resp.cost:.6f}" if resp.cost > 0 else ""
-        print(
-            fmt.dim(f"  ↑{resp.input_tokens} ↓{resp.output_tokens}{cost_str}"),
-            file=sys.stderr,
-        )
+        print(fmt.dim(f"    [{provider}:{model}] ↑{resp.input_tokens} ↓{resp.output_tokens}{cost_str}"), file=sys.stderr)
 
     return resp.text.strip()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Output formatting
+# Single-phrase generation with retry loop
 # ─────────────────────────────────────────────────────────────────────────────
 
-def display_result(
-    given_words: list[str],
-    completed_words: list[str],
+def generate_phrase(
+    seed_words: list[str],
+    wordlist: frozenset[str],
+    model_spec: str | None,
+    api_key_cli: str | None,
     fmt: _Fmt,
-) -> None:
-    """Print the full reconstructed phrase, highlighting given vs. completed words."""
-    full_phrase_parts = []
+    show_cost: bool,
+    round_num: int,
+    total_rounds: int,
+) -> str | None:
+    """Generate and validate a 12-word BIP-39 phrase from *seed_words*.
 
-    for w in given_words:
-        full_phrase_parts.append(fmt.cyan(w))
+    Retries up to _MAX_RETRIES times on validation failure.
+    Returns the full 12-word phrase string, or None if all attempts fail.
+    """
+    n_seed    = len(seed_words)
+    n_needed  = 12 - n_seed
+    # Add a small buffer so the model can produce enough tokens even if it
+    # emits occasional punctuation that we strip (we validate count, not tokens)
+    max_tokens = n_needed + 4
 
-    for w in completed_words:
-        full_phrase_parts.append(fmt.green(fmt.bold(w)))
+    system = _build_system_prompt(n_seed, n_needed)
 
-    print("\n" + fmt.bold("Completed BIP-39 phrase:"))
-    print("  " + " ".join(full_phrase_parts))
+    round_label = f"[{round_num}/{total_rounds}]" if total_rounds > 1 else ""
 
-    # Also print the bare phrase for easy copy-paste (written to stdout only)
-    bare = " ".join(given_words + completed_words)
-    print()
-    print(bare)
+    for attempt in range(1, _MAX_RETRIES + 1):
+        attempt_label = f"attempt {attempt}/{_MAX_RETRIES}"
+        if attempt == 1:
+            print(
+                fmt.dim(f"{round_label} seed: {fmt.cyan(' '.join(seed_words))} — generating {n_needed} words…"),
+                file=sys.stderr,
+            )
+        else:
+            print(fmt.yellow(f"{round_label} retrying ({attempt_label})…"), file=sys.stderr)
+
+        try:
+            if model_spec is None:
+                api_key = _resolve_api_key("openrouter", api_key_cli)
+                raw = _call_freebie(seed_words, max_tokens, system, api_key, fmt, show_cost)
+            else:
+                provider, model = parse_model_spec(model_spec)
+                api_key = _resolve_api_key(provider, api_key_cli)
+                raw = _call_ryu(seed_words, max_tokens, system, provider, model, api_key, fmt, show_cost)
+
+        except FreebieExhaustedError as exc:
+            print(fmt.red(f"  error: all free models exhausted — {exc}"), file=sys.stderr)
+            return None
+        except Exception as exc:
+            print(fmt.red(f"  error on {attempt_label}: {exc}"), file=sys.stderr)
+            if attempt == _MAX_RETRIES:
+                return None
+            continue
+
+        ok, generated, err = validate_completion(seed_words, raw, wordlist, fmt)
+
+        if ok:
+            phrase = " ".join(seed_words + generated)
+            print(
+                fmt.dim(
+                    f"{round_label} validated: "
+                    f"{n_seed} seed + {len(generated)} generated = 12 ✓"
+                ),
+                file=sys.stderr,
+            )
+            return phrase
+        else:
+            print(
+                fmt.yellow(
+                    f"  validation failed ({attempt_label}): {err}\n"
+                    f"  raw response: {raw!r}"
+                ),
+                file=sys.stderr,
+            )
+
+    print(
+        fmt.red(f"{round_label} gave up after {_MAX_RETRIES} attempts."),
+        file=sys.stderr,
+    )
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -328,68 +442,93 @@ def display_result(
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    fmt = _Fmt(enabled=not args.no_color)
 
-    # ── Normalise + validate input words ─────────────────────────────────────
-    words: list[str] = [w.strip().lower() for w in args.words if w.strip()]
-    n = len(words)
+    # argparse quirk: positional nargs="*" is always present but may be []
+    # when the mutually-exclusive --words is used.
+    explicit_words: list[str] = [w.strip().lower() for w in (args.seed_words or []) if w.strip()]
 
-    if n < 1 or n >= 12:
-        print(
-            fmt.red(f"error: you must supply between 1 and 11 BIP-39 words (got {n})."),
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    # If neither branch produced words, the mutually-exclusive group would have
+    # already errored.  But guard against the nargs="*" [] case when --words
+    # was NOT given.
+    if args.random_n is None and not explicit_words:
+        parser.error("Provide seed WORD(s) or use --words N to sample randomly.")
 
-    max_tokens = 12 - n
+    fmt   = _Fmt(enabled=not args.no_color)
+    rounds: int = max(1, args.rounds)
 
-    print(
-        fmt.bold(f"BIP-39 completer")
-        + fmt.dim(f"  —  {n} word(s) given, need {max_tokens} more"),
-        file=sys.stderr,
-    )
-
-    # ── Resolve model / provider ──────────────────────────────────────────────
-    model_spec: str | None = args.model
-
+    # Load BIP-39 word list once
     try:
-        if model_spec is None:
-            # ── FREE MODE: use FreebieClient ──────────────────────────────────
-            api_key = _resolve_api_key("openrouter", args.api_key)
-            completion_text = complete_via_freebie(
-                words, max_tokens, api_key, fmt, args.show_cost
-            )
-        else:
-            # ── EXPLICIT MODEL: use RyuClient ─────────────────────────────────
-            provider, model = parse_model_spec(model_spec)
-            api_key = _resolve_api_key(provider, args.api_key)
-            completion_text = complete_via_ryu_client(
-                words, max_tokens, provider, model, api_key, fmt, args.show_cost
-            )
-    except FreebieExhaustedError as exc:
-        print(fmt.red(f"error: all free models exhausted — {exc}"), file=sys.stderr)
-        sys.exit(1)
-    except KeyboardInterrupt:
-        print(fmt.red("\ninterrupted."), file=sys.stderr)
-        sys.exit(130)
-    except Exception as exc:
+        wordlist = load_bip39_wordlist()
+    except (FileNotFoundError, ValueError) as exc:
         print(fmt.red(f"error: {exc}"), file=sys.stderr)
         sys.exit(1)
 
-    # ── Parse the completed words out of the model's response ────────────────
-    completed_words = completion_text.split()
+    # Validate explicit seed words against the word list
+    if explicit_words:
+        bad_seeds = [w for w in explicit_words if w not in wordlist]
+        if bad_seeds:
+            print(
+                fmt.red(f"error: not valid BIP-39 words: {', '.join(bad_seeds)}"),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not (1 <= len(explicit_words) <= 11):
+            print(
+                fmt.red(f"error: supply 1–11 seed words (got {len(explicit_words)})."),
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
-    if len(completed_words) != max_tokens:
-        # Surface a warning but still show what came back — don't hard-fail.
+    if args.random_n is not None and not (1 <= args.random_n <= 11):
         print(
-            fmt.yellow(
-                f"warning: expected {max_tokens} word(s), model returned "
-                f"{len(completed_words)}.  Output may be invalid."
-            ),
+            fmt.red(f"error: --words must be between 1 and 11 (got {args.random_n})."),
             file=sys.stderr,
         )
+        sys.exit(1)
 
-    display_result(words, completed_words, fmt)
+    # ── Main generation loop ──────────────────────────────────────────────────
+    results: list[str] = []
+    failed  = 0
+
+    try:
+        for r in range(1, rounds + 1):
+            # Determine seed words for this round
+            if args.random_n is not None:
+                seed_words = sample_seed_words(args.random_n, wordlist)
+            else:
+                seed_words = explicit_words
+
+            phrase = generate_phrase(
+                seed_words     = seed_words,
+                wordlist       = wordlist,
+                model_spec     = args.model,
+                api_key_cli    = args.api_key,
+                fmt            = fmt,
+                show_cost      = args.show_cost,
+                round_num      = r,
+                total_rounds   = rounds,
+            )
+
+            if phrase is None:
+                failed += 1
+            else:
+                results.append(phrase)
+
+    except KeyboardInterrupt:
+        print(fmt.red("\ninterrupted."), file=sys.stderr)
+        sys.exit(130)
+
+    # ── Output ────────────────────────────────────────────────────────────────
+    # Only validated 12-word phrases reach stdout; everything else is stderr.
+    for phrase in results:
+        print(phrase)
+
+    if failed:
+        print(
+            fmt.red(f"\n{failed}/{rounds} round(s) failed validation after {_MAX_RETRIES} retries."),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

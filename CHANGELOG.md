@@ -1,4 +1,5 @@
 # Changelog
+- **[115]** (2026-05-06 07:29) Add bip39_complete.py: BIP-39 phrase completion app using RyuClient/FreebieClient
 - **[114]** (2026-05-06 05:33) feat: add examples/ryu_chat.py — argparse CLI tool for RyuClient
 - **[113]** (2026-05-06 05:16) feat: implement ryu_ai/client.py — Settings, ChatResponse, RyuClient
 - **[109]** (2026-05-02 03:50) freebie: granular quality battery (9 questions, weighted) + text->text-only filter
