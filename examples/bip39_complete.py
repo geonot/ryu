@@ -15,6 +15,9 @@ Usage examples
     # Run 5 independent generations (each gets a fresh random seed if --words used)
     python examples/bip39_complete.py --words 3 --rounds 5
 
+    # Write all validated phrases to a file (one per line)
+    python examples/bip39_complete.py --words 3 --rounds 10 --output phrases.txt
+
     # Explicit model
     python examples/bip39_complete.py --model google:gemini-2.0-flash --words 3
 
@@ -30,7 +33,10 @@ Notes
     2. Total words (seed + generated) must equal exactly 12.
     3. If either check fails the attempt is retried up to 6 times.
 * Only the final validated 12-word phrase is printed to stdout.
+* --output FILE writes every validated phrase to FILE (one per line, appended).
 * --rounds controls how many independent phrases to generate.
+* If the model returns too many valid BIP-39 words the surplus is silently
+  truncated so the phrase still passes validation without a retry.
 """
 
 from __future__ import annotations
@@ -179,6 +185,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print token counts and estimated USD cost for each attempt.",
     )
     p.add_argument(
+        "--output",
+        "-o",
+        default=None,
+        metavar="FILE",
+        help=(
+            "Append each validated 12-word phrase to FILE (one per line). "
+            "The file is created if it does not exist."
+        ),
+    )
+    p.add_argument(
         "--no-color",
         action="store_true",
         help="Disable ANSI colour output.",
@@ -269,12 +285,17 @@ def validate_completion(
             + (f" (+{len(invalid)-5} more)" if len(invalid) > 5 else "")
         )
 
-    # ── Check 2: total word count is exactly 12 ───────────────────────────────
-    if total != 12:
+    # ── Check 2: total word count must not be fewer than 12 ────────────────────
+    # If the model produced *more* words than needed but all are valid BIP-39
+    # words, truncate the surplus silently rather than forcing a retry.
+    if total < 12:
         return False, generated, (
             f"wrong total length: got {total} words "
             f"({n_seed} seed + {len(generated)} generated), need 12"
         )
+
+    if total > 12:
+        generated = generated[:n_needed]  # truncate surplus
 
     return True, generated, ""
 
@@ -522,6 +543,17 @@ def main() -> None:
     # Only validated 12-word phrases reach stdout; everything else is stderr.
     for phrase in results:
         print(phrase)
+
+    # Optionally write results to a file (one phrase per line, append mode).
+    if results and args.output:
+        out_path = Path(args.output)
+        with out_path.open("a", encoding="utf-8") as fh:
+            for phrase in results:
+                fh.write(phrase + "\n")
+        print(
+            fmt.dim(f"wrote {len(results)} phrase(s) → {out_path}"),
+            file=sys.stderr,
+        )
 
     if failed:
         print(
