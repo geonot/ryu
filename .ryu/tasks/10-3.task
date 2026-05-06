@@ -1,0 +1,43 @@
+title: Write tests for RyuClient in tests/test_client.py
+status: pending
+atomic: true
+priority: medium
+blocked_by:
+- 10-1
+created_at: '2026-05-05T22:02:42'
+updated_at: '2026-05-05T22:02:42'
+result: ''
+description: 'Write tests for RyuClient and Settings in `tests/test_client.py`.
+
+
+  Tests to write:
+
+  1. `test_settings_defaults` — Settings() creates with sane defaults
+
+  2. `test_settings_from_kwargs` — Settings(backend="google", model="flash") works
+
+  3. `test_settings_merge` — merge() returns new instance, original unchanged
+
+  4. `test_settings_to_config` — to_config() returns a valid Config object
+
+  5. `test_chat_response_fields` — ChatResponse has text, cost, tokens
+
+  6. `test_client_init_with_settings` — RyuClient(settings=...) stores settings
+
+  7. `test_client_init_with_kwargs` — RyuClient(backend="openrouter", model="sonnet")
+  works
+
+  8. `test_client_reconfigure` — reconfigure(model="haiku") mutates settings
+
+  9. `test_client_reset` — reset() clears _messages
+
+  10. `test_client_context_manager` — with RyuClient(...) as c: works
+
+  11. `test_chat_mock` — mock backend.send_message, call client.chat(), verify ChatResponse
+
+  12. `test_stream_mock` — mock backend, verify stream() yields strings
+
+  13. `test_multiturn_history` — two chat() calls append to _messages correctly
+
+
+  Use unittest.mock to avoid real API calls. No network required for tests.'

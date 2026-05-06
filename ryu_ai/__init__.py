@@ -7,6 +7,7 @@ from .backends import (
     OpenRouterBackend,
     create_backend,
 )
+from .client import ChatResponse, RyuClient, Settings
 from .config import BACKEND_NAMES, MODEL_ALIASES, Config
 from .context import ContextManager, ConversationTurn
 from .core import Ryu, main
@@ -17,6 +18,7 @@ from .tools import ToolExecutor
 
 __all__ = [
     "Backend", "BedrockBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
+    "ChatResponse", "RyuClient", "Settings",
     "BACKEND_NAMES", "Config", "MODEL_ALIASES",
     "ContextManager", "ConversationTurn",
     "Ryu", "main",
