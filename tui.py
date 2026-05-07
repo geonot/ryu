@@ -533,9 +533,29 @@ class RyuTUI(App):
 
         # ── Case 3: normal idle submission ──
         if text.startswith("/"):
-            result = self.ryu.handle_slash_command(text)
+            self._add_message(text, "user")
+            self._process_slash_command(text)
+            return
+
+        self._add_message(text, "user")
+        self._update_status()
+
+        self._process_message(text)
+
+    @work(exclusive=True)
+    async def _process_slash_command(self, text: str) -> None:
+        """Process a slash command asynchronously to keep TUI responsive."""
+        self._set_processing(True)
+        try:
+            # Progress callback for long-running commands like /free-refresh
+            def _progress(msg: str) -> None:
+                self._add_message(f"[progress] {msg}", "assistant")
+                self._update_status()
+            
+            result = await asyncio.to_thread(
+                self.ryu.handle_slash_command, text, progress_callback=_progress
+            )
             if result is not None:
-                self._add_message(text, "user")
                 if result == "__RELOAD__":
                     self._add_summary_card("Reinstalled ryu — restarting...", title="reload")
                     self._update_status()
@@ -549,12 +569,10 @@ class RyuTUI(App):
                     return
                 self._add_message(result, "assistant")
                 self._update_status()
-                return
-
-        self._add_message(text, "user")
-        self._update_status()
-
-        self._process_message(text)
+        except Exception as e:
+            self._add_message(f"Command error: {str(e)}", "assistant")
+        finally:
+            self._set_processing(False)
 
     @work(exclusive=True)
     async def _process_message(self, text: str) -> None:

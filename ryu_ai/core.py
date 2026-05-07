@@ -91,8 +91,13 @@ class Ryu:
         return self.system_mode
 
     # ── slash command handling ─────────────────────────────────────────
-    def handle_slash_command(self, text: str) -> str | None:
-        """Process a /command.  Returns a status string, or None if not a command."""
+    def handle_slash_command(self, text: str, progress_callback=None) -> str | None:
+        """Process a /command.  Returns a status string, or None if not a command.
+        
+        Args:
+            text: The slash command text
+            progress_callback: Optional callback fn(msg: str) for long-running commands
+        """
         parts = text.strip().split(None, 1)
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
@@ -126,7 +131,7 @@ class Ryu:
         elif cmd == "/free":
             return self._cmd_free(arg)
         elif cmd == "/free-refresh":
-            return self._cmd_free_refresh(arg)
+            return self._cmd_free_refresh(arg, progress_callback=progress_callback)
         elif cmd == "/freebie":
             return self._cmd_freebie(arg)
         elif cmd == "/reload":
@@ -532,12 +537,16 @@ class Ryu:
         limit = int(arg) if arg.isdigit() else 30
         return store.format_table(limit=limit, active_model=active)
 
-    def _cmd_free_refresh(self, arg: str) -> str:
+    def _cmd_free_refresh(self, arg: str, progress_callback=None) -> str:
         """Fetch + benchmark + rank all free OpenRouter models.
 
         Usage:
             /free-refresh            full benchmark run
             /free-refresh fast       skip probes, rank by context length only
+        
+        Args:
+            arg: Command arguments
+            progress_callback: Optional callback fn(msg: str) for live progress updates
         """
         try:
             from .freebie import refresh_free_models, FreeModelStore
@@ -560,8 +569,11 @@ class Ryu:
 
         def _progress(msg: str) -> None:
             messages.append(msg)
-            # Live-print so the user can see progress in the REPL
-            print(f"[freebie] {msg}")
+            if progress_callback:
+                progress_callback(msg)
+            else:
+                # Fall back to print for CLI/REPL usage
+                print(f"[freebie] {msg}")
 
         store = FreeModelStore()
         ranked, summary = refresh_free_models(

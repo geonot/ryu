@@ -37,10 +37,12 @@ OR_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # How many models to probe in parallel.  Free endpoints share upstream compute;
 # blasting all at once causes mass rate-limiting.
-_DEFAULT_CONCURRENCY = 4
+# Increased from 4 to 8 to speed up probing (with reduced timeout per model).
+_DEFAULT_CONCURRENCY = 8
 
 # Timeout for a single probe HTTP call (generous for slow free models).
-_PROBE_TIMEOUT = 60.0  # seconds
+# Reduced from 60s to 15s to prevent TUI hangs with many models.
+_PROBE_TIMEOUT = 15.0  # seconds
 
 # ── Quality probe battery ────────────────────────────────────────────────────
 # Each entry: (question_text, checker_fn)
@@ -359,6 +361,21 @@ def _is_free(raw: dict[str, Any]) -> bool:
     # Accept plain text->text; reject anything with image/audio/video on either side.
     non_text_signals = ("image", "audio", "video", "file")
     if any(sig in modality for sig in non_text_signals):
+        return False
+
+    # Minimum context length filter: exclude tiny models unlikely to be useful
+    context_length = raw.get("context_length", 0) or 0
+    if context_length < 2048:
+        return False
+
+    # Exclude known problematic or deprecated models
+    model_id = (raw.get("id") or "").lower()
+    blocklist = [
+        "huggingface:",  # Often slow/unreliable
+        "koboldai:",     # Often offline
+        "mancer:",       # Frequently rate-limited
+    ]
+    if any(blocked in model_id for blocked in blocklist):
         return False
 
     return True
