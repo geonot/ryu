@@ -1,4 +1,5 @@
 # Changelog
+- **[119]** (2026-05-07 17:23) Fix task_expand NoneType crash and finish tool orphaned tool_use ids
 - **[118]** (2026-05-07 17:20) Enable steering input during agent execution + fix copy from output blocks
 - **[117]** (2026-05-06 13:08) bip39: add --output flag and auto-truncate excess words in validation
 - **[116]** (2026-05-06 08:56) bip39_complete: --words N random seed sampling, --rounds, retry loop, strict validation

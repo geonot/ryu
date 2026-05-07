@@ -23,18 +23,15 @@ class MessageBlock(TextArea):
     """Selectable, read-only message block — supports cursor + copy."""
 
     def __init__(self, content: str, role: str = "user") -> None:
-        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True)
+        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
         self.role = role
-        # Disable language highlighting to avoid slow tokenisation on large blocks
-        self.language = None
 
 
 class ToolOutput(TextArea):
     """Selectable, read-only tool output — supports cursor + copy."""
 
     def __init__(self, output: str) -> None:
-        super().__init__(output, read_only=True, show_line_numbers=False, soft_wrap=True)
-        self.language = None
+        super().__init__(output, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
         self.styles.max_height = 15
         self.styles.overflow_y = "auto"
         self.styles.padding = (0, 1)
@@ -89,8 +86,7 @@ class SummaryCard(TextArea):
     """Selectable summary card — shown after task_complete / finish."""
 
     def __init__(self, content: str) -> None:
-        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True)
-        self.language = None
+        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
 
 
 class ChatInput(TextArea):
@@ -100,8 +96,7 @@ class ChatInput(TextArea):
             self.value = value
 
     def __init__(self, **kwargs) -> None:
-        super().__init__(show_line_numbers=False, soft_wrap=True, **kwargs)
-        self.language = None
+        super().__init__(show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
 
     async def _on_key(self, event) -> None:
         if event.key == "enter":
@@ -196,6 +191,7 @@ class RyuTUI(App):
     
     MessageBlock {
         width: 100%;
+        height: auto;
         margin: 1 0 0 0;
         padding: 0 1;
         border: solid #333355;
@@ -239,6 +235,7 @@ class RyuTUI(App):
     
     SummaryCard {
         width: 100%;
+        height: auto;
         margin: 1 0 0 0;
         padding: 0 1;
         color: #00ff88;
