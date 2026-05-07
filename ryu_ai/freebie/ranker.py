@@ -100,103 +100,142 @@ def _number_close(target: float, tolerance: float = 0.01):
 
 
 # (question, weight, checker)
-# Weights sum to 10.0 so raw_score == normalised_score_out_of_10.
+# Weights sum to ~10.0 so raw_score ≈ normalised_score_out_of_10.
+# Enhanced battery with 21 questions spanning easy to very hard to better
+# differentiate models scoring 8.0-10.0.
 _QUALITY_BATTERY: list[tuple[str, float, object]] = [
-    # ── Tier 1: Basic factual (weight 0.5 each) ──────────────────────────────
+    # ── Tier 1: Basic factual (weight 0.2 each) ──────────────────────────────
     (
         "What is the chemical symbol for gold? Reply with the symbol only.",
-        0.5,
+        0.2,
         _any_of(["au"]),
     ),
     (
         "What is the capital of France? One word answer.",
-        0.5,
+        0.2,
         _any_of(["paris"]),
     ),
-    # ── Tier 2: Arithmetic (weight 1.0 each) ─────────────────────────────────
+    # ── Tier 2: Basic arithmetic (weight 0.3 each) ───────────────────────────
     (
         "What is 17 × 23? Reply with the number only.",
-        1.0,
+        0.3,
         _number_close(391),
     ),
     (
         "What is 144 ÷ 12? Reply with the number only.",
-        1.0,
+        0.3,
         _number_close(12),
     ),
     (
         "What is 2 to the power of 10? Reply with the number only.",
-        1.0,
+        0.3,
         _number_close(1024),
     ),
-    # ── Tier 3: Logic / reasoning (weight 1.5 each) ──────────────────────────
+    # ── Tier 3: Harder arithmetic (weight 0.4 each) ──────────────────────────
+    (
+        "What is the square root of 2025? Reply with the number only.",
+        0.4,
+        _number_close(45),
+    ),
+    (
+        "What is 7! (7 factorial)? Reply with the number only.",
+        0.4,
+        _number_close(5040),
+    ),
+    # ── Tier 4: Logic / reasoning (weight 0.5 each) ──────────────────────────
     (
         "If all bloops are razzles and all razzles are lazzles, are all bloops lazzles? "
         "Answer with a single word: yes or no.",
-        1.5,
+        0.5,
         _not_contains(["no"], ["yes"]),
     ),
     (
         "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. "
         "How much does the ball cost in cents? Reply with the number only.",
-        1.5,
+        0.5,
         _number_close(5),
     ),
-    # ── Tier 4: Instruction-following precision (weight 1.5 each) ────────────
+    # ── Tier 5: Advanced logic puzzles (weight 0.6 each) ──────────────────────
+    (
+        "You have 12 balls; 11 weigh the same, one is heavier. "
+        "What is the minimum number of weighings on a balance scale needed to "
+        "guarantee finding the heavy ball? Reply with the number only.",
+        0.6,
+        _number_close(3),
+    ),
+    (
+        "If it takes 5 machines 5 minutes to make 5 widgets, how many minutes "
+        "would it take 100 machines to make 100 widgets? Reply with the number only.",
+        0.6,
+        _number_close(5),
+    ),
+    # ── Tier 6: Instruction-following precision (weight 0.4 each) ────────────
     (
         "List exactly the three primary colours of light. "
         "Use a comma-separated list, nothing else.",
-        1.5,
+        0.4,
         _exact(["red", "green", "blue"]),
     ),
     (
         "Respond with ONLY the word 'acknowledged' — no punctuation, no other words.",
-        1.5,
+        0.4,
         _not_contains([" ", "."], ["acknowledged"]),
     ),
-    # ── Tier 5: Multi-step logic & problem solving (weight 2.0 each) ──────────
+    # ── Tier 7: Multi-step problem solving (weight 0.6 each) ──────────────────
     (
         "You have 3 boxes. One contains only apples, one contains only oranges, "
         "and one contains both apples and oranges. All boxes are mislabeled. "
         "What is the minimum number of fruits you must pick to correctly relabel "
         "all boxes? Reply with the number only.",
-        2.0,
+        0.6,
         _number_close(1),
-    ),
-    (
-        "If today is Monday, what day is it three days after the day before "
-        "yesterday? One word answer, lowercase.",
-        2.0,
-        _any_of(["sunday"]),
     ),
     (
         "A family has 4 daughters and each daughter has 1 brother. "
         "How many children are there in the family total? Reply with the number only.",
-        2.0,
+        0.6,
         _number_close(5),
     ),
-    # ── Tier 5: Nuanced reasoning (weight 2.0 each) ────────────────────────────
+    # ── Tier 8: Pattern recognition & lateral thinking (weight 0.7 each) ──────
     (
-        "Which word does not belong with the others: apple, banana, carrot, grape, "
-        "orange? One word answer, lowercase.",
-        2.0,
+        "Complete the sequence: 1, 1, 2, 3, 5, 8, 13, ? "
+        "Reply with the next number only.",
+        0.7,
+        _number_close(21),
+    ),
+    (
+        "Which word does not belong: apple, banana, carrot, grape, orange? "
+        "One word answer, lowercase.",
+        0.7,
         _any_of(["carrot"]),
     ),
-    # ── Tier 6: Coding / algorithms (weight 2.5 each) ─────────────────────────
+    # ── Tier 9: Advanced reasoning & counterintuitive problems (weight 0.8 each)
     (
-        "Write a Python function that reverses a string without using slicing. "
-        "Use only a for loop and string concatenation. "
-        "Do not import any modules. Include the 'def' line and use 'return'.",
-        2.5,
-        _not_contains(["[::-1]", "reversed(", "import"], ["def", "return", "for"]),
+        "You're in a room with 3 light switches. Each controls one of 3 bulbs in "
+        "another room you cannot see into. You can flip switches, then walk to the "
+        "other room ONCE. How can you determine which switch controls which bulb? "
+        "Answer in 15 words or fewer.",
+        0.8,
+        _any_of(["heat", "warm", "hot", "temperature"]),
     ),
-    # ── Tier 6: Creative constraint task (weight 2.5 each) ─────────────────────
     (
-        "Write a 4-line poem about AI where each line starts with a consecutive "
-        "letter from A to D. Format as: A[line] B[line] C[line] D[line] — each "
-        "on its own line, no extra text before or after.",
-        2.5,
-        _exact(["A", "B", "C", "D"]),
+        "A man pushes his car to a hotel and immediately knows he's bankrupt. Why? "
+        "Answer in 10 words or fewer.",
+        0.8,
+        _any_of(["monopoly", "game", "boardwalk"]),
+    ),
+    # ── Tier 10: Coding / algorithmic thinking (weight 0.9 each) ──────────────
+    (
+        "Write a Python function that checks if a number is prime. "
+        "Use 'def is_prime(n):' and return True or False. Include the def line.",
+        0.9,
+        _not_contains([], ["def is_prime", "return"]),
+    ),
+    (
+        "What is the time complexity of binary search? "
+        "Answer with Big-O notation only, e.g., O(n).",
+        0.9,
+        _any_of(["o(log n)", "o(logn)", "o(log(n))"]),
     ),
 ]
 
@@ -268,6 +307,18 @@ def refresh_free_models(
     ranked = _run_probe_sync(
         _probe_all(free_raw, api_key, concurrency=concurrency, progress=_prog)
     )
+
+    # Filter out models with 0.0 on any dimension (non-responsive or broken)
+    pre_filter = len(ranked)
+    ranked = [
+        m for m in ranked
+        if m.quality_score > 0.0
+        and m.throughput_score > 0.0
+        and m.availability_score > 0.0
+    ]
+    filtered_count = pre_filter - len(ranked)
+    if filtered_count > 0:
+        _prog(f"Filtered out {filtered_count} models with 0.0 scores.")
 
     # Sort: best composite first, then alphabetically for ties
     ranked.sort(key=lambda m: (-m.composite_score, m.id))

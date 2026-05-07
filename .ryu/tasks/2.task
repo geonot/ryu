@@ -1,0 +1,23 @@
+title: 'Enhanced freebie quality eval: filter 0.0 models & improve differentiation'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-05-07T15:14:20'
+updated_at: '2026-05-07T15:14:20'
+result: ''
+description: "Improved the free model ranking system with two major enhancements:\n\
+  \n1. **Filter 0.0 models**: Models with 0.0 on quality, throughput, or availability\
+  \ are now excluded from the ranked list after probing. This removes broken/non-responsive\
+  \ models.\n\n2. **Enhanced quality battery**: Expanded from 15 to 21 questions with\
+  \ better weight distribution:\n   - Reduced weight on trivial questions (basic facts,\
+  \ simple arithmetic)\n   - Added harder questions: sqrt, factorial, 12-ball weighing\
+  \ puzzle, Fibonacci, light switch puzzle, Monopoly lateral thinking, prime number\
+  \ coding, binary search complexity\n   - Rebalanced weights to create more granular\
+  \ differentiation in the 8-10 score range\n   - Questions now span tiers from 0.2\
+  \ to 0.9 weight (total 11.1, normalized to 10.0)\n\n3. **Probe version bumped to\
+  \ 3** to invalidate stale scores.\n\n**Files changed**:\n- `ryu_ai/freebie/ranker.py`:\
+  \ Added 0.0 filter, enhanced quality battery\n- `ryu_ai/freebie/models.py`: Bumped\
+  \ PROBE_VERSION to 3\n\n**Testing**: Run `/free-refresh` and verify:\n- Models with\
+  \ 0.0 are filtered out (check progress messages)\n- Top models now show more score\
+  \ variance (not all 8.0)\n- Harder questions create better differentiation"
