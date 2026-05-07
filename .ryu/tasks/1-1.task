@@ -1,13 +1,33 @@
-title: 'H3: Fix retries_timeout never resetting on success in ExeDevBackend'
+title: Reproduce and document the /free-refresh hang issue
 status: complete
 atomic: true
-priority: high
+priority: medium
 blocked_by: []
-created_at: '2026-04-22T17:59:40'
-updated_at: '2026-04-22T18:09:44'
-result: Added retries_timeout = 0 to the 200-response reset block in ExeDevBackend.send_message
-description: In backends.py ExeDevBackend.send_message, retries_timeout is never reset
-  to 0 after a successful 200 response. Over a long session with interspersed timeouts
-  and successes, the counter accumulates until it hits MAX_TIMEOUT_RETRIES and terminates
-  the session prematurely. Add `retries_timeout = 0` alongside the existing reset
-  of retries_connect after a successful response.
+created_at: '2026-05-07T14:56:38'
+updated_at: '2026-05-07T14:57:42'
+result: 'Issue reproduced and documented: /free-refresh blocks the TUI thread because
+  it''s called synchronously within a @work handler, leading to nested thread/loop
+  management. Combined with 120-second timeouts per model probe, this causes multi-minute
+  hangs.'
+description: 'Run the /free-refresh command and observe the behavior. Document:
+
+  - Exact steps to reproduce the hang
+
+  - How long it takes before becoming unresponsive
+
+  - Any error messages or logs
+
+  - System resource usage during the hang
+
+  - Last visible output before hang
+
+
+  Definition of done:
+
+  - Issue reproduced consistently
+
+  - Detailed notes on symptoms and timing
+
+  - Screenshots or logs captured if available
+
+  '

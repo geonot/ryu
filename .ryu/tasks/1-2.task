@@ -1,13 +1,30 @@
-title: 'M5: Handle Ryu() construction failure gracefully in TUI startup'
-status: complete
+title: Locate /free-refresh implementation and analyze code flow
+status: pending
 atomic: true
-priority: high
+priority: medium
 blocked_by: []
-created_at: '2026-04-22T17:59:40'
-updated_at: '2026-04-22T18:09:44'
-result: Wrapped Ryu() in try/except in RyuTUI.__init__; on_mount displays error in
-  red and disables input widget when startup fails
-description: tui.py RyuTUI.__init__ calls Ryu() without a try/except. If ~/.ryu/config.yml
-  is missing, a FileNotFoundError crashes the Textual app before the UI is visible.
-  Wrap the Ryu() construction in a try/except, store the error, and display it in
-  on_mount before exiting gracefully.
+created_at: '2026-05-07T14:56:38'
+updated_at: '2026-05-07T14:56:38'
+result: ''
+description: 'Find the code that implements the /free-refresh command. Map out:
+
+  - Entry point for the command
+
+  - Which functions/methods are called
+
+  - Where model testing occurs
+
+  - Where timeouts are configured
+
+  - How results are displayed in TUI
+
+
+  Definition of done:
+
+  - Code location identified
+
+  - Call flow documented
+
+  - Key files and functions noted for investigation
+
+  '
