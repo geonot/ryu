@@ -37,6 +37,7 @@ Added filters in `_is_free()` to exclude:
 - Added `progress_callback` parameter to `_cmd_free_refresh()`
 - TUI now shows live progress messages as models are probed
 - Users can see "[progress] Probing model X..." messages in real-time
+- Uses `app.call_from_thread()` for thread-safe UI updates from worker thread
 
 ## Expected Behavior After Fix
 
