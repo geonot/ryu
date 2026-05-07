@@ -547,10 +547,11 @@ class RyuTUI(App):
         """Process a slash command asynchronously to keep TUI responsive."""
         self._set_processing(True)
         try:
-            # Progress callback for long-running commands like /free-refresh
+            # Thread-safe progress callback for long-running commands like /free-refresh
+            # call_from_thread ensures UI updates happen on the main thread
             def _progress(msg: str) -> None:
-                self._add_message(f"[progress] {msg}", "assistant")
-                self._update_status()
+                self.app.call_from_thread(self._add_message, f"[progress] {msg}", "assistant")
+                self.app.call_from_thread(self._update_status)
             
             result = await asyncio.to_thread(
                 self.ryu.handle_slash_command, text, progress_callback=_progress

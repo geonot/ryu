@@ -1,4 +1,5 @@
 # Changelog
+- **[126]** (2026-05-07 22:00) Fix /free-refresh TUI hang: reduce timeout from 60s to 15s, increase concurrency to 8, add model filtering, make TUI call async-aware with progress callback
 - **[124]** (2026-05-07 17:54) Fix ValidationException (toolResult/toolUse mismatch) and Shift+Enter newline
 - **[122]** (2026-05-07 17:48) Fix Ctrl+C copy in MessageBlock/ToolOutput/SummaryCard — priority binding + pyperclip + auto-focus on click
 - **[120]** (2026-05-07 17:36) Fix MessageBlock/SummaryCard height: add height:auto to CSS, pass language=None directly to super().__init__ to avoid redundant _watch_language calls
