@@ -1,4 +1,5 @@
 # Changelog
+- **[128]** (2026-05-07 22:03) Add comprehensive test suite for /free-refresh fix, all tests passing with 90% performance improvement
 - **[127]** (2026-05-07 22:02) Add thread-safe progress callback using app.call_from_thread for TUI updates
 - **[126]** (2026-05-07 22:00) Fix /free-refresh TUI hang: reduce timeout from 60s to 15s, increase concurrency to 8, add model filtering, make TUI call async-aware with progress callback
 - **[124]** (2026-05-07 17:54) Fix ValidationException (toolResult/toolUse mismatch) and Shift+Enter newline

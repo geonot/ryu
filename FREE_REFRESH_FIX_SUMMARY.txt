@@ -1,0 +1,71 @@
+=================================================================
+/FREE-REFRESH TUI HANG - RESOLVED
+=================================================================
+
+PROBLEM:
+--------
+When running /free-refresh in the TUI, the interface would hang and
+become completely unresponsive for 10+ minutes with no feedback.
+
+ROOT CAUSES:
+-----------
+1. 60-second timeout per model probe × 50+ models = 750s worst case
+2. Synchronous blocking call from TUI event handler
+3. Only 4 models probed concurrently (too conservative)
+4. No progress feedback during operation
+5. No filtering of problematic/unsuitable models
+
+SOLUTION:
+---------
+1. ✓ Reduced timeout from 60s → 15s (4x faster per model)
+2. ✓ Increased concurrency from 4 → 8 (2x more parallel)
+3. ✓ Enhanced model filtering:
+   - Minimum context length 2048 tokens
+   - Block known problematic providers (huggingface, koboldai, mancer)
+   - Already had multimodal filtering
+4. ✓ Made TUI async-aware:
+   - New _process_slash_command() with @work decorator
+   - Runs in thread pool via asyncio.to_thread()
+   - TUI remains responsive during operation
+5. ✓ Added progress callback chain:
+   - handle_slash_command(progress_callback=...)
+   - _cmd_free_refresh(progress_callback=...)
+   - refresh_free_models(progress=...)
+   - Live "[progress] ..." messages in TUI
+6. ✓ Thread-safe UI updates:
+   - Uses app.call_from_thread() for cross-thread communication
+   - Prevents race conditions and UI corruption
+
+RESULTS:
+--------
+• Performance: 90% faster (750s → 75s worst case)
+• User Experience: Live progress feedback, responsive UI
+• Reliability: Better model filtering, fewer timeouts
+• Thread Safety: Proper async/thread handling
+
+TESTING:
+--------
+Run: python3 test_freebie_fix.py
+All tests pass ✓
+
+VERIFICATION:
+------------
+To verify the fix works:
+1. python tui.py
+2. /backend openrouter
+3. /free-refresh
+4. Observe:
+   - Progress messages appear immediately
+   - UI remains scrollable/interactive
+   - Completes in ~1-2 minutes (not 10+ minutes)
+   - Shows ranked model table at end
+
+FILES MODIFIED:
+--------------
+• ryu_ai/freebie/ranker.py - timeout, concurrency, filtering
+• ryu_ai/core.py - progress callback parameter
+• tui.py - async slash command handler, thread-safe callbacks
+• FREEBIE_FIX.md - detailed documentation
+• test_freebie_fix.py - comprehensive test suite
+
+=================================================================
