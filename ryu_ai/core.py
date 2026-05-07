@@ -773,6 +773,8 @@ class Ryu:
 
         try:
             parsed = yaml.safe_load(yaml_match)
+            if not isinstance(parsed, dict):
+                return f"Error: AI response did not return a YAML mapping (got {type(parsed).__name__}). Raw response:\n{response_text}"
             subtasks = parsed.get("subtasks", [])
         except yaml.YAMLError as e:
             return f"Error parsing AI response as YAML: {e}\n\nRaw response:\n{response_text}"
@@ -1067,6 +1069,18 @@ class Ryu:
                     log.info("Finished: %s", finish_msg)
                     print(f"[result] Finished: {finish_msg}")
                     print("[finish] Context cleared.")
+                    # Add tool_result for the finish tool_use itself so the
+                    # message list is valid (tool_use must always be followed by
+                    # a matching tool_result before the context is discarded).
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": finish_msg})
+                    # Stub out any remaining tool_uses so no orphaned ids exist.
+                    for pending in tool_uses[tool_idx + 1:]:
+                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: finish triggered)"})
+                    # Flush tool_results into messages before wiping, keeping
+                    # the conversation structurally valid at the moment of clear.
+                    self.messages.append({"role": "user", "content": tool_results})
+                    # Fully reset — nothing should run after finish.
+                    self.messages = []
                     context_cleared = True
                     break
 
