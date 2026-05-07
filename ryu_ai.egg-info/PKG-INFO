@@ -1,9 +1,10 @@
 Metadata-Version: 2.4
 Name: ryu-ai
-Version: 121
+Version: 122
 Summary: Minimal Quinn-derived AI agent
 Requires-Python: >=3.10
 Requires-Dist: httpx>=0.24.0
 Requires-Dist: openai>=1.0.0
 Requires-Dist: PyYAML>=6.0
 Requires-Dist: textual>=0.40.0
+Requires-Dist: pyperclip>=1.8.0

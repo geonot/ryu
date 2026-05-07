@@ -142,6 +142,17 @@ class ChatInput(TextArea):
         super().__init__(show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
 
     async def _on_key(self, event) -> None:
+        # shift+enter → insert a literal newline (multi-line input)
+        if event.key == "enter" and event.character == "\n" and getattr(event, "is_printable", False):
+            await super()._on_key(event)
+            return
+        # shift+enter in Textual surfaces as "shift+enter" on some terminals
+        if event.key in ("shift+enter",):
+            # Insert a newline at the cursor position manually
+            self.insert("\n")
+            event.prevent_default()
+            event.stop()
+            return
         if event.key == "enter":
             event.prevent_default()
             event.stop()
@@ -716,7 +727,14 @@ class RyuTUI(App):
                 if tu["id"] not in result_ids:
                     tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
-            # ── Inject any steering messages queued while tools were running ──
+            # ── Drain steering queue ──
+            # Steering messages are appended as a plain `text` block inside
+            # the SAME user turn as the tool_results.  This avoids both:
+            #   (a) the ValidationException caused by fake tool_result blocks
+            #       with no matching toolUse ("steering" id has no prior use),
+            #   (b) consecutive user turns, which violate role-alternation.
+            # Plain text blocks alongside toolResult blocks are legal in both
+            # the Bedrock Converse and Anthropic APIs.
             if self._steering_queue:
                 steered = []
                 while self._steering_queue:
@@ -724,13 +742,7 @@ class RyuTUI(App):
                 steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(
                     f"  • {m}" for m in steered
                 )
-                # Append as an extra tool_result-style note so it lands in the
-                # same user turn and doesn't violate alternating-role constraints.
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": "steering",
-                    "content": steering_note,
-                })
+                tool_results.append({"type": "text", "text": steering_note})
 
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})
