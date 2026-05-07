@@ -1,4 +1,17 @@
 # Changelog
+- **[131]** (2026-05-07 22:25) Enhanced freebie quality battery to differentiate 10.0 scores
+
+- Added 4 new adversarial/trick questions (weights 1.2-1.3):
+  - Water jug problem (graduated scoring)
+  - Liar's paradox recognition
+  - Snail climbing wall (off-by-one trick)
+  - 9-coin fake detection (optimal strategy)
+- Implemented 2 graduated checkers (_graduated_water_jug, _graduated_paradox) that award partial credit (0.0-1.0 continuous) based on reasoning quality
+- Increased total battery weight from 11.1 → 16.1 (making perfect 10.0 scores much harder)
+- Bumped PROBE_VERSION from 3 → 4 to invalidate cached scores
+- Battery now has 25 questions (was 21) spanning easy factual to adversarial reasoning
+
+This creates a steeper differentiation curve at the high end: models that previously all scored 10.0 will now spread across 8.5-9.8 range based on their ability to handle trick questions and edge cases.
 - **[130]** (2026-05-07 22:14) Enhanced freebie eval: filter 0.0 models, add harder quality questions for better differentiation
 - **[129]** (2026-05-07 22:03) Add fix summary document
 - **[128]** (2026-05-07 22:03) Add comprehensive test suite for /free-refresh fix, all tests passing with 90% performance improvement

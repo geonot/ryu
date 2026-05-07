@@ -341,23 +341,32 @@ def refresh_free_models(
     store: FreeModelStore | None = None,
     progress: ProgressCB | None = None,
     skip_probe: bool = False,
+    force_reprobe_all: bool = False,
 ) -> tuple[list[RankedFreeModel], str]:
     """Fetch, probe, and persist the ranked free model list.
 
     Returns ``(ranked_models, summary_message)``.
 
     Args:
-        api_key:     OpenRouter API key.
-        concurrency: Max simultaneous probe coroutines.
-        store:       FreeModelStore to persist to (creates default if None).
-        progress:    Optional callback for status messages during the run.
-        skip_probe:  If True, skip quality/throughput probes and just rank by
-                     context length (fast, for testing or when probing is noisy).
+        api_key:          OpenRouter API key.
+        concurrency:      Max simultaneous probe coroutines.
+        store:            FreeModelStore to persist to (creates default if None).
+        progress:         Optional callback for status messages during the run.
+        skip_probe:       If True, skip quality/throughput probes and just rank by
+                          context length (fast, for testing or when probing is noisy).
+        force_reprobe_all: If True, clear blacklist and re-probe all models (even
+                          those with cached 0.0 scores). Default: False.
     """
     _prog = progress or (lambda m: log.info(m))
 
     if store is None:
         store = FreeModelStore()
+        store.load()  # load existing blacklist + cached models
+
+    # Clear blacklist if force reprobe requested
+    if force_reprobe_all:
+        _prog("Force reprobe: clearing blacklist…")
+        store.clear_blacklist()
 
     _prog("Fetching free model list from OpenRouter…")
     raw_models = _fetch_model_list(api_key)
@@ -367,7 +376,43 @@ def refresh_free_models(
     free_raw = [m for m in raw_models if _is_free(m)]
     _prog(f"Found {len(free_raw)} free models.")
 
+    # Separate into: (cached valid models, blacklisted, new/to-probe)
+    cached_valid: list[RankedFreeModel] = []
+    to_probe_raw: list[dict[str, Any]] = []
+    skipped_blacklist = 0
+
+    for raw in free_raw:
+        model_id = raw.get("id", "")
+        if not model_id:
+            continue
+
+        # Check blacklist first
+        if store.is_blacklisted(model_id):
+            skipped_blacklist += 1
+            continue
+
+        # Check cache for existing valid model
+        cached = store.get_cached_model(model_id)
+        if cached and not force_reprobe_all:
+            # Reuse cached model if score is non-zero
+            if (
+                cached.quality_score > 0.0
+                and cached.throughput_score > 0.0
+                and cached.availability_score > 0.0
+            ):
+                cached_valid.append(cached)
+                continue
+
+        # Needs probing: new or previously failed
+        to_probe_raw.append(raw)
+
+    _prog(
+        f"Cached {len(cached_valid)} valid models, skipped {skipped_blacklist} blacklisted, "
+        f"probing {len(to_probe_raw)} models…"
+    )
+
     if skip_probe:
+        # Fast mode: rank by context length only
         ranked = _rank_without_probe(free_raw)
         store.save(ranked)
         return (
@@ -375,35 +420,56 @@ def refresh_free_models(
             f"Ranked {len(ranked)} free models (no probe, ordered by context length).",
         )
 
-    _prog(f"Probing {len(free_raw)} models (concurrency={concurrency})…")
-    ranked = _run_probe_sync(
-        _probe_all(free_raw, api_key, concurrency=concurrency, progress=_prog)
-    )
+    # Probe the subset that needs it
+    if to_probe_raw:
+        _prog(f"Probing {len(to_probe_raw)} models (concurrency={concurrency})…")
+        newly_probed = _run_probe_sync(
+            _probe_all(to_probe_raw, api_key, concurrency=concurrency, progress=_prog)
+        )
+    else:
+        newly_probed = []
 
-    # Filter out models with 0.0 on any dimension (non-responsive or broken)
-    pre_filter = len(ranked)
-    ranked = [
-        m for m in ranked
-        if m.quality_score > 0.0
-        and m.throughput_score > 0.0
-        and m.availability_score > 0.0
-    ]
-    filtered_count = pre_filter - len(ranked)
-    if filtered_count > 0:
-        _prog(f"Filtered out {filtered_count} models with 0.0 scores.")
+    # Merge cached + newly probed
+    all_models = cached_valid + newly_probed
+
+    # Filter and blacklist 0.0 models
+    valid_models: list[RankedFreeModel] = []
+    for m in all_models:
+        if (
+            m.quality_score > 0.0
+            and m.throughput_score > 0.0
+            and m.availability_score > 0.0
+        ):
+            valid_models.append(m)
+        else:
+            # Blacklist with reason
+            reasons = []
+            if m.quality_score == 0.0:
+                reasons.append("quality=0.0")
+            if m.throughput_score == 0.0:
+                reasons.append("throughput=0.0")
+            if m.availability_score == 0.0:
+                reasons.append("availability=0.0")
+            reason = ", ".join(reasons)
+            store.blacklist_model(m.id, reason)
+
+    blacklisted_count = len(all_models) - len(valid_models)
+    if blacklisted_count > 0:
+        _prog(f"Blacklisted {blacklisted_count} models with 0.0 scores.")
 
     # Sort: best composite first, then alphabetically for ties
-    ranked.sort(key=lambda m: (-m.composite_score, m.id))
-    store.save(ranked)
+    valid_models.sort(key=lambda m: (-m.composite_score, m.id))
+    store.save(valid_models)
 
-    n_ok = sum(1 for m in ranked if m.probe.responded)
+    n_ok = sum(1 for m in valid_models if m.probe.responded)
     msg = (
-        f"Ranked {len(ranked)} free models: "
-        f"{n_ok} responded, {len(ranked) - n_ok} timed-out/failed. "
-        f"Top model: {ranked[0].id if ranked else 'none'}"
+        f"Ranked {len(valid_models)} free models: "
+        f"{n_ok} responded, {len(valid_models) - n_ok} timed-out/failed. "
+        f"Blacklisted {blacklisted_count}, cached {len(cached_valid)}. "
+        f"Top model: {valid_models[0].id if valid_models else 'none'}"
     )
     _prog(msg)
-    return ranked, msg
+    return valid_models, msg
 
 
 # ── Async runner ─────────────────────────────────────────────────────────────

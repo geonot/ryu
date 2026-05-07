@@ -521,13 +521,34 @@ class Ryu:
     # ── freebie commands ──────────────────────────────────────────────
 
     def _cmd_free(self, arg: str) -> str:
-        """List the current ranked free model table."""
+        """List the current ranked free model table or show blacklist.
+        
+        Usage:
+            /free              Show top 30 ranked models
+            /free 50           Show top 50 ranked models
+            /free blacklist    Show blacklisted models
+        """
         try:
             from .freebie import FreeModelStore
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
         store = FreeModelStore()
         store.load()
+        
+        # Handle blacklist subcommand
+        if arg.strip().lower() in ("blacklist", "blacklisted", "bl"):
+            blacklisted = store.blacklisted
+            if not blacklisted:
+                return "No models are blacklisted."
+            lines = [f"Blacklisted models ({len(blacklisted)} total):"]
+            lines.append("  " + "-" * 80)
+            for model_id, reason in sorted(blacklisted.items()):
+                lines.append(f"  • {model_id}")
+                lines.append(f"    └─ {reason}")
+            lines.append("")
+            lines.append("  Run '/free-refresh force' to clear blacklist and re-probe all models.")
+            return "\n".join(lines)
+        
         if store.is_empty():
             return (
                 "No free model rankings found.\n"
@@ -541,8 +562,9 @@ class Ryu:
         """Fetch + benchmark + rank all free OpenRouter models.
 
         Usage:
-            /free-refresh            full benchmark run
+            /free-refresh            full benchmark run (cache valid models, skip blacklisted)
             /free-refresh fast       skip probes, rank by context length only
+            /free-refresh force      clear blacklist and re-probe all models
         
         Args:
             arg: Command arguments
@@ -564,7 +586,9 @@ class Ryu:
         if not api_key:
             return "No OpenRouter API key found. Set openrouter_api_key in ~/.ryu/config.yml."
 
-        skip_probe = arg.strip().lower() in ("fast", "skip", "quick")
+        arg_lower = arg.strip().lower()
+        skip_probe = arg_lower in ("fast", "skip", "quick")
+        force_reprobe_all = arg_lower in ("force", "all", "reprobe")
         messages: list[str] = []
 
         def _progress(msg: str) -> None:
@@ -576,11 +600,13 @@ class Ryu:
                 print(f"[freebie] {msg}")
 
         store = FreeModelStore()
+        store.load()  # load existing blacklist + cached models
         ranked, summary = refresh_free_models(
             api_key,
             store=store,
             progress=_progress,
             skip_probe=skip_probe,
+            force_reprobe_all=force_reprobe_all,
         )
         if not ranked:
             return f"Refresh failed: {summary}"
@@ -649,8 +675,10 @@ class Ryu:
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config summary\n"
             "  /free [N]            Show ranked free model list (top N, default 30)\n"
+            "  /free blacklist      Show blacklisted models (0.0 scores)\n"
             "  /free-refresh        Fetch + benchmark all free OpenRouter models\n"
             "  /free-refresh fast   Fast refresh: skip probes, rank by context length\n"
+            "  /free-refresh force  Clear blacklist and re-probe all models\n"
             "  /freebie             Show FreebieClient session status\n"
             "  /freebie reset       Clear the session model blacklist\n"
             "  /reload              Reinstall ryu (pip install -e .) and restart\n"

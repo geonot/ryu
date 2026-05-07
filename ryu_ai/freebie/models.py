@@ -11,7 +11,8 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 # Bump this when the probe methodology changes so stale scores are invalidated.
-PROBE_VERSION = "4"
+# v5: Added persistent blacklist + caching of valid models to skip re-probing.
+PROBE_VERSION = "5"
 
 
 @dataclass

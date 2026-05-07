@@ -24,13 +24,20 @@ SCORE_TTL = 7 * 86_400
 
 
 class FreeModelStore:
-    """Load / save ranked free models and track per-session failures."""
+    """Load / save ranked free models and track per-session failures.
+    
+    Persistent blacklist:
+        Models with 0.0 quality/throughput/availability are stored in the
+        blacklist to skip probing them in future runs. The blacklist can be
+        cleared by force_reprobe_all=True in refresh_free_models().
+    """
 
     def __init__(self, path: Path = STORE_PATH) -> None:
         self.path = path
         self._models: list[RankedFreeModel] = []
         self._fetched_at: float = 0.0
         self._session_failures: set[str] = set()  # model IDs that failed this session
+        self._blacklisted: dict[str, str] = {}  # model_id → reason (persistent)
 
     # ── persistence ──────────────────────────────────────────────────
 
@@ -44,10 +51,16 @@ class FreeModelStore:
             self._fetched_at = raw.get("fetched_at", 0.0)
             models_raw: list[dict] = raw.get("models", [])
             self._models = [RankedFreeModel.from_dict(m) for m in models_raw]
-            log.debug("freebie store: loaded %d models", len(self._models))
+            self._blacklisted = raw.get("blacklisted", {})
+            log.debug(
+                "freebie store: loaded %d models, %d blacklisted",
+                len(self._models),
+                len(self._blacklisted),
+            )
         except Exception as exc:
             log.warning("freebie store: failed to load %s: %s", self.path, exc)
             self._models = []
+            self._blacklisted = {}
 
     def save(self, models: list[RankedFreeModel]) -> None:
         """Persist *models* (should already be sorted best-first) to disk."""
@@ -55,13 +68,19 @@ class FreeModelStore:
         self._fetched_at = time.time()
         payload: dict[str, Any] = {
             "fetched_at": self._fetched_at,
-            "version": "1",
+            "version": "2",  # bumped for blacklist addition
             "models": [m.to_dict() for m in models],
+            "blacklisted": self._blacklisted,
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(payload, indent=2))
-            log.info("freebie store: saved %d models to %s", len(models), self.path)
+            log.info(
+                "freebie store: saved %d models, %d blacklisted to %s",
+                len(models),
+                len(self._blacklisted),
+                self.path,
+            )
         except Exception as exc:
             log.warning("freebie store: failed to save: %s", exc)
 
@@ -115,6 +134,38 @@ class FreeModelStore:
     @property
     def session_failures(self) -> frozenset[str]:
         return frozenset(self._session_failures)
+
+    # ── persistent blacklist ─────────────────────────────────────────
+
+    def is_blacklisted(self, model_id: str) -> bool:
+        """Check if model_id is in the persistent blacklist."""
+        return model_id in self._blacklisted
+
+    def blacklist_model(self, model_id: str, reason: str) -> None:
+        """Add model_id to persistent blacklist with reason."""
+        self._blacklisted[model_id] = reason
+        log.info("freebie: blacklisted %s → %s", model_id, reason)
+
+    def clear_blacklist(self) -> None:
+        """Clear persistent blacklist (used when force_reprobe_all=True)."""
+        count = len(self._blacklisted)
+        self._blacklisted.clear()
+        if count:
+            log.info("freebie: cleared %d blacklisted models", count)
+
+    @property
+    def blacklisted(self) -> dict[str, str]:
+        """Read-only view of blacklisted models."""
+        return dict(self._blacklisted)
+
+    def get_cached_model(self, model_id: str) -> RankedFreeModel | None:
+        """Return cached model by ID if it exists and is not blacklisted."""
+        if model_id in self._blacklisted:
+            return None
+        for m in self._models:
+            if m.id == model_id:
+                return m
+        return None
 
     # ── formatting ───────────────────────────────────────────────────
 

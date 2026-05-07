@@ -1,23 +1,61 @@
 title: 'Enhanced freebie quality eval: filter 0.0 models & improve differentiation'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-05-07T15:14:20'
-updated_at: '2026-05-07T15:14:20'
-result: ''
-description: "Improved the free model ranking system with two major enhancements:\n\
-  \n1. **Filter 0.0 models**: Models with 0.0 on quality, throughput, or availability\
-  \ are now excluded from the ranked list after probing. This removes broken/non-responsive\
-  \ models.\n\n2. **Enhanced quality battery**: Expanded from 15 to 21 questions with\
-  \ better weight distribution:\n   - Reduced weight on trivial questions (basic facts,\
-  \ simple arithmetic)\n   - Added harder questions: sqrt, factorial, 12-ball weighing\
-  \ puzzle, Fibonacci, light switch puzzle, Monopoly lateral thinking, prime number\
-  \ coding, binary search complexity\n   - Rebalanced weights to create more granular\
-  \ differentiation in the 8-10 score range\n   - Questions now span tiers from 0.2\
-  \ to 0.9 weight (total 11.1, normalized to 10.0)\n\n3. **Probe version bumped to\
-  \ 3** to invalidate stale scores.\n\n**Files changed**:\n- `ryu_ai/freebie/ranker.py`:\
-  \ Added 0.0 filter, enhanced quality battery\n- `ryu_ai/freebie/models.py`: Bumped\
-  \ PROBE_VERSION to 3\n\n**Testing**: Run `/free-refresh` and verify:\n- Models with\
-  \ 0.0 are filtered out (check progress messages)\n- Top models now show more score\
-  \ variance (not all 8.0)\n- Harder questions create better differentiation"
+updated_at: '2026-05-07T16:18:02'
+result: Implemented persistent blacklist and caching system for free model ranking.
+  Models with 0.0 scores are now blacklisted and skipped in future refreshes. Valid
+  models are cached and reused, dramatically speeding up incremental refreshes. Added
+  `/free blacklist` and `/free-refresh force` commands for management.
+description: 'Improved the free model ranking system with persistent blacklist and
+  caching:
+
+
+  1. **Persistent blacklist**: Models with 0.0 on quality, throughput, or availability
+  are now stored in a persistent blacklist in the store JSON file. These models are
+  skipped on future refresh runs to avoid wasting time probing broken/non-responsive
+  endpoints.
+
+
+  2. **Caching valid models**: Models with non-zero scores are reused from the cache
+  during refresh, so only new models or previously-failed models need to be probed.
+  This dramatically speeds up incremental refreshes.
+
+
+  3. **Force reprobe flag**: Added `/free-refresh force` command to clear the blacklist
+  and re-probe all models (useful if a previously-broken model has been fixed upstream).
+
+
+  4. **Blacklist viewer**: Added `/free blacklist` command to view all blacklisted
+  models and their failure reasons.
+
+
+  **Files changed**:
+
+  - `ryu_ai/freebie/store.py`: Added `_blacklisted` dict, `blacklist_model()`, `is_blacklisted()`,
+  `clear_blacklist()`, and `get_cached_model()` methods. Bumped store version to 2.
+
+  - `ryu_ai/freebie/ranker.py`: Modified `refresh_free_models()` to load existing
+  cache, skip blacklisted models, reuse cached valid models, and blacklist newly-failed
+  models. Added `force_reprobe_all` parameter.
+
+  - `ryu_ai/freebie/models.py`: Bumped `PROBE_VERSION` to "5" to mark the new caching
+  methodology.
+
+  - `ryu_ai/core.py`: Updated `/free` command to show blacklist with `/free blacklist`,
+  updated `/free-refresh` to accept `force` flag, updated help text.
+
+
+  **Testing**: Run `/free-refresh` and verify:
+
+  - Initial run probes all models
+
+  - Second run shows "Cached N valid models, skipped M blacklisted"
+
+  - `/free blacklist` shows models with 0.0 scores
+
+  - `/free-refresh force` clears blacklist and re-probes all
+
+  - Incremental refresh is much faster than full refresh'
