@@ -19,7 +19,50 @@ from textual.widgets import Collapsible, Static, TextArea
 from ryu_ai import Ryu
 
 
-class MessageBlock(TextArea):
+def _copy_to_system_clipboard(text: str) -> None:
+    """Write *text* to the system clipboard via pyperclip (xclip/xsel/pbcopy)."""
+    try:
+        import pyperclip  # type: ignore[import]
+        pyperclip.copy(text)
+    except Exception:
+        pass
+
+
+class _CopyableMixin(TextArea):
+    """Mixin that gives read-only TextArea subclasses reliable Ctrl+C copy.
+
+    Problems solved:
+      1. priority=True on the binding ensures it beats the app-level
+         'ctrl+c → help_quit' system binding.
+      2. action_copy writes to the *system* clipboard via pyperclip so it
+         works in terminals that don't support the OSC 52 escape sequence
+         (the only mechanism Textual uses by default).
+      3. _on_mouse_down calls self.focus() so a single click is enough to
+         make the block receive keyboard events — no extra click needed.
+    """
+
+    BINDINGS = [
+        Binding("ctrl+c", "copy", "Copy", priority=True, show=False),
+    ]
+
+    async def _on_mouse_down(self, event) -> None:  # type: ignore[override]
+        """Focus self on click so Ctrl+C works immediately."""
+        self.focus()
+        await super()._on_mouse_down(event)
+
+    def action_copy(self) -> None:
+        """Copy selected text to system clipboard (pyperclip) + Textual internal."""
+        selected = self.selected_text
+        if not selected:
+            # Nothing selected → copy all text as a convenience fallback
+            selected = self.text
+        if selected:
+            _copy_to_system_clipboard(selected)
+            self.app.copy_to_clipboard(selected)  # OSC 52 for supported terminals
+            self.notify("Copied", timeout=1.0)
+
+
+class MessageBlock(_CopyableMixin):
     """Selectable, read-only message block — supports cursor + copy."""
 
     def __init__(self, content: str, role: str = "user") -> None:
@@ -27,7 +70,7 @@ class MessageBlock(TextArea):
         self.role = role
 
 
-class ToolOutput(TextArea):
+class ToolOutput(_CopyableMixin):
     """Selectable, read-only tool output — supports cursor + copy."""
 
     def __init__(self, output: str) -> None:
@@ -82,7 +125,7 @@ class ConversationPane(ScrollableContainer):
     pass
 
 
-class SummaryCard(TextArea):
+class SummaryCard(_CopyableMixin):
     """Selectable summary card — shown after task_complete / finish."""
 
     def __init__(self, content: str) -> None:
