@@ -205,8 +205,6 @@ def run_single(
 ) -> None:
     """Execute one prompt and print the response."""
     if stream:
-        input_tokens = output_tokens = 0
-        cost = 0.0
         first_chunk = True
         for chunk in client.stream(prompt, system=system):
             if first_chunk:
@@ -217,8 +215,6 @@ def run_single(
         # Cost info is only available via chat() on non-native-streaming backends.
         # For a stream call we report what we can from the last raw message in history.
         if show_cost and client._messages:
-            last = client._messages[-1]
-            content = last.get("content", [])
             # Token counts aren't embedded in history — show a placeholder.
             print(fmt.dim("  (cost unavailable for streamed responses — use --no-stream for cost tracking)"), file=sys.stderr)
     else:

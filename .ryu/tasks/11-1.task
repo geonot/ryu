@@ -1,0 +1,14 @@
+title: 'Allow input while processing: steering message queue + injection'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-05-07T10:18:46'
+updated_at: '2026-05-07T10:18:46'
+result: ''
+description: Remove read_only=True from ChatInput during processing. Instead, keep
+  input active but style it as 'steering mode' (amber border). Submitted messages
+  during processing go into a _steering_queue deque. At each tool-results cycle in
+  _handle_response, drain the queue and append a steering note into tool_results as
+  a user-turn synthetic message. This gives the agent live course-correction without
+  disrupting the API call loop.

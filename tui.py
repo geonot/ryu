@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import os
 import sys
 from datetime import datetime
@@ -18,18 +19,29 @@ from textual.widgets import Collapsible, Static, TextArea
 from ryu_ai import Ryu
 
 
-class MessageBlock(Static):
+class MessageBlock(TextArea):
+    """Selectable, read-only message block — supports cursor + copy."""
+
     def __init__(self, content: str, role: str = "user") -> None:
-        super().__init__(content, markup=False)
+        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True)
         self.role = role
+        # Disable language highlighting to avoid slow tokenisation on large blocks
+        self.language = None
 
 
-class ToolOutput(Static):
+class ToolOutput(TextArea):
+    """Selectable, read-only tool output — supports cursor + copy."""
+
     def __init__(self, output: str) -> None:
-        super().__init__(output, markup=False)
+        super().__init__(output, read_only=True, show_line_numbers=False, soft_wrap=True)
+        self.language = None
         self.styles.max_height = 15
         self.styles.overflow_y = "auto"
         self.styles.padding = (0, 1)
+
+    def update(self, content: str) -> None:  # type: ignore[override]
+        """Replace text content (mirrors Static.update API used by ToolBlock)."""
+        self.load_text(content)
 
 
 class ToolBlock(Static):
@@ -66,18 +78,19 @@ class ToolBlock(Static):
         if self._collapsible:
             self._collapsible.title = self._get_summary()
             output_widget = self._collapsible.query_one(ToolOutput)
-            output_widget.update(output)
+            output_widget.update(output)  # calls ToolOutput.update → load_text
 
 
 class ConversationPane(ScrollableContainer):
     pass
 
 
-class SummaryCard(Static):
-    """Displayed after task_complete / finish — shows work summary + version."""
+class SummaryCard(TextArea):
+    """Selectable summary card — shown after task_complete / finish."""
 
     def __init__(self, content: str) -> None:
-        super().__init__(content, markup=False)
+        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True)
+        self.language = None
 
 
 class ChatInput(TextArea):
@@ -186,8 +199,14 @@ class RyuTUI(App):
         margin: 1 0 0 0;
         padding: 0 1;
         border: solid #333355;
+        /* suppress TextArea's default gutter / line-number chrome */
+        background: #0a0a12;
     }
     
+    MessageBlock > .text-area--gutter {
+        display: none;
+    }
+
     MessageBlock.user {
         color: #00ff88;
         border: solid #00ff88;
@@ -213,6 +232,10 @@ class RyuTUI(App):
         color: #888899;
         background: #0a0a12;
     }
+
+    ToolOutput > .text-area--gutter {
+        display: none;
+    }
     
     SummaryCard {
         width: 100%;
@@ -221,6 +244,11 @@ class RyuTUI(App):
         color: #00ff88;
         border: solid #00ff88;
         border-title-color: #00ff88;
+        background: #0a0a12;
+    }
+
+    SummaryCard > .text-area--gutter {
+        display: none;
     }
     
     Collapsible {
@@ -248,13 +276,22 @@ class RyuTUI(App):
         border: solid #00ff88;
     }
     
+    /* Agent is running — input accepts steering messages (amber border) */
     ChatInput.processing {
-        border: solid #aa8800;
-        color: #888899;
+        border: solid #cc8800;
     }
     
     ChatInput.processing:focus {
-        border: solid #aa8800;
+        border: solid #ffaa00;
+    }
+
+    /* Waiting for explicit get_user_input tool response */
+    ChatInput.awaiting-input {
+        border: solid #00aaff;
+    }
+
+    ChatInput.awaiting-input:focus {
+        border: solid #44ccff;
     }
     
     ChatInput > .text-area--cursor {
@@ -281,6 +318,9 @@ class RyuTUI(App):
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
         self._processing = False
+        # Queue for steering messages typed while the agent is running.
+        # Drained and injected as a synthetic user note on each tool-results cycle.
+        self._steering_queue: collections.deque[str] = collections.deque()
 
     def _get_version(self) -> str:
         try:
@@ -374,6 +414,9 @@ class RyuTUI(App):
         block.border_title = "user" if role == "user" else "assistant"
         pane.mount(block)
         pane.scroll_end(animate=False)
+        # Don't steal focus from the input while the agent is running
+        if not self._processing:
+            self.query_one("#user-input", ChatInput).focus()
 
     def _add_summary_card(self, content: str, title: str = "complete") -> None:
         """Mount a green summary card — used for task_complete and finish."""
@@ -402,8 +445,11 @@ class RyuTUI(App):
         self._processing = active
         input_widget = self.query_one("#user-input", ChatInput)
         if active:
+            # Keep input WRITABLE — user can send steering messages mid-run.
+            # Visual cue: amber border via .processing class.
             input_widget.add_class("processing")
-            input_widget.read_only = True
+            input_widget.read_only = False
+            input_widget.focus()
         else:
             input_widget.remove_class("processing")
             input_widget.read_only = False
@@ -413,7 +459,8 @@ class RyuTUI(App):
     async def handle_submit(self, event: ChatInput.Submitted) -> None:
         text = event.value.strip()
         input_widget = self.query_one("#user-input", ChatInput)
-        
+
+        # ── Case 1: waiting for explicit get_user_input tool response ──
         if self._waiting_for_input:
             self._input_response = text
             input_widget.text = ""
@@ -421,11 +468,19 @@ class RyuTUI(App):
                 self._input_event.set()
             return
 
-        if not text or self._processing:
+        if not text:
             return
 
         input_widget.text = ""
 
+        # ── Case 2: agent is running → queue as steering message ──
+        if self._processing:
+            self._steering_queue.append(text)
+            # Show it in conversation so the user knows it was received
+            self._add_message(f"[steering] {text}", "user")
+            return
+
+        # ── Case 3: normal idle submission ──
         if text.startswith("/"):
             result = self.ryu.handle_slash_command(text)
             if result is not None:
@@ -621,6 +676,22 @@ class RyuTUI(App):
                 if tu["id"] not in result_ids:
                     tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
+            # ── Inject any steering messages queued while tools were running ──
+            if self._steering_queue:
+                steered = []
+                while self._steering_queue:
+                    steered.append(self._steering_queue.popleft())
+                steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(
+                    f"  • {m}" for m in steered
+                )
+                # Append as an extra tool_result-style note so it lands in the
+                # same user turn and doesn't violate alternating-role constraints.
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": "steering",
+                    "content": steering_note,
+                })
+
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})
 
@@ -641,19 +712,27 @@ class RyuTUI(App):
 
     async def _get_user_input_async(self, prompt: str) -> str:
         self._add_message(f"[Input requested] {prompt}", "assistant")
-        
+
         input_widget = self.query_one("#user-input", ChatInput)
+        # Distinct visual cue: blue border while awaiting explicit tool input
+        input_widget.remove_class("processing")
+        input_widget.add_class("awaiting-input")
         input_widget.focus()
-        
+
         self._waiting_for_input = True
         self._input_event = asyncio.Event()
         self._input_response = ""
-        
+
         await self._input_event.wait()
-        
+
         self._waiting_for_input = False
         self._input_event = None
-        
+
+        # Restore processing style now that explicit input is done
+        input_widget.remove_class("awaiting-input")
+        if self._processing:
+            input_widget.add_class("processing")
+
         return self._input_response if self._input_response else "(empty response)"
 
 def main() -> None:

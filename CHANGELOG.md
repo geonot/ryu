@@ -1,4 +1,5 @@
 # Changelog
+- **[117]** (2026-05-06 13:08) bip39: add --output flag and auto-truncate excess words in validation
 - **[116]** (2026-05-06 08:56) bip39_complete: --words N random seed sampling, --rounds, retry loop, strict validation
 - **[115]** (2026-05-06 07:29) Add bip39_complete.py: BIP-39 phrase completion app using RyuClient/FreebieClient
 - **[114]** (2026-05-06 05:33) feat: add examples/ryu_chat.py — argparse CLI tool for RyuClient

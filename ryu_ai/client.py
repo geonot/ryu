@@ -16,7 +16,6 @@ Design constraints enforced here:
 
 from __future__ import annotations
 
-import copy
 import logging
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -415,8 +414,6 @@ class RyuClient:
         oai_messages = _openai_format_messages(self._messages, effective_system)
 
         collected_text: list[str] = []
-        finish_reason: str = "end_turn"
-
         try:
             with backend.client.chat.completions.create(
                 model=backend.config.model,
@@ -431,7 +428,7 @@ class RyuClient:
                         yield delta.content
                     # Capture finish reason when available
                     if chunk.choices and chunk.choices[0].finish_reason:
-                        finish_reason = chunk.choices[0].finish_reason or "end_turn"
+                        pass  # finish_reason noted but not used
         except Exception:
             # If streaming fails mid-way, remove the user turn we appended and
             # re-raise so the caller can handle it cleanly.

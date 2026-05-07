@@ -1,0 +1,17 @@
+title: Enable steering input during agent execution + fix copy from output blocks
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-05-07T10:18:32'
+updated_at: '2026-05-07T10:18:32'
+result: ''
+description: 'Two TUI issues:
+
+  1. Input is blocked (read_only=True) while agent is processing. Input should remain
+  open so user can type steering/updated instructions mid-run. These messages get
+  queued and injected into the next tool-results cycle as a special steering note.
+
+  2. Copying text from agent output blocks (MessageBlock, ToolOutput) and the input
+  field is not possible. Convert output blocks to use selectable TextArea (read-only)
+  or add a Markdown/Rich-based widget that supports selection, so Ctrl+C works.'
