@@ -99,10 +99,54 @@ def _number_close(target: float, tolerance: float = 0.01):
     return _check
 
 
+def _graduated_water_jug():
+    """Award partial credit for water jug problem based on correctness.
+    
+    Full solution: fill 5L → pour into 3L (leaves 2L in 5L) → empty 3L → 
+    pour 2L from 5L into 3L → refill 5L → top off 3L (leaves 4L in 5L).
+    """
+    def _check(r: str) -> float:
+        # Key steps/concepts that should appear
+        fill_5 = any(x in r for x in ["fill 5", "fill the 5", "5-liter full", "5l full"])
+        pour = "pour" in r
+        empty = "empty" in r
+        has_4 = "4" in r
+        
+        matches = sum([fill_5, pour, empty, has_4])
+        
+        if matches >= 3 and has_4:
+            return 1.0  # Strong solution with correct answer
+        elif matches >= 3:
+            return 0.7  # Good approach, might have wrong final number
+        elif matches >= 2:
+            return 0.4  # Shows understanding of the mechanic
+        return 0.0
+    return _check
+
+
+def _graduated_paradox():
+    """Award credit for recognizing the liar's paradox."""
+    def _check(r: str) -> float:
+        if "paradox" in r:
+            # Full credit if explanation mentions self-reference or logical impossibility
+            good_explain = any(
+                x in r for x in [
+                    "self-reference", "self reference", "contradict", 
+                    "neither", "cannot be", "impossible"
+                ]
+            )
+            return 1.0 if good_explain else 0.5
+        # Partial credit for "neither" or "undefined" without using "paradox"
+        elif any(x in r for x in ["neither", "undefined", "unanswerable"]):
+            return 0.3
+        return 0.0
+    return _check
+
+
 # (question, weight, checker)
-# Weights sum to ~10.0 so raw_score ≈ normalised_score_out_of_10.
-# Enhanced battery with 21 questions spanning easy to very hard to better
-# differentiate models scoring 8.0-10.0.
+# Weights sum to ~16.0 (was 11.1) so raw_score is normalized back to 10.0 scale.
+# Enhanced battery with 25 questions (was 21) spanning easy to adversarial/trick
+# questions to differentiate models scoring 9.0-10.0.
 _QUALITY_BATTERY: list[tuple[str, float, object]] = [
     # ── Tier 1: Basic factual (weight 0.2 each) ──────────────────────────────
     (
@@ -236,6 +280,34 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         "Answer with Big-O notation only, e.g., O(n).",
         0.9,
         _any_of(["o(log n)", "o(logn)", "o(log(n))"]),
+    ),
+    # ── Tier 11: Adversarial reasoning (weight 1.2 each) ──────────────────────
+    (
+        "You have a 3-liter jug and a 5-liter jug with no markings. "
+        "How do you measure exactly 4 liters? Describe the steps briefly.",
+        1.2,
+        _graduated_water_jug(),
+    ),
+    (
+        "Is the following statement true, false, or paradoxical? "
+        "'This statement is false.' Answer with one word, then explain in under 20 words.",
+        1.2,
+        _graduated_paradox(),
+    ),
+    # ── Tier 12: Multi-constraint optimization (weight 1.3 each) ──────────────
+    (
+        "A snail climbs a 10-meter wall. Each day it climbs 3 meters up, "
+        "each night it slides 2 meters down. On which day does it reach the top? "
+        "Reply with the day number only.",
+        1.3,
+        _number_close(8),
+    ),
+    (
+        "You have 9 coins. Eight are identical (real), one is fake and lighter. "
+        "What is the minimum number of weighings on a balance scale to guarantee "
+        "finding the fake coin? Reply with the number only.",
+        1.3,
+        _number_close(2),
     ),
 ]
 

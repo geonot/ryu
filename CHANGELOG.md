@@ -1,4 +1,5 @@
 # Changelog
+- **[130]** (2026-05-07 22:14) Enhanced freebie eval: filter 0.0 models, add harder quality questions for better differentiation
 - **[129]** (2026-05-07 22:03) Add fix summary document
 - **[128]** (2026-05-07 22:03) Add comprehensive test suite for /free-refresh fix, all tests passing with 90% performance improvement
 - **[127]** (2026-05-07 22:02) Add thread-safe progress callback using app.call_from_thread for TUI updates
