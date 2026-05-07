@@ -1,4 +1,5 @@
 # Changelog
+- **[120]** (2026-05-07 17:36) Fix MessageBlock/SummaryCard height: add height:auto to CSS, pass language=None directly to super().__init__ to avoid redundant _watch_language calls
 - **[119]** (2026-05-07 17:23) Fix task_expand NoneType crash and finish tool orphaned tool_use ids
 - **[118]** (2026-05-07 17:20) Enable steering input during agent execution + fix copy from output blocks
 - **[117]** (2026-05-06 13:08) bip39: add --output flag and auto-truncate excess words in validation
