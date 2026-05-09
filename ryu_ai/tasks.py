@@ -154,6 +154,19 @@ class TaskManager:
                     blocking.append(blocker_id)
         return len(blocking) > 0, blocking
 
+    def get_all_tasks(self) -> list[dict[str, Any]]:
+        """Return every task file as a parsed dict, sorted by ID."""
+        tasks_dir = self.get_tasks_dir()
+        tasks = [self.parse_task_file(f) for f in tasks_dir.glob("*.task")]
+
+        def _sort_key(t: dict[str, Any]) -> tuple[int, ...]:
+            try:
+                return tuple(int(p) for p in t["id"].split("-"))
+            except (ValueError, KeyError):
+                return (0,)
+
+        return sorted(tasks, key=_sort_key)
+
     def find_next_atomic_task(self, parent_id: str | None = None) -> dict[str, Any] | None:
         tasks_dir = self.get_tasks_dir()
         if parent_id:

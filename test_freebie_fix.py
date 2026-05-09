@@ -9,7 +9,6 @@ This script tests the changes made to fix the TUI hang issue:
 """
 
 import sys
-import time
 from pathlib import Path
 
 # Add project root to path
@@ -116,7 +115,6 @@ def test_progress_callback_signature():
 
 def test_async_integration():
     """Verify TUI has async slash command handler."""
-    import inspect
     import ast
     
     print("\nTesting async TUI integration...")

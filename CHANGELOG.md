@@ -1,4 +1,12 @@
 # Changelog
+- **[133]** (2026-05-07 23:18) feat(freebie): Add persistent blacklist and caching for free model ranking
+
+- Store blacklisted models (0.0 scores) in persistent JSON
+- Cache valid models to avoid re-probing on refresh
+- Add /free-refresh force to clear blacklist
+- Add /free blacklist to view blacklisted models
+- Bump probe version to 5 and store version to 2
+- Dramatically speeds up incremental refreshes
 - **[131]** (2026-05-07 22:25) Enhanced freebie quality battery to differentiate 10.0 scores
 
 - Added 4 new adversarial/trick questions (weights 1.2-1.3):

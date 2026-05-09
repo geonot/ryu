@@ -30,7 +30,21 @@ class Backend(ABC):
     """Abstract backend that speaks Anthropic message format internally."""
 
     @abstractmethod
-    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Send a message and return a response dict.
+
+        Args:
+            messages: Conversation messages in Anthropic format.
+            system: Optional system prompt string.
+            tools_override: If provided, use this list of tools instead of
+                ``config.tools``.  Pass an empty list ``[]`` to disable tool
+                use entirely (e.g. for plain text generation calls).
+        """
         ...
 
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
@@ -192,9 +206,14 @@ class OpenRouterBackend(Backend):
     def backend_name(self) -> str:
         return "openrouter"
 
-    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         oai_messages = _openai_format_messages(messages, system)
-        tools_cfg = getattr(self.config, "tools", []) or []
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         oai_tools = _openai_format_tools(tools_cfg)
         kwargs: dict[str, Any] = {
             "model": self.config.model,
@@ -311,13 +330,18 @@ class GoogleBackend(Backend):
     def backend_name(self) -> str:
         return "google"
 
-    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         retries_429 = 0
         max_429_total = len(self._api_keys) * self.MAX_429_RETRIES_PER_KEY
 
         while True:
             try:
-                return self._send_message_impl(messages, system)
+                return self._send_message_impl(messages, system, tools_override)
             except Exception as e:
                 error_str = str(e).lower()
                 is_429 = (
@@ -349,9 +373,14 @@ class GoogleBackend(Backend):
 
                 time.sleep(self.RETRY_429_SLEEP)
 
-    def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+    def _send_message_impl(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         gemini_messages = _openai_format_messages(messages, system)
-        tools_cfg = getattr(self.config, "tools", []) or []
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         gemini_tools = _openai_format_tools(tools_cfg)
         kwargs: dict[str, Any] = {
             "model": self.config.model,
@@ -521,13 +550,18 @@ class BedrockBackend(Backend):
             self._region_idx = (self._region_idx + 1) % len(self._regions)
         return self._regions[self._region_idx], self._geos[self._geo_idx], self.build_model_id()
 
-    def send_message(self, messages: list[dict[str, Any]], system: str | None = None) -> dict[str, Any]:
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         throttle_rotations = 0
         retries_conn = 0
 
         while True:
             try:
-                return self._send_message_impl(messages, system)
+                return self._send_message_impl(messages, system, tools_override)
             except self._botocore.exceptions.ClientError as e:
                 error_code = e.response["Error"]["Code"]
                 error_msg = str(e)
@@ -555,13 +589,18 @@ class BedrockBackend(Backend):
                 log.warning("Bedrock connection error, retry %d/%d, sleeping %ds", retries_conn, self.MAX_CONNECTION_RETRIES, sleep_time)
                 time.sleep(sleep_time)
 
-    def _send_message_impl(self, messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
+    def _send_message_impl(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         region = self._regions[self._region_idx]
         client = self._get_client(region)
         model_id = self.build_model_id()
 
         bedrock_messages = self._to_bedrock_messages(messages)
-        tools_cfg = getattr(self.config, "tools", []) or []
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
 
         kwargs: dict[str, Any] = {

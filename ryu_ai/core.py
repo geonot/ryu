@@ -795,7 +795,8 @@ class Ryu:
         try:
             resp = self.api.send_message(
                 [{"role": "user", "content": [{"type": "text", "text": expand_prompt}]}],
-                system="You are a task decomposition expert. Output only valid YAML as requested."
+                system="You are a task decomposition expert. Output only valid YAML as requested.",
+                tools_override=[],  # plain text response — no tool calls
             )
         except Exception as e:
             return f"Error calling API for task expansion: {e}"
@@ -805,16 +806,24 @@ class Ryu:
             if block.get("type") == "text":
                 response_text += block.get("text", "")
 
-        yaml_match = response_text
+        if not response_text.strip():
+            return "Error: AI returned an empty response for task expansion. Try again."
+
+        # Extract YAML — handle fenced blocks, bare YAML, or mixed prose
+        yaml_text = response_text
         if "```yaml" in response_text:
-            yaml_match = response_text.split("```yaml")[1].split("```")[0]
+            yaml_text = response_text.split("```yaml", 1)[1].split("```", 1)[0]
         elif "```" in response_text:
-            yaml_match = response_text.split("```")[1].split("```")[0]
+            yaml_text = response_text.split("```", 1)[1].split("```", 1)[0]
+        yaml_text = yaml_text.strip()
 
         try:
-            parsed = yaml.safe_load(yaml_match)
+            parsed = yaml.safe_load(yaml_text)
             if not isinstance(parsed, dict):
-                return f"Error: AI response did not return a YAML mapping (got {type(parsed).__name__}). Raw response:\n{response_text}"
+                return (
+                    f"Error: AI response did not return a YAML mapping "
+                    f"(got {type(parsed).__name__}). Raw response:\n{response_text}"
+                )
             subtasks = parsed.get("subtasks", [])
         except yaml.YAMLError as e:
             return f"Error parsing AI response as YAML: {e}\n\nRaw response:\n{response_text}"
@@ -852,7 +861,8 @@ class Ryu:
         try:
             resp = self.api.send_message(
                 [{"role": "user", "content": [{"type": "text", "text": meta_prompt}]}],
-                system="You are an expert prompt engineer. Generate only the requested system prompt, nothing else."
+                system="You are an expert prompt engineer. Generate only the requested system prompt, nothing else.",
+                tools_override=[],  # plain text response — no tool calls
             )
         except Exception as e:
             return f"Error calling API to generate system prompt: {e}"
