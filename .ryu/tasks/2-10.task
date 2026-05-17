@@ -1,11 +1,12 @@
 title: Add line numbers to multi_file_read when view_range is specified
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-05-16T23:19:57'
-updated_at: '2026-05-16T23:19:57'
-result: ''
+updated_at: '2026-05-16T23:26:02'
+result: multi_file_read now shows '   N\tline' format (matching str_replace_based_edit_tool
+  view) when view_range is specified.
 description: 'str_replace_based_edit_tool''s "view" command with a view_range shows
   line-numbered content — good. But multi_file_read view_range does NOT show line
   numbers, making it hard to identify the exact line for subsequent edits. Update
