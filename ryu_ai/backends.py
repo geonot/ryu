@@ -600,6 +600,7 @@ class BedrockBackend(Backend):
         model_id = self.build_model_id()
 
         bedrock_messages = self._to_bedrock_messages(messages)
+        bedrock_messages = self._validate_bedrock_tool_pairs(bedrock_messages)
         tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
 
@@ -670,6 +671,91 @@ class BedrockBackend(Backend):
                     if bedrock_content:
                         out.append({"role": "assistant", "content": bedrock_content})
         return out
+
+    def _validate_bedrock_tool_pairs(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Last-line-of-defence: enforce tool_use ↔ tool_result pairing in Bedrock format.
+
+        Bedrock raises ``ValidationException`` if any ``toolUse`` block in an
+        assistant turn lacks a matching ``toolResult`` block (same ``toolUseId``)
+        in the immediately-following user turn, or vice-versa.  This can happen
+        when context eviction or compaction splits a tool exchange across turn
+        boundaries.  We drop / strip the offending blocks and emit a warning
+        rather than letting the call fail.
+        """
+        if not messages:
+            return messages
+
+        sanitized: list[dict[str, Any]] = []
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            role = msg.get("role", "")
+            content = msg.get("content", [])
+            if not isinstance(content, list):
+                sanitized.append(msg)
+                i += 1
+                continue
+
+            if role == "assistant":
+                use_ids = [
+                    b["toolUse"]["toolUseId"]
+                    for b in content
+                    if isinstance(b, dict) and "toolUse" in b
+                ]
+                if use_ids:
+                    next_msg = messages[i + 1] if i + 1 < len(messages) else None
+                    next_content = next_msg.get("content", []) if next_msg else []
+                    if not isinstance(next_content, list):
+                        next_content = []
+                    result_ids = {
+                        b["toolResult"]["toolUseId"]
+                        for b in next_content
+                        if isinstance(b, dict) and "toolResult" in b
+                    }
+                    missing = [uid for uid in use_ids if uid not in result_ids]
+                    if missing:
+                        log.warning(
+                            "BedrockBackend: dropping assistant turn — %d toolUse id(s) have "
+                            "no matching toolResult in next message: %s",
+                            len(missing), ", ".join(missing),
+                        )
+                        i += 2 if next_msg and next_msg.get("role") == "user" else 1
+                        continue
+
+            elif role == "user":
+                prev_msg = sanitized[-1] if sanitized else None
+                prev_content = prev_msg.get("content", []) if prev_msg else []
+                if not isinstance(prev_content, list):
+                    prev_content = []
+                live_use_ids = {
+                    b["toolUse"]["toolUseId"]
+                    for b in prev_content
+                    if isinstance(b, dict) and "toolUse" in b
+                } if prev_msg and prev_msg.get("role") == "assistant" else set()
+
+                orphaned = [
+                    b for b in content
+                    if isinstance(b, dict)
+                    and "toolResult" in b
+                    and b["toolResult"].get("toolUseId") not in live_use_ids
+                ]
+                if orphaned:
+                    orphan_ids = [b["toolResult"].get("toolUseId") for b in orphaned]
+                    log.warning(
+                        "BedrockBackend: stripping %d orphaned toolResult block(s) from user "
+                        "turn — no matching toolUse in preceding assistant turn: %s",
+                        len(orphaned), ", ".join(str(x) for x in orphan_ids),
+                    )
+                    clean_content = [b for b in content if b not in orphaned]
+                    if not clean_content:
+                        i += 1
+                        continue
+                    msg = {"role": "user", "content": clean_content}
+
+            sanitized.append(msg)
+            i += 1
+
+        return sanitized
 
     def _to_bedrock_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Convert tool definitions to Bedrock Converse toolConfig format."""

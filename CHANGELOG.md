@@ -1,4 +1,5 @@
 # Changelog
+- **[140]** (2026-05-17 06:26) 12-improvement sprint: /clear, /audit, /danger slash commands; task_list show_tree; bash cwd param; multi_file_read size guards + line numbers; sequence pass_result threading; context_status bar chart; /status tool stats; richer commit messages; duplicate-commit guard
 - **[134]** (2026-05-09 11:29) fix task_expand NoneType + task_complete get_all_tasks AttributeError
 
 - TaskManager.get_all_tasks(): add missing method returning all task files

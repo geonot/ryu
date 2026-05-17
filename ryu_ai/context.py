@@ -233,7 +233,108 @@ class ContextManager:
             else:
                 new_msgs.append(msg)
 
-        return new_msgs
+        # Enforce tool_use → tool_result pairing invariant after eviction.
+        # Eviction boundaries can orphan tool_use blocks (assistant turn kept,
+        # its paired tool_result user turn evicted, or vice-versa). Strip any
+        # such orphans so the message list stays protocol-valid.
+        return self._sanitize_tool_pairs(new_msgs)
+
+    @staticmethod
+    def _sanitize_tool_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Enforce the tool_use ↔ tool_result pairing constraint.
+
+        Bedrock (and Anthropic) require that every ``tool_use`` block in an
+        assistant turn is matched by a ``tool_result`` block with the same ID
+        in the immediately-following user turn, and vice-versa.  Eviction and
+        compaction can break this in two ways:
+
+        1. An assistant turn whose ``tool_use`` IDs have no matching
+           ``tool_result`` in the next message → drop both the assistant turn
+           *and* whatever follows it (which is now a dangling result turn).
+        2. A user turn that contains ``tool_result`` blocks with no preceding
+           ``tool_use`` → strip the orphaned ``tool_result`` blocks (keep any
+           plain text content).
+        """
+        if not messages:
+            return messages
+
+        sanitized: list[dict[str, Any]] = []
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            role = msg.get("role", "")
+            content = msg.get("content", [])
+            if not isinstance(content, list):
+                sanitized.append(msg)
+                i += 1
+                continue
+
+            if role == "assistant":
+                tool_use_ids = [
+                    b["id"] for b in content
+                    if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
+                ]
+                if tool_use_ids:
+                    # Peek at next message for matching tool_results
+                    next_msg = messages[i + 1] if i + 1 < len(messages) else None
+                    next_content = next_msg.get("content", []) if next_msg else []
+                    if not isinstance(next_content, list):
+                        next_content = []
+                    result_ids = {
+                        b.get("tool_use_id")
+                        for b in next_content
+                        if isinstance(b, dict) and b.get("type") == "tool_result"
+                    }
+                    missing = [tid for tid in tool_use_ids if tid not in result_ids]
+                    if missing:
+                        log.warning(
+                            "_sanitize_tool_pairs: dropping assistant turn with %d orphaned "
+                            "tool_use id(s) (%s) — no matching tool_result in next message",
+                            len(missing), ", ".join(missing),
+                        )
+                        # Drop this assistant turn and skip the next user turn
+                        # (it may be a partial/mismatched result block that would
+                        # also violate protocol if left without its tool_use).
+                        i += 2 if next_msg and next_msg.get("role") == "user" else 1
+                        continue
+
+            elif role == "user":
+                # Strip tool_result blocks that have no matching tool_use in the
+                # immediately-preceding assistant turn.
+                prev_msg = sanitized[-1] if sanitized else None
+                prev_content = prev_msg.get("content", []) if prev_msg else []
+                if not isinstance(prev_content, list):
+                    prev_content = []
+                live_use_ids = {
+                    b.get("id")
+                    for b in prev_content
+                    if isinstance(b, dict) and b.get("type") == "tool_use"
+                } if prev_msg and prev_msg.get("role") == "assistant" else set()
+
+                orphaned = [
+                    b for b in content
+                    if isinstance(b, dict)
+                    and b.get("type") == "tool_result"
+                    and b.get("tool_use_id") not in live_use_ids
+                ]
+                if orphaned:
+                    orphan_ids = [b.get("tool_use_id") for b in orphaned]
+                    log.warning(
+                        "_sanitize_tool_pairs: stripping %d orphaned tool_result block(s) "
+                        "(%s) from user turn — no matching tool_use in preceding assistant turn",
+                        len(orphaned), ", ".join(str(x) for x in orphan_ids),
+                    )
+                    clean_content = [b for b in content if b not in orphaned]
+                    if not clean_content:
+                        # Entire user turn was orphaned tool_results — drop it
+                        i += 1
+                        continue
+                    msg = {"role": "user", "content": clean_content}
+
+            sanitized.append(msg)
+            i += 1
+
+        return sanitized
 
     # ── file-content eviction ─────────────────────────────────────────
     def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
