@@ -138,6 +138,12 @@ class Ryu:
             return self._cmd_reload()
         elif cmd == "/rollback":
             return self._cmd_rollback()
+        elif cmd == "/clear":
+            return self._cmd_clear()
+        elif cmd == "/audit":
+            return self._cmd_audit(arg)
+        elif cmd == "/danger":
+            return self._cmd_danger(arg)
         return None  # not a known command
 
     def _cmd_model(self, arg: str) -> str:
@@ -516,6 +522,17 @@ class Ryu:
         ])
         if self.active_package:
             lines.append(f"package: {self.active_package}")
+        # ── Improvement #9: session tool-call stats ────────────────
+        te = self.tool_executor
+        total = te._session_tool_total
+        errors = te._session_tool_errors
+        if total > 0:
+            error_rate = errors / total * 100
+            lines.append(f"tools:   {total} calls, {errors} errors ({error_rate:.1f}% error rate)")
+            top_tools = sorted(te._session_tool_counts.items(), key=lambda x: x[1], reverse=True)[:3]
+            if top_tools:
+                top_str = ", ".join(f"{n}({c})" for n, c in top_tools)
+                lines.append(f"top3:    {top_str}")
         return "\n".join(lines)
 
     # ── freebie commands ──────────────────────────────────────────────
@@ -673,7 +690,13 @@ class Ryu:
             "  /region rotate       Force rotate to next Bedrock geo/region\n"
             "  /project             Show project type, name, and command config\n"
             "  /context             Show context turn breakdown with priorities\n"
-            "  /status              Show current config summary\n"
+            "  /status              Show current config + session tool stats\n"
+            "  /clear               Wipe conversation history (keeps config)\n"
+            "  /audit [N]           Show last N audit log entries (default 20)\n"
+            "  /audit errors        Show only error entries\n"
+            "  /audit tool <name>   Show entries for a specific tool\n"
+            "  /danger              Show dangerous command mode + patterns\n"
+            "  /danger allow|warn|block  Change dangerous command policy\n"
             "  /free [N]            Show ranked free model list (top N, default 30)\n"
             "  /free blacklist      Show blacklisted models (0.0 scores)\n"
             "  /free-refresh        Fetch + benchmark all free OpenRouter models\n"
@@ -685,6 +708,110 @@ class Ryu:
             "  /rollback            Revert last git commit, reinstall, and restart\n"
             "  /help                Show this help"
         )
+
+    # ── clear / audit / danger (improvements #1, #4, #11) ─────────────
+
+    def _cmd_clear(self) -> str:
+        """Wipe conversation history while keeping config/backend intact."""
+        count = len(self.messages)
+        self.messages = []
+        return f"Context cleared ({count} messages removed). Ready for a fresh conversation."
+
+    def _cmd_audit(self, arg: str) -> str:
+        """Query the audit log.
+
+        Usage:
+            /audit [N]          show last N entries (default 20)
+            /audit errors       show only error entries
+            /audit tool <name>  show entries for a specific tool
+        """
+        audit_path = self.config.data_root / "audit.log"
+        if not audit_path.exists():
+            return "Audit log is empty (no entries yet)."
+
+        try:
+            entries = []
+            with open(audit_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entries.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        pass
+        except OSError as e:
+            return f"Error reading audit log: {e}"
+
+        if not entries:
+            return "Audit log exists but contains no valid entries."
+
+        parts = arg.strip().split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        sub2 = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub == "errors":
+            entries = [e for e in entries if e.get("error")]
+            label = f"Error entries ({len(entries)} total):"
+        elif sub == "tool" and sub2:
+            entries = [e for e in entries if e.get("tool") == sub2]
+            label = f"Entries for tool '{sub2}' ({len(entries)} total):"
+        else:
+            limit = int(sub) if sub.isdigit() else 20
+            entries = entries[-limit:]
+            label = f"Last {len(entries)} audit entries:"
+
+        if not entries:
+            return "No matching entries found."
+
+        lines = [label, "-" * 60]
+        for e in entries[-50:]:  # cap display at 50 for context safety
+            err_flag = " ⚠" if e.get("error") else ""
+            preview = e.get("result_preview", "")[:80].replace("\n", " ")
+            lines.append(
+                f"  [{e.get('ts', '?')}] {e.get('tool', '?')}{err_flag}  →  {preview}"
+            )
+        return "\n".join(lines)
+
+    def _cmd_danger(self, arg: str) -> str:
+        """Show or change the dangerous command policy.
+
+        Usage:
+            /danger              show current mode + patterns
+            /danger allow        allow all commands (no warnings)
+            /danger warn         warn but execute (default)
+            /danger block        block dangerous commands entirely
+        """
+        from .config import DANGEROUS_COMMAND_PATTERNS
+        valid_modes = ("allow", "warn", "block")
+        arg = arg.strip().lower()
+        if arg in valid_modes:
+            self.config.dangerous_commands = arg
+            return f"Dangerous command policy set to: {arg}"
+        if arg:
+            return f"Unknown mode '{arg}'. Valid: {', '.join(valid_modes)}"
+        # Show current state
+        mode = self.config.dangerous_commands
+        mode_desc = {
+            "allow": "execute everything without warning",
+            "warn":  "print a warning but still execute",
+            "block": "refuse to execute matching commands",
+        }
+        lines = [
+            f"Dangerous command policy: {mode}  ({mode_desc.get(mode, mode)})",
+            "",
+            "Available modes:",
+            "  allow  — execute everything without warning",
+            "  warn   — print a warning but still execute (default)",
+            "  block  — refuse to execute matching commands",
+            "",
+            "Patterns that trigger the guard:",
+        ]
+        for pat in DANGEROUS_COMMAND_PATTERNS:
+            lines.append(f"  {pat}")
+        lines.append("")
+        lines.append("Change with:  /danger allow|warn|block")
+        return "\n".join(lines)
 
     # ── reload / rollback ─────────────────────────────────────────────
 

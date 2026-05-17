@@ -1,61 +1,10 @@
-title: 'Enhanced freebie quality eval: filter 0.0 models & improve differentiation'
-status: complete
-atomic: true
+title: 12 Ryu Improvements Sprint
+status: pending
+atomic: false
 priority: high
 blocked_by: []
-created_at: '2026-05-07T15:14:20'
-updated_at: '2026-05-07T16:18:02'
-result: Implemented persistent blacklist and caching system for free model ranking.
-  Models with 0.0 scores are now blacklisted and skipped in future refreshes. Valid
-  models are cached and reused, dramatically speeding up incremental refreshes. Added
-  `/free blacklist` and `/free-refresh force` commands for management.
-description: 'Improved the free model ranking system with persistent blacklist and
-  caching:
-
-
-  1. **Persistent blacklist**: Models with 0.0 on quality, throughput, or availability
-  are now stored in a persistent blacklist in the store JSON file. These models are
-  skipped on future refresh runs to avoid wasting time probing broken/non-responsive
-  endpoints.
-
-
-  2. **Caching valid models**: Models with non-zero scores are reused from the cache
-  during refresh, so only new models or previously-failed models need to be probed.
-  This dramatically speeds up incremental refreshes.
-
-
-  3. **Force reprobe flag**: Added `/free-refresh force` command to clear the blacklist
-  and re-probe all models (useful if a previously-broken model has been fixed upstream).
-
-
-  4. **Blacklist viewer**: Added `/free blacklist` command to view all blacklisted
-  models and their failure reasons.
-
-
-  **Files changed**:
-
-  - `ryu_ai/freebie/store.py`: Added `_blacklisted` dict, `blacklist_model()`, `is_blacklisted()`,
-  `clear_blacklist()`, and `get_cached_model()` methods. Bumped store version to 2.
-
-  - `ryu_ai/freebie/ranker.py`: Modified `refresh_free_models()` to load existing
-  cache, skip blacklisted models, reuse cached valid models, and blacklist newly-failed
-  models. Added `force_reprobe_all` parameter.
-
-  - `ryu_ai/freebie/models.py`: Bumped `PROBE_VERSION` to "5" to mark the new caching
-  methodology.
-
-  - `ryu_ai/core.py`: Updated `/free` command to show blacklist with `/free blacklist`,
-  updated `/free-refresh` to accept `force` flag, updated help text.
-
-
-  **Testing**: Run `/free-refresh` and verify:
-
-  - Initial run probes all models
-
-  - Second run shows "Cached N valid models, skipped M blacklisted"
-
-  - `/free blacklist` shows models with 0.0 scores
-
-  - `/free-refresh force` clears blacklist and re-probes all
-
-  - Incremental refresh is much faster than full refresh'
+created_at: '2026-05-16T23:19:05'
+updated_at: '2026-05-16T23:19:05'
+result: ''
+description: A curated set of 12 high-impact improvements to the Ryu harness covering
+  performance, DX, resilience, and tooling. Each is a subtask below.

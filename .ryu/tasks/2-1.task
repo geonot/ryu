@@ -1,0 +1,13 @@
+title: Add /clear slash command to wipe conversation history
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-05-16T23:19:09'
+updated_at: '2026-05-16T23:25:27'
+result: 'Added /clear slash command to core.py: _cmd_clear() wipes self.messages and
+  returns a confirmation. Registered in handle_slash_command and /help.'
+description: 'The clear_context tool exists but there''s no /clear slash command for
+  the REPL/TUI. Add /clear as a slash command alias that calls _exec_clear_context
+  equivalent. Also add /clear to the /help output. Definition of done: /clear wipes
+  self.messages, prints confirmation, and appears in /help.'

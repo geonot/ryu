@@ -1,0 +1,15 @@
+title: Add line numbers to multi_file_read when view_range is specified
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-05-16T23:19:57'
+updated_at: '2026-05-16T23:19:57'
+result: ''
+description: 'str_replace_based_edit_tool''s "view" command with a view_range shows
+  line-numbered content — good. But multi_file_read view_range does NOT show line
+  numbers, making it hard to identify the exact line for subsequent edits. Update
+  _exec_multi_file_read to add line numbers when a view_range is specified (matching
+  the numbered format of the single-file view). Definition of done: multi_file_read
+  with view_range shows "   N\t{line}" format matching str_replace_based_edit_tool
+  view.'

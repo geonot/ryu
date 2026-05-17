@@ -52,6 +52,10 @@
         "show_all": {
           "type": "boolean",
           "description": "If true, include completed tasks. Default: false"
+        },
+        "show_tree": {
+          "type": "boolean",
+          "description": "If true, render the full recursive hierarchy with indentation. Default: false"
         }
       },
       "required": []
@@ -315,6 +319,10 @@
         "command": {
           "type": "string",
           "description": "Shell command to run"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Optional working directory to run the command in. Defaults to the current project directory."
         }
       },
       "required": ["command"]
@@ -569,6 +577,10 @@
               "input": {
                 "type": "object",
                 "description": "Input parameters for the tool"
+              },
+              "pass_result": {
+                "type": "boolean",
+                "description": "If true, inject this step's result as 'previous_result' into the next step's input. Default: false"
               }
             },
             "required": [

@@ -28,6 +28,10 @@ class ToolExecutor:
     def __init__(self, agent: Ryu) -> None:
         self.agent = agent
         self.task_mgr = TaskManager()
+        # ── Session tool-call statistics (improvement #9) ─────────────
+        self._session_tool_counts: dict[str, int] = {}
+        self._session_tool_errors: int = 0
+        self._session_tool_total: int = 0
 
     @property
     def config(self):
@@ -214,84 +218,99 @@ class ToolExecutor:
         name = tool_use.get("name")
         inp = tool_use.get("input", {}) or {}
 
+        # ── Track session stats (improvement #9) ────────────────────
+        self._session_tool_total += 1
+        self._session_tool_counts[name] = self._session_tool_counts.get(name, 0) + 1
+
         tool_def = self._get_tool_def(name)
         if tool_def and "composed" in tool_def:
             result = self._exec_composed_tool(tool_def, inp)
+            if isinstance(result, str) and result.startswith("Error"):
+                self._session_tool_errors += 1
             self._audit_log(name, inp, result)
             return result
 
         try:
             if name == "task_create":
-                return self._exec_task_create(inp)
+                result = self._exec_task_create(inp)
             elif name == "task_list":
-                return self._exec_task_list(inp)
+                result = self._exec_task_list(inp)
             elif name == "task_get":
-                return self._exec_task_get(inp)
+                result = self._exec_task_get(inp)
             elif name == "task_update":
-                return self._exec_task_update(inp)
+                result = self._exec_task_update(inp)
             elif name == "task_delete":
-                return self._exec_task_delete(inp)
+                result = self._exec_task_delete(inp)
             elif name == "task_complete":
-                return self._exec_task_complete(inp)
+                result = self._exec_task_complete(inp)
             elif name == "task_next":
-                return self._exec_task_next()
+                result = self._exec_task_next()
             elif name == "task_expand":
-                return self._exec_task_expand(inp)
+                result = self._exec_task_expand(inp)
             elif name == "focus_task":
-                return self._exec_focus_task(inp)
+                result = self._exec_focus_task(inp)
             elif name == "bash":
-                return self._exec_bash(inp)
+                result = self._exec_bash(inp)
             elif name == "build":
-                return self._exec_project_cmd("build", inp)
+                result = self._exec_project_cmd("build", inp)
             elif name == "run":
-                return self._exec_project_cmd("run", inp)
+                result = self._exec_project_cmd("run", inp)
             elif name == "test":
-                return self._exec_project_cmd("test", inp)
+                result = self._exec_project_cmd("test", inp)
             elif name == "file_overview":
-                return self._exec_file_overview(inp)
+                result = self._exec_file_overview(inp)
             elif name == "multi_file_read":
-                return self._exec_multi_file_read(inp)
+                result = self._exec_multi_file_read(inp)
             elif name == "multi_file_edit":
-                return self._exec_multi_file_edit(inp)
+                result = self._exec_multi_file_edit(inp)
             elif name == "evict_file":
-                return self._exec_evict_file(inp)
+                result = self._exec_evict_file(inp)
             elif name == "str_replace_based_edit_tool":
-                return self._exec_edit_tool(inp)
+                result = self._exec_edit_tool(inp)
             elif name == "save":
-                return self._exec_save(inp)
+                result = self._exec_save(inp)
             elif name == "context_status":
-                return self.context_mgr.get_context_report(self.messages)
+                result = self.context_mgr.get_context_report(self.messages)
             elif name == "context_evict":
-                return self._exec_context_evict(inp)
+                result = self._exec_context_evict(inp)
             elif name == "clear_context":
                 self.messages = []
-                return "__CLEAR_CONTEXT__"
+                result = "__CLEAR_CONTEXT__"
             elif name == "get_user_input":
-                return self._exec_get_user_input(inp)
+                result = self._exec_get_user_input(inp)
             elif name == "compact":
                 summary = inp.get("summary", "")
                 if not summary:
-                    return "Error: No summary provided"
-                return f"__COMPACT__:{summary}"
+                    result = "Error: No summary provided"
+                else:
+                    result = f"__COMPACT__:{summary}"
             elif name == "sequence":
-                return self._exec_sequence(inp)
+                result = self._exec_sequence(inp)
             elif name == "upgrade":
-                return self._exec_upgrade(inp)
+                result = self._exec_upgrade(inp)
             elif name == "update_metadata":
-                return self._exec_update_metadata(inp)
+                result = self._exec_update_metadata(inp)
             elif name == "set_system":
-                return self._exec_set_system(inp)
+                result = self._exec_set_system(inp)
             elif name == "finish":
-                return self._exec_finish(inp)
+                result = self._exec_finish(inp)
             else:
-                return f"Error: Unknown tool '{name}'"
+                result = f"Error: Unknown tool '{name}'"
+
+            # Track errors on logical error returns (non-exception path)
+            if isinstance(result, str) and result.startswith("Error"):
+                self._session_tool_errors += 1
+            self._audit_log(name, inp, result)
+            return result
 
         except subprocess.TimeoutExpired:
             result = "Error: Command timed out"
+            self._session_tool_errors += 1
             self._audit_log(name, inp, result)
             return result
         except Exception as e:
             result = f"Error executing tool {name}: {e}"
+            self._session_tool_errors += 1
             self._audit_log(name, inp, result)
             return result
 
@@ -338,7 +357,13 @@ class ToolExecutor:
         tm = self.task_mgr
         parent_id = inp.get("parent_id")
         show_all = inp.get("show_all", False)
+        show_tree = inp.get("show_tree", False)
         tasks_dir = tm.get_tasks_dir()
+
+        # ── Recursive tree view (improvement #2) ───────────────────────
+        if show_tree:
+            return self._render_task_tree(tm, parent_id, show_all)
+
         if parent_id:
             if not tm.validate_task_id(parent_id):
                 return f"Error: Invalid task ID format: {parent_id}"
@@ -375,6 +400,54 @@ class ToolExecutor:
             )
         if not show_all:
             lines.append("\n  (use show_all=true to see completed tasks)")
+        return "\n".join(lines)
+
+    def _render_task_tree(
+        self, tm: TaskManager, root_id: str | None, show_all: bool
+    ) -> str:
+        """Render a full recursive indented tree of tasks."""
+        tasks_dir = tm.get_tasks_dir()
+        if root_id:
+            if not tm.validate_task_id(root_id):
+                return f"Error: Invalid task ID format: {root_id}"
+            root_tasks = tm.get_child_tasks(root_id)
+            header = f"Task tree for {root_id}:"
+        else:
+            top_files = [f for f in tasks_dir.glob("*.task") if "-" not in f.stem]
+            root_tasks = sorted(
+                [tm.parse_task_file(f) for f in top_files],
+                key=lambda t: int(t["id"]) if t["id"].isdigit() else 0,
+            )
+            header = "Task tree:"
+
+        if not root_tasks:
+            return "No tasks found"
+
+        lines: list[str] = [header]
+        priority_order = {"high": 0, "medium": 1, "low": 2}
+
+        def _render(tasks: list[dict], depth: int) -> None:
+            indent = "  " * depth
+            sorted_tasks = sorted(tasks, key=lambda t: priority_order.get(t.get("priority", "medium"), 1))
+            for t in sorted_tasks:
+                if not show_all and t.get("status") == "complete":
+                    continue
+                status = "✓" if t.get("status") == "complete" else "○"
+                is_blocked, blockers = tm.is_task_blocked(t)
+                if is_blocked:
+                    status = "⊘"
+                pri = t.get("priority", "medium")
+                pri_tag = f" [{pri}]" if pri != "medium" else ""
+                atomic_tag = " [atomic]" if t.get("atomic") else ""
+                blocked_tag = f" ⊘blocked:{','.join(blockers)}" if is_blocked else ""
+                lines.append(f"{indent}{status} {t['id']}: {t.get('title', 'Untitled')}{pri_tag}{atomic_tag}{blocked_tag}")
+                children = tm.get_child_tasks(t["id"])
+                if children:
+                    _render(children, depth + 1)
+
+        _render(root_tasks, 1)
+        if not show_all:
+            lines.append("\n  (use show_all=true to include completed tasks)")
         return "\n".join(lines)
 
     def _exec_task_get(self, inp: dict) -> str:
@@ -518,7 +591,12 @@ class ToolExecutor:
         commit_line = ""
         new_version = None
         try:
-            commit_msg = f"task {task_id}: {task.get('title', '')}"
+            # ── Improvement #6: include result summary in commit message ──
+            result_snippet = result.strip()[:72] if result else ""
+            if result_snippet:
+                commit_msg = f"task {task_id}: {task.get('title', '')} — {result_snippet}"
+            else:
+                commit_msg = f"task {task_id}: {task.get('title', '')}"
             new_version, full_commit = self._git_save(cwd, version_file, commit_msg)
             commit_line = f"\nCommitted: {full_commit}"
             if is_ryu:
@@ -621,6 +699,14 @@ class ToolExecutor:
         cmd = inp.get("command", "")
         if not cmd:
             return "Error: No command provided"
+        # ── Optional cwd override (improvement #3) ────────────────────
+        cwd_override = inp.get("cwd")
+        run_cwd: str | None = None
+        if cwd_override:
+            cwd_path = Path(cwd_override).expanduser()
+            if not cwd_path.is_dir():
+                return f"Error: cwd '{cwd_override}' does not exist or is not a directory"
+            run_cwd = str(cwd_path)
         danger_mode = self.config.dangerous_commands
         if danger_mode != "allow":
             for pattern in DANGEROUS_COMMAND_PATTERNS:
@@ -629,12 +715,12 @@ class ToolExecutor:
                     log.warning(warning)
                     if danger_mode == "block":
                         return f"Error: Command blocked by safety guardrail.\n{warning}"
-                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
                     out = warning + "\n" + (result.stdout or "") + (result.stderr or "")
                     if result.returncode != 0:
                         out += f"\n[Exit code: {result.returncode}]"
                     return out.strip()
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"
@@ -670,6 +756,10 @@ class ToolExecutor:
             return f"Error: '{p}' does not exist"
         return file_structure_overview(p)
 
+    # ── File size constants (improvement #5) ────────────────────────
+    _MAX_FILE_BYTES = 500_000   # 500 KB hard cap
+    _MAX_FILE_LINES = 2_000     # soft line cap (truncation with notice)
+
     def _exec_multi_file_read(self, inp: dict) -> str:
         files = inp.get("files") or []
         if not files:
@@ -680,13 +770,36 @@ class ToolExecutor:
             if not fp.exists():
                 parts.append(f"--- {fp} ---\nError: file not found")
                 continue
+            # ── Size guard (improvement #5) ──────────────────────────
+            file_size = fp.stat().st_size
+            if file_size > self._MAX_FILE_BYTES:
+                parts.append(
+                    f"--- {fp} ---\n"
+                    f"Error: file too large ({file_size:,} bytes > {self._MAX_FILE_BYTES:,} byte limit). "
+                    f"Use file_overview for structural inspection."
+                )
+                continue
             content = fp.read_text()
             vr = f.get("view_range")
             if vr and len(vr) == 2:
-                lines = content.splitlines()
+                all_lines = content.splitlines()
                 start = max(1, vr[0]) - 1
-                end = min(len(lines), vr[1])
-                content = "\n".join(lines[start:end])
+                end = min(len(all_lines), vr[1])
+                # ── Line numbers when view_range is set (improvement #10) ──
+                numbered = [
+                    f"{i + start + 1:>6}\t{line}"
+                    for i, line in enumerate(all_lines[start:end])
+                ]
+                content = "\n".join(numbered)
+            else:
+                # ── Line truncation guard (improvement #5) ───────────
+                all_lines = content.splitlines()
+                if len(all_lines) > self._MAX_FILE_LINES:
+                    omitted = len(all_lines) - self._MAX_FILE_LINES
+                    content = (
+                        "\n".join(all_lines[: self._MAX_FILE_LINES])
+                        + f"\n\n[truncated: {omitted} lines omitted — use view_range to read specific sections]"
+                    )
             parts.append(f"--- {fp} ---\n{content}")
         return "\n\n".join(parts)
 
@@ -834,12 +947,25 @@ class ToolExecutor:
             return f"Error: Unknown editor command '{cmd}'"
 
     # ── shared git/VERSION helper ──────────────────────────────────────
+    def _get_git_head(self, cwd: Path) -> str | None:
+        """Return current HEAD commit hash, or None if unavailable."""
+        try:
+            r = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=cwd, capture_output=True, text=True, timeout=10,
+            )
+            return r.stdout.strip() if r.returncode == 0 else None
+        except Exception:
+            return None
+
     def _git_save(self, cwd: Path, version_file: Path, msg: str) -> tuple[int, str]:
         """Increment VERSION, stage all changes, and commit.
 
         Returns ``(version, commit_message)`` on success; raises on git failure.
-        The caller is responsible for adding changelog entries and any extra
-        post-commit steps (e.g. pip install).
+
+        Improvement #12: Duplicate-commit guard — if there is nothing staged
+        after ``git add --all`` (clean working tree), the commit is skipped and
+        the *current* version number is returned without incrementing.
         """
         try:
             version = int(version_file.read_text().strip())
@@ -851,6 +977,16 @@ class ToolExecutor:
         result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"git add failed: {result.stderr}")
+        # Check if there is actually anything to commit (guard against empty commits)
+        status = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"],
+            cwd=cwd, capture_output=True, text=True,
+        )
+        if status.returncode == 0:
+            # Nothing staged — restore version file to avoid phantom increment
+            version -= 1
+            version_file.write_text(str(version) + "\n")
+            raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
         result = subprocess.run(["git", "commit", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"git commit failed: {result.stderr}")
@@ -908,14 +1044,18 @@ class ToolExecutor:
             return "Error: No steps provided"
         continue_on_error = inp.get("continue_on_error", False)
         results = []
+        previous_result: str | None = None
         for i, step in enumerate(steps):
             tool_name = step.get("tool")
-            tool_input = step.get("input", {})
+            tool_input = dict(step.get("input", {}) or {})
             if not tool_name:
                 results.append(f"Step {i + 1}: Error - no tool name")
                 if not continue_on_error:
                     break
                 continue
+            # ── Result threading (improvement #7) ────────────────────
+            if step.get("pass_result") and previous_result is not None:
+                tool_input["previous_result"] = previous_result
             fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"seq_{i}_{int(time.time())}"}
             result = self.exec_tool(fake_tool_use)
             if result == "__CLEAR_CONTEXT__":
@@ -934,6 +1074,7 @@ class ToolExecutor:
                 results.append(f"Step {i + 1} ({tool_name}): Task complete")
                 return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
+            previous_result = result
             if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
                 break
         return "\n".join(results)

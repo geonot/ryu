@@ -1,0 +1,14 @@
+title: Add file size guard and truncation to multi_file_read
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-05-16T23:19:30'
+updated_at: '2026-05-16T23:19:30'
+result: ''
+description: 'multi_file_read silently reads entire files without any size guard.
+  A single accidental read of a huge file (e.g. a 20MB dataset) will blow the context.
+  Add a per-file `max_lines` soft cap (default: 2000) that truncates the file and
+  appends a "[truncated: N lines omitted]" notice. Also add a global size guard —
+  if a file exceeds 500KB, return an error suggesting file_overview instead. Definition
+  of done: both guards implemented; no existing behaviour changes for small files.'

@@ -1,0 +1,13 @@
+title: Richer git commit messages on task_complete (include result summary)
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-05-16T23:19:35'
+updated_at: '2026-05-16T23:19:35'
+result: ''
+description: 'When task_complete triggers a git commit, the auto-generated message
+  is always "task N: title" with no context about what actually changed. Improve _exec_task_complete
+  to include the result summary (truncated to 72 chars) in the commit message alongside
+  the task title. Format: "[VER] task N: TITLE — RESULT_SUMMARY". Definition of done:
+  git commit messages include the result summary when provided.'

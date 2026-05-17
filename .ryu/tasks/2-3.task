@@ -1,0 +1,13 @@
+title: Add optional cwd parameter to bash tool
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-05-16T23:19:19'
+updated_at: '2026-05-16T23:19:19'
+result: ''
+description: '_exec_bash always runs commands in cwd (Path.cwd()). Large projects
+  need to run commands in specific subdirectories. Add an optional `cwd` parameter
+  to the bash tool so the model can specify working directory. Definition of done:
+  bash tool accepts optional `cwd` field; subprocess.run uses it; tools.json schema
+  updated; validate the path exists before executing.'

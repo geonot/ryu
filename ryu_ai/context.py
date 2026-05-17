@@ -279,6 +279,34 @@ class ContextManager:
                 f"{flag}{turn.turn_id:>3}  {turn.token_cost:>8,}  {score:>5.2f}  {turn.category:<12}  "
                 f"{files_str:<20}  {turn.summary[:50]}"
             )
+
+        # ── Improvement #8: category bar chart ──────────────────────────
+        cat_tokens: dict[str, int] = {}
+        for turn in self.turns:
+            if not turn.evicted:
+                cat_tokens[turn.category] = cat_tokens.get(turn.category, 0) + turn.token_cost
+        if cat_tokens and current > 0:
+            lines.append("")
+            lines.append("Token distribution by category:")
+            bar_width = 30
+            for cat, tok in sorted(cat_tokens.items(), key=lambda x: x[1], reverse=True):
+                filled = int(bar_width * tok / current)
+                bar = "█" * filled + "░" * (bar_width - filled)
+                lines.append(f"  {cat:<14} [{bar}] {tok:>8,}  ({tok / current * 100:.1f}%)")
+
+        # ── Improvement #8: per-tool token breakdown ─────────────────────
+        tool_tokens: dict[str, int] = {}
+        for turn in self.turns:
+            if not turn.evicted:
+                for tname in turn.tool_names:
+                    tool_tokens[tname] = tool_tokens.get(tname, 0) + turn.token_cost
+        if tool_tokens:
+            lines.append("")
+            lines.append("Top tools by associated token cost:")
+            top_tools = sorted(tool_tokens.items(), key=lambda x: x[1], reverse=True)[:8]
+            for tname, tok in top_tools:
+                lines.append(f"  {tname:<28} {tok:>8,} tokens")
+
         return "\n".join(lines)
 
     # ── helpers ───────────────────────────────────────────────────────

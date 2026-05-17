@@ -1,4 +1,17 @@
 # Changelog
+- **[134]** (2026-05-09 11:29) fix task_expand NoneType + task_complete get_all_tasks AttributeError
+
+- TaskManager.get_all_tasks(): add missing method returning all task files
+  sorted by hierarchical ID; fixes 'object has no attribute get_all_tasks'
+  in _build_task_summary and save/_exec_save
+- Backend.send_message(): add tools_override param (None=use config, []=no tools)
+  propagated to OpenRouterBackend, GoogleBackend._send_message_impl,
+  BedrockBackend._send_message_impl
+- _expand_task_with_ai(): pass tools_override=[] so model cannot respond
+  with tool_use blocks (root cause of 'AI response did not return a YAML
+  mapping (got NoneType)'); harden YAML fence extraction with .strip() and
+  explicit empty-response guard; use split(..., 1) to avoid over-splitting
+- _generate_custom_system_prompt(): same tools_override=[] fix
 - **[133]** (2026-05-07 23:18) feat(freebie): Add persistent blacklist and caching for free model ranking
 
 - Store blacklisted models (0.0 scores) in persistent JSON
