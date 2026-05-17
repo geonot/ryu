@@ -1,11 +1,13 @@
 title: Add result-threading (pass_result) to sequence tool
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-05-16T23:19:40'
-updated_at: '2026-05-16T23:19:40'
-result: ''
+updated_at: '2026-05-16T23:25:52'
+result: Added pass_result flag per step in _exec_sequence. When true, previous step's
+  result is injected as previous_result into next step's input. tool_input is now
+  copied (dict()) to avoid mutation.
 description: 'The sequence tool currently stops on the first error unless continue_on_error=true.
   But there''s no way to pass output from one step as input to the next (dynamic chaining).
   Add a `pass_result` flag per step: when true, the string result of that step is
