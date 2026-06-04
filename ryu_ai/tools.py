@@ -8,7 +8,7 @@ import re as _re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -182,7 +182,7 @@ class ToolExecutor:
         audit_path = self.config.data_root / "audit.log"
         try:
             entry = {
-                "ts": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "tool": tool_name,
                 "input": tool_input,
                 "result_len": len(result),

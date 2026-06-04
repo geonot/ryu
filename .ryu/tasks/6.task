@@ -1,0 +1,32 @@
+title: Accurate token counting (M1) via native Anthropic count API
+status: pending
+atomic: false
+priority: medium
+blocked_by:
+- '5'
+created_at: '2026-06-04T03:22:25'
+updated_at: '2026-06-04T03:22:30'
+result: ''
+description: 'ContextManager uses a char-based heuristic (len(json.dumps)/4*1.1) everywhere.
+  This diverges for non-ASCII / JSON-heavy tool blobs and risks under-counting before
+  eviction triggers.
+
+
+  Definition of done:
+
+  - Add an optional Backend.count_tokens(messages, system, tools) -> int | None hook
+  (default None on base class).
+
+  - Implement it for AnthropicAWSBackend using client.messages.count_tokens (native
+  Anthropic count API) and for BedrockBackend if a counter is available; return None
+  elsewhere.
+
+  - ContextManager prefers the backend counter when available, falls back to the char
+  heuristic.
+
+  - Cache counts per-turn to avoid repeated API calls (counting API has latency/cost);
+  only recount changed tails.
+
+  - Widen heuristic buffer from 1.1 to ~1.18 for the fallback path.
+
+  - Document the approximation explicitly.'

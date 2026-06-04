@@ -1,0 +1,31 @@
+title: Establish automated test suite + CI for the harness
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-04T03:21:58'
+updated_at: '2026-06-04T03:21:58'
+result: ''
+description: 'CRITICAL: Ryu is a self-modifying harness with effectively no automated
+  tests (only ad-hoc test_freebie_fix.py). This is the highest risk to safe self-enhancement.
+
+
+  Definition of done:
+
+  - Create tests/ directory with pytest layout.
+
+  - Add pytest + pytest config to pyproject.toml (already requires-python >=3.10).
+
+  - Unit tests for: TaskManager (id validation, hierarchy, next-atomic, blocked),
+  ContextManager (turn indexing, eviction, _sanitize_tool_pairs invariants), config
+  layering (user/project override), backend message-format conversion (Anthropic<->OpenAI<->Bedrock
+  round-trips with tool_use/tool_result).
+
+  - A smoke test that constructs Ryu() with a mock backend and runs a tool-loop turn.
+
+  - Wire `test` command in .ryu/config.yml to pytest.
+
+  - Target: >60% coverage of ryu_ai/ core modules (tasks, context, config, backends
+  conversion helpers).
+
+  - Optional: GitHub Actions workflow running ruff + pytest.'

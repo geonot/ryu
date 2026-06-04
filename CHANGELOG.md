@@ -1,4 +1,5 @@
 # Changelog
+- **[142]** (2026-06-04 10:14) Add anthropic-aws backend (direct Anthropic SDK with workspace header)
 - **[141]** (2026-05-17 07:07) Add tool_use/tool_result pairing guards to prevent Bedrock ValidationException
 
 - context.py: `_do_evict` now runs `_sanitize_tool_pairs()` after building the

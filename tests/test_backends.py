@@ -1,0 +1,161 @@
+"""Unit tests for backend message-format conversion helpers.
+
+These exercise the pure conversion functions without instantiating any
+network-bound backend.  Round-trip fidelity of tool_use/tool_result pairing
+across Anthropic <-> OpenAI <-> Bedrock formats is the key concern.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from ryu_ai.backends import (
+    BedrockBackend,
+    _openai_format_messages,
+    _openai_format_response,
+    _openai_format_tools,
+)
+
+
+# ── Anthropic -> OpenAI message conversion ────────────────────────────────
+def test_openai_format_plain_user_and_assistant():
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+    ]
+    out = _openai_format_messages(messages, system="be nice")
+    assert out[0] == {"role": "system", "content": "be nice"}
+    assert {"role": "user", "content": "hi"} in out
+    assert {"role": "assistant", "content": "hello"} in out
+
+
+def test_openai_format_tool_use_becomes_tool_calls():
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "tc1", "name": "bash", "input": {"command": "ls"}},
+            ],
+        },
+    ]
+    out = _openai_format_messages(messages, None)
+    assistant = out[0]
+    assert assistant["tool_calls"][0]["id"] == "tc1"
+    assert assistant["tool_calls"][0]["function"]["name"] == "bash"
+    # arguments are JSON-encoded
+    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"command": "ls"}
+
+
+def test_openai_format_tool_result_becomes_tool_role():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "tc1", "content": "output"},
+            ],
+        },
+    ]
+    out = _openai_format_messages(messages, None)
+    assert out[0] == {"role": "tool", "tool_call_id": "tc1", "content": "output"}
+
+
+def test_openai_format_tools_schema():
+    tools = [{"name": "bash", "description": "run", "input_schema": {"type": "object"}}]
+    out = _openai_format_tools(tools)
+    assert out[0]["type"] == "function"
+    assert out[0]["function"]["name"] == "bash"
+    assert out[0]["function"]["parameters"] == {"type": "object"}
+
+
+# ── OpenAI response -> ryu format ─────────────────────────────────────────
+def _fake_openai_response(content=None, tool_calls=None, finish_reason="stop", usage=None):
+    msg = SimpleNamespace(content=content, tool_calls=tool_calls)
+    choice = SimpleNamespace(message=msg, finish_reason=finish_reason)
+    return SimpleNamespace(choices=[choice], usage=usage)
+
+
+def test_openai_response_text():
+    resp = _fake_openai_response(content="answer", finish_reason="stop")
+    out = _openai_format_response(resp)
+    assert out["content"] == [{"type": "text", "text": "answer"}]
+    assert out["stop_reason"] == "end_turn"
+
+
+def test_openai_response_tool_call():
+    tc = SimpleNamespace(
+        id="tc9",
+        function=SimpleNamespace(name="bash", arguments='{"command": "pwd"}'),
+    )
+    resp = _fake_openai_response(content=None, tool_calls=[tc], finish_reason="tool_calls")
+    out = _openai_format_response(resp)
+    assert out["stop_reason"] == "tool_use"
+    tu = out["content"][0]
+    assert tu["type"] == "tool_use"
+    assert tu["id"] == "tc9"
+    assert tu["input"] == {"command": "pwd"}
+
+
+def test_openai_response_usage_extracted():
+    usage = SimpleNamespace(prompt_tokens=100, completion_tokens=50)
+    resp = _fake_openai_response(content="x", usage=usage)
+    out = _openai_format_response(resp)
+    assert out["usage"] == {"input_tokens": 100, "output_tokens": 50}
+
+
+def test_openai_response_malformed_tool_args_default_empty():
+    tc = SimpleNamespace(id="tc1", function=SimpleNamespace(name="bash", arguments="{not json"))
+    resp = _fake_openai_response(tool_calls=[tc], finish_reason="tool_calls")
+    out = _openai_format_response(resp)
+    assert out["content"][0]["input"] == {}
+
+
+# ── Anthropic -> Bedrock Converse conversion ──────────────────────────────
+def test_to_bedrock_messages_text():
+    # _DummyBedrock binds the conversion methods without running __init__
+    # (which would require boto3 + AWS credentials).
+    out = _DummyBedrock()._to_bedrock_messages(
+        [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    )
+    assert out == [{"role": "user", "content": [{"text": "hi"}]}]
+
+
+def test_to_bedrock_tool_use_and_result_roundtrip():
+    bed = _DummyBedrock()
+    anthropic_msgs = [
+        {"role": "user", "content": [{"type": "text", "text": "go"}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {"c": "ls"}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "out"}],
+        },
+    ]
+    out = bed._to_bedrock_messages(anthropic_msgs)
+    # assistant toolUse
+    assert out[1]["content"][0]["toolUse"]["toolUseId"] == "t1"
+    assert out[1]["content"][0]["toolUse"]["name"] == "bash"
+    # user toolResult
+    assert out[2]["content"][0]["toolResult"]["toolUseId"] == "t1"
+
+
+def test_validate_bedrock_tool_pairs_drops_orphan_use():
+    bed = _DummyBedrock()
+    bedrock_msgs = [
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "bash", "input": {}}}]},
+        {"role": "user", "content": [{"text": "no matching result"}]},
+    ]
+    out = bed._validate_bedrock_tool_pairs(bedrock_msgs)
+    assert all(
+        not any("toolUse" in b for b in m.get("content", []))
+        for m in out
+    )
+
+
+class _DummyBedrock:
+    """Bind the conversion methods without running BedrockBackend.__init__."""
+
+    _to_bedrock_messages = BedrockBackend._to_bedrock_messages
+    _validate_bedrock_tool_pairs = BedrockBackend._validate_bedrock_tool_pairs
