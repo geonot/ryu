@@ -1,0 +1,31 @@
+title: 'Feature: /retry command — replay last failed tool call with patched input'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-04T05:22:48'
+updated_at: '2026-06-04T05:34:03'
+result: Implemented. _last_error_call on ToolExecutor tracks every errored call. /retry
+  slash command in core.py replays with optional JSON patch. Full test coverage in
+  test_new_features.py.
+description: 'Add a `/retry` slash command that re-executes the most recent tool call
+  that returned an error. The agent frequently triggers a tool, gets an error (bad
+  path, wrong argument, etc.), and has to reconstruct the call from context. This
+  command short-circuits that by storing the last errored (tool_name, tool_input)
+  pair in memory and re-dispatching it on `/retry`, optionally accepting an override
+  JSON patch as an argument (e.g. `/retry {"path": "ryu_ai/tools.py"}`).
+
+
+  Definition of done:
+
+  - `_last_error_call: tuple[str, dict] | None` stored on ToolExecutor, updated in
+  exec_tool when result starts with "Error"
+
+  - `/retry` slash command in Ryu.handle_slash_command; with no arg replays the call;
+  with a JSON arg deep-merges it into the saved input before replaying
+
+  - `/retry` prints a clear "Retrying: <tool_name> …" prefix line before the result
+
+  - Unit test covering: no prior error (message), successful retry, patched retry
+
+  - ruff clean, all existing tests pass'

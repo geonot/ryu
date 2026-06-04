@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re as _re
@@ -32,6 +33,8 @@ class ToolExecutor:
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
+        # ── Last failed tool call (for /retry) ────────────────────────
+        self._last_error_call: tuple[str, dict] | None = None
         # ── Dispatch registry: tool name -> handler(inp) -> str ───────
         # Replaces the former ~40-branch if/elif chain.  Irregular
         # signatures (no-arg, extra positional, inline) are normalized to
@@ -69,6 +72,12 @@ class ToolExecutor:
             "update_metadata": self._exec_update_metadata,
             "set_system": self._exec_set_system,
             "finish": self._exec_finish,
+            # ── new tools (features 2-6) ──────────────────────────────
+            "search_files": self._exec_search_files,
+            "diff_files": self._exec_diff_files,
+            "task_notes": self._exec_task_notes,
+            "memory": self._exec_memory,
+            "checkpoint": self._exec_checkpoint,
         }
 
     def _exec_clear_context(self, inp: dict) -> str:
@@ -193,6 +202,12 @@ class ToolExecutor:
             "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
             "update_metadata": lambda i: f"update_metadata: {i.get('key', '')}={_trunc(i.get('value', ''), 30)}",
             "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
+            # ── new tools ─────────────────────────────────────────────
+            "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
+            "diff_files": lambda i: f"diff_files: {_trunc(i.get('path_a', ''), 40)} vs {'content' if i.get('content_b') else i.get('path_b', '?')}",
+            "task_notes": lambda i: f"task_notes: {i.get('action', '')} {i.get('task_id', '')}",
+            "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
+            "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
         }
 
         formatter = _FORMATTERS.get(name)
@@ -312,17 +327,20 @@ class ToolExecutor:
             # Track errors on logical error returns (non-exception path)
             if isinstance(result, str) and result.startswith("Error"):
                 self._session_tool_errors += 1
+                self._last_error_call = (name, dict(inp))
             self._audit_log(name, inp, result)
             return result
 
         except subprocess.TimeoutExpired:
             result = "Error: Command timed out"
             self._session_tool_errors += 1
+            self._last_error_call = (name, dict(inp))
             self._audit_log(name, inp, result)
             return result
         except Exception as e:
             result = f"Error executing tool {name}: {e}"
             self._session_tool_errors += 1
+            self._last_error_call = (name, dict(inp))
             self._audit_log(name, inp, result)
             return result
 
@@ -495,6 +513,23 @@ class ToolExecutor:
             for c in children:
                 status_marker = "✓" if c.get("status") == "complete" else "○"
                 lines.append(f"  {status_marker} {c['id']}: {c.get('title', 'Untitled')}")
+        # Surface notes if any exist
+        import json as _json
+        notes_path = self.task_mgr.get_tasks_dir() / f"{task_id}.notes"
+        if notes_path.exists():
+            note_entries = []
+            for line in notes_path.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    note_entries.append(_json.loads(line))
+                except _json.JSONDecodeError:
+                    pass
+            if note_entries:
+                lines.append(f"\nNotes ({len(note_entries)} total — showing last 3):")
+                for e in note_entries[-3:]:
+                    lines.append(f"  [{e.get('ts', '?')}] {e.get('note', '')}")
         return "\n".join(lines)
 
     def _exec_task_update(self, inp: dict) -> str:
@@ -1200,3 +1235,326 @@ class ToolExecutor:
             pass
         lines.append("─" * 52)
         return "\n".join(lines)
+
+    # ── search_files ──────────────────────────────────────────────────
+
+    # Directories / patterns to always skip during file search
+    _SKIP_DIRS: frozenset[str] = frozenset({
+        ".git", "__pycache__", ".venv", "venv", "node_modules",
+        ".ryu", ".mypy_cache", ".pytest_cache", "dist", "build",
+    })
+    _BINARY_EXTENSIONS: frozenset[str] = frozenset({
+        "png", "jpg", "jpeg", "gif", "ico", "svg", "pdf", "zip", "tar",
+        "gz", "bz2", "xz", "whl", "pyc", "pyo", "so", "dylib", "exe",
+        "dll", "bin", "dat", "db", "sqlite",
+    })
+
+    def _exec_search_files(self, inp: dict) -> str:
+        query = inp.get("query", "")
+        if not query:
+            return "Error: No query provided"
+        mode = inp.get("mode", "literal")
+        if mode not in ("literal", "regex", "symbol"):
+            return "Error: mode must be 'literal', 'regex', or 'symbol'"
+        search_path = Path(inp.get("path") or ".").resolve()
+        extensions: list[str] | None = inp.get("extensions")
+        if extensions:
+            extensions = [e.lstrip(".").lower() for e in extensions]
+        max_results: int = int(inp.get("max_results") or 50)
+        context_lines: int = int(inp.get("context_lines") or 2)
+
+        # Build regex from query
+        try:
+            if mode == "literal":
+                pattern = _re.compile(_re.escape(query), _re.IGNORECASE)
+            elif mode == "regex":
+                pattern = _re.compile(query, _re.MULTILINE)
+            else:  # symbol — match `def <name>` or `class <name>`
+                pat = rf"^\s*(def|class)\s+{_re.escape(query)}\b"
+                pattern = _re.compile(pat, _re.MULTILINE)
+                if not extensions:
+                    extensions = ["py"]
+        except _re.error as exc:
+            return f"Error: Invalid regex — {exc}"
+
+        results: list[str] = []
+        total_matches = 0
+        output_chars = 0
+        MAX_CHARS = 8000
+
+        def _walk(root: Path) -> list[Path]:
+            files: list[Path] = []
+            if root.is_file():
+                files.append(root)
+                return files
+            for item in sorted(root.rglob("*")):
+                # Skip blacklisted directories (check every path component)
+                if any(
+                    part in self._SKIP_DIRS or part.endswith(".egg-info")
+                    for part in item.parts
+                ):
+                    continue
+                if not item.is_file():
+                    continue
+                ext = item.suffix.lstrip(".").lower()
+                if ext in self._BINARY_EXTENSIONS:
+                    continue
+                if extensions and ext not in extensions:
+                    continue
+                files.append(item)
+            return files
+
+        for fpath in _walk(search_path):
+            try:
+                text = fpath.read_text(errors="replace")
+            except OSError:
+                continue
+            lines_list = text.splitlines()
+            file_matches: list[str] = []
+            for lineno, line in enumerate(lines_list, 1):
+                if pattern.search(line):
+                    total_matches += 1
+                    ctx_start = max(0, lineno - 1 - context_lines)
+                    ctx_end = min(len(lines_list), lineno + context_lines)
+                    block_lines = []
+                    for ci in range(ctx_start, ctx_end):
+                        marker = ">" if ci == lineno - 1 else " "
+                        block_lines.append(f"  {marker} {ci+1:4d} │ {lines_list[ci]}")
+                    file_matches.append("\n".join(block_lines))
+                    if total_matches >= max_results:
+                        break
+            if file_matches:
+                rel = fpath.relative_to(search_path) if fpath.is_relative_to(search_path) else fpath
+                header = f"\n── {rel} ──"
+                block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)
+                output_chars += len(block)
+                results.append(block)
+            if total_matches >= max_results:
+                break
+
+        if not results:
+            return f"No matches found for {query!r} (mode={mode})."
+
+        summary = f"Found {total_matches} match(es) across {len(results)} file(s):"
+        output = summary + "".join(results)
+        if output_chars > MAX_CHARS:
+            output = output[:MAX_CHARS] + (
+                f"\n\n… [truncated — {total_matches} total matches, showing first {MAX_CHARS} chars]"
+            )
+        if total_matches >= max_results:
+            output += f"\n\n[Capped at {max_results} results — use max_results to increase]"
+        return output
+
+    # ── diff_files ────────────────────────────────────────────────────
+
+    def _exec_diff_files(self, inp: dict) -> str:
+        path_a = inp.get("path_a", "")
+        if not path_a:
+            return "Error: path_a is required"
+        path_b = inp.get("path_b")
+        content_b = inp.get("content_b")
+        if path_b and content_b is not None:
+            return "Error: Provide either path_b or content_b, not both"
+        if not path_b and content_b is None:
+            return "Error: Provide either path_b or content_b"
+        context_lines: int = int(inp.get("context_lines") or 3)
+
+        try:
+            lines_a = Path(path_a).read_text(errors="replace").splitlines(keepends=True)
+        except OSError as e:
+            return f"Error reading {path_a}: {e}"
+
+        if path_b:
+            try:
+                lines_b = Path(path_b).read_text(errors="replace").splitlines(keepends=True)
+            except OSError as e:
+                return f"Error reading {path_b}: {e}"
+            label_a, label_b = path_a, path_b
+        else:
+            lines_b = (content_b or "").splitlines(keepends=True)
+            label_a, label_b = path_a, f"{path_a} (proposed)"
+
+        diff = list(difflib.unified_diff(
+            lines_a, lines_b,
+            fromfile=label_a, tofile=label_b,
+            n=context_lines,
+        ))
+        if not diff:
+            return "No differences found."
+
+        output = "".join(diff)
+        MAX_CHARS = 10_000
+        if len(output) > MAX_CHARS:
+            output = output[:MAX_CHARS] + f"\n… [diff truncated at {MAX_CHARS} chars]"
+        return output
+
+    # ── task_notes ────────────────────────────────────────────────────
+
+    def _exec_task_notes(self, inp: dict) -> str:
+        import json as _json
+        action = inp.get("action", "")
+        task_id = inp.get("task_id", "")
+        if not action:
+            return "Error: action is required ('add', 'list', or 'clear')"
+        if not task_id:
+            return "Error: task_id is required"
+        if not self.task_mgr.validate_task_id(task_id):
+            return f"Error: Invalid task ID format: {task_id}"
+        tasks_dir = self.task_mgr.get_tasks_dir()
+        task_path = tasks_dir / f"{task_id}.task"
+        if not task_path.exists():
+            return f"Error: Task {task_id} not found"
+
+        notes_path = tasks_dir / f"{task_id}.notes"
+
+        if action == "add":
+            note = inp.get("note", "").strip()
+            if not note:
+                return "Error: note text is required for 'add'"
+            entry = {
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "note": note,
+            }
+            with open(notes_path, "a") as f:
+                f.write(_json.dumps(entry) + "\n")
+            return f"Note added to task {task_id}."
+
+        elif action == "list":
+            if not notes_path.exists():
+                return f"No notes for task {task_id}."
+            entries = []
+            for line in notes_path.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entries.append(_json.loads(line))
+                except _json.JSONDecodeError:
+                    pass
+            if not entries:
+                return f"No notes for task {task_id}."
+            lines = [f"Notes for task {task_id} ({len(entries)} total):"]
+            for e in entries:
+                lines.append(f"  [{e.get('ts', '?')}] {e.get('note', '')}")
+            return "\n".join(lines)
+
+        elif action == "clear":
+            if notes_path.exists():
+                notes_path.unlink()
+                return f"Notes cleared for task {task_id}."
+            return f"No notes to clear for task {task_id}."
+
+        return f"Error: Unknown action {action!r}. Use 'add', 'list', or 'clear'."
+
+    # ── memory ────────────────────────────────────────────────────────
+
+    def _exec_memory(self, inp: dict) -> str:
+        mem = self.agent.memory
+        action = inp.get("action", "")
+        key = inp.get("key", "")
+        value = inp.get("value")
+        scope = inp.get("scope", "persistent")
+
+        if action == "set":
+            if not key:
+                return "Error: key is required for 'set'"
+            if value is None:
+                return "Error: value is required for 'set'"
+            result = mem.set(key, str(value))
+            # Rebuild system prompt so the memory section reflects the new entry
+            self.agent._build_system_prompt()
+            return result
+        elif action == "get":
+            if not key:
+                return "Error: key is required for 'get'"
+            return mem.get(key)
+        elif action == "list":
+            return mem.list_all()
+        elif action == "delete":
+            if not key:
+                return "Error: key is required for 'delete'"
+            result = mem.delete(key)
+            self.agent._build_system_prompt()
+            return result
+        elif action == "clear":
+            result = mem.clear(scope=scope)
+            self.agent._build_system_prompt()
+            return result
+        return f"Error: Unknown action {action!r}. Use 'set', 'get', 'list', 'delete', or 'clear'."
+
+    # ── checkpoint ────────────────────────────────────────────────────
+
+    def _exec_checkpoint(self, inp: dict) -> str:
+        import json as _json
+        action = inp.get("action", "")
+        name = inp.get("name", "")
+        checkpoints_dir = self.agent.config.data_root / "checkpoints"
+        checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+        if action == "save":
+            if not name:
+                name = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            safe_name = _re.sub(r"[^\w\-]", "_", name)
+            cp_path = checkpoints_dir / f"{safe_name}.json"
+            snapshot = {
+                "name": safe_name,
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "message_count": len(self.messages),
+                "session_cost": self.agent.session_cost,
+                "messages": self.messages,
+            }
+            cp_path.write_text(_json.dumps(snapshot, indent=2))
+            return (
+                f"Checkpoint saved: {safe_name!r}\n"
+                f"  {len(self.messages)} messages, "
+                f"${self.agent.session_cost:.4f} session cost\n"
+                f"  → {cp_path}"
+            )
+
+        elif action == "list":
+            files = sorted(checkpoints_dir.glob("*.json"))
+            if not files:
+                return "No checkpoints saved."
+            lines = [f"Checkpoints ({len(files)}):"]
+            for f in files:
+                try:
+                    data = _json.loads(f.read_text())
+                    ts = data.get("ts", "?")
+                    mc = data.get("message_count", "?")
+                    cost = data.get("session_cost", 0)
+                    lines.append(f"  {f.stem}  [{ts}]  {mc} msgs  ${cost:.4f}")
+                except Exception:
+                    lines.append(f"  {f.stem}  [unreadable]")
+            return "\n".join(lines)
+
+        elif action == "restore":
+            if not name:
+                return "Error: name is required for 'restore'"
+            safe_name = _re.sub(r"[^\w\-]", "_", name)
+            cp_path = checkpoints_dir / f"{safe_name}.json"
+            if not cp_path.exists():
+                return f"Error: Checkpoint {name!r} not found."
+            try:
+                data = _json.loads(cp_path.read_text())
+            except Exception as e:
+                return f"Error reading checkpoint: {e}"
+            self.messages = data.get("messages", [])
+            mc = len(self.messages)
+            ts = data.get("ts", "?")
+            return (
+                f"Checkpoint {safe_name!r} restored.\n"
+                f"  {mc} messages loaded (saved {ts})\n"
+                f"  Conversation state reset to checkpoint."
+            )
+
+        elif action == "delete":
+            if not name:
+                return "Error: name is required for 'delete'"
+            safe_name = _re.sub(r"[^\w\-]", "_", name)
+            cp_path = checkpoints_dir / f"{safe_name}.json"
+            if not cp_path.exists():
+                return f"Error: Checkpoint {name!r} not found."
+            cp_path.unlink()
+            return f"Checkpoint {safe_name!r} deleted."
+
+        return f"Error: Unknown action {action!r}. Use 'save', 'list', 'restore', or 'delete'."

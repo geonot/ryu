@@ -1,0 +1,36 @@
+title: 'Feature: search_files tool — multi-mode content/symbol search across the project'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-04T05:23:03'
+updated_at: '2026-06-04T05:23:03'
+result: ''
+description: 'Implement a `search_files` tool that does fast multi-mode content search
+  across the project: literal string, regex, or symbol (function/class name). Returns
+  match lines with file path, line number, and surrounding context lines. This is
+  a critical productivity gap — the agent currently has to `bash: grep -rn …` which
+  leaks shell syntax errors and produces unformatted output with no truncation.
+
+
+  The tool should:
+
+  1. Accept: `query` (str), `mode` ("literal"|"regex"|"symbol", default "literal"),
+  `path` (str, default "."), `extensions` (list[str] optional), `max_results` (int,
+  default 50), `context_lines` (int, default 2)
+
+  2. Use Python''s `re` module for regex/literal, `ast` for symbol mode on .py files
+
+  3. Respect .gitignore / skip .git, __pycache__, node_modules, .venv automatically
+
+  4. Return formatted output: `path:line_no | snippet`, grouped by file
+
+  5. Cap total output at 8000 chars with a truncation notice
+
+
+  tools.json: new entry `search_files`
+
+  tools.py: `_exec_search_files` handler + registration
+
+  Definition of done: ruff clean, registered in tool registry, all tests pass, manual
+  smoke test finds a symbol in the codebase.'

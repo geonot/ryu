@@ -630,5 +630,132 @@
         "message"
       ]
     }
+  },
+  {
+    "name": "search_files",
+    "description": "Search for a string, regex pattern, or symbol (function/class name) across project files. Returns matching lines with file path, line number, and context. Faster and cleaner than bash grep.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The search query: literal string, regex pattern, or symbol name"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Search mode: 'literal' (default), 'regex', or 'symbol' (finds class/function definitions in .py files)"
+        },
+        "path": {
+          "type": "string",
+          "description": "Root directory or file to search. Default: '.' (project root)"
+        },
+        "extensions": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "File extensions to include, e.g. ['py', 'ts']. Omit for all text files."
+        },
+        "max_results": {
+          "type": "integer",
+          "description": "Maximum number of matching lines to return. Default: 50"
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "Lines of context to show around each match. Default: 2"
+        }
+      },
+      "required": ["query"]
+    }
+  },
+  {
+    "name": "diff_files",
+    "description": "Show a unified diff between two files, or between a file and proposed new content. Use before applying edits to validate changes.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path_a": {
+          "type": "string",
+          "description": "Path to the first file (the 'original')"
+        },
+        "path_b": {
+          "type": "string",
+          "description": "Path to the second file to compare against path_a. Mutually exclusive with content_b."
+        },
+        "content_b": {
+          "type": "string",
+          "description": "Proposed new content as a string to compare against path_a. Mutually exclusive with path_b."
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "Lines of context around each change. Default: 3"
+        }
+      },
+      "required": ["path_a"]
+    }
+  },
+  {
+    "name": "task_notes",
+    "description": "Add, list, or clear persistent timestamped notes attached to a task. Notes survive context clears and are surfaced in task_get.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Operation: 'add', 'list', or 'clear'"
+        },
+        "task_id": {
+          "type": "string",
+          "description": "Task ID to attach notes to (e.g., '1', '2-3')"
+        },
+        "note": {
+          "type": "string",
+          "description": "Note text (required for 'add')"
+        }
+      },
+      "required": ["action", "task_id"]
+    }
+  },
+  {
+    "name": "memory",
+    "description": "Persistent key/value scratchpad. Store facts, decisions, and context that should survive across tool calls and context resets. Stored entries appear in the system prompt.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Operation: 'set', 'get', 'list', 'delete', or 'clear'"
+        },
+        "key": {
+          "type": "string",
+          "description": "Memory key (required for 'set', 'get', 'delete')"
+        },
+        "value": {
+          "type": "string",
+          "description": "Value to store (required for 'set')"
+        },
+        "scope": {
+          "type": "string",
+          "description": "For 'clear': 'all' to wipe persistent store too. Default clears session only."
+        }
+      },
+      "required": ["action"]
+    }
+  },
+  {
+    "name": "checkpoint",
+    "description": "Save or restore a named snapshot of the current conversation. Checkpoints persist to disk and survive process restarts. Use to create recovery points before risky operations.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Operation: 'save', 'list', 'restore', or 'delete'"
+        },
+        "name": {
+          "type": "string",
+          "description": "Checkpoint name. Auto-generated from timestamp if omitted on save."
+        }
+      },
+      "required": ["action"]
+    }
   }
 ]

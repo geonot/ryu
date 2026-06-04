@@ -18,6 +18,7 @@ import yaml
 from .backends import Backend, create_backend
 from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
 from .context import ContextManager
+from .memory import MemoryStore
 from .tools import ToolExecutor
 
 log = logging.getLogger("ryu")
@@ -109,6 +110,8 @@ class Ryu:
         # rather than at tool-call time.
         self.tool_executor.validate_tool_registry()
         self.config.ensure_dirs()
+        # Persistent memory store (key/value scratchpad)
+        self.memory = MemoryStore(self.config.data_root)
         # System-prompt file cache (invalidated by mtime)
         self._system_prompt_cache: str | None = None
         self._system_prompt_mtime: float = 0.0
@@ -212,6 +215,14 @@ class Ryu:
             return self._cmd_audit(arg)
         elif cmd == "/danger":
             return self._cmd_danger(arg)
+        elif cmd == "/retry":
+            return self._cmd_retry(arg)
+        elif cmd == "/memory":
+            return self._cmd_memory(arg)
+        elif cmd == "/notes":
+            return self._cmd_notes(arg)
+        elif cmd == "/checkpoint":
+            return self._cmd_checkpoint(arg)
         return None  # not a known command
 
     def _cmd_model(self, arg: str) -> str:
@@ -774,6 +785,14 @@ class Ryu:
             "  /freebie reset       Clear the session model blacklist\n"
             "  /reload              Reinstall ryu (pip install -e .) and restart\n"
             "  /rollback            Revert last git commit, reinstall, and restart\n"
+            "  /retry               Replay the last failed tool call\n"
+            "  /retry {patch}       Replay with a JSON patch applied to the saved input\n"
+            "  /memory              List all memory entries\n"
+            "  /memory set k=v      Set memory key (k) to value (v)\n"
+            "  /notes <task_id>     List notes for a task\n"
+            "  /checkpoint [name]   Save a named conversation checkpoint\n"
+            "  /checkpoint list     List all saved checkpoints\n"
+            "  /checkpoint restore <name>  Restore a checkpoint\n"
             "  /help                Show this help"
         )
 
@@ -881,7 +900,120 @@ class Ryu:
         lines.append("Change with:  /danger allow|warn|block")
         return "\n".join(lines)
 
-    # ── reload / rollback ─────────────────────────────────────────────
+    # ── reload / rollback ────────────────────────────────────
+
+    def _cmd_retry(self, arg: str) -> str:
+        """Replay the last failed tool call, optionally patching its input.
+
+        Usage:
+            /retry              replay exact same (tool, input)
+            /retry {"k": "v"}  deep-merge JSON patch into saved input before replay
+        """
+        last = self.tool_executor._last_error_call
+        if last is None:
+            return "No failed tool call to retry (no error recorded this session)."
+
+        tool_name, saved_input = last
+        replay_input = dict(saved_input)
+
+        if arg:
+            try:
+                patch = json.loads(arg)
+                if not isinstance(patch, dict):
+                    return "Error: /retry patch must be a JSON object, e.g. {\"path\": \"foo.py\"}"
+                replay_input.update(patch)
+            except json.JSONDecodeError as exc:
+                return f"Error: invalid JSON patch — {exc}"
+
+        fmt = self.tool_executor.format_tool_call(tool_name, replay_input)
+        prefix = f"Retrying: {fmt}\n" + "-" * 40 + "\n"
+        result = self.tool_executor.exec_tool({"name": tool_name, "input": replay_input, "id": "retry"})
+        return prefix + result
+
+    def _cmd_memory(self, arg: str) -> str:
+        """/memory [list | set key=value | get key | delete key | clear]"""
+        parts = arg.strip().split(None, 1)
+        sub = parts[0].lower() if parts else "list"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub in ("", "list"):
+            return self.memory.list_all()
+        if sub == "get":
+            if not rest:
+                return "Usage: /memory get <key>"
+            return self.memory.get(rest)
+        if sub == "delete":
+            if not rest:
+                return "Usage: /memory delete <key>"
+            result = self.memory.delete(rest)
+            self._build_system_prompt()
+            return result
+        if sub == "clear":
+            result = self.memory.clear(scope=rest or "session")
+            self._build_system_prompt()
+            return result
+        if sub == "set":
+            # Accept "key=value" or "key value"
+            if "=" in rest:
+                k, _, v = rest.partition("=")
+                key, value = k.strip(), v.strip()
+            else:
+                kv = rest.split(None, 1)
+                if len(kv) < 2:
+                    return "Usage: /memory set key=value"
+                key, value = kv[0], kv[1]
+            result = self.memory.set(key, value)
+            self._build_system_prompt()
+            return result
+        # Unknown sub-command: fall through to set-style shorthand
+        return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, delete, clear"
+
+    def _cmd_notes(self, arg: str) -> str:
+        """/notes <task_id>  — list notes for a task."""
+        task_id = arg.strip()
+        if not task_id:
+            return "Usage: /notes <task_id>"
+        return self.tool_executor.exec_tool({
+            "name": "task_notes",
+            "input": {"action": "list", "task_id": task_id},
+            "id": "slash_notes",
+        })
+
+    def _cmd_checkpoint(self, arg: str) -> str:
+        """/checkpoint [name | list | restore <name> | delete <name>]"""
+        parts = arg.strip().split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if sub == "list":
+            return self.tool_executor.exec_tool({
+                "name": "checkpoint",
+                "input": {"action": "list"},
+                "id": "slash_checkpoint",
+            })
+        if sub == "restore":
+            if not rest:
+                return "Usage: /checkpoint restore <name>"
+            return self.tool_executor.exec_tool({
+                "name": "checkpoint",
+                "input": {"action": "restore", "name": rest},
+                "id": "slash_checkpoint",
+            })
+        if sub == "delete":
+            if not rest:
+                return "Usage: /checkpoint delete <name>"
+            return self.tool_executor.exec_tool({
+                "name": "checkpoint",
+                "input": {"action": "delete", "name": rest},
+                "id": "slash_checkpoint",
+            })
+        # Treat as save with optional name
+        name = arg.strip() if arg.strip() and sub not in ("list", "restore", "delete") else ""
+        return self.tool_executor.exec_tool({
+            "name": "checkpoint",
+            "input": {"action": "save", "name": name},
+            "id": "slash_checkpoint",
+        })
 
     def _cmd_reload(self) -> str:
         """Reinstall ryu from source then exec-replace the current process."""
@@ -1171,6 +1303,11 @@ class Ryu:
         metadata_section = self._load_project_metadata()
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
+
+        # Inject persistent memory when non-empty
+        memory_section = self.memory.build_prompt_section()
+        if memory_section:
+            base_system = base_system + "\n\n" + memory_section
 
         return base_system
 

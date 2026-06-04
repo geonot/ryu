@@ -1,0 +1,40 @@
+title: 'Feature: diff_files tool — unified diff between files or file vs proposed
+  content'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-06-04T05:23:27'
+updated_at: '2026-06-04T05:23:27'
+result: ''
+description: 'Add a `diff_files` tool that shows a unified diff between: (a) a file''s
+  current content and a proposed new content string, or (b) two file paths. This closes
+  a major productivity gap: the agent currently has to do a full file read + mentally
+  construct what changed, or rely on git diff which only works post-write. With `diff_files`
+  the agent can validate a planned edit before applying it.
+
+
+  Tool signature:
+
+  - `path_a` (str): first file path (or file to compare against `content_b`)
+
+  - `path_b` (str, optional): second file path
+
+  - `content_b` (str, optional): proposed new content as a string (mutually exclusive
+  with path_b)
+
+  - `context_lines` (int, default 3): lines of context around each change
+
+
+  Implementation:
+
+  - Use Python''s `difflib.unified_diff`
+
+  - Show file headers, line numbers, +/- markers
+
+  - Cap output at 10000 chars with truncation notice
+
+  - Return "No differences found." when files are identical
+
+
+  Definition of done: tool registered, ruff clean, all existing tests pass'
