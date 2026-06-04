@@ -1,4 +1,14 @@
 # Changelog
+- **[153]** (2026-06-04 10:46) Roadmap sprint: tasks 3-7 (tests, tool-loop unification, AnthropicAWS cost, accurate token counting, dispatch registry)
+
+- task 3: pytest suite (105 tests) + CI workflow + project test_command
+- task 4: shared interpret_tool_result classifier unifying CLI/TUI loops;
+  fixed __FINISH__ context-preservation divergence
+- task 5: verified AnthropicAWS usage/cost telemetry (tests)
+- task 6: accurate token counting via native Anthropic count API with cache
+  + char-estimate fallback (buffer widened to 1.18)
+- task 7: registry-based tool dispatch + startup validation
+- Modernized datetime.utcnow() -> timezone-aware across core/tui/tools
 - **[151]** (2026-06-04 10:46) task 7: convert tool dispatch to a registry (L2)
 
 - tools.py: replace the ~40-branch if/elif in exec_tool with a
