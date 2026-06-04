@@ -11,6 +11,7 @@ import json
 from types import SimpleNamespace
 
 from ryu_ai.backends import (
+    AnthropicAWSBackend,
     BedrockBackend,
     _openai_format_messages,
     _openai_format_response,
@@ -159,3 +160,81 @@ class _DummyBedrock:
 
     _to_bedrock_messages = BedrockBackend._to_bedrock_messages
     _validate_bedrock_tool_pairs = BedrockBackend._validate_bedrock_tool_pairs
+
+
+# ── AnthropicAWS response -> ryu format (usage + cost) ────────────────────
+class _DummyAnthropicAWS:
+    """Bind _to_ryu_response without constructing the SDK-backed backend
+    (which requires the optional ``anthropic`` package + API key + workspace)."""
+
+    _to_ryu_response = AnthropicAWSBackend._to_ryu_response
+
+
+def _fake_anthropic_response(content_blocks, stop_reason="end_turn", usage=None):
+    return SimpleNamespace(content=content_blocks, stop_reason=stop_reason, usage=usage)
+
+
+def test_anthropic_aws_text_and_tool_use():
+    blocks = [
+        SimpleNamespace(type="text", text="hi"),
+        SimpleNamespace(type="tool_use", id="t1", name="bash", input={"c": "ls"}),
+    ]
+    resp = _fake_anthropic_response(blocks, stop_reason="tool_use")
+    out = _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-4-6")
+    assert out["stop_reason"] == "tool_use"
+    types = [b["type"] for b in out["content"]]
+    assert types == ["text", "tool_use"]
+    assert out["content"][1]["id"] == "t1"
+
+
+def test_anthropic_aws_usage_extracted():
+    usage = SimpleNamespace(
+        input_tokens=1000,
+        output_tokens=200,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+    )
+    resp = _fake_anthropic_response(
+        [SimpleNamespace(type="text", text="x")], usage=usage
+    )
+    out = _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-4-6")
+    assert out["usage"] == {"input_tokens": 1000, "output_tokens": 200}
+
+
+def test_anthropic_aws_cost_computed_from_pricing():
+    # sonnet: input $3/M, output $15/M  ->  1M in + 1M out = $3 + $15 = $18
+    usage = SimpleNamespace(
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+    )
+    resp = _fake_anthropic_response(
+        [SimpleNamespace(type="text", text="x")], usage=usage
+    )
+    out = _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-4-6")
+    assert out["cost"]["total_cost"] == 18.0
+    assert out["cost"]["input_cost"] == 3.0
+    assert out["cost"]["output_cost"] == 15.0
+
+
+def test_anthropic_aws_pricing_key_strips_geo_prefix():
+    usage = SimpleNamespace(
+        input_tokens=1_000_000, output_tokens=0,
+        cache_read_input_tokens=0, cache_creation_input_tokens=0,
+    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
+    # model carries a geo/provider prefix that must be stripped for pricing lookup
+    out = _DummyAnthropicAWS()._to_ryu_response(resp, "us.anthropic/claude-sonnet-4-6")
+    assert out["cost"]["input_cost"] == 3.0
+
+
+def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
+    usage = SimpleNamespace(
+        input_tokens=10, output_tokens=5,
+        cache_read_input_tokens=0, cache_creation_input_tokens=0,
+    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
+    out = _DummyAnthropicAWS()._to_ryu_response(resp, "totally-unknown-model")
+    assert out["usage"] == {"input_tokens": 10, "output_tokens": 5}
+    assert "cost" not in out  # no pricing entry -> no cost block
