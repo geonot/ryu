@@ -49,8 +49,32 @@ class Backend(ABC):
         ...
 
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
+        """Cheap character-based token *estimate* (no network call).
+
+        This is a deliberate approximation: ``len(json.dumps(...)) / 4``
+        is the classic ~4-chars-per-token rule, scaled by a 1.18 safety
+        factor.  The buffer is intentionally generous because the estimate
+        under-counts for non-ASCII text and JSON-heavy tool payloads (many
+        structural punctuation chars tokenize densely).  It is used for
+        relative eviction ordering and as a fallback when an accurate
+        backend counter (:meth:`count_tokens`) is unavailable.
+        """
         text = json.dumps(messages)
-        return int(len(text) / 4 * 1.1)
+        return int(len(text) / 4 * 1.18)
+
+    def count_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> int | None:
+        """Return an *accurate* token count, or ``None`` if unsupported.
+
+        Backends that can call a provider-side token-counting API override
+        this.  The base implementation returns ``None`` to signal that
+        callers should fall back to :meth:`count_tokens_estimate`.
+        """
+        return None
 
     @property
     @abstractmethod
@@ -926,6 +950,36 @@ class AnthropicAWSBackend(Backend):
         model = self.config.model
         aliases = MODEL_ALIASES.get("anthropic-aws", {})
         return aliases.get(model, model)
+
+    def count_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> int | None:
+        """Accurate token count via Anthropic's native ``count_tokens`` API.
+
+        Returns ``None`` (so callers fall back to the char estimate) if the
+        API is unavailable, errors, or the SDK lacks the endpoint.  We never
+        let token-counting failures break the agent loop — it is advisory.
+        """
+        if not messages:
+            return 0
+        try:
+            kwargs: dict[str, Any] = {
+                "model": self._resolve_model(),
+                "messages": messages,
+            }
+            if system:
+                kwargs["system"] = system
+            tools_cfg = tools if tools is not None else (getattr(self.config, "tools", []) or [])
+            if tools_cfg:
+                kwargs["tools"] = tools_cfg
+            resp = self.client.messages.count_tokens(**kwargs)
+            return int(getattr(resp, "input_tokens", 0)) or None
+        except Exception as e:  # noqa: BLE001 — advisory only, never fatal
+            log.debug("AnthropicAWS count_tokens unavailable, falling back: %s", e)
+            return None
 
     def send_message(
         self,

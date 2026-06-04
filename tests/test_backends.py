@@ -229,6 +229,39 @@ def test_anthropic_aws_pricing_key_strips_geo_prefix():
     assert out["cost"]["input_cost"] == 3.0
 
 
+def test_anthropic_aws_count_tokens_uses_native_api():
+    """count_tokens delegates to client.messages.count_tokens and returns
+    input_tokens; failures fall back to None (advisory, never fatal)."""
+    aws = object.__new__(AnthropicAWSBackend)  # skip SDK-dependent __init__
+    aws.config = SimpleNamespace(model="claude-sonnet-4-6", tools=[])
+    aws.client = SimpleNamespace(
+        messages=SimpleNamespace(
+            count_tokens=lambda **kw: SimpleNamespace(input_tokens=777)
+        )
+    )
+    # bind _resolve_model (pure)
+    aws._resolve_model = AnthropicAWSBackend._resolve_model.__get__(aws)
+    n = AnthropicAWSBackend.count_tokens(aws, [{"role": "user", "content": "hi"}])
+    assert n == 777
+
+
+def test_anthropic_aws_count_tokens_none_on_error():
+    aws = object.__new__(AnthropicAWSBackend)
+    aws.config = SimpleNamespace(model="claude-sonnet-4-6", tools=[])
+
+    def _boom(**kw):
+        raise RuntimeError("count API unavailable")
+
+    aws.client = SimpleNamespace(messages=SimpleNamespace(count_tokens=_boom))
+    aws._resolve_model = AnthropicAWSBackend._resolve_model.__get__(aws)
+    assert AnthropicAWSBackend.count_tokens(aws, [{"role": "user", "content": "hi"}]) is None
+
+
+def test_anthropic_aws_count_tokens_empty_is_zero():
+    aws = object.__new__(AnthropicAWSBackend)
+    assert AnthropicAWSBackend.count_tokens(aws, []) == 0
+
+
 def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
     usage = SimpleNamespace(
         input_tokens=10, output_tokens=5,

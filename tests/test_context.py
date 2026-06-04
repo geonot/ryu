@@ -166,3 +166,80 @@ def test_sanitize_empty_passthrough():
 def test_sanitize_handles_string_content():
     messages = [{"role": "user", "content": "plain string"}]
     assert ContextManager._sanitize_tool_pairs(messages) == messages
+
+
+# ── accurate token counting (task 6) ──────────────────────────────────────
+class _CountingBackend:
+    """Backend stub that reports an accurate count and tracks call counts."""
+
+    def __init__(self, accurate=None):
+        self._accurate = accurate
+        self.accurate_calls = 0
+        self.estimate_calls = 0
+
+    def send_message(self, messages, system=None, tools_override=None):
+        return {"content": [{"type": "text", "text": ""}], "stop_reason": "end_turn"}
+
+    def count_tokens(self, messages, system=None, tools=None):
+        self.accurate_calls += 1
+        return self._accurate
+
+    def count_tokens_estimate(self, messages):
+        self.estimate_calls += 1
+        import json
+        return int(len(json.dumps(messages)) / 4 * 1.18)
+
+    @property
+    def backend_name(self):
+        return "counting"
+
+
+def test_count_tokens_prefers_accurate(base_config):
+    backend = _CountingBackend(accurate=4242)
+    mgr = ContextManager(base_config, backend)
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    assert mgr.count_tokens(msgs) == 4242
+    assert backend.accurate_calls == 1
+    assert backend.estimate_calls == 0
+
+
+def test_count_tokens_falls_back_when_none(base_config):
+    backend = _CountingBackend(accurate=None)
+    mgr = ContextManager(base_config, backend)
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    val = mgr.count_tokens(msgs)
+    assert val > 0
+    assert backend.estimate_calls == 1
+
+
+def test_count_tokens_cache_avoids_repeat_calls(base_config):
+    backend = _CountingBackend(accurate=100)
+    mgr = ContextManager(base_config, backend)
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    mgr.count_tokens(msgs)
+    mgr.count_tokens(msgs)
+    mgr.count_tokens(msgs)
+    # Cached after the first call — no repeated accurate API hits.
+    assert backend.accurate_calls == 1
+
+
+def test_count_tokens_cache_invalidated_on_change(base_config):
+    backend = _CountingBackend(accurate=100)
+    mgr = ContextManager(base_config, backend)
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    mgr.count_tokens(msgs)
+    msgs.append({"role": "assistant", "content": [{"type": "text", "text": "yo"}]})
+    mgr.count_tokens(msgs)
+    assert backend.accurate_calls == 2
+
+
+def test_estimate_buffer_is_118_percent(base_config, fake_backend):
+    import json
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "x" * 400}]}]
+    expected = int(len(json.dumps(msgs)) / 4 * 1.18)
+    assert fake_backend.count_tokens_estimate(msgs) == expected
+
+
+def test_base_backend_count_tokens_returns_none(fake_backend):
+    # FakeBackend does not override count_tokens -> inherits base None.
+    assert fake_backend.count_tokens([{"role": "user", "content": "hi"}]) is None

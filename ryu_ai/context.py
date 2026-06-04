@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,38 @@ class ContextManager:
         self.config = config
         self.backend = backend
         self.turns: list[ConversationTurn] = []
+        # Cache for accurate backend token counts.  Keyed by a cheap
+        # structural signature of the message list so we only hit the
+        # provider counting API when the conversation actually changes.
+        self._count_cache_sig: tuple[int, int] | None = None
+        self._count_cache_val: int | None = None
+
+    @staticmethod
+    def _messages_signature(messages: list[dict[str, Any]]) -> tuple[int, int]:
+        """Cheap O(n) signature: (message count, total serialized length).
+
+        Sufficient to detect any append/edit/eviction without re-tokenizing.
+        """
+        return (len(messages), len(json.dumps(messages)))
+
+    def count_tokens(self, messages: list[dict[str, Any]], system: str | None = None) -> int:
+        """Best-available token count for the whole conversation.
+
+        Prefers the backend's accurate provider-side counter (cached on a
+        structural signature to avoid repeated API latency); falls back to
+        the character-based estimate when no accurate counter is available
+        or the cached signature still matches.
+        """
+        sig = self._messages_signature(messages)
+        if sig == self._count_cache_sig and self._count_cache_val is not None:
+            return self._count_cache_val
+
+        accurate = self.backend.count_tokens(messages, system=system)
+        value = accurate if accurate is not None else self.backend.count_tokens_estimate(messages)
+
+        self._count_cache_sig = sig
+        self._count_cache_val = value
+        return value
 
     # ── turn indexing ─────────────────────────────────────────────────
     def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
@@ -134,12 +167,12 @@ class ContextManager:
         return self.config.max_context_token_count - self.config.max_response_token_count
 
     def should_evict(self, messages: list[dict[str, Any]]) -> bool:
-        current = self.backend.count_tokens_estimate(messages)
+        current = self.count_tokens(messages)
         return current > self._available_tokens() * self.SOFT_THRESHOLD
 
     def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
-        current = self.backend.count_tokens_estimate(messages)
+        current = self.count_tokens(messages)
         avail = self._available_tokens()
 
         if current <= avail * self.SOFT_THRESHOLD:
@@ -179,7 +212,7 @@ class ContextManager:
 
     def evict_auto_target(self, messages: list[dict[str, Any]], target_pct: float = 0.55) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
-        current = self.backend.count_tokens_estimate(messages)
+        current = self.count_tokens(messages)
         avail = self._available_tokens()
         target = int(avail * target_pct)
         to_free = current - target
@@ -359,7 +392,7 @@ class ContextManager:
     # ── reporting ─────────────────────────────────────────────────────
     def get_context_report(self, messages: list[dict[str, Any]]) -> str:
         self.index_turns(messages)
-        current = self.backend.count_tokens_estimate(messages)
+        current = self.count_tokens(messages)
         avail = self._available_tokens()
         pct = (current / avail * 100) if avail > 0 else 0
 
