@@ -1,4 +1,15 @@
 # Changelog
+- **[147]** (2026-06-04 10:34) task 5: verify AnthropicAWS usage/cost telemetry with unit tests
+
+Implementation already shipped in v142 (usage extraction + full cost
+accounting + ANTHROPIC_AWS_PRICING). Added the verification tests required
+by the task DoD:
+- usage parsed from mock SDK response (input/output tokens)
+- cost computed from pricing table (sonnet 1M+1M = $18.0)
+- pricing key strips geo/provider prefix before lookup
+- unknown model -> usage present, cost block absent
+Confirmed _record_cost consumes resp['cost']['total_cost'] so the cost
+line renders for anthropic-aws sessions. 88 tests green, ruff clean.
 - **[145]** (2026-06-04 10:32) task 4: unify tool-loop signal handling across CLI + TUI (H1)
 
 Eliminate the duplicated/divergent magic-sentinel parsing that existed in
