@@ -83,6 +83,36 @@ def test_smoke_tool_loop(base_config, monkeypatch, chdir_tmp):
     assert ryu.messages[-1]["role"] == "assistant"
 
 
+def test_smoke_finish_preserves_context(base_config, monkeypatch, chdir_tmp):
+    """__FINISH__ must PRESERVE the message history (regression for the CLI
+    bug where send_user_message wiped self.messages, diverging from the TUI
+    and from _exec_finish's documented 'context preserved' semantics)."""
+    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    # Patch the finish tool to emit a __FINISH__ sentinel without doing IO.
+    responses = [
+        {
+            "content": [
+                {"type": "tool_use", "id": "f1", "name": "finish", "input": {"message": "all done"}},
+            ],
+            "stop_reason": "tool_use",
+        },
+    ]
+    ryu = _make_ryu(base_config, responses)
+    monkeypatch.setattr(
+        ryu.tool_executor, "exec_tool", lambda tu: "__FINISH__:Finished v1\ncommit: abc"
+    )
+    ryu.send_user_message("wrap up")
+    # Context must NOT be empty — the finish summary turn is retained and the
+    # finish tool_use has a matching tool_result.
+    assert ryu.messages != []
+    assert any(
+        b.get("type") == "tool_result" and b.get("tool_use_id") == "f1"
+        for m in ryu.messages
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+    )
+
+
 def test_smoke_clear_context_signal(base_config, monkeypatch, chdir_tmp):
     """clear_context tool wipes the message list and breaks the loop."""
     monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")

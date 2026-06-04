@@ -7,7 +7,9 @@ import json
 import logging
 import subprocess
 import sys
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, List
 
@@ -19,6 +21,69 @@ from .context import ContextManager
 from .tools import ToolExecutor
 
 log = logging.getLogger("ryu")
+
+
+# ── Shared tool-result classification ─────────────────────────────────────
+# Both the CLI loop (Ryu.send_user_message) and the TUI loop
+# (RyuTUI._handle_response) must interpret the magic sentinel strings that
+# ToolExecutor returns (``__CLEAR_CONTEXT__``, ``__FOCUS_TASK__:`` …).  This
+# parsing was previously duplicated in both places and had already diverged
+# (e.g. __FINISH__ wiped context in the CLI but preserved it in the TUI).
+# ``interpret_tool_result`` is the single source of truth; each loop maps the
+# returned ``ToolSignal`` onto its own I/O model (print vs. widgets).
+
+class ToolAction(Enum):
+    NORMAL = "normal"            # ordinary result → append tool_result, continue
+    CLEAR_CONTEXT = "clear"      # wipe messages, stop loop
+    FOCUS_TASK = "focus"         # reset messages to focus prompt, restart
+    FINISH = "finish"            # show summary, PRESERVE context, stop loop
+    TASK_DONE = "task_done"      # show summary, deliver result, continue
+    COMPACT = "compact"          # trigger compaction, stop loop
+    RELOAD = "reload"            # reinstall/restart (TUI only)
+    ROLLBACK = "rollback"        # rollback/restart (TUI only)
+
+
+@dataclass
+class ToolSignal:
+    """Structured interpretation of a raw tool-result string."""
+    action: ToolAction
+    payload: str = ""          # body after the sentinel prefix (e.g. summary)
+    raw: str = ""              # the original, unmodified result string
+
+    @property
+    def is_normal(self) -> bool:
+        return self.action is ToolAction.NORMAL
+
+
+# Sentinel prefix → (action, has_payload).  Order does not matter; these are
+# mutually exclusive prefixes emitted by ToolExecutor.
+_SIGNAL_PREFIXES: list[tuple[str, ToolAction]] = [
+    ("__CLEAR_CONTEXT__", ToolAction.CLEAR_CONTEXT),
+    ("__FOCUS_TASK__:", ToolAction.FOCUS_TASK),
+    ("__FINISH__:", ToolAction.FINISH),
+    ("__TASK_DONE__:", ToolAction.TASK_DONE),
+    ("__COMPACT__:", ToolAction.COMPACT),
+    ("__RELOAD__", ToolAction.RELOAD),
+    ("__ROLLBACK__:", ToolAction.ROLLBACK),
+]
+
+
+def interpret_tool_result(result: str) -> ToolSignal:
+    """Classify a raw tool-result string into a :class:`ToolSignal`.
+
+    Sentinels with a trailing ``:`` carry a payload (everything after the
+    colon); bare sentinels (``__CLEAR_CONTEXT__``, ``__RELOAD__``) do not.
+    Anything that matches no sentinel is :class:`ToolAction.NORMAL`.
+    """
+    if not isinstance(result, str):
+        return ToolSignal(ToolAction.NORMAL, raw=str(result))
+    for prefix, action in _SIGNAL_PREFIXES:
+        if prefix.endswith(":"):
+            if result.startswith(prefix):
+                return ToolSignal(action, payload=result[len(prefix):], raw=result)
+        elif result == prefix:
+            return ToolSignal(action, raw=result)
+    return ToolSignal(ToolAction.NORMAL, payload=result, raw=result)
 
 
 class Ryu:
@@ -1223,8 +1288,9 @@ class Ryu:
                 print(f"[tool] {tool_desc}")
 
                 result = te.exec_tool(tool_use)
+                sig = interpret_tool_result(result)
 
-                if result == "__CLEAR_CONTEXT__":
+                if sig.action is ToolAction.CLEAR_CONTEXT:
                     log.info("Context cleared")
                     print("[result] Context cleared")
                     context_cleared = True
@@ -1232,37 +1298,29 @@ class Ryu:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
                     break
 
-                if result.startswith("__FOCUS_TASK__:"):
-                    focus_msg = result[len("__FOCUS_TASK__:"):]
+                if sig.action is ToolAction.FOCUS_TASK:
                     self.messages = []
-                    self.messages.append({"role": "user", "content": [{"type": "text", "text": focus_msg}]})
+                    self.messages.append({"role": "user", "content": [{"type": "text", "text": sig.payload}]})
                     log.info("Context cleared and focused on task")
                     print("[result] Context cleared and focused on task")
                     context_cleared = True
                     break
 
-                if result.startswith("__FINISH__:"):
-                    finish_msg = result[len("__FINISH__:"):]
-                    log.info("Finished: %s", finish_msg)
-                    print(f"[result] Finished: {finish_msg}")
-                    print("[finish] Context cleared.")
-                    # Add tool_result for the finish tool_use itself so the
-                    # message list is valid (tool_use must always be followed by
-                    # a matching tool_result before the context is discarded).
-                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": finish_msg})
-                    # Stub out any remaining tool_uses so no orphaned ids exist.
+                if sig.action is ToolAction.FINISH:
+                    # Canonical semantics (see ToolExecutor._exec_finish):
+                    # context is PRESERVED, the loop simply stops.  The finish
+                    # tool_use still needs a matching tool_result for protocol
+                    # validity, then we end the turn.
+                    log.info("Finished: %s", sig.payload)
+                    print(f"[result] Finished: {sig.payload}")
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
                     for pending in tool_uses[tool_idx + 1:]:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: finish triggered)"})
-                    # Flush tool_results into messages before wiping, keeping
-                    # the conversation structurally valid at the moment of clear.
                     self.messages.append({"role": "user", "content": tool_results})
-                    # Fully reset — nothing should run after finish.
-                    self.messages = []
-                    context_cleared = True
-                    break
+                    return
 
-                if result.startswith("__COMPACT__:"):
-                    compaction_summary = result[len("__COMPACT__:"):]
+                if sig.action is ToolAction.COMPACT:
+                    compaction_summary = sig.payload
                     log.info("Compacting context")
                     print("[result] Compacting context...")
                     compaction_triggered = True
@@ -1270,8 +1328,11 @@ class Ryu:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
                     break
 
-                if result:
-                    result_preview = te.truncate_output(result, 200)
+                # TASK_DONE and all NORMAL results: deliver the body back to
+                # the model and continue the loop.
+                body = sig.payload if sig.action is ToolAction.TASK_DONE else result
+                if body:
+                    result_preview = te.truncate_output(body, 200)
                     log.info("Result: %s", result_preview)
                     print(f"[result] {result_preview}")
                 else:
@@ -1281,7 +1342,7 @@ class Ryu:
                 tool_results.append({
                     "type": "tool_result",
                     "tool_use_id": tool_id,
-                    "content": result if result else f"{tool_name} completed successfully.",
+                    "content": body if body else f"{tool_name} completed successfully.",
                 })
 
             if context_cleared:
@@ -1308,7 +1369,7 @@ class Ryu:
 
     # ── compaction / crashover ────────────────────────────────────────
     def _execute_compaction(self, summary: str) -> None:
-        ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
         path.write_text(summary)
         log.info("Compaction context saved to %s", path)

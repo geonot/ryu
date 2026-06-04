@@ -29,3 +29,8 @@ ryu_ai/templates/custom_prompt_tools_section.txt
 ryu_ai/templates/planner_prompt.txt
 ryu_ai/templates/system_prompt.txt
 ryu_ai/templates/task_expand_prompt.txt
+tests/test_backends.py
+tests/test_config.py
+tests/test_context.py
+tests/test_core_smoke.py
+tests/test_tasks.py

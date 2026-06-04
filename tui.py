@@ -4,7 +4,7 @@ import asyncio
 import collections
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from textual.message import Message
 from textual.widgets import Collapsible, Static, TextArea
 
 from ryu_ai import Ryu
+from ryu_ai.core import ToolAction, interpret_tool_result
 
 
 def _copy_to_system_clipboard(text: str) -> None:
@@ -650,8 +651,9 @@ class RyuTUI(App):
                     tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
                     tb = self._add_tool(tool_desc)
                     result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
-                    if result.startswith("__COMPACT__:"):
-                        compaction_summary = result[len("__COMPACT__:"):]
+                    sig = interpret_tool_result(result)
+                    if sig.action is ToolAction.COMPACT:
+                        compaction_summary = sig.payload
                         self._update_tool(tb, "Compacting context...")
                         compaction_triggered = True
                     else:
@@ -673,16 +675,16 @@ class RyuTUI(App):
                 tb = self._add_tool(tool_desc)
 
                 result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
-                
-                if result == "__CLEAR_CONTEXT__":
+                sig = interpret_tool_result(result)
+
+                if sig.action is ToolAction.CLEAR_CONTEXT:
                     self._update_tool(tb, "Context cleared")
                     context_cleared = True
                     break
 
-                if result.startswith("__FOCUS_TASK__:"):
-                    focus_msg = result[len("__FOCUS_TASK__:"):]
+                if sig.action is ToolAction.FOCUS_TASK:
                     self.ryu.messages = []
-                    self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": focus_msg}]})
+                    self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": sig.payload}]})
                     self._update_tool(tb, "Context cleared and focused on task")
                     pane = self.query_one("#conversation", ConversationPane)
                     pane.remove_children()
@@ -691,25 +693,23 @@ class RyuTUI(App):
                     self._process_message("Focused on task. Begin work.")
                     return
 
-                if result.startswith("__FINISH__:"):
-                    summary_body = result[len("__FINISH__:"):]
+                if sig.action is ToolAction.FINISH:
                     self._update_tool(tb, "Finished ✓")
-                    self._add_summary_card(summary_body, title="finish")
+                    self._add_summary_card(sig.payload, title="finish")
                     self._update_status()
                     # Context preserved — just stop the loop
                     return
 
-                if result.startswith("__TASK_DONE__:"):
-                    summary_body = result[len("__TASK_DONE__:"):]
+                if sig.action is ToolAction.TASK_DONE:
                     self._update_tool(tb, "Task complete ✓")
-                    self._add_summary_card(summary_body, title="task complete")
+                    self._add_summary_card(sig.payload, title="task complete")
                     self._update_status()
                     # Deliver result back to the model so it knows completion succeeded
-                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": summary_body})
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
                     continue
 
-                if result.startswith("__COMPACT__:"):
-                    compaction_summary = result[len("__COMPACT__:"):]
+                if sig.action is ToolAction.COMPACT:
+                    compaction_summary = sig.payload
                     self._update_tool(tb, "Compacting context...")
                     compaction_triggered = True
                     break
@@ -726,7 +726,7 @@ class RyuTUI(App):
                 break
 
             if compaction_triggered:
-                ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 path = self.ryu.config.get_context_dir() / f"compaction_{ts}.txt"
                 path.write_text(compaction_summary)
 
