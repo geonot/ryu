@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from .config import (
+    ANTHROPIC_AWS_PRICING,
     BEDROCK_DEFAULT_GEO,
     BEDROCK_DEFAULT_PROVIDER,
     BEDROCK_DEFAULT_REGION,
@@ -854,6 +855,205 @@ class BedrockBackend(Backend):
         return result
 
 
+class AnthropicAWSBackend(Backend):
+    """Talks to Anthropic's API directly, routed through an AWS-linked workspace.
+
+    Uses the official ``anthropic`` Python SDK.  The workspace is identified via
+    the ``anthropic-workspace-id`` request header, which is injected as a
+    default header on the client.  This backend requires:
+
+    * ``ANTHROPIC_API_KEY``  (or ``anthropic_api_key`` in config) — standard
+      Anthropic API key associated with the AWS-linked workspace.
+    * ``ANTHROPIC_WORKSPACE_ID`` (or ``anthropic_workspace_id`` in config) —
+      the workspace UUID obtained from console.anthropic.com.
+
+    The request/response format is native Anthropic — no OpenAI-format
+    conversion is required.
+    """
+
+    MAX_RETRIES = 3
+    RETRY_BACKOFF = [2, 5, 15]
+
+    def __init__(self, config: Config):
+        self.config = config
+        try:
+            import anthropic as _anthropic
+            self._anthropic = _anthropic
+        except ImportError:
+            raise ImportError(
+                "The 'anthropic' package is required for the anthropic-aws backend.\n"
+                "Install it with: pip install anthropic"
+            )
+
+        api_key = (
+            config.anthropic_api_key
+            or os.environ.get("ANTHROPIC_API_KEY", "")
+        )
+        if not api_key:
+            raise ValueError(
+                "Anthropic API key not configured for anthropic-aws backend.\n"
+                "Set 'anthropic_api_key' in ~/.ryu/config.yml or export ANTHROPIC_API_KEY."
+            )
+
+        workspace_id = (
+            config.anthropic_workspace_id
+            or os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
+        )
+        if not workspace_id:
+            raise ValueError(
+                "Anthropic workspace ID not configured for anthropic-aws backend.\n"
+                "Set 'anthropic_workspace_id' in ~/.ryu/config.yml or export ANTHROPIC_WORKSPACE_ID."
+            )
+
+        self._workspace_id = workspace_id
+        self.client = _anthropic.Anthropic(
+            api_key=api_key,
+            default_headers={"anthropic-workspace-id": workspace_id},
+            timeout=httpx.Timeout(
+                connect=config.api_connect_timeout,
+                read=config.api_read_timeout,
+                write=config.api_write_timeout,
+                pool=30.0,
+            ),
+        )
+
+    @property
+    def backend_name(self) -> str:
+        return "anthropic-aws"
+
+    def _resolve_model(self) -> str:
+        """Resolve model short-aliases (opus/sonnet/haiku) to full model IDs."""
+        model = self.config.model
+        aliases = MODEL_ALIASES.get("anthropic-aws", {})
+        return aliases.get(model, model)
+
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        model = self._resolve_model()
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
+
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": messages,  # already in Anthropic format — no conversion
+            "max_tokens": self.config.max_tokens,
+        }
+        if system:
+            kwargs["system"] = system
+        if tools_cfg:
+            kwargs["tools"] = tools_cfg
+
+        last_err = None
+        for attempt in range(self.MAX_RETRIES):
+            try:
+                resp = self.client.messages.create(**kwargs)
+                return self._to_ryu_response(resp, model)
+            except self._anthropic.RateLimitError as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning(
+                    "AnthropicAWS 429 rate limited, retrying in %ds (attempt %d/%d)",
+                    sleep_time, attempt + 1, self.MAX_RETRIES,
+                )
+                time.sleep(sleep_time)
+            except self._anthropic.APIStatusError as e:
+                if e.status_code in (502, 503):
+                    last_err = e
+                    sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                    log.warning(
+                        "AnthropicAWS %d, retrying in %ds (attempt %d/%d)",
+                        e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    )
+                    time.sleep(sleep_time)
+                else:
+                    raise
+            except (self._anthropic.APIConnectionError, self._anthropic.APITimeoutError) as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning(
+                    "AnthropicAWS connection error, retrying in %ds (attempt %d/%d)",
+                    sleep_time, attempt + 1, self.MAX_RETRIES,
+                )
+                time.sleep(sleep_time)
+        raise last_err
+
+    def _to_ryu_response(self, resp: Any, model: str) -> dict[str, Any]:
+        """Convert a native Anthropic SDK response object to Ryu's internal dict format."""
+        content: list[dict[str, Any]] = []
+        for block in resp.content:
+            btype = getattr(block, "type", None)
+            if btype == "text":
+                content.append({"type": "text", "text": block.text})
+            elif btype == "tool_use":
+                content.append({
+                    "type": "tool_use",
+                    "id": block.id,
+                    "name": block.name,
+                    "input": block.input,
+                })
+
+        _STOP_MAP = {
+            "end_turn": "end_turn",
+            "tool_use": "tool_use",
+            "max_tokens": "max_tokens",
+            "stop_sequence": "end_turn",
+        }
+        stop_reason = _STOP_MAP.get(resp.stop_reason or "", "end_turn")
+
+        result: dict[str, Any] = {
+            "content": content if content else [{"type": "text", "text": ""}],
+            "stop_reason": stop_reason,
+        }
+
+        # ── Usage & cost accounting ───────────────────────────────────────
+        usage = getattr(resp, "usage", None)
+        if usage:
+            input_tokens  = getattr(usage, "input_tokens", 0) or 0
+            output_tokens = getattr(usage, "output_tokens", 0) or 0
+            cache_read    = getattr(usage, "cache_read_input_tokens", 0) or 0
+            cache_write   = getattr(usage, "cache_creation_input_tokens", 0) or 0
+
+            result["usage"] = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+            }
+
+            # Strip any geo/workspace prefix for pricing lookup
+            pricing_key = model.split("/")[-1]  # e.g. 'claude-sonnet-4-6'
+            pricing = ANTHROPIC_AWS_PRICING.get(pricing_key, {})
+            if pricing:
+                input_rate       = pricing.get("input", 0) / 1_000_000
+                output_rate      = pricing.get("output", 0) / 1_000_000
+                cache_read_rate  = pricing.get("cache_read", 0) / 1_000_000
+                cache_write_rate = pricing.get("cache_write", 0) / 1_000_000
+
+                input_cost       = input_tokens  * input_rate
+                output_cost      = output_tokens * output_rate
+                cache_read_cost  = cache_read    * cache_read_rate
+                cache_write_cost = cache_write   * cache_write_rate
+                total_cost       = input_cost + output_cost + cache_read_cost + cache_write_cost
+
+                result["cost"] = {
+                    "model":            model,
+                    "input_tokens":     input_tokens,
+                    "output_tokens":    output_tokens,
+                    "cache_read":       cache_read,
+                    "cache_write":      cache_write,
+                    "input_cost":       round(input_cost, 6),
+                    "output_cost":      round(output_cost, 6),
+                    "cache_read_cost":  round(cache_read_cost, 6),
+                    "cache_write_cost": round(cache_write_cost, 6),
+                    "total_cost":       round(total_cost, 6),
+                    "input_rate_per_m":  pricing.get("input", 0),
+                    "output_rate_per_m": pricing.get("output", 0),
+                }
+
+        return result
+
+
 def create_backend(config: Config) -> Backend:
     name = config.backend.lower().strip()
     if name in ("openrouter", "or"):
@@ -862,6 +1062,8 @@ def create_backend(config: Config) -> Backend:
         return GoogleBackend(config)
     elif name in ("bedrock", "aws"):
         return BedrockBackend(config)
+    elif name in ("anthropic-aws", "anthropic_aws"):
+        return AnthropicAWSBackend(config)
     else:
         from .config import BACKEND_NAMES
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")

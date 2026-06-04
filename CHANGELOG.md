@@ -1,4 +1,24 @@
 # Changelog
+- **[141]** (2026-05-17 07:07) Add tool_use/tool_result pairing guards to prevent Bedrock ValidationException
+
+- context.py: `_do_evict` now runs `_sanitize_tool_pairs()` after building the
+  evicted message list. Eviction boundaries can split tool exchanges (assistant
+  turn kept, its paired tool_result evicted, or vice-versa), leaving orphaned
+  IDs that Bedrock rejects.
+
+- context.py: new static method `_sanitize_tool_pairs(messages)` enforces the
+  invariant on Anthropic-format messages:
+  1. Drops any assistant turn whose tool_use IDs have no matching tool_result
+     in the immediately-following user turn (also drops that user turn).
+  2. Strips orphaned tool_result blocks from user turns that have no preceding
+     tool_use; drops the user turn entirely if it becomes empty.
+  Emits WARNING log lines for every violation so failures are traceable.
+
+- backends.py: `BedrockBackend._send_message_impl` calls new method
+  `_validate_bedrock_tool_pairs(bedrock_messages)` immediately after
+  `_to_bedrock_messages()`, before the `client.converse()` call. This is the
+  last-line-of-defence guard operating on Bedrock-format messages (toolUse /
+  toolResult keys), catching anything that slipped past context.py.
 - **[140]** (2026-05-17 06:26) 12-improvement sprint: /clear, /audit, /danger slash commands; task_list show_tree; bash cwd param; multi_file_read size guards + line numbers; sequence pass_result threading; context_status bar chart; /status tool stats; richer commit messages; duplicate-commit guard
 - **[134]** (2026-05-09 11:29) fix task_expand NoneType + task_complete get_all_tasks AttributeError
 

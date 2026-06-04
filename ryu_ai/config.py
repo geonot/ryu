@@ -153,6 +153,20 @@ _GOOGLE_ALIASES: dict[str, str] = {
     "pro": "gemini-2.5-pro-preview-05-06",
 }
 
+_ANTHROPIC_AWS_ALIASES: dict[str, str] = {
+    "opus": "claude-opus-4-6",
+    "sonnet": "claude-sonnet-4-6",
+    "haiku": "claude-3-5-haiku-20241022",
+}
+
+# Pricing in USD per 1M tokens for the Anthropic AWS (workspace) backend.
+# Mirrors Anthropic's direct API pricing — verify at https://www.anthropic.com/pricing
+ANTHROPIC_AWS_PRICING: dict[str, dict[str, float]] = {
+    "claude-opus-4-6": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    "claude-3-5-haiku-20241022": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
+}
+
 BEDROCK_GEOGRAPHIES: list[str] = ["none", "us", "global"]
 BEDROCK_REGIONS: list[str] = ["us-east-1", "us-east-2", "us-west-1", "us-west-2"]
 BEDROCK_DEFAULT_GEO = "global"
@@ -172,6 +186,7 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
     "bedrock": dict(_MODEL_BEDROCK_ALIASES),
     "google": dict(_GOOGLE_ALIASES),
+    "anthropic-aws": dict(_ANTHROPIC_AWS_ALIASES),
 }
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
@@ -182,6 +197,9 @@ class Config:
     backend: str = "bedrock"
     model: str = "anthropic.claude-sonnet-4-6"
     openrouter_api_key: str = ""
+    # ── Anthropic AWS (workspace) ─────────────────────────────────────
+    anthropic_api_key: str = ""
+    anthropic_workspace_id: str = ""
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
     google_api_keys: list[str] = field(default_factory=list)
