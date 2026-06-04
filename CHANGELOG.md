@@ -1,4 +1,22 @@
 # Changelog
+- **[151]** (2026-06-04 10:46) task 7: convert tool dispatch to a registry (L2)
+
+- tools.py: replace the ~40-branch if/elif in exec_tool with a
+  {name: handler(inp)->str} dispatch dict built in __init__
+  (_build_handler_registry). Irregular signatures normalized via lambdas
+  (task_next no-arg; build/run/test extra positional; context_status custom
+  receiver). clear_context/compact extracted to _exec_clear_context /
+  _exec_compact handlers. Stats tracking + audit logging + exception
+  handling unchanged.
+- tools.py: validate_tool_registry() cross-checks tools.json against the
+  registry (composed tools exempt), logging warnings on mismatch.
+- core.py: Ryu.__init__ calls validate_tool_registry() at startup so
+  missing/stale handlers surface immediately, not at call time.
+- tests: test_tool_registry.py — every tools.json entry resolves to a
+  handler, no orphan handlers, clean validation, missing-handler detection,
+  unknown-tool error, clear_context/compact behavior. Verified 29 handlers
+  match 29 tools.json entries exactly.
+- 105 tests green, ruff clean.
 - **[149]** (2026-06-04 10:38) task 6: accurate token counting via native Anthropic count API (M1)
 
 - backends.py: new Backend.count_tokens(messages, system, tools) -> int|None
