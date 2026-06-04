@@ -1,12 +1,14 @@
 title: 'Feature: diff_files tool — unified diff between files or file vs proposed
   content'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-06-04T05:23:27'
-updated_at: '2026-06-04T05:23:27'
-result: ''
+updated_at: '2026-06-04T05:34:32'
+result: Implemented _exec_diff_files using difflib.unified_diff. Supports path_b or
+  content_b (mutually exclusive), context_lines param, 10k char cap. Full test coverage
+  including no-diff, mutual-exclusion, missing-file cases.
 description: 'Add a `diff_files` tool that shows a unified diff between: (a) a file''s
   current content and a proposed new content string, or (b) two file paths. This closes
   a major productivity gap: the agent currently has to do a full file read + mentally
