@@ -105,6 +105,9 @@ class Ryu:
         self.session_cost: float = 0.0
         self.context_mgr = ContextManager(self.config, self.api)
         self.tool_executor = ToolExecutor(self)
+        # Surface any tools.json <-> handler-registry mismatches at startup
+        # rather than at tool-call time.
+        self.tool_executor.validate_tool_registry()
         self.config.ensure_dirs()
         # System-prompt file cache (invalidated by mtime)
         self._system_prompt_cache: str | None = None

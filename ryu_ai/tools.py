@@ -32,6 +32,78 @@ class ToolExecutor:
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
+        # ── Dispatch registry: tool name -> handler(inp) -> str ───────
+        # Replaces the former ~40-branch if/elif chain.  Irregular
+        # signatures (no-arg, extra positional, inline) are normalized to
+        # ``handler(inp) -> str`` via small lambdas so dispatch is uniform.
+        self._handlers: dict[str, Any] = self._build_handler_registry()
+
+    def _build_handler_registry(self) -> dict[str, Any]:
+        return {
+            "task_create": self._exec_task_create,
+            "task_list": self._exec_task_list,
+            "task_get": self._exec_task_get,
+            "task_update": self._exec_task_update,
+            "task_delete": self._exec_task_delete,
+            "task_complete": self._exec_task_complete,
+            "task_next": lambda inp: self._exec_task_next(),
+            "task_expand": self._exec_task_expand,
+            "focus_task": self._exec_focus_task,
+            "bash": self._exec_bash,
+            "build": lambda inp: self._exec_project_cmd("build", inp),
+            "run": lambda inp: self._exec_project_cmd("run", inp),
+            "test": lambda inp: self._exec_project_cmd("test", inp),
+            "file_overview": self._exec_file_overview,
+            "multi_file_read": self._exec_multi_file_read,
+            "multi_file_edit": self._exec_multi_file_edit,
+            "evict_file": self._exec_evict_file,
+            "str_replace_based_edit_tool": self._exec_edit_tool,
+            "save": self._exec_save,
+            "context_status": lambda inp: self.context_mgr.get_context_report(self.messages),
+            "context_evict": self._exec_context_evict,
+            "clear_context": self._exec_clear_context,
+            "get_user_input": self._exec_get_user_input,
+            "compact": self._exec_compact,
+            "sequence": self._exec_sequence,
+            "upgrade": self._exec_upgrade,
+            "update_metadata": self._exec_update_metadata,
+            "set_system": self._exec_set_system,
+            "finish": self._exec_finish,
+        }
+
+    def _exec_clear_context(self, inp: dict) -> str:
+        self.messages = []
+        return "__CLEAR_CONTEXT__"
+
+    def _exec_compact(self, inp: dict) -> str:
+        summary = inp.get("summary", "")
+        if not summary:
+            return "Error: No summary provided"
+        return f"__COMPACT__:{summary}"
+
+    def validate_tool_registry(self) -> list[str]:
+        """Cross-check tools.json against the handler registry.
+
+        Returns a list of human-readable mismatch warnings (empty == OK).
+        Composed tools (handled by ``_exec_composed_tool``) are exempt from
+        needing a direct handler entry.  Called at startup so missing or
+        stale handlers surface immediately rather than at tool-call time.
+        """
+        warnings: list[str] = []
+        declared = {t.get("name") for t in self.config.tools if t.get("name")}
+        composed = {
+            t.get("name") for t in self.config.tools
+            if t.get("name") and "composed" in t
+        }
+        handled = set(self._handlers)
+
+        for name in sorted(declared - handled - composed):
+            warnings.append(f"tool '{name}' declared in tools.json has no handler")
+        for name in sorted(handled - declared):
+            warnings.append(f"handler '{name}' has no matching tools.json definition")
+        for w in warnings:
+            log.warning("tool registry mismatch: %s", w)
+        return warnings
 
     @property
     def config(self):
@@ -231,71 +303,11 @@ class ToolExecutor:
             return result
 
         try:
-            if name == "task_create":
-                result = self._exec_task_create(inp)
-            elif name == "task_list":
-                result = self._exec_task_list(inp)
-            elif name == "task_get":
-                result = self._exec_task_get(inp)
-            elif name == "task_update":
-                result = self._exec_task_update(inp)
-            elif name == "task_delete":
-                result = self._exec_task_delete(inp)
-            elif name == "task_complete":
-                result = self._exec_task_complete(inp)
-            elif name == "task_next":
-                result = self._exec_task_next()
-            elif name == "task_expand":
-                result = self._exec_task_expand(inp)
-            elif name == "focus_task":
-                result = self._exec_focus_task(inp)
-            elif name == "bash":
-                result = self._exec_bash(inp)
-            elif name == "build":
-                result = self._exec_project_cmd("build", inp)
-            elif name == "run":
-                result = self._exec_project_cmd("run", inp)
-            elif name == "test":
-                result = self._exec_project_cmd("test", inp)
-            elif name == "file_overview":
-                result = self._exec_file_overview(inp)
-            elif name == "multi_file_read":
-                result = self._exec_multi_file_read(inp)
-            elif name == "multi_file_edit":
-                result = self._exec_multi_file_edit(inp)
-            elif name == "evict_file":
-                result = self._exec_evict_file(inp)
-            elif name == "str_replace_based_edit_tool":
-                result = self._exec_edit_tool(inp)
-            elif name == "save":
-                result = self._exec_save(inp)
-            elif name == "context_status":
-                result = self.context_mgr.get_context_report(self.messages)
-            elif name == "context_evict":
-                result = self._exec_context_evict(inp)
-            elif name == "clear_context":
-                self.messages = []
-                result = "__CLEAR_CONTEXT__"
-            elif name == "get_user_input":
-                result = self._exec_get_user_input(inp)
-            elif name == "compact":
-                summary = inp.get("summary", "")
-                if not summary:
-                    result = "Error: No summary provided"
-                else:
-                    result = f"__COMPACT__:{summary}"
-            elif name == "sequence":
-                result = self._exec_sequence(inp)
-            elif name == "upgrade":
-                result = self._exec_upgrade(inp)
-            elif name == "update_metadata":
-                result = self._exec_update_metadata(inp)
-            elif name == "set_system":
-                result = self._exec_set_system(inp)
-            elif name == "finish":
-                result = self._exec_finish(inp)
-            else:
+            handler = self._handlers.get(name)
+            if handler is None:
                 result = f"Error: Unknown tool '{name}'"
+            else:
+                result = handler(inp)
 
             # Track errors on logical error returns (non-exception path)
             if isinstance(result, str) and result.startswith("Error"):
