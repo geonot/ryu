@@ -1,12 +1,14 @@
 title: 'Feature: memory tool — persistent key/value scratchpad injected into system
   prompt'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-06-04T05:23:42'
-updated_at: '2026-06-04T05:23:42'
-result: ''
+updated_at: '2026-06-04T05:34:41'
+result: MemoryStore class in ryu_ai/memory.py. Integrated into Ryu.__init__. memory
+  tool with set/get/list/delete/clear. Prompt injection via _build_system_prompt.
+  /memory slash command. Full test coverage (10 MemoryStore + 6 tool tests).
 description: 'Implement session memory: a lightweight key/value scratchpad that persists
   for the lifetime of a session (in-process dict) AND optionally to `.ryu/memory.json`
   for cross-session persistence. This gives the agent a named slot store separate
