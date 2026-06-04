@@ -1,4 +1,18 @@
 # Changelog
+- **[143]** (2026-06-04 10:29) task 3: establish pytest suite (70 tests) + CI + fix utcnow deprecation
+
+- tests/: conftest (FakeBackend, fixtures), test_tasks (TaskManager: ids,
+  hierarchy, blocking, next-atomic, parse robustness), test_context
+  (turn indexing, scoring, _sanitize_tool_pairs invariant), test_backends
+  (Anthropic<->OpenAI<->Bedrock conversion roundtrips), test_config
+  (Package, presets, layering via monkeypatched home), test_core_smoke
+  (hermetic Ryu tool-loop via object.__new__ + FakeBackend)
+- pyproject: [tool.pytest.ini_options] + [dev] extras (pytest/cov/ruff);
+  filterwarnings escalates ryu_ai DeprecationWarnings to errors
+- tools.py: datetime.utcnow() -> datetime.now(timezone.utc)
+- .ryu/config.yml: project test_command wired to pytest
+- .github/workflows/ci.yml: ruff + pytest matrix (3.10/3.12)
+- Coverage: tasks 95%, config 93%, context 54%
 - **[142]** (2026-06-04 10:14) Add anthropic-aws backend (direct Anthropic SDK with workspace header)
 - **[141]** (2026-05-17 07:07) Add tool_use/tool_result pairing guards to prevent Bedrock ValidationException
 
