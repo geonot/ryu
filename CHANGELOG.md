@@ -1,4 +1,5 @@
 # Changelog
+- **[155]** (2026-06-04 11:48) Fix assistant message clipping: override get_content_height in MessageBlock/SummaryCard
 - **[153]** (2026-06-04 10:46) Roadmap sprint: tasks 3-7 (tests, tool-loop unification, AnthropicAWS cost, accurate token counting, dispatch registry)
 
 - task 3: pytest suite (105 tests) + CI workflow + project test_command
