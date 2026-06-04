@@ -1,12 +1,20 @@
 title: Accurate token counting (M1) via native Anthropic count API
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by:
 - '5'
 created_at: '2026-06-04T03:22:25'
-updated_at: '2026-06-04T03:22:30'
-result: ''
+updated_at: '2026-06-04T03:38:25'
+result: Added accurate token counting. New Backend.count_tokens(messages, system,
+  tools) hook (base returns None); AnthropicAWSBackend implements it via the native
+  client.messages.count_tokens API with safe fallback. ContextManager.count_tokens
+  prefers the accurate counter, cached on a cheap (len, json-len) signature to avoid
+  repeated count-API latency, falling back to the char estimate; all whole-conversation
+  threshold sites route through it. Widened the fallback estimate buffer 1.1->1.18
+  and documented the approximation. Per-turn index_turns cost stays on the estimate
+  (relative ordering, avoids per-turn API calls). 97 tests green incl. cache/preference/invalidation/fallback
+  coverage.
 description: 'ContextManager uses a char-based heuristic (len(json.dumps)/4*1.1) everywhere.
   This diverges for non-ASCII / JSON-heavy tool blobs and risks under-counting before
   eviction triggers.

@@ -1,4 +1,21 @@
 # Changelog
+- **[149]** (2026-06-04 10:38) task 6: accurate token counting via native Anthropic count API (M1)
+
+- backends.py: new Backend.count_tokens(messages, system, tools) -> int|None
+  hook (base returns None). Widen count_tokens_estimate buffer 1.1 -> 1.18
+  and document it as a deliberate char-based approximation.
+- AnthropicAWSBackend.count_tokens: delegates to
+  client.messages.count_tokens (native Anthropic count API); any failure is
+  advisory and falls back to None (never breaks the agent loop).
+- context.py: ContextManager.count_tokens(messages, system) prefers the
+  backend accurate counter, cached on a cheap (len, json-len) signature to
+  avoid repeated count-API latency; falls back to the estimate. All
+  whole-conversation threshold sites (should_evict, auto_evict,
+  evict_auto_target, get_context_report) now route through it. Per-turn
+  index_turns cost intentionally stays on the estimate (relative ordering).
+- tests: context cache/preference/invalidation/fallback + 1.18 buffer;
+  backend native-count-API success/error/empty paths.
+- 97 tests green, ruff clean.
 - **[147]** (2026-06-04 10:34) task 5: verify AnthropicAWS usage/cost telemetry with unit tests
 
 Implementation already shipped in v142 (usage extraction + full cost
