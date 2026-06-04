@@ -34,4 +34,5 @@ tests/test_config.py
 tests/test_context.py
 tests/test_core_smoke.py
 tests/test_tasks.py
+tests/test_tool_registry.py
 tests/test_tool_signals.py
