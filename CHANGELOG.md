@@ -1,4 +1,23 @@
 # Changelog
+- **[145]** (2026-06-04 10:32) task 4: unify tool-loop signal handling across CLI + TUI (H1)
+
+Eliminate the duplicated/divergent magic-sentinel parsing that existed in
+both core.py::send_user_message and tui.py::_handle_response.
+
+- core.py: new ToolAction enum + ToolSignal dataclass + single
+  interpret_tool_result() classifier (the source of truth for
+  __CLEAR_CONTEXT__/__FOCUS_TASK__/__FINISH__/__TASK_DONE__/__COMPACT__/
+  __RELOAD__/__ROLLBACK__). Bare sentinels require exact match; payload
+  sentinels split once and preserve embedded colons.
+- core.py: refactor send_user_message to use the classifier; FIX divergence
+  bug — CLI now PRESERVES context on __FINISH__ (matching the TUI and
+  _exec_finish's documented semantics) instead of wiping self.messages.
+- tui.py: refactor _handle_response (+ inline compact handler) to the shared
+  classifier; import ToolAction/interpret_tool_result from ryu_ai.core.
+- core.py + tui.py: datetime.utcnow() -> datetime.now(timezone.utc).
+- tests: test_tool_signals.py (classifier matrix), smoke regression test
+  asserting __FINISH__ preserves context + pairs the tool_result.
+- 82 tests green, ruff clean, tui import smoke OK.
 - **[143]** (2026-06-04 10:29) task 3: establish pytest suite (70 tests) + CI + fix utcnow deprecation
 
 - tests/: conftest (FakeBackend, fixtures), test_tasks (TaskManager: ids,
