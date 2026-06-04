@@ -64,11 +64,43 @@ class _CopyableMixin(TextArea):
 
 
 class MessageBlock(_CopyableMixin):
-    """Selectable, read-only message block — supports cursor + copy."""
+    """Selectable, read-only message block — supports cursor + copy.
+
+    TextArea.get_content_height() returns virtual_size.height, which is only
+    populated *after* the first layout pass — so on initial render the widget
+    collapses to ~1 line and clips its content.  We override it to compute the
+    wrapped line count directly from the document so that height: auto layouts
+    always get the right size on the first pass.
+    """
 
     def __init__(self, content: str, role: str = "user") -> None:
         super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
         self.role = role
+
+    def get_content_height(self, container, viewport, width: int) -> int:
+        """Return wrapped line count so height:auto expands correctly."""
+        # After the first layout the wrapped_document is populated and reliable.
+        wh = self.wrapped_document.height
+        if wh > 1:
+            return wh
+        # Before layout (width unknown / 0) fall back to a conservative estimate:
+        # count raw newlines in the document so we're never smaller than needed.
+        raw_lines = self.document.line_count
+        if width > 1:
+            # Estimate wrapped lines by dividing each source line by the available
+            # width (minus 1 for the cursor column TextArea reserves).
+            usable = max(1, width - 1)
+            estimated = 0
+            for i in range(raw_lines):
+                line_len = len(self.document.get_line(i))
+                estimated += max(1, -(-line_len // usable))  # ceiling division
+            return max(estimated, raw_lines)
+        return max(raw_lines, 1)
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        """Re-wrap on resize so the height stays accurate as the terminal resizes."""
+        self._rewrap_and_refresh_virtual_size()
+        self.refresh(layout=True)
 
 
 class ToolOutput(_CopyableMixin):
@@ -127,10 +159,31 @@ class ConversationPane(ScrollableContainer):
 
 
 class SummaryCard(_CopyableMixin):
-    """Selectable summary card — shown after task_complete / finish."""
+    """Selectable summary card — shown after task_complete / finish.
+
+    Shares the same get_content_height / on_resize fix as MessageBlock.
+    """
 
     def __init__(self, content: str) -> None:
         super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
+
+    def get_content_height(self, container, viewport, width: int) -> int:
+        wh = self.wrapped_document.height
+        if wh > 1:
+            return wh
+        raw_lines = self.document.line_count
+        if width > 1:
+            usable = max(1, width - 1)
+            estimated = 0
+            for i in range(raw_lines):
+                line_len = len(self.document.get_line(i))
+                estimated += max(1, -(-line_len // usable))
+            return max(estimated, raw_lines)
+        return max(raw_lines, 1)
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        self._rewrap_and_refresh_virtual_size()
+        self.refresh(layout=True)
 
 
 class ChatInput(TextArea):
