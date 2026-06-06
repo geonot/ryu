@@ -1,11 +1,12 @@
 title: 'Tools: search_files file-size guard + early-exit on MAX_CHARS'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-06T12:24:38'
-updated_at: '2026-06-06T12:24:38'
-result: ''
+updated_at: '2026-06-06T12:36:57'
+result: search_files skips files >500KB with a labeled note in results. Output cap
+  early-exit moved inside file loop. Reuses _MAX_FILE_BYTES constant.
 description: 'search_files currently reads every file with read_text(errors=''replace'')
   with no size guard. A large binary-like text file or minified JS could flood context.
 
