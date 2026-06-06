@@ -1,0 +1,24 @@
+title: 'Context: fix _extract_file_paths to cover evict_file + search_files'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-06T12:24:38'
+updated_at: '2026-06-06T12:24:38'
+result: ''
+description: 'The _extract_file_paths static method only extracts paths from str_replace_based_edit_tool,
+  multi_file_read, multi_file_edit, and file_overview.
+
+  Add extraction for:
+
+  - evict_file: inp[''path'']
+
+  - search_files: inp[''path''] (when set)
+
+  - diff_files: inp[''path_a''], inp.get(''path_b'')
+
+
+  This ensures evict_file tool calls can correctly target turns that used these tools.
+
+
+  Done: all six tools contribute file paths to turn metadata, test coverage added.'

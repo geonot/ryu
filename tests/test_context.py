@@ -243,3 +243,117 @@ def test_estimate_buffer_is_118_percent(base_config, fake_backend):
 def test_base_backend_count_tokens_returns_none(fake_backend):
     # FakeBackend does not override count_tokens -> inherits base None.
     assert fake_backend.count_tokens([{"role": "user", "content": "hi"}]) is None
+
+
+# ── new: exponential recency scoring ─────────────────────────────────────────
+def test_score_recency_is_monotonic_increasing(base_config, fake_backend):
+    """Turns closer to the unprotected tail should score higher than older turns."""
+    mgr = _mgr(base_config, fake_backend)
+    messages = []
+    for i in range(12):
+        messages += [_user(f"q{i}"), _assistant_text(f"a{i}")]
+    mgr.index_turns(messages)
+    # All evictable (not first, not tail-4) turns: scores should be strictly
+    # non-decreasing as turn_id increases.
+    protected_from = len(mgr.turns) - ContextManager.PROTECTED_TAIL
+    evictable = [t for t in mgr.turns if t.turn_id != 0 and t.turn_id < protected_from]
+    assert len(evictable) >= 3, "need enough turns to test monotonicity"
+    scores = [mgr.score_turn(t) for t in evictable]
+    # Each successive evictable turn should score >= previous
+    for prev, curr in zip(scores, scores[1:]):
+        assert curr >= prev - 1e-9, f"score dropped: {prev:.4f} -> {curr:.4f}"
+
+
+# ── new: extended categories ──────────────────────────────────────────────────
+def test_categorize_planning_for_focus_task(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    turns = mgr.index_turns([_user("[FOCUS TASK] Task 1: do stuff"), _assistant_text("ok")])
+    assert turns[0].category == "planning"
+
+
+def test_categorize_config_for_config_tools(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    messages = [
+        _user("update metadata"),
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "update_metadata", "input": {"key": "x", "value": "y"}}],
+        },
+        _tool_result("t1", "Metadata 'x' updated successfully"),
+    ]
+    turns = mgr.index_turns(messages)
+    assert turns[0].category == "config"
+
+
+def test_categorize_planning_for_task_tools(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    messages = [
+        _user("expand task"),
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "task_expand", "input": {"task_id": "1"}}],
+        },
+        _tool_result("t1", "Task 1 expanded into 3 subtasks"),
+    ]
+    turns = mgr.index_turns(messages)
+    assert turns[0].category == "planning"
+
+
+def test_categorize_search_files_is_file_read(base_config, fake_backend):
+    """search_files should now be treated as a file_read category."""
+    mgr = _mgr(base_config, fake_backend)
+    messages = [
+        _user("search for something"),
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "search_files", "input": {"query": "foo"}}],
+        },
+        _tool_result("t1", "Found 2 matches"),
+    ]
+    turns = mgr.index_turns(messages)
+    assert turns[0].category == "file_read"
+
+
+# ── new: adler32 cache signature ──────────────────────────────────────────────
+def test_count_tokens_cache_uses_content_hash(base_config):
+    """Two messages with same len but different content must get different cache keys."""
+    import zlib, json
+    backend = _CountingBackend(accurate=100)
+    mgr = ContextManager(base_config, backend)
+    msgs_a = [{"role": "user", "content": [{"type": "text", "text": "a" * 10}]}]
+    msgs_b = [{"role": "user", "content": [{"type": "text", "text": "b" * 10}]}]
+    sig_a = ContextManager._messages_signature(msgs_a)
+    sig_b = ContextManager._messages_signature(msgs_b)
+    assert sig_a != sig_b, "adler32 must distinguish same-length different-content messages"
+
+
+# ── new: _extract_file_paths covers new tools ─────────────────────────────────
+def test_extract_file_paths_evict_file(base_config, fake_backend):
+    messages = [
+        _user("evict"),
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "evict_file", "input": {"path": "foo/bar.py"}}],
+        },
+        _tool_result("t1", "Evicted"),
+    ]
+    mgr = _mgr(base_config, fake_backend)
+    turns = mgr.index_turns(messages)
+    assert any("bar.py" in p for p in turns[0].file_paths)
+
+
+def test_extract_file_paths_diff_files(base_config, fake_backend):
+    messages = [
+        _user("diff"),
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "diff_files",
+                          "input": {"path_a": "a.py", "path_b": "b.py"}}],
+        },
+        _tool_result("t1", "diff output"),
+    ]
+    mgr = _mgr(base_config, fake_backend)
+    turns = mgr.index_turns(messages)
+    names = [p.split("/")[-1] for p in turns[0].file_paths]
+    assert "a.py" in names
+    assert "b.py" in names

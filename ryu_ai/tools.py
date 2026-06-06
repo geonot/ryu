@@ -35,11 +35,30 @@ class ToolExecutor:
         self._session_tool_total: int = 0
         # ── Last failed tool call (for /retry) ────────────────────────
         self._last_error_call: tuple[str, dict] | None = None
+        # ── Tool-def lookup index (O(1) by name) ──────────────────────
+        # Built once at init and invalidated lazily when config.tools changes.
+        # Avoids O(n) linear scan over tools list on every tool dispatch.
+        self._tool_def_index: dict[str, dict] = {}
+        self._tool_def_index_len: int = 0
+        self._rebuild_tool_def_index()
         # ── Dispatch registry: tool name -> handler(inp) -> str ───────
         # Replaces the former ~40-branch if/elif chain.  Irregular
         # signatures (no-arg, extra positional, inline) are normalized to
         # ``handler(inp) -> str`` via small lambdas so dispatch is uniform.
         self._handlers: dict[str, Any] = self._build_handler_registry()
+
+    def _rebuild_tool_def_index(self) -> None:
+        """Build O(1) name→tool_def lookup from config.tools.
+
+        Called at init and lazily when the tools list length changes
+        (e.g., after a /backend switch that adds/removes tools).
+        """
+        self._tool_def_index = {
+            t.get("name"): t
+            for t in self.config.tools
+            if t.get("name")
+        }
+        self._tool_def_index_len = len(self.config.tools)
 
     def _build_handler_registry(self) -> dict[str, Any]:
         return {
@@ -224,10 +243,10 @@ class ToolExecutor:
 
     # ── helpers ───────────────────────────────────────────────────────
     def _get_tool_def(self, name: str) -> dict[str, Any] | None:
-        for t in self.config.tools:
-            if t.get("name") == name:
-                return t
-        return None
+        """O(1) lookup via pre-built index; lazily rebuilds if tools list grew."""
+        if len(self.config.tools) != self._tool_def_index_len:
+            self._rebuild_tool_def_index()
+        return self._tool_def_index.get(name)
 
     def _exec_composed_tool(self, tool_def: dict[str, Any], inp: dict[str, Any]) -> str:
         composed = tool_def.get("composed", {})
@@ -243,20 +262,11 @@ class ToolExecutor:
                     tool_input.update(step.get("input", {}))
                 fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"composed_{i}_{int(time.time())}"}
                 result = self.exec_tool(fake_tool_use)
-                if result == "__CLEAR_CONTEXT__":
-                    results.append(f"{tool_name}: Context cleared")
-                    return "__CLEAR_CONTEXT__"
-                if result.startswith("__FOCUS_TASK__:"):
-                    results.append(f"{tool_name}: Context focused on task")
-                    return result
-                if result.startswith("__COMPACT__:"):
-                    results.append(f"{tool_name}: Compaction triggered")
-                    return result
-                if result.startswith("__FINISH__:"):
-                    results.append(f"{tool_name}: Finished")
-                    return result
-                if result.startswith("__TASK_DONE__:"):
-                    results.append(f"{tool_name}: Task complete")
+                # Unified signal routing via interpret_tool_result
+                from .core import interpret_tool_result
+                sig = interpret_tool_result(result)
+                if not sig.is_normal:
+                    results.append(f"{tool_name}: {sig.action.value}")
                     return result
                 results.append(f"{tool_name}: {result}")
                 if result.startswith("Error") or "failed" in result.lower():
@@ -763,14 +773,45 @@ class ToolExecutor:
                     if danger_mode == "block":
                         return f"Error: Command blocked by safety guardrail.\n{warning}"
                     result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
-                    out = warning + "\n" + (result.stdout or "") + (result.stderr or "")
-                    if result.returncode != 0:
-                        out += f"\n[Exit code: {result.returncode}]"
-                    return out.strip()
+                    out = self._format_bash_output(result, prefix=warning + "\n")
+                    return out
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
-        out = (result.stdout or "") + (result.stderr or "")
-        if result.returncode != 0:
-            out += f"\n[Exit code: {result.returncode}]"
+        return self._format_bash_output(result)
+
+    # ── bash output formatter ─────────────────────────────────────────
+    _MAX_BASH_OUTPUT_BYTES = 20_000  # 20 KB hard cap per stream
+
+    @staticmethod
+    def _format_bash_output(result: subprocess.CompletedProcess, prefix: str = "") -> str:
+        """Format subprocess output with structure when both streams are populated.
+
+        - Single stream: plain output (backward-compatible).
+        - Both streams: labeled '--- stdout ---' / '--- stderr ---' sections.
+        - Non-zero exit: always append '[Exit code: N]'.
+        - Truncates each stream at 20KB with notice.
+        """
+        cap = ToolExecutor._MAX_BASH_OUTPUT_BYTES
+        stdout = (result.stdout or "").rstrip()
+        stderr = (result.stderr or "").rstrip()
+
+        # Truncate individual streams
+        if len(stdout) > cap:
+            stdout = stdout[:cap] + f"\n… [stdout truncated at {cap} bytes]"
+        if len(stderr) > cap:
+            stderr = stderr[:cap] + f"\n… [stderr truncated at {cap} bytes]"
+
+        exit_suffix = f"\n[Exit code: {result.returncode}]" if result.returncode != 0 else ""
+
+        if stdout and stderr:
+            # Both streams populated — label them for clarity
+            out = f"{prefix}--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}{exit_suffix}"
+        elif stdout:
+            out = f"{prefix}{stdout}{exit_suffix}"
+        elif stderr:
+            out = f"{prefix}{stderr}{exit_suffix}"
+        else:
+            out = f"{prefix}[Exit code: {result.returncode}]"
+
         return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
 
     def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
@@ -1054,25 +1095,46 @@ class ToolExecutor:
     def _exec_context_evict(self, inp: dict) -> str:
         strategy = inp.get("strategy", "auto")
         turn_ids = inp.get("turn_ids") or []
+
+        def _report(freed: int, turns_before: int) -> str:
+            """Build a consistent feedback string after eviction."""
+            new_tokens = self.api.count_tokens_estimate(self.messages)
+            avail = self.config.max_context_token_count - self.config.max_response_token_count
+            pct = new_tokens / avail * 100 if avail > 0 else 0
+            turns_after = len(self.context_mgr.turns)
+            evicted_count = turns_before - sum(1 for t in self.context_mgr.turns if not t.evicted)
+            return (
+                f"Evicted ~{freed:,} tokens ({evicted_count} turns freed). "
+                f"Context now at {new_tokens:,} / {avail:,} tokens ({pct:.1f}%)."
+            )
+
         if strategy == "auto":
+            turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
             self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.55)
             if freed:
-                new_tokens = self.api.count_tokens_estimate(self.messages)
-                return f"Auto-evicted turns, freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                return _report(freed, turns_before)
             return "No turns eligible for eviction."
         elif strategy == "aggressive":
+            turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
             self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.40)
             if freed:
-                new_tokens = self.api.count_tokens_estimate(self.messages)
-                return f"Aggressively evicted turns, freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                return _report(freed, turns_before)
             return "No turns eligible for eviction."
+        elif strategy == "ultra":
+            # Emergency: reduce to 30% of available budget
+            turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.30)
+            if freed:
+                return _report(freed, turns_before)
+            return "No turns eligible for eviction (already minimal)."
         else:
+            # manual
             if not turn_ids:
                 return "Error: turn_ids required for manual eviction. Use context_status to see turn IDs."
+            turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
             self.messages, freed = self.context_mgr.evict_specific(self.messages, turn_ids)
             if freed:
-                new_tokens = self.api.count_tokens_estimate(self.messages)
-                return f"Evicted {len(turn_ids)} turn(s), freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                return _report(freed, turns_before)
             return "No turns were evicted (IDs may be protected or already evicted)."
 
     def _exec_get_user_input(self, inp: dict) -> str:
@@ -1092,6 +1154,8 @@ class ToolExecutor:
         continue_on_error = inp.get("continue_on_error", False)
         results = []
         previous_result: str | None = None
+        # Import here to avoid circular import (tools.py → core.py)
+        from .core import interpret_tool_result
         for i, step in enumerate(steps):
             tool_name = step.get("tool")
             tool_input = dict(step.get("input", {}) or {})
@@ -1105,20 +1169,10 @@ class ToolExecutor:
                 tool_input["previous_result"] = previous_result
             fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"seq_{i}_{int(time.time())}"}
             result = self.exec_tool(fake_tool_use)
-            if result == "__CLEAR_CONTEXT__":
-                results.append(f"Step {i + 1} ({tool_name}): Context cleared")
-                return "__CLEAR_CONTEXT__"
-            if result.startswith("__FOCUS_TASK__:"):
-                results.append(f"Step {i + 1} ({tool_name}): Context focused on task")
-                return result
-            if result.startswith("__COMPACT__:"):
-                results.append(f"Step {i + 1} ({tool_name}): Compaction triggered")
-                return result
-            if result.startswith("__FINISH__:"):
-                results.append(f"Step {i + 1} ({tool_name}): Finished")
-                return result
-            if result.startswith("__TASK_DONE__:"):
-                results.append(f"Step {i + 1} ({tool_name}): Task complete")
+            # Unified signal routing — any non-normal sentinel propagates immediately
+            sig = interpret_tool_result(result)
+            if not sig.is_normal:
+                results.append(f"Step {i + 1} ({tool_name}): {sig.action.value}")
                 return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
             previous_result = result
@@ -1281,6 +1335,8 @@ class ToolExecutor:
         total_matches = 0
         output_chars = 0
         MAX_CHARS = 8000
+        # Per-file read cap: skip files larger than this (same as multi_file_read)
+        MAX_FILE_BYTES = self._MAX_FILE_BYTES
 
         def _walk(root: Path) -> list[Path]:
             files: list[Path] = []
@@ -1305,6 +1361,18 @@ class ToolExecutor:
             return files
 
         for fpath in _walk(search_path):
+            if output_chars >= MAX_CHARS:
+                break
+            # Per-file size guard — skip oversized files with a note
+            try:
+                file_size = fpath.stat().st_size
+            except OSError:
+                continue
+            if file_size > MAX_FILE_BYTES:
+                rel = fpath.relative_to(search_path) if fpath.is_relative_to(search_path) else fpath
+                results.append(f"\n── {rel} ── [skipped: {file_size:,} bytes > {MAX_FILE_BYTES:,} byte limit]")
+                output_chars += 60
+                continue
             try:
                 text = fpath.read_text(errors="replace")
             except OSError:

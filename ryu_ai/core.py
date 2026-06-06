@@ -793,7 +793,8 @@ class Ryu:
             "  /checkpoint [name]   Save a named conversation checkpoint\n"
             "  /checkpoint list     List all saved checkpoints\n"
             "  /checkpoint restore <name>  Restore a checkpoint\n"
-            "  /help                Show this help"
+            "  /help                Show this help\n"
+            "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
         )
 
     # ── clear / audit / danger (improvements #1, #4, #11) ─────────────

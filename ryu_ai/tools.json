@@ -545,7 +545,7 @@
       "properties": {
         "strategy": {
           "type": "string",
-          "description": "Eviction strategy: 'auto' (evict lowest-priority turns to ~55% usage, default), 'aggressive' (evict to ~40% usage), 'manual' (evict specified turn_ids)."
+          "description": "Eviction strategy: 'auto' (evict lowest-priority turns to ~55% usage, default), 'aggressive' (evict to ~40% usage), 'ultra' (emergency: evict to ~30% usage), 'manual' (evict specified turn_ids)."
         },
         "turn_ids": {
           "type": "array",

@@ -1,0 +1,23 @@
+title: 'Tools: context_evict — add token feedback + ultra strategy'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-06-06T12:24:38'
+updated_at: '2026-06-06T12:24:38'
+result: ''
+description: 'context_evict currently reports freed tokens but not the actual new
+  token count after eviction for ''manual'' strategy.
+
+
+  Improvements:
+
+  1. All three strategies (auto, aggressive, manual) should return: freed count, new
+  token count, AND percentage of budget used
+
+  2. Add ''ultra'' strategy alias that targets 30% usage (emergency use)
+
+  3. Ensure returned string also mentions how many turns were evicted (not just tokens)
+
+
+  Done: all strategies report consistent (freed, new_tokens, pct, turns_evicted) info.'

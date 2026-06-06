@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,27 +47,31 @@ class ContextManager:
         self.config = config
         self.backend = backend
         self.turns: list[ConversationTurn] = []
-        # Cache for accurate backend token counts.  Keyed by a cheap
-        # structural signature of the message list so we only hit the
-        # provider counting API when the conversation actually changes.
-        self._count_cache_sig: tuple[int, int] | None = None
+        # Cache for accurate backend token counts.  Keyed by a structural
+        # hash of the message list (adler32 of the JSON bytes) so we only
+        # hit the provider counting API when the conversation actually changes.
+        # adler32 is ~10x faster than md5 and collision probability at our
+        # message sizes is negligible.
+        self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
 
     @staticmethod
-    def _messages_signature(messages: list[dict[str, Any]]) -> tuple[int, int]:
-        """Cheap O(n) signature: (message count, total serialized length).
+    def _messages_signature(messages: list[dict[str, Any]]) -> int:
+        """Fast structural hash of the message list using adler32.
 
-        Sufficient to detect any append/edit/eviction without re-tokenizing.
+        adler32 is ~10x faster than md5/sha for this workload and has
+        negligible collision probability at conversation sizes.  We hash
+        the full JSON bytes so any append, edit, or eviction is detected.
         """
-        return (len(messages), len(json.dumps(messages)))
+        return zlib.adler32(json.dumps(messages, separators=(",", ":")).encode())
 
     def count_tokens(self, messages: list[dict[str, Any]], system: str | None = None) -> int:
         """Best-available token count for the whole conversation.
 
-        Prefers the backend's accurate provider-side counter (cached on a
-        structural signature to avoid repeated API latency); falls back to
-        the character-based estimate when no accurate counter is available
-        or the cached signature still matches.
+        Prefers the backend's accurate provider-side counter (cached on an
+        adler32 hash of the full message JSON to avoid repeated API latency);
+        falls back to the character-based estimate when no accurate counter is
+        available or the cached signature still matches.
         """
         sig = self._messages_signature(messages)
         if sig == self._count_cache_sig and self._count_cache_val is not None:
@@ -133,20 +139,30 @@ class ContextManager:
         if turn.evicted:
             return 1.0
 
+        # Extended category table — planning/config turns preserved longer
+        # than generic instructions; error turns are cheap to re-derive.
         _CATEGORY_BASE: dict[str, float] = {
-            "compaction": 0.90,
+            "compaction":  0.90,
+            "planning":    0.75,  # task decomposition, architectural decisions
+            "config":      0.70,  # slash-command effects, backend/model changes
             "instruction": 0.60,
-            "tool_chain": 0.40,
-            "file_read": 0.25,
-            "error": 0.15,
+            "tool_chain":  0.40,
+            "file_read":   0.25,
+            "error":       0.15,
         }
         base = _CATEGORY_BASE.get(turn.category, 0.40)
 
+        # Exponential recency: turns just before the protected tail score much
+        # higher than mid-conversation turns, creating a smooth gradient that
+        # preserves recent work without a cliff at the PROTECTED_TAIL boundary.
+        # Formula: recency = 0.30 * exp(-k * (1 - position)) where k=4 gives
+        # ~0.30 at position=1.0 and ~0.005 at position=0 (oldest evictable turn).
         if total > 1:
-            position = turn.turn_id / (total - 1)
-            recency = 0.25 * (position ** 1.5)
+            position = turn.turn_id / (total - 1)  # 0.0 (oldest) → 1.0 (newest)
+            k = 4.0
+            recency = 0.30 * math.exp(-k * (1.0 - position))
         else:
-            recency = 0.25
+            recency = 0.15
 
         size_penalty = min(0.10, turn.token_cost / 50_000)
         return max(0.0, min(1.0, base + recency - size_penalty))
@@ -175,10 +191,16 @@ class ContextManager:
         current = self.count_tokens(messages)
         avail = self._available_tokens()
 
-        if current <= avail * self.SOFT_THRESHOLD:
+        # Evict early if we're within one compaction budget of the hard limit
+        compaction_headroom = getattr(self.config, "max_compaction_token_count", 0)
+        headroom_threshold = avail - compaction_headroom
+        near_limit = compaction_headroom > 0 and current > headroom_threshold
+
+        if current <= avail * self.SOFT_THRESHOLD and not near_limit:
             return messages, 0
 
-        target = int(avail * self.SOFT_THRESHOLD * 0.90)
+        # Target 85% of SOFT_THRESHOLD to leave real headroom (was 90%)
+        target = int(avail * self.SOFT_THRESHOLD * 0.85)
         to_free = current - target
         if to_free <= 0:
             return messages, 0
@@ -473,11 +495,35 @@ class ContextManager:
         elif isinstance(first_content, str):
             first_text = first_content
 
+        # ── High-value preserved categories ──────────────────────────────
         if first_text.startswith("[COMPACTION CONTEXT]") or first_text.startswith("[CRASHOVER"):
             return "compaction"
 
+        # Task focus reset: contains architectural intent worth preserving
+        if first_text.startswith("[FOCUS TASK]"):
+            return "planning"
+
+        # Planning/architectural instruction with no tool calls
+        _PLANNING_KEYWORDS = (
+            "task_expand", "task_create", "task_update", "focus_task",
+            "set_system", "update_metadata", "compact",
+        )
         if not tool_names:
+            # Detect configuration-changing slash-command effects (assistant text only)
+            first_lower = first_text.lower()
+            if any(kw in first_lower for kw in ("backend", "model", "package", "provider", "geo", "region")):
+                return "config"
             return "instruction"
+
+        # Config-changing tool calls
+        _CONFIG_TOOLS = {"update_metadata", "set_system", "memory"}
+        if any(t in _CONFIG_TOOLS for t in tool_names):
+            return "config"
+
+        # Task planning turns
+        _PLANNING_TOOLS = {"task_create", "task_expand", "task_update", "focus_task", "compact"}
+        if any(t in _PLANNING_TOOLS for t in tool_names):
+            return "planning"
 
         has_error = False
         for msg in messages:
@@ -487,7 +533,7 @@ class ContextManager:
                     if isinstance(txt, str) and txt.startswith("Error"):
                         has_error = True
 
-        read_tools = {"str_replace_based_edit_tool", "multi_file_read", "file_overview"}
+        read_tools = {"str_replace_based_edit_tool", "multi_file_read", "file_overview", "search_files"}
         if all(t in read_tools for t in tool_names):
             view_only = True
             for msg in messages:
@@ -535,6 +581,19 @@ class ContextManager:
                     p = inp.get("path", "")
                     if p:
                         paths.append(p)
+                elif name == "evict_file":
+                    p = inp.get("path", "")
+                    if p:
+                        paths.append(p)
+                elif name == "search_files":
+                    p = inp.get("path", "")
+                    if p and p != ".":
+                        paths.append(p)
+                elif name == "diff_files":
+                    for key in ("path_a", "path_b"):
+                        p = inp.get(key, "")
+                        if p:
+                            paths.append(p)
         # Normalize to absolute paths at storage time so evict_file matching works
         # regardless of whether relative or absolute paths were passed to tools
         normalized: list[str] = []

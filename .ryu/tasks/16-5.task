@@ -1,0 +1,22 @@
+title: 'Tools: O(1) tool-def lookup via pre-built dict index'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-06T12:24:38'
+updated_at: '2026-06-06T12:24:38'
+result: ''
+description: '_get_tool_def() currently does O(n) linear scan over config.tools list
+  on every tool call. For 30+ tools this means ~15 comparisons average per dispatch.
+
+
+  Fix: build a _tool_def_index dict[str, dict] in __init__ (or lazily on first use),
+  keyed by tool name. Invalidate when config.tools changes (add a property setter
+  or use len+id as a guard).
+
+
+  Also: validate_tool_registry() calls _get_tool_def implicitly via config.tools —
+  keep it working.
+
+
+  Done: _get_tool_def is O(1), _tool_def_index built once at init.'

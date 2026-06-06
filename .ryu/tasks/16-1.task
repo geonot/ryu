@@ -1,0 +1,27 @@
+title: 'Context: exponential recency gradient + category improvements'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-06T12:24:38'
+updated_at: '2026-06-06T12:35:46'
+result: Exponential recency gradient (k=4, 0.30 * exp(-4*(1-pos))) replaces linear
+  power curve. New 'planning' and 'config' categories added to _categorize with corresponding
+  base scores 0.75 and 0.70. [FOCUS TASK] prefix categorized as planning. auto_evict
+  target changed from SOFT_THRESHOLD*0.90 to SOFT_THRESHOLD*0.85 for more headroom.
+  Compaction headroom guard added.
+description: '1. Replace linear position^1.5 recency weight with exponential curve
+  so turns just outside the protected tail get significantly higher scores than mid-conversation
+  ones.
+
+  2. Add ''planning'' and ''config'' categories to _categorize() for slash-command-effect
+  turns and meta-instruction turns.
+
+  3. Fix auto_evict target: change SOFT_THRESHOLD * 0.90 to SOFT_THRESHOLD * 0.85
+  for more headroom.
+
+  4. Add ''compaction'' category detection for turns starting with ''[FOCUS TASK]''.
+
+
+  Done: score_turn uses exponential recency, _categorize handles new categories, tests
+  pass.'
