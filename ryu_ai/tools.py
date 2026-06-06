@@ -1101,7 +1101,6 @@ class ToolExecutor:
             new_tokens = self.api.count_tokens_estimate(self.messages)
             avail = self.config.max_context_token_count - self.config.max_response_token_count
             pct = new_tokens / avail * 100 if avail > 0 else 0
-            turns_after = len(self.context_mgr.turns)
             evicted_count = turns_before - sum(1 for t in self.context_mgr.turns if not t.evicted)
             return (
                 f"Evicted ~{freed:,} tokens ({evicted_count} turns freed). "

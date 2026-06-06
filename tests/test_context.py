@@ -317,9 +317,6 @@ def test_categorize_search_files_is_file_read(base_config, fake_backend):
 # ── new: adler32 cache signature ──────────────────────────────────────────────
 def test_count_tokens_cache_uses_content_hash(base_config):
     """Two messages with same len but different content must get different cache keys."""
-    import zlib, json
-    backend = _CountingBackend(accurate=100)
-    mgr = ContextManager(base_config, backend)
     msgs_a = [{"role": "user", "content": [{"type": "text", "text": "a" * 10}]}]
     msgs_b = [{"role": "user", "content": [{"type": "text", "text": "b" * 10}]}]
     sig_a = ContextManager._messages_signature(msgs_a)
