@@ -2,6 +2,7 @@ VERSION
 pyproject.toml
 tui.py
 ryu_ai/__init__.py
+ryu_ai/agents.py
 ryu_ai/backends.py
 ryu_ai/client.py
 ryu_ai/config.py
@@ -30,6 +31,7 @@ ryu_ai/templates/custom_prompt_tools_section.txt
 ryu_ai/templates/planner_prompt.txt
 ryu_ai/templates/system_prompt.txt
 ryu_ai/templates/task_expand_prompt.txt
+tests/test_agents.py
 tests/test_backends.py
 tests/test_config.py
 tests/test_context.py
