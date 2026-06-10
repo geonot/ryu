@@ -97,7 +97,21 @@ class ToolExecutor:
             "task_notes": self._exec_task_notes,
             "memory": self._exec_memory,
             "checkpoint": self._exec_checkpoint,
+            # ── multi-agent orchestration (leader context) ────────────
+            # Subagent recursive calls route via AgentOrchestrator.handle_tool
+            # directly (with caller_id); these handlers serve the leader.
+            "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
+            "agent_dispatch": lambda inp: self._exec_agent_tool("agent_dispatch", inp),
+            "agent_send": lambda inp: self._exec_agent_tool("agent_send", inp),
+            "agent_list": lambda inp: self._exec_agent_tool("agent_list", inp),
+            "agent_get": lambda inp: self._exec_agent_tool("agent_get", inp),
         }
+
+    def _exec_agent_tool(self, name: str, inp: dict) -> str:
+        orch = getattr(self.agent, "orchestrator", None)
+        if orch is None:
+            return "Error: agent orchestration unavailable in this context"
+        return orch.handle_tool(name, inp, caller_id=None)
 
     def _exec_clear_context(self, inp: dict) -> str:
         self.messages = []
@@ -227,6 +241,11 @@ class ToolExecutor:
             "task_notes": lambda i: f"task_notes: {i.get('action', '')} {i.get('task_id', '')}",
             "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
             "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
+            "agent_create": lambda i: f"agent_create: {_trunc(i.get('name', ''), 40)}",
+            "agent_dispatch": lambda i: f"agent_dispatch: {len(i.get('dispatches', []))} task(s) → {', '.join(d.get('agent_id', '?') for d in i.get('dispatches', [])[:5])}",
+            "agent_send": lambda i: f"agent_send: {i.get('agent_id', '')} — {_trunc(i.get('message', ''), 40)}",
+            "agent_list": lambda i: "agent_list",
+            "agent_get": lambda i: f"agent_get: {i.get('agent_id', '')}",
         }
 
         formatter = _FORMATTERS.get(name)

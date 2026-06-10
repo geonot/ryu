@@ -1,0 +1,32 @@
+title: 'TUI v2: Multi-agent panels, file explorer, smart scroll, parallel subagents'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-10T04:29:53'
+updated_at: '2026-06-10T04:29:53'
+result: ''
+description: 'Major TUI overhaul with the following features:
+
+  1. Summary after task completion (finish leaves scrollback, shows summary card)
+  — already partially done
+
+  2. Smart scroll: if user is scrolling up, new messages do NOT auto-scroll to bottom
+
+  3. Right-side panel stack: Tasks panel (top) + Agents panel (bottom) dynamically
+  updated
+
+  4. Left-side nav panel: file tree explorer → clicking a file opens it in an editor
+  panel
+
+  5. Parallel subagent execution: leader orchestrator + multiple subagents
+
+  6. Subagents can have custom system instructions, created by primary agent
+
+  7. Subagents can recursively dispatch their own subagents
+
+  8. Agent switcher: user can view any agent''s conversation context
+
+  9. Leader communicates on behalf of all subagents (clarify, complete, etc.)
+
+  10. Task and Agent display panels update dynamically'

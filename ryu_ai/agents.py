@@ -1,0 +1,456 @@
+"""Multi-agent orchestration: leader-dispatched subagents with recursion.
+
+Design
+------
+The primary Ryu instance is the *leader* (orchestrator).  It can:
+  * ``agent_create``  — define a subagent with custom system instructions
+  * ``agent_dispatch``— run one or more tasks on subagents (parallel threads)
+  * ``agent_send``    — continue a conversation with an existing subagent
+  * ``agent_list`` / ``agent_get`` — observability
+
+Subagents run a bounded, non-interactive tool loop against the SAME backend
+as the leader but with their OWN message list, their OWN system prompt, and a
+restricted toolset.  Subagents may themselves create and dispatch subagents
+(recursive delegation) up to ``max_depth``.
+
+Dispatch is blocking from the caller's perspective: the leader's
+``agent_dispatch`` tool call returns the aggregated results of every subtask,
+so the leader always gets a single response covering all subtasks and can
+clarify / re-dispatch / synthesize in its next turn.
+
+Thread model: each dispatch runs in a worker thread (ThreadPoolExecutor).
+State mutations on the registry are guarded by an RLock; per-agent message
+lists are only touched by the single thread running that agent.
+``on_event`` is invoked (from worker threads) on every status transition so
+a UI can refresh live — TUI bridges it with ``call_from_thread``.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable
+
+log = logging.getLogger("ryu")
+
+# Tools a subagent may use directly (no context/session-mutating tools).
+SUBAGENT_BASE_TOOLS = {
+    "bash",
+    "str_replace_based_edit_tool",
+    "multi_file_read",
+    "multi_file_edit",
+    "file_overview",
+    "search_files",
+    "diff_files",
+    "build",
+    "run",
+    "test",
+}
+
+# Orchestration tools — routed through AgentOrchestrator.handle_tool, never
+# through the leader's ToolExecutor handlers (caller context matters).
+AGENT_TOOL_NAMES = {
+    "agent_create",
+    "agent_dispatch",
+    "agent_send",
+    "agent_list",
+    "agent_get",
+}
+
+
+class AgentStatus(str, Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+@dataclass
+class SubAgent:
+    """A subagent: identity, instructions, and an isolated conversation."""
+
+    id: str
+    name: str
+    system_prompt: str
+    parent_id: str | None = None
+    depth: int = 1
+    status: AgentStatus = AgentStatus.IDLE
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    result: str = ""
+    error: str = ""
+    iterations: int = 0
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+
+
+def format_transcript(messages: list[dict[str, Any]], max_chars: int = 0) -> str:
+    """Render an Anthropic-format message list as a readable transcript."""
+    lines: list[str] = []
+    for msg in messages:
+        role = msg.get("role", "?")
+        content = msg.get("content", [])
+        if isinstance(content, str):
+            lines.append(f"[{role}] {content}")
+            continue
+        for block in content:
+            btype = block.get("type")
+            if btype == "text":
+                text = (block.get("text") or "").strip()
+                if text:
+                    lines.append(f"[{role}] {text}")
+            elif btype == "tool_use":
+                inp = block.get("input", {}) or {}
+                args = ", ".join(f"{k}={str(v)[:60]}" for k, v in list(inp.items())[:4])
+                lines.append(f"  → {block.get('name', '?')}({args})")
+            elif btype == "tool_result":
+                body = block.get("content", "")
+                if isinstance(body, list):
+                    body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
+                body = str(body).strip().replace("\n", " ⏎ ")
+                if len(body) > 200:
+                    body = body[:200] + "…"
+                lines.append(f"  ← {body}")
+    out = "\n".join(lines)
+    if max_chars and len(out) > max_chars:
+        out = "…" + out[-max_chars:]
+    return out
+
+
+class AgentOrchestrator:
+    """Registry + execution engine for subagents.
+
+    ``agent`` is the leader Ryu instance (duck-typed: needs ``.api``,
+    ``.config``, ``.tool_executor``; ``._record_cost`` is optional).
+    """
+
+    def __init__(
+        self,
+        agent: Any,
+        max_depth: int = 3,
+        max_concurrency: int = 4,
+        max_iterations: int = 30,
+    ) -> None:
+        self.agent = agent
+        self.max_depth = max_depth
+        self.max_concurrency = max_concurrency
+        self.max_iterations = max_iterations
+        self.agents: dict[str, SubAgent] = {}
+        self._lock = threading.RLock()
+        self._cost_lock = threading.Lock()
+        self._next_id = 1
+        # UI hook: called with {"event": str, "agent_id": str} on transitions.
+        # Invoked from worker threads — bridge appropriately (call_from_thread).
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
+
+    # ── public observability ──────────────────────────────────────────
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Thread-safe lightweight view of all agents for UI panels."""
+        with self._lock:
+            return [
+                {
+                    "id": a.id,
+                    "name": a.name,
+                    "parent_id": a.parent_id,
+                    "depth": a.depth,
+                    "status": a.status.value,
+                    "iterations": a.iterations,
+                    "result": a.result,
+                    "updated_at": a.updated_at,
+                }
+                for a in self.agents.values()
+            ]
+
+    def get_transcript(self, agent_id: str) -> str:
+        with self._lock:
+            sub = self.agents.get(agent_id)
+        if sub is None:
+            return f"(unknown agent {agent_id})"
+        header = (
+            f"agent {sub.id} '{sub.name}' — {sub.status.value}"
+            f" (depth {sub.depth}, {sub.iterations} iterations)\n"
+            f"{'─' * 50}\n"
+            f"[system] {sub.system_prompt[:300]}\n"
+            f"{'─' * 50}\n"
+        )
+        return header + format_transcript(sub.messages)
+
+    # ── tool entry point (leader AND subagents route here) ────────────
+    def handle_tool(self, name: str, inp: dict[str, Any], caller_id: str | None = None) -> str:
+        """Execute an agent_* tool on behalf of the leader (caller_id=None)
+        or a subagent (caller_id=<its id>, enabling recursive delegation)."""
+        try:
+            if name == "agent_create":
+                return self._t_create(inp, caller_id)
+            if name == "agent_dispatch":
+                return self._t_dispatch(inp, caller_id)
+            if name == "agent_send":
+                return self._t_send(inp)
+            if name == "agent_list":
+                return self._t_list()
+            if name == "agent_get":
+                return self._t_get(inp)
+            return f"Error: Unknown agent tool '{name}'"
+        except Exception as e:  # never let orchestration kill the main loop
+            log.exception("agent tool %s failed", name)
+            return f"Error executing {name}: {e}"
+
+    # ── tool implementations ──────────────────────────────────────────
+    def _t_create(self, inp: dict, caller_id: str | None) -> str:
+        name = (inp.get("name") or "").strip()
+        system_prompt = (inp.get("system_prompt") or "").strip()
+        if not name:
+            return "Error: No name provided"
+        if not system_prompt:
+            return "Error: No system_prompt provided"
+        depth = 1
+        if caller_id:
+            with self._lock:
+                parent = self.agents.get(caller_id)
+            depth = (parent.depth + 1) if parent else 1
+        if depth > self.max_depth:
+            return f"Error: max agent depth ({self.max_depth}) exceeded — complete this work yourself"
+        with self._lock:
+            agent_id = f"a{self._next_id}"
+            self._next_id += 1
+            sub = SubAgent(
+                id=agent_id, name=name, system_prompt=system_prompt,
+                parent_id=caller_id, depth=depth,
+            )
+            self.agents[agent_id] = sub
+        self._notify("create", sub)
+        recurse = " It may delegate further (agent_create/agent_dispatch)." if depth < self.max_depth else ""
+        return (
+            f"Created agent {agent_id} '{name}' (depth {depth}).{recurse}\n"
+            f"Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: \"{agent_id}\", task: \"...\"}}]}}"
+        )
+
+    def _t_dispatch(self, inp: dict, caller_id: str | None) -> str:
+        dispatches = inp.get("dispatches") or []
+        if not dispatches:
+            return "Error: No dispatches provided"
+        parallel = inp.get("parallel", True)
+
+        # Validate everything up front — fail fast before any work starts.
+        jobs: list[tuple[SubAgent, str]] = []
+        for d in dispatches:
+            agent_id = (d.get("agent_id") or "").strip()
+            task = (d.get("task") or "").strip()
+            if not agent_id or not task:
+                return "Error: every dispatch needs agent_id and task"
+            with self._lock:
+                sub = self.agents.get(agent_id)
+            if sub is None:
+                return f"Error: Unknown agent '{agent_id}' — create it first with agent_create"
+            if sub.status is AgentStatus.RUNNING:
+                return f"Error: Agent {agent_id} is already running"
+            if caller_id and agent_id == caller_id:
+                return "Error: an agent cannot dispatch to itself"
+            jobs.append((sub, task))
+
+        if len(jobs) == 1 or not parallel:
+            results = [self._run(sub, task) for sub, task in jobs]
+        else:
+            workers = min(len(jobs), self.max_concurrency)
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-agent") as pool:
+                futures = [pool.submit(self._run, sub, task) for sub, task in jobs]
+                results = [f.result() for f in futures]
+
+        # Aggregate: the leader receives ALL subtask outcomes in one response
+        # so it can clarify, re-dispatch, or mark work complete.
+        sections = []
+        for (sub, _task), result in zip(jobs, results):
+            sections.append(
+                f"=== agent {sub.id} '{sub.name}' — {sub.status.value} ===\n{result}"
+            )
+        footer = (
+            "\n--- all dispatches complete ---\n"
+            "Review the results above. Use agent_send to clarify with a specific "
+            "agent, agent_dispatch to assign follow-up work, or synthesize and proceed."
+        )
+        return "\n\n".join(sections) + footer
+
+    def _t_send(self, inp: dict) -> str:
+        agent_id = (inp.get("agent_id") or "").strip()
+        message = (inp.get("message") or "").strip()
+        if not agent_id or not message:
+            return "Error: agent_id and message are required"
+        with self._lock:
+            sub = self.agents.get(agent_id)
+        if sub is None:
+            return f"Error: Unknown agent '{agent_id}'"
+        if sub.status is AgentStatus.RUNNING:
+            return f"Error: Agent {agent_id} is busy"
+        return self._run(sub, message)
+
+    def _t_list(self) -> str:
+        snap = self.snapshot()
+        if not snap:
+            return "No agents created yet. Use agent_create to define one."
+        lines = ["ID    DEPTH  STATUS    NAME                  PARENT"]
+        for a in snap:
+            lines.append(
+                f"{a['id']:<5} {a['depth']:<6} {a['status']:<9} {a['name'][:20]:<21} {a['parent_id'] or '-'}"
+            )
+        return "\n".join(lines)
+
+    def _t_get(self, inp: dict) -> str:
+        agent_id = (inp.get("agent_id") or "").strip()
+        if not agent_id:
+            return "Error: No agent_id provided"
+        with self._lock:
+            sub = self.agents.get(agent_id)
+        if sub is None:
+            return f"Error: Unknown agent '{agent_id}'"
+        return self.get_transcript(agent_id)[-6000:]
+
+    # ── subagent execution loop ───────────────────────────────────────
+    def _run(self, sub: SubAgent, user_text: str) -> str:
+        with self._lock:
+            if sub.status is AgentStatus.RUNNING:
+                return f"Error: Agent {sub.id} is already running"
+            sub.status = AgentStatus.RUNNING
+            sub.error = ""
+            sub.updated_at = _now()
+        self._notify("start", sub)
+
+        sub.messages.append({"role": "user", "content": [{"type": "text", "text": user_text}]})
+        try:
+            result = self._loop(sub)
+            sub.status = AgentStatus.DONE
+            sub.result = result
+            return result
+        except Exception as e:
+            log.exception("subagent %s crashed", sub.id)
+            sub.status = AgentStatus.ERROR
+            sub.error = str(e)
+            return f"Error: agent {sub.id} failed: {e}"
+        finally:
+            sub.updated_at = _now()
+            self._persist(sub)
+            self._notify("finish", sub)
+
+    def _loop(self, sub: SubAgent) -> str:
+        tools = self._tools_for(sub)
+        system = self._system_for(sub)
+        last_text = ""
+        for _ in range(self.max_iterations):
+            resp = self.agent.api.send_message(sub.messages, system=system, tools_override=tools)
+            self._record_cost(resp)
+            content = resp.get("content", [])
+            sub.messages.append({"role": "assistant", "content": content})
+            sub.iterations += 1
+            sub.updated_at = _now()
+            self._notify("turn", sub)
+
+            texts = [b.get("text", "") for b in content if b.get("type") == "text"]
+            tool_uses = [b for b in content if b.get("type") == "tool_use"]
+            if texts:
+                last_text = "\n".join(t for t in texts if t).strip() or last_text
+
+            stop = resp.get("stop_reason")
+            if not tool_uses or stop in ("end_turn", "stop_sequence"):
+                if tool_uses:
+                    # Model stopped mid-tool-call — strip orphans for validity.
+                    sub.messages[-1] = {
+                        "role": "assistant",
+                        "content": [b for b in content if b.get("type") != "tool_use"]
+                        or [{"type": "text", "text": last_text or ""}],
+                    }
+                return last_text or "(agent produced no final report)"
+
+            tool_results = []
+            for tu in tool_uses:
+                name = tu.get("name", "")
+                tinp = tu.get("input", {}) or {}
+                if name in AGENT_TOOL_NAMES:
+                    out = self.handle_tool(name, tinp, caller_id=sub.id)
+                else:
+                    out = self.agent.tool_executor.exec_tool(tu)
+                # Control sentinels (__CLEAR_CONTEXT__ etc.) must never leak
+                # into a subagent loop — the restricted toolset prevents this,
+                # but guard defensively against composed tools.
+                if isinstance(out, str) and out.startswith("__") and "__" in out[2:]:
+                    out = "(control signal suppressed — not available to subagents)"
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": tu.get("id"),
+                    "content": out if out else f"{name} completed successfully.",
+                })
+            sub.messages.append({"role": "user", "content": tool_results})
+
+        return (last_text + "\n[agent halted: iteration cap reached]").strip()
+
+    # ── helpers ───────────────────────────────────────────────────────
+    def _tools_for(self, sub: SubAgent) -> list[dict[str, Any]]:
+        allowed = set(SUBAGENT_BASE_TOOLS)
+        if sub.depth < self.max_depth:
+            allowed |= AGENT_TOOL_NAMES
+        return [t for t in self.agent.config.tools if t.get("name") in allowed]
+
+    def _system_for(self, sub: SubAgent) -> str:
+        recurse = (
+            "You may delegate sub-work: agent_create defines a helper with its own "
+            "system instructions, agent_dispatch runs tasks on helpers (in parallel)."
+            if sub.depth < self.max_depth
+            else "You may NOT create further subagents — complete the work yourself."
+        )
+        return (
+            f"You are subagent '{sub.name}' (id {sub.id}, depth {sub.depth}) working "
+            f"under a leader agent in `{Path.cwd()}`.\n"
+            "No human is available — never ask for user input; work autonomously.\n"
+            "When your task is complete, reply with a final plain-text report and no "
+            "tool calls; that text is returned verbatim to your leader.\n"
+            f"{recurse}\n"
+            "--- OPERATOR INSTRUCTIONS ---\n"
+            f"{sub.system_prompt}"
+        )
+
+    def _record_cost(self, resp: dict[str, Any]) -> None:
+        rc = getattr(self.agent, "_record_cost", None)
+        if rc is None:
+            return
+        with self._cost_lock:
+            try:
+                rc(resp)
+            except Exception:
+                log.debug("cost recording failed for subagent turn", exc_info=True)
+
+    def _persist(self, sub: SubAgent) -> None:
+        """Best-effort observability: write agent spec/state to .ryu/agents/."""
+        try:
+            import yaml
+            agents_dir = Path.cwd() / ".ryu" / "agents"
+            agents_dir.mkdir(parents=True, exist_ok=True)
+            (agents_dir / f"{sub.id}.yaml").write_text(yaml.dump({
+                "id": sub.id,
+                "name": sub.name,
+                "parent_id": sub.parent_id,
+                "depth": sub.depth,
+                "status": sub.status.value,
+                "iterations": sub.iterations,
+                "system_prompt": sub.system_prompt,
+                "result": sub.result[:2000],
+                "error": sub.error,
+                "created_at": sub.created_at,
+                "updated_at": sub.updated_at,
+            }, default_flow_style=False, sort_keys=False, allow_unicode=True))
+        except Exception:
+            log.debug("failed to persist agent %s", sub.id, exc_info=True)
+
+    def _notify(self, event: str, sub: SubAgent) -> None:
+        cb = self.on_event
+        if cb is None:
+            return
+        try:
+            cb({"event": event, "agent_id": sub.id, "status": sub.status.value})
+        except Exception:
+            log.debug("agent event callback failed", exc_info=True)

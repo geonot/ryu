@@ -1,4 +1,5 @@
 # Changelog
+- **[173]** (2026-06-06 19:37) Tool & Context System Improvements Sprint: exponential recency scoring, planning/config categories, adler32 cache hardening, compaction headroom guard, O(1) tool-def index, sentinel unification in sequence/composed, bash structured stdout/stderr output, search_files file-size guard + early loop exit, context_evict ultra strategy + consistent feedback, 18 new tests (171 total passing)
 - **[163]** (2026-06-04 12:35) 6 new agent features: /retry, search_files, task_notes, diff_files, memory, checkpoint — 153 tests green
 - **[156]** (2026-06-04 12:12) Fix assistant message text clipping — override get_content_height in MessageBlock and SummaryCard
 - **[155]** (2026-06-04 11:48) Fix assistant message clipping: override get_content_height in MessageBlock/SummaryCard

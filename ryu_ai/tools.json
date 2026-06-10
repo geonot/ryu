@@ -325,7 +325,9 @@
           "description": "Optional working directory to run the command in. Defaults to the current project directory."
         }
       },
-      "required": ["command"]
+      "required": [
+        "command"
+      ]
     }
   },
   {
@@ -520,7 +522,9 @@
           "description": "For directories: include Python class/function hints per file (default: true)."
         }
       },
-      "required": ["path"]
+      "required": [
+        "path"
+      ]
     }
   },
   {
@@ -534,7 +538,9 @@
           "description": "Path to the file whose read-turns should be evicted."
         }
       },
-      "required": ["path"]
+      "required": [
+        "path"
+      ]
     }
   },
   {
@@ -617,7 +623,7 @@
   },
   {
     "name": "finish",
-    "description": "Complete ryu task: runs ruff lint + smoke test, then saves, commits, pip install -e ., and clears context. Use when done making changes to ryu itself.",
+    "description": "Complete ryu task: runs ruff lint + smoke test, then saves, commits, pip install -e ., and displays a completion summary. Context and scrollback are preserved. Use when done making changes to ryu itself.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -651,7 +657,9 @@
         },
         "extensions": {
           "type": "array",
-          "items": {"type": "string"},
+          "items": {
+            "type": "string"
+          },
           "description": "File extensions to include, e.g. ['py', 'ts']. Omit for all text files."
         },
         "max_results": {
@@ -663,7 +671,9 @@
           "description": "Lines of context to show around each match. Default: 2"
         }
       },
-      "required": ["query"]
+      "required": [
+        "query"
+      ]
     }
   },
   {
@@ -689,7 +699,9 @@
           "description": "Lines of context around each change. Default: 3"
         }
       },
-      "required": ["path_a"]
+      "required": [
+        "path_a"
+      ]
     }
   },
   {
@@ -711,7 +723,10 @@
           "description": "Note text (required for 'add')"
         }
       },
-      "required": ["action", "task_id"]
+      "required": [
+        "action",
+        "task_id"
+      ]
     }
   },
   {
@@ -737,7 +752,9 @@
           "description": "For 'clear': 'all' to wipe persistent store too. Default clears session only."
         }
       },
-      "required": ["action"]
+      "required": [
+        "action"
+      ]
     }
   },
   {
@@ -755,7 +772,113 @@
           "description": "Checkpoint name. Auto-generated from timestamp if omitted on save."
         }
       },
-      "required": ["action"]
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "agent_create",
+    "description": "Create a subagent with custom system instructions. Subagents run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test). Subagents can recursively create their own subagents up to a depth limit. Returns the new agent's ID.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Short descriptive name for the agent (e.g., 'test-writer', 'refactor-auth')"
+        },
+        "system_prompt": {
+          "type": "string",
+          "description": "System instructions defining the agent's role, expertise, constraints, and output expectations"
+        }
+      },
+      "required": [
+        "name",
+        "system_prompt"
+      ]
+    }
+  },
+  {
+    "name": "agent_dispatch",
+    "description": "Dispatch one or more tasks to existing subagents. Multiple dispatches run in PARALLEL threads. Blocks until ALL complete, then returns every agent's final report so you can review, clarify (agent_send), re-dispatch, or synthesize. Use for parallel subtask execution under your orchestration.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dispatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "agent_id": {
+                "type": "string",
+                "description": "ID of the agent to run (from agent_create)"
+              },
+              "task": {
+                "type": "string",
+                "description": "The task/instructions for this agent, with full context and definition of done"
+              }
+            },
+            "required": [
+              "agent_id",
+              "task"
+            ]
+          },
+          "description": "Tasks to run, one per agent. Different agents run concurrently."
+        },
+        "parallel": {
+          "type": "boolean",
+          "description": "Run dispatches concurrently (default: true). Set false to force sequential execution."
+        }
+      },
+      "required": [
+        "dispatches"
+      ]
+    }
+  },
+  {
+    "name": "agent_send",
+    "description": "Send a follow-up message to an existing subagent, continuing its conversation (it keeps full memory of prior work). Use to clarify results, request fixes, or assign related follow-up work. Blocks until the agent finishes responding.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "description": "ID of the agent to message"
+        },
+        "message": {
+          "type": "string",
+          "description": "The message/instructions to send"
+        }
+      },
+      "required": [
+        "agent_id",
+        "message"
+      ]
+    }
+  },
+  {
+    "name": "agent_list",
+    "description": "List all subagents with their ID, depth, status (idle/running/done/error), name, and parent.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "agent_get",
+    "description": "Get a subagent's full transcript: system instructions, conversation, tool calls, and final result. Use to inspect what an agent actually did.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "description": "ID of the agent to inspect"
+        }
+      },
+      "required": [
+        "agent_id"
+      ]
     }
   }
 ]

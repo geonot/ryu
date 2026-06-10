@@ -11,10 +11,19 @@ from typing import Any
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import ScrollableContainer, Vertical
+from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.markup import escape
 from textual.message import Message
-from textual.widgets import Collapsible, Static, TextArea
+from textual.widgets import (
+    Collapsible,
+    ContentSwitcher,
+    DirectoryTree,
+    Label,
+    ListItem,
+    ListView,
+    Static,
+    TextArea,
+)
 
 from ryu_ai import Ryu
 from ryu_ai.core import ToolAction, interpret_tool_result
@@ -184,6 +193,188 @@ class SummaryCard(_CopyableMixin):
     def on_resize(self, event) -> None:  # type: ignore[override]
         self._rewrap_and_refresh_virtual_size()
         self.refresh(layout=True)
+
+
+class NavTree(DirectoryTree):
+    """File-tree explorer — selecting a file opens it in the editor."""
+
+    _IGNORE = {
+        ".git", "__pycache__", "node_modules", ".venv", "venv",
+        ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    }
+
+    def filter_paths(self, paths):
+        return [
+            p for p in paths
+            if p.name not in self._IGNORE and not p.name.endswith(".egg-info")
+        ]
+
+
+class EditorArea(TextArea):
+    """Editable code area — ctrl+s saves, escape returns to the conversation."""
+
+    BINDINGS = [
+        Binding("ctrl+s", "save_file", "Save", priority=True),
+    ]
+
+    def action_save_file(self) -> None:
+        self.app.query_one("#editor", FileEditorPanel).save()
+
+    async def _on_key(self, event) -> None:  # type: ignore[override]
+        if event.key == "escape":
+            event.prevent_default()
+            event.stop()
+            self.app._show_view("conversation")
+            return
+        await super()._on_key(event)
+
+
+_EDITOR_LANG_MAP = {
+    ".py": "python", ".md": "markdown", ".json": "json", ".yml": "yaml",
+    ".yaml": "yaml", ".toml": "toml", ".sh": "bash", ".rs": "rust",
+    ".js": "javascript", ".ts": "typescript", ".html": "html",
+    ".css": "css", ".sql": "sql",
+}
+
+
+class FileEditorPanel(Vertical):
+    """In-TUI file editor entered by selecting a file in the nav tree."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.path: Path | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static("(no file)", id="editor-path", markup=False)
+        yield EditorArea("", id="editor-area", show_line_numbers=True, soft_wrap=False, tab_behavior="indent")
+
+    def load(self, path: Path) -> None:
+        self.path = path
+        area = self.query_one("#editor-area", EditorArea)
+        try:
+            text = path.read_text()
+        except Exception as e:
+            text = f"(could not read {path}: {e})"
+        try:
+            area.language = _EDITOR_LANG_MAP.get(path.suffix.lower())
+        except Exception:
+            area.language = None  # tree-sitter grammar unavailable — plain text
+        area.load_text(text)
+        self.query_one("#editor-path", Static).update(f"{path}  —  ^S save · esc close")
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        area = self.query_one("#editor-area", EditorArea)
+        try:
+            self.path.write_text(area.text)
+            self.app.notify(f"Saved {self.path.name}", timeout=1.5)
+        except Exception as e:
+            self.app.notify(f"Save failed: {e}", severity="error", timeout=3.0)
+
+
+class TaskPanel(Vertical):
+    """Live task list — selecting a task shows its details and status."""
+
+    _STATUS_GLYPHS = {"complete": "✓", "pending": "○", "in_progress": "▶"}
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._signature: tuple | None = None
+        self._tasks: dict[str, dict] = {}
+
+    def compose(self) -> ComposeResult:
+        yield Static("── tasks ──", classes="panel-title", markup=False)
+        yield ListView(id="task-list")
+        yield Static("", id="task-detail", markup=False)
+
+    def refresh_tasks(self) -> None:
+        """Rebuild the list only when the on-disk task set actually changed."""
+        try:
+            from ryu_ai.tasks import TaskManager
+            tasks = TaskManager().get_all_tasks()
+        except Exception:
+            tasks = []
+        sig = tuple((t["id"], t.get("status"), t.get("title")) for t in tasks)
+        if sig == self._signature:
+            return
+        self._signature = sig
+        self._tasks = {t["id"]: t for t in tasks}
+        lv = self.query_one("#task-list", ListView)
+        lv.clear()
+        for t in tasks:
+            depth = t["id"].count("-")
+            glyph = self._STATUS_GLYPHS.get(t.get("status", "pending"), "○")
+            label = Label(f"{'  ' * depth}{glyph} {t['id']} {t.get('title', '')[:26]}", markup=False)
+            item = ListItem(label)
+            item.task_id = t["id"]
+            lv.append(item)
+
+    def show_detail(self, task_id: str) -> None:
+        t = self._tasks.get(task_id)
+        if not t:
+            return
+        lines = [
+            f"{t['id']}  [{t.get('status', '?')}]  {t.get('priority', '')}",
+            t.get("title", ""),
+        ]
+        if t.get("blocked_by"):
+            lines.append(f"blocked by: {', '.join(t['blocked_by'])}")
+        desc = (t.get("description") or "").strip()
+        if desc:
+            lines.append(desc[:400])
+        result = (t.get("result") or "").strip()
+        if result:
+            lines.append(f"result: {result[:200]}")
+        self.query_one("#task-detail", Static).update("\n".join(lines))
+
+
+class AgentPanel(Vertical):
+    """Live agent list — leader + subagents. Selecting switches the center view."""
+
+    _STATUS_GLYPHS = {"running": "▶", "done": "✓", "error": "✗", "idle": "○"}
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._signature: tuple | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static("── agents ──", classes="panel-title", markup=False)
+        yield ListView(id="agent-list")
+
+    def refresh_agents(self, snapshot: list[dict]) -> None:
+        sig = tuple((a["id"], a["status"], a["iterations"]) for a in snapshot)
+        if sig == self._signature:
+            return
+        self._signature = sig
+        lv = self.query_one("#agent-list", ListView)
+        lv.clear()
+        leader = ListItem(Label("● leader (orchestrator)", markup=False))
+        leader.agent_id = None
+        lv.append(leader)
+        for a in snapshot:
+            indent = "  " * max(0, a["depth"] - 1)
+            glyph = self._STATUS_GLYPHS.get(a["status"], "○")
+            label = Label(
+                f"{indent}{glyph} {a['id']} {a['name'][:16]} [{a['status']}]",
+                markup=False,
+            )
+            item = ListItem(label)
+            item.agent_id = a["id"]
+            lv.append(item)
+
+
+class AgentTranscript(_CopyableMixin):
+    """Read-only view of a subagent's execution context (transcript)."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__("", read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
+
+    def show(self, text: str) -> None:
+        at_bottom = self.scroll_y >= self.max_scroll_y - 1
+        self.load_text(text)
+        if at_bottom:
+            self.scroll_end(animate=False)
 
 
 class ChatInput(TextArea):
@@ -403,11 +594,127 @@ class RyuTUI(App):
         color: #00ff88;
         background: #00ff88;
     }
+
+    /* ── three-column workspace ────────────────────────────── */
+    #main-area {
+        height: 1fr;
+    }
+
+    NavTree {
+        width: 28;
+        min-width: 20;
+        border-right: solid #252535;
+        background: #0a0a12;
+        color: #888899;
+        scrollbar-size: 1 1;
+        display: none;
+    }
+
+    NavTree.visible {
+        display: block;
+    }
+
+    NavTree > .tree--cursor {
+        background: #1a3328;
+        color: #00ff88;
+    }
+
+    #center {
+        width: 1fr;
+        height: 1fr;
+    }
+
+    FileEditorPanel {
+        height: 1fr;
+    }
+
+    #editor-path {
+        height: 1;
+        color: #00ff88;
+        background: #12121e;
+        padding: 0 1;
+    }
+
+    #editor-area {
+        height: 1fr;
+        border: solid #252535;
+        background: #0e0e18;
+    }
+
+    #editor-area:focus {
+        border: solid #00ff88;
+    }
+
+    AgentTranscript {
+        height: 1fr;
+        border: solid #336655;
+        background: #0a0a12;
+        color: #c8c8d4;
+        padding: 0 1;
+    }
+
+    #right-panels {
+        width: 34;
+        min-width: 24;
+        border-left: solid #252535;
+        background: #0a0a12;
+    }
+
+    .panel-title {
+        height: 1;
+        color: #448866;
+        background: #12121e;
+        text-align: center;
+    }
+
+    TaskPanel {
+        height: 3fr;
+        border-bottom: solid #252535;
+    }
+
+    AgentPanel {
+        height: 2fr;
+    }
+
+    #task-list, #agent-list {
+        height: 1fr;
+        background: #0a0a12;
+        scrollbar-size: 1 1;
+    }
+
+    #task-list > ListItem, #agent-list > ListItem {
+        background: #0a0a12;
+        color: #888899;
+        padding: 0 1;
+    }
+
+    #task-list > ListItem.--highlight, #agent-list > ListItem.--highlight {
+        background: #1a3328;
+        color: #00ff88;
+    }
+
+    #task-detail {
+        height: auto;
+        max-height: 12;
+        color: #66aa88;
+        background: #0e0e18;
+        padding: 0 1;
+        border-top: solid #252535;
+    }
+
+    .context-divider {
+        width: 100%;
+        height: 1;
+        color: #666688;
+        margin: 1 0 0 0;
+    }
     """
 
     BINDINGS = [
         Binding("ctrl+d", "quit", "Quit"),
         Binding("ctrl+q", "quit", "Quit"),
+        Binding("ctrl+b", "toggle_nav", "Files"),
+        Binding("escape", "show_conversation", "Chat", show=False),
     ]
 
     def __init__(self) -> None:
@@ -442,7 +749,15 @@ class RyuTUI(App):
         backend = self.ryu.api.backend_name if self.ryu else ""
         model = self.ryu.config.model if self.ryu else ""
         yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=sys_mode, backend=backend, model=model)
-        yield ConversationPane(id="conversation")
+        with Horizontal(id="main-area"):
+            yield NavTree(Path.cwd(), id="nav-tree")
+            with ContentSwitcher(initial="conversation", id="center"):
+                yield ConversationPane(id="conversation")
+                yield FileEditorPanel(id="editor")
+                yield AgentTranscript(id="agent-view")
+            with Vertical(id="right-panels"):
+                yield TaskPanel(id="task-panel")
+                yield AgentPanel(id="agent-panel")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
 
@@ -459,8 +774,18 @@ class RyuTUI(App):
             self.query_one("#user-input", ChatInput).disabled = True
             return
         self._show_startup_config()
+        # Smart scroll: anchor keeps the pane pinned to the bottom as new
+        # content arrives, but RELEASES while the user scrolls back through
+        # history and re-engages once they return to the bottom.
+        self.query_one("#conversation", ConversationPane).anchor()
         self.query_one("#user-input", ChatInput).focus()
         self.set_interval(30, self._refresh_clock)
+        # Live side panels: poll task files + agent registry, and bridge
+        # orchestrator worker-thread events onto the UI thread.
+        self._viewing_agent: str | None = None
+        self.set_interval(2.0, self._refresh_panels)
+        self.ryu.orchestrator.on_event = self._on_agent_event
+        self._refresh_panels()
 
     def _show_startup_config(self) -> None:
         cfg = self.ryu.config
@@ -501,6 +826,75 @@ class RyuTUI(App):
     def _refresh_clock(self) -> None:
         self.query_one(StatusBar).update(self.query_one(StatusBar)._format())
 
+    # ── side panels: dynamic refresh ────────────────────────────────
+    def _refresh_panels(self) -> None:
+        try:
+            self.query_one("#task-panel", TaskPanel).refresh_tasks()
+        except Exception:
+            pass
+        try:
+            snapshot = self.ryu.orchestrator.snapshot() if self.ryu else []
+            self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot)
+            if self._viewing_agent:
+                transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
+                self.query_one("#agent-view", AgentTranscript).show(transcript)
+        except Exception:
+            pass
+
+    def _on_agent_event(self, event: dict[str, Any]) -> None:
+        """Orchestrator callback — fires on subagent worker threads."""
+        try:
+            self.call_from_thread(self._refresh_panels)
+        except Exception:
+            pass
+
+    # ── center view switching (conversation / editor / agent context) ──
+    def _show_view(self, view: str) -> None:
+        self.query_one("#center", ContentSwitcher).current = view
+        if view != "agent-view":
+            self._viewing_agent = None
+        if view == "conversation":
+            self.query_one("#user-input", ChatInput).focus()
+        elif view == "editor":
+            self.query_one("#editor-area", EditorArea).focus()
+
+    def action_toggle_nav(self) -> None:
+        tree = self.query_one("#nav-tree", NavTree)
+        tree.toggle_class("visible")
+        if tree.has_class("visible"):
+            tree.focus()
+        else:
+            self._show_view("conversation")
+
+    def action_show_conversation(self) -> None:
+        if self.query_one("#center", ContentSwitcher).current != "conversation":
+            self._show_view("conversation")
+
+    @on(DirectoryTree.FileSelected, "#nav-tree")
+    def _on_file_selected(self, event: DirectoryTree.FileSelected) -> None:
+        editor = self.query_one("#editor", FileEditorPanel)
+        editor.load(event.path)
+        self._show_view("editor")
+
+    @on(ListView.Selected, "#task-list")
+    def _on_task_selected(self, event: ListView.Selected) -> None:
+        task_id = getattr(event.item, "task_id", None)
+        if task_id:
+            self.query_one("#task-panel", TaskPanel).show_detail(task_id)
+
+    @on(ListView.Selected, "#agent-list")
+    def _on_agent_selected(self, event: ListView.Selected) -> None:
+        agent_id = getattr(event.item, "agent_id", None)
+        if agent_id is None:
+            # Leader selected → orchestrator conversation
+            self._show_view("conversation")
+            return
+        self._viewing_agent = agent_id
+        transcript = self.ryu.orchestrator.get_transcript(agent_id)
+        view = self.query_one("#agent-view", AgentTranscript)
+        view.show(transcript)
+        self._show_view("agent-view")
+
     def _update_status(self) -> None:
         self.query_one(StatusBar).update_status(
             cwd=Path.cwd().name,
@@ -513,12 +907,14 @@ class RyuTUI(App):
         )
 
     def _add_message(self, content: str, role: str) -> None:
+        # NOTE: no explicit scroll_end — the pane is anchored (see on_mount),
+        # so it follows new content only while the user is at the bottom.
+        # Scrolling up releases the anchor; returning to bottom re-engages it.
         pane = self.query_one("#conversation", ConversationPane)
         block = MessageBlock(content, role)
         block.add_class(role)
         block.border_title = "user" if role == "user" else "assistant"
         pane.mount(block)
-        pane.scroll_end(animate=False)
         # Don't steal focus from the input while the agent is running
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
@@ -529,13 +925,18 @@ class RyuTUI(App):
         card = SummaryCard(content)
         card.border_title = title
         pane.mount(card)
-        pane.scroll_end(animate=False)
+
+    def _add_context_divider(self, label: str) -> None:
+        """Mark a context boundary in the scrollback instead of wiping it."""
+        pane = self.query_one("#conversation", ConversationPane)
+        divider = Static(f"──────── {label} ────────", markup=False)
+        divider.add_class("context-divider")
+        pane.mount(divider)
 
     def _add_tool(self, tool_name: str, output: str | None = None) -> ToolBlock:
         pane = self.query_one("#conversation", ConversationPane)
         block = ToolBlock(tool_name, output)
         pane.mount(block)
-        pane.scroll_end(animate=False)
         return block
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
@@ -739,9 +1140,8 @@ class RyuTUI(App):
                     self.ryu.messages = []
                     self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": sig.payload}]})
                     self._update_tool(tb, "Context cleared and focused on task")
-                    pane = self.query_one("#conversation", ConversationPane)
-                    pane.remove_children()
-                    self._add_message("Context focused on task.", "assistant")
+                    # Scrollback preserved — mark the boundary instead of wiping
+                    self._add_context_divider("context reset · focused on task")
                     self._update_status()
                     self._process_message("Focused on task. Begin work.")
                     return
@@ -772,9 +1172,9 @@ class RyuTUI(App):
                 tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
 
             if context_cleared:
-                # clear_context was explicitly called — wipe the screen
-                pane = self.query_one("#conversation", ConversationPane)
-                pane.remove_children()
+                # clear_context wipes the MODEL'S context — the on-screen
+                # scrollback is the user's history and is preserved.
+                self._add_context_divider("context cleared")
                 self._update_status()
                 break
 

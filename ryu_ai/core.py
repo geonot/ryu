@@ -15,6 +15,7 @@ from typing import Any, List
 
 import yaml
 
+from .agents import AgentOrchestrator
 from .backends import Backend, create_backend
 from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
 from .context import ContextManager
@@ -106,6 +107,8 @@ class Ryu:
         self.session_cost: float = 0.0
         self.context_mgr = ContextManager(self.config, self.api)
         self.tool_executor = ToolExecutor(self)
+        # Multi-agent orchestration: leader-dispatched parallel subagents
+        self.orchestrator = AgentOrchestrator(self)
         # Surface any tools.json <-> handler-registry mismatches at startup
         # rather than at tool-call time.
         self.tool_executor.validate_tool_registry()
