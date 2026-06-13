@@ -226,7 +226,62 @@ class Ryu:
             return self._cmd_notes(arg)
         elif cmd == "/checkpoint":
             return self._cmd_checkpoint(arg)
+        elif cmd == "/drive":
+            return self._cmd_drive(arg, progress_callback=progress_callback)
         return None  # not a known command
+
+    def _cmd_drive(self, arg: str, progress_callback=None) -> str:
+        """Auto-driver mode: a Driver agent directs a Worker agent toward a goal.
+
+        Usage: ``/drive [--rounds N] [--no-tools] <goal>``
+        """
+        from .autodrive import run_auto_drive
+
+        max_rounds = 20
+        use_tools = True
+        tokens = arg.split()
+        goal_tokens: list[str] = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--rounds" and i + 1 < len(tokens):
+                try:
+                    max_rounds = max(1, int(tokens[i + 1]))
+                except ValueError:
+                    return "Error: --rounds requires an integer"
+                i += 2
+                continue
+            if tok == "--no-tools":
+                use_tools = False
+                i += 1
+                continue
+            goal_tokens.append(tok)
+            i += 1
+        goal = " ".join(goal_tokens).strip()
+        if not goal:
+            return "Usage: /drive [--rounds N] [--no-tools] <goal>"
+
+        def _on_turn(turn):
+            label = "DRIVER" if turn.speaker == "driver" else "WORKER"
+            preview = turn.text if len(turn.text) <= 1500 else turn.text[:1500] + "…"
+            msg = f"[{label} r{turn.round}] {preview}"
+            if progress_callback:
+                progress_callback(msg)
+            else:
+                print(msg)
+
+        transcript_path = self.config.data_root / "autodrive" / (
+            datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
+        )
+        result = run_auto_drive(
+            self, goal, max_rounds=max_rounds, use_tools=use_tools,
+            on_turn=_on_turn, transcript_path=transcript_path,
+        )
+        return (
+            f"\nAuto-drive {result.status} after {result.rounds} round(s).\n"
+            f"Transcript: {transcript_path}\n"
+            f"Final: {result.final_driver_message[:400]}"
+        )
 
     def _cmd_model(self, arg: str) -> str:
         if not arg:
@@ -796,6 +851,8 @@ class Ryu:
             "  /checkpoint [name]   Save a named conversation checkpoint\n"
             "  /checkpoint list     List all saved checkpoints\n"
             "  /checkpoint restore <name>  Restore a checkpoint\n"
+            "  /drive <goal>        Auto-driver: a Driver agent directs a Worker to a goal\n"
+            "  /drive --rounds N --no-tools <goal>  Tune max rounds / disable Worker tools\n"
             "  /help                Show this help\n"
             "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
         )
@@ -1621,9 +1678,40 @@ def main():
     parser = argparse.ArgumentParser(description="Ryu AI agent")
     parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
                         help="Execute a command non-interactively and exit")
+    parser.add_argument("--auto", "--drive", dest="auto_goal", nargs=argparse.REMAINDER,
+                        help="Auto-driver mode: treat the prompt as a GOAL; a Driver "
+                             "agent directs a Worker agent until the goal is met")
+    parser.add_argument("--rounds", dest="rounds", type=int, default=20,
+                        help="Max Driver<->Worker rounds in auto-driver mode (default 20)")
+    parser.add_argument("--no-tools", dest="no_tools", action="store_true",
+                        help="In auto-driver mode, run the Worker as plain conversation "
+                             "(no tool execution)")
     args = parser.parse_args()
 
-    if args.exec_cmd:
+    if args.auto_goal:
+        from .autodrive import run_auto_drive
+
+        goal = " ".join(args.auto_goal).strip()
+        if not goal:
+            print("Error: --auto requires a goal")
+            sys.exit(2)
+        r = Ryu(allow_user_input=False)
+
+        def _on_turn(turn):
+            label = "DRIVER" if turn.speaker == "driver" else "WORKER"
+            print(f"\n=== [{label}] round {turn.round} ===\n{turn.text}")
+
+        transcript_path = r.config.data_root / "autodrive" / (
+            datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
+        )
+        result = run_auto_drive(
+            r, goal, max_rounds=args.rounds, use_tools=not args.no_tools,
+            on_turn=_on_turn, transcript_path=transcript_path,
+        )
+        print(f"\n--- auto-drive {result.status} after {result.rounds} round(s) ---")
+        print(f"Transcript saved to {transcript_path}")
+        sys.exit(0 if result.succeeded else 1)
+    elif args.exec_cmd:
         prompt = " ".join(args.exec_cmd)
         r = Ryu(allow_user_input=False)
         r.send_user_message(prompt)

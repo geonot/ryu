@@ -226,6 +226,8 @@ class Config:
     custom_prompt_meta_template: str = ""
     custom_prompt_tools_section_template: str = ""
     crashover_prompt_template: str = ""
+    driver_prompt_template: str = ""
+    worker_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
     log_level: str = "WARNING"
     shell_timeout: int = 120
@@ -300,6 +302,8 @@ class Config:
             ("custom_prompt_meta.txt", "custom_prompt_meta_template"),
             ("custom_prompt_tools_section.txt", "custom_prompt_tools_section_template"),
             ("crashover_prompt.txt", "crashover_prompt_template"),
+            ("driver_prompt.txt", "driver_prompt_template"),
+            ("worker_prompt.txt", "worker_prompt_template"),
         ]:
             tpl_path = package_templates / tpl_name
             if tpl_path.exists():
