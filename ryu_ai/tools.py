@@ -79,6 +79,7 @@ class ToolExecutor:
             "multi_file_read": self._exec_multi_file_read,
             "multi_file_edit": self._exec_multi_file_edit,
             "evict_file": self._exec_evict_file,
+            "effort": self._exec_effort,
             "str_replace_based_edit_tool": self._exec_edit_tool,
             "save": self._exec_save,
             "context_status": lambda inp: self.context_mgr.get_context_report(self.messages),
@@ -228,6 +229,7 @@ class ToolExecutor:
             "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
             "multi_file_edit": lambda i: f"multi_file_edit: {len(i.get('edits', []))} edits",
             "evict_file": lambda i: f"evict_file: {_trunc(i.get('path', ''), 50)}",
+            "effort": lambda i: f"effort: {i.get('action', '')} {_trunc(i.get('name', ''), 40)}",
             "save": lambda i: f"save: {_trunc(i.get('message', ''), 50)}",
             "upgrade": lambda i: f"upgrade: {_trunc(i.get('message', ''), 50)}",
             "clear_context": lambda i: "clear_context",
@@ -666,6 +668,15 @@ class ToolExecutor:
         )
         tm.update_parent_status(task_id)
 
+        # Close any effort auto-opened by focus_task for this task, releasing
+        # its scoped file context. No-op if none is open. Best-effort.
+        try:
+            self.messages, _freed = self.context_mgr.complete_effort(
+                self.messages, name=f"task:{task_id}",
+            )
+        except Exception:
+            pass
+
         # ── Bump version, commit everything, pip install ──────────────
         cwd = Path.cwd().resolve()
         repo_dir = Path(__file__).parent.parent.resolve()
@@ -776,7 +787,17 @@ class ToolExecutor:
         task = tm.parse_task_file(path)
         include_files = inp.get("include_files") or []
         additional_context = inp.get("additional_context", "")
-        return self.agent._focus_on_task(task, include_files, additional_context)
+        out = self.agent._focus_on_task(task, include_files, additional_context)
+        # Auto-open an effort scoped to this task so files read while working on
+        # it are protected, then released when the task completes. Best-effort:
+        # never let effort bookkeeping break the focus operation itself.
+        try:
+            self.context_mgr.begin_effort(
+                f"task:{task_id}", messages=self.messages, files=include_files,
+            )
+        except Exception:
+            pass
+        return out
 
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
@@ -986,6 +1007,58 @@ class ToolExecutor:
                 f"freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
             )
         return f"No evictable turns found containing '{Path(path).name}'."
+
+    def _exec_effort(self, inp: dict) -> str:
+        action = (inp.get("action") or "").strip().lower()
+        name = inp.get("name") or ""
+        files = inp.get("files") or []
+        cm = self.context_mgr
+
+        if action == "begin":
+            if not name:
+                return "Error: 'name' is required to begin an effort."
+            auto_track = inp.get("auto_track", True)
+            cm.begin_effort(name, messages=self.messages, files=files, auto_track=bool(auto_track))
+            pinned = f", pre-pinned {len(files)} file(s)" if files else ""
+            mode = "auto-tracking reads" if auto_track else "manual pin only"
+            return f"Effort '{name}' opened ({mode}{pinned}). File context will be protected until you end it."
+
+        if action == "pin":
+            added = cm.pin_files(files, name=name or None)
+            if added == 0:
+                if not cm.active_efforts():
+                    return "Error: no open effort to pin to. Use effort begin first."
+                return "No new files pinned (already pinned or none provided)."
+            return f"Pinned {added} additional file(s) to effort '{name or cm.active_efforts()[-1].name}'."
+
+        if action == "end":
+            target = name or (cm.active_efforts()[-1].name if cm.active_efforts() else "")
+            if not target:
+                return "Error: no open effort to end."
+            self.messages, freed = cm.complete_effort(self.messages, name=name or None)
+            if freed:
+                new_tokens = self.api.count_tokens_estimate(self.messages)
+                return (
+                    f"Effort '{target}' completed — released scoped file context, "
+                    f"freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                )
+            return (
+                f"Effort '{target}' completed — no file context evicted "
+                f"(still needed by the conversation or another open effort)."
+            )
+
+        if action == "status":
+            active = cm.active_efforts()
+            if not active:
+                return "No open efforts."
+            lines = ["Open efforts:"]
+            for e in active:
+                files_str = ", ".join(Path(p).name for p in sorted(e.pinned_files)[:5])
+                more = f" +{len(e.pinned_files) - 5}" if len(e.pinned_files) > 5 else ""
+                lines.append(f"  {e.name}: {len(e.pinned_files)} file(s) pinned [{files_str}{more}]")
+            return "\n".join(lines)
+
+        return f"Error: unknown effort action '{action}'. Use begin | pin | end | status."
 
     def _exec_edit_tool(self, inp: dict) -> str:
         cmd = inp.get("command", "")

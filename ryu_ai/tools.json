@@ -544,6 +544,35 @@
     }
   },
   {
+    "name": "effort",
+    "description": "Scope file context to a unit of work. Open an effort before a focused task ('begin'); every file you read while it is open is auto-pinned and protected from eviction so you always have what you need to succeed. Close it when done ('end') and the file context that only this effort needed is evicted automatically — unless the conversation still depends on it (a later open effort needs the same file, or it is in the protected tail). Use 'pin' to mark extra files as required, 'status' to inspect open efforts. This is the elegant, low-overhead way to keep exactly the context you need and no more.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Operation: 'begin' (open an effort), 'end' (close it and evict scoped file context), 'pin' (mark files required for the current/named effort), or 'status' (list open efforts)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Effort name/label (e.g. a task id or feature name). For 'begin' it names the effort; for 'end'/'pin' it selects which open effort (defaults to the most recent)."
+        },
+        "files": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "File paths to pin up front ('begin') or to add ('pin')."
+        },
+        "auto_track": {
+          "type": "boolean",
+          "description": "For 'begin': auto-pin any file read while the effort is open. Default true."
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
     "name": "context_evict",
     "description": "Selectively evict conversation turns to free context space. Preferred over compact when only some turns are stale (e.g. old file reads, failed tool calls). Evicted turns are replaced with compact placeholders preserving conversation flow. Use context_status first to identify candidates.",
     "input_schema": {

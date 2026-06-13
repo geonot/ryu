@@ -9,7 +9,7 @@ from .backends import (
 )
 from .client import ChatResponse, RyuClient, Settings
 from .config import BACKEND_NAMES, MODEL_ALIASES, Config
-from .context import ContextManager, ConversationTurn
+from .context import ContextManager, ConversationTurn, EffortBlock
 from .core import Ryu, main
 from .file_overview import dir_overview, file_structure_overview
 from .models import OpenRouterModel, OpenRouterModelRegistry, get_openrouter_registry
@@ -20,7 +20,7 @@ __all__ = [
     "Backend", "BedrockBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
     "ChatResponse", "RyuClient", "Settings",
     "BACKEND_NAMES", "Config", "MODEL_ALIASES",
-    "ContextManager", "ConversationTurn",
+    "ContextManager", "ConversationTurn", "EffortBlock",
     "Ryu", "main",
     "file_structure_overview", "dir_overview",
     "OpenRouterModel", "OpenRouterModelRegistry", "get_openrouter_registry",

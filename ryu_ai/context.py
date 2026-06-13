@@ -30,6 +30,38 @@ class ConversationTurn:
     evicted: bool = False
 
 
+@dataclass
+class EffortBlock:
+    """A named, bounded span of work whose file context is scoped to it.
+
+    The metaphor: while an *effort* is open, every file the agent reads in
+    service of it is *pinned* — protected from eviction so the agent always
+    has what it needs to succeed.  When the effort is closed, those pins are
+    released and the file-read turns that belong only to this effort are
+    eagerly evicted — **unless** the context still depends on them (a later
+    open effort needs the same file, or the read lives in the protected tail).
+
+    Fields
+    ------
+    name:        human label for the effort (task id, feature name, …).
+    start_msg_idx:
+                 message index where the effort opened.  Used to bound which
+                 turns "belong" to the effort at close time.
+    pinned_files:
+                 absolute paths the agent explicitly marked as required for
+                 this effort.  These are protected while the effort is open.
+    auto_track:  when True, any file read inside the effort's span is treated
+                 as pinned without an explicit mark (the "something sweet"
+                 default — zero bookkeeping for the agent).
+    active:      False once the effort has been completed/closed.
+    """
+    name: str
+    start_msg_idx: int
+    pinned_files: set[str] = field(default_factory=set)
+    auto_track: bool = True
+    active: bool = True
+
+
 class ContextManager:
     """Priority-based context eviction manager.
 
@@ -54,6 +86,160 @@ class ContextManager:
         # message sizes is negligible.
         self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
+
+        # ── effort blocks ─────────────────────────────────────────────
+        # A stack of in-flight efforts; closing pops the matching one. Kept
+        # as a list (not dict) to preserve nesting order for span bounding.
+        self._efforts: list[EffortBlock] = []
+        # Set of absolute file paths pinned by *some* active effort. Recomputed
+        # whenever efforts change so score_turn() stays O(1) per turn.
+        self._pinned_files: set[str] = set()
+
+    # ── effort block lifecycle ────────────────────────────────────────
+    @staticmethod
+    def _norm_path(path: str) -> str:
+        try:
+            return str(Path(path).expanduser().resolve())
+        except Exception:
+            return path
+
+    def _recompute_pins(self) -> None:
+        """Rebuild the flat pinned-file set from all active efforts (O(efforts))."""
+        pins: set[str] = set()
+        for e in self._efforts:
+            if e.active:
+                pins |= e.pinned_files
+        self._pinned_files = pins
+
+    def begin_effort(
+        self,
+        name: str,
+        messages: list[dict[str, Any]] | None = None,
+        files: list[str] | None = None,
+        auto_track: bool = True,
+    ) -> EffortBlock:
+        """Open a new effort block.
+
+        ``messages`` (if given) fixes the effort's start index at the current
+        end of the conversation so close-time span bounding is precise.
+        ``files`` pre-pins paths known up front; ``auto_track`` (default) also
+        pins anything read while the effort is open.
+        """
+        start_idx = len(messages) if messages is not None else 0
+        effort = EffortBlock(
+            name=name,
+            start_msg_idx=start_idx,
+            pinned_files={self._norm_path(f) for f in (files or [])},
+            auto_track=auto_track,
+        )
+        self._efforts.append(effort)
+        self._recompute_pins()
+        return effort
+
+    def pin_files(self, names_or_paths: list[str], name: str | None = None) -> int:
+        """Pin additional files to an effort (the named one, else the newest).
+
+        Returns the number of newly-pinned paths. No-op if no effort is open.
+        """
+        effort = self._get_effort(name)
+        if effort is None:
+            return 0
+        before = len(effort.pinned_files)
+        effort.pinned_files |= {self._norm_path(f) for f in names_or_paths}
+        self._recompute_pins()
+        return len(effort.pinned_files) - before
+
+    def _get_effort(self, name: str | None) -> EffortBlock | None:
+        if name is None:
+            # newest active effort (top of stack)
+            for e in reversed(self._efforts):
+                if e.active:
+                    return e
+            return None
+        for e in reversed(self._efforts):
+            if e.active and e.name == name:
+                return e
+        return None
+
+    def active_efforts(self) -> list[EffortBlock]:
+        return [e for e in self._efforts if e.active]
+
+    def _absorb_reads_into_efforts(self, messages: list[dict[str, Any]]) -> None:
+        """Auto-track: pin files read within each active, auto_track effort's span.
+
+        Called from index_turns so the pin set always reflects reads that have
+        happened since the effort opened. O(turns) and idempotent.
+        """
+        if not self._efforts:
+            return
+        changed = False
+        for effort in self._efforts:
+            if not (effort.active and effort.auto_track):
+                continue
+            for turn in self.turns:
+                if turn.start_idx < effort.start_msg_idx:
+                    continue
+                for p in turn.file_paths:
+                    if p not in effort.pinned_files:
+                        effort.pinned_files.add(p)
+                        changed = True
+        if changed:
+            self._recompute_pins()
+
+    def complete_effort(
+        self,
+        messages: list[dict[str, Any]],
+        name: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Close an effort and evict file context that is no longer needed.
+
+        A file-read turn inside the closing effort's span is evicted only when
+        **every** file it touched is now *releasable* — i.e. not pinned by any
+        still-active effort and not in the protected tail. This guarantees we
+        never drop context the ongoing conversation still depends on.
+
+        Returns (messages, freed_tokens).
+        """
+        effort = self._get_effort(name)
+        if effort is None:
+            return messages, 0
+
+        effort.active = False
+        # Files this effort pinned that no *other* active effort still needs.
+        still_needed: set[str] = set()
+        for other in self._efforts:
+            if other.active:
+                still_needed |= other.pinned_files
+        releasable = effort.pinned_files - still_needed
+        self._recompute_pins()
+
+        if not releasable:
+            return messages, 0
+
+        self.index_turns(messages)
+        evict_ids: list[int] = []
+        for turn in self.turns:
+            if turn.evicted or turn.start_idx < effort.start_msg_idx:
+                continue
+            # protected tail / pinned turns are never evicted (score == 1.0)
+            if self.score_turn(turn) >= 1.0:
+                continue
+            if turn.category != "file_read":
+                continue
+            if not turn.file_paths:
+                continue
+            # Evict only if ALL of this turn's files are releasable.
+            if all(p in releasable for p in turn.file_paths):
+                evict_ids.append(turn.turn_id)
+
+        if not evict_ids:
+            return messages, 0
+        freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
+        log.info(
+            "Effort '%s' closed — evicting %d scoped file-read turn(s), freeing ~%d tokens",
+            effort.name, len(evict_ids), freed,
+        )
+        return self._do_evict(messages, evict_ids), freed
 
     @staticmethod
     def _messages_signature(messages: list[dict[str, Any]]) -> int:
@@ -129,6 +315,8 @@ class ContextManager:
             else:
                 i += 1
 
+        # Auto-track reads into any open effort so pins reflect the latest state.
+        self._absorb_reads_into_efforts(messages)
         return self.turns
 
     # ── priority scoring ──────────────────────────────────────────────
@@ -138,6 +326,13 @@ class ContextManager:
             return 1.0
         if turn.evicted:
             return 1.0
+
+        # Effort pins: a turn that touches any file pinned by a still-active
+        # effort is protected — the agent has declared it needs that context to
+        # succeed, so it stays until the effort completes.
+        if self._pinned_files and turn.file_paths:
+            if any(p in self._pinned_files for p in turn.file_paths):
+                return 1.0
 
         # Extended category table — planning/config turns preserved longer
         # than generic instructions; error turns are cheap to re-derive.
@@ -421,6 +616,16 @@ class ContextManager:
         lines = [
             f"Context: {current:,} / {avail:,} tokens ({pct:.1f}%)",
             f"Turns: {len(self.turns)} ({sum(1 for t in self.turns if t.evicted)} evicted)",
+        ]
+        active = self.active_efforts()
+        if active:
+            lines.append(
+                "Efforts: "
+                + ", ".join(
+                    f"{e.name}({len(e.pinned_files)} files pinned)" for e in active
+                )
+            )
+        lines += [
             "",
             f"{'':2s}{'ID':>3}  {'Tokens':>8}  {'Score':>5}  {'Cat':<12}  {'Files':<20}  Summary",
             f"{'':2s}{'':->3}  {'':->8}  {'':->5}  {'':->12}  {'':->20}  {'':->40}",

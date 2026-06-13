@@ -1,0 +1,12 @@
+title: Optimize performance of effort tracking and eviction
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-13T13:07:09'
+updated_at: '2026-06-13T13:07:09'
+result: ''
+description: Profile the effort-block tracking and eviction paths; optimize data structures
+  and lookups to avoid overhead on the hot path. Done when benchmarks show negligible
+  added latency/memory versus baseline and no regressions in context operations. Depends
+  on the eviction integration and flow wiring.

@@ -37,6 +37,15 @@ The system supports **priority-based selective eviction** — prefer this over f
 
 **Best practice**: When context is growing large, call `context_status` to audit usage, then `context_evict` to drop stale file reads, failed operations, or completed sub-task tool chains before resorting to `compact`.
 
+## Effort Blocks — scoped, self-cleaning context
+The **most elegant** way to keep exactly the context you need is to wrap a unit of work in an *effort*:
+- Call `effort` with `action: "begin"` and a `name` (e.g. a task id) **before** starting focused work.
+- While the effort is open, every file you read is **auto-pinned** — protected from eviction so you always have what you need to succeed. Use `action: "pin"` to mark extra files as required.
+- When the work is done, call `effort` with `action: "end"`. The file context that *only* this effort needed is evicted automatically — **unless** the conversation still depends on it (another open effort needs the same file, or it is in the protected tail).
+- Use `action: "status"` to inspect open efforts.
+
+This is preferred over manual `evict_file` for multi-step work: it removes the bookkeeping burden and guarantees you never drop context that is still needed.
+
 ## Tool Usage Guidance
 Tool schemas are provided via the API. Here is guidance on when and how to use them:
 
@@ -47,6 +56,7 @@ Tool schemas are provided via the API. Here is guidance on when and how to use t
 - **multi_file_edit**: PREFER over multiple single-file edits when making related changes across files.
 - **file_overview**: Generate a compact structural overview (classes, methods, imports, line ranges) WITHOUT reading full file content. **PREFER this over full file reads when you only need to understand file/directory structure.** For directories, shows a tree with sizes and Python hints.
 - **evict_file**: After finishing with a file (reading then editing, or reading files you no longer need), call this to drop all turns containing that file's content from context. **Always call this after completing edits to a file you previously read** — it is the most targeted way to reclaim tokens.
+- **effort**: Scope file context to a unit of work — `begin` before focused work (auto-pins files you read), `pin` to mark extra required files, `end` to release and auto-evict context only this effort needed, `status` to inspect. Prefer this over manual `evict_file` for multi-step tasks.
 - **save**: Save work with version increment and git commit.
 - **clear_context**: Clear conversation context when the task is complete.
 - **get_user_input**: Request clarification from the user when needed.

@@ -339,6 +339,102 @@ def test_extract_file_paths_evict_file(base_config, fake_backend):
     assert any("bar.py" in p for p in turns[0].file_paths)
 
 
+# ── effort blocks ──────────────────────────────────────────────────────────
+def _read(tid, path):
+    """A file_read turn: view a file via the edit tool."""
+    return {
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": tid, "name": "str_replace_based_edit_tool",
+                     "input": {"command": "view", "path": path}}],
+    }
+
+
+def _build_effort_convo(path_a="alpha.py", path_b="beta.py"):
+    """A conversation with a mid-stream file read that is NOT in the protected tail."""
+    msgs = [
+        _user("start"), _assistant_text("ok"),
+        _user("read alpha"), _read("r1", path_a), _tool_result("r1", "alpha contents"),
+        _assistant_text("read it"),
+    ]
+    # pad with filler turns so the read turn falls outside PROTECTED_TAIL
+    for i in range(6):
+        msgs += [_user(f"filler {i}"), _assistant_text("ack")]
+    return msgs
+
+
+def test_begin_effort_pins_read_file(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2])  # opened before the read
+    mgr.index_turns(msgs)
+    # the alpha.py read turn must now be pinned (score 1.0) despite being old
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert mgr.score_turn(read_turn) == 1.0
+
+
+def test_complete_effort_evicts_scoped_read(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2])
+    mgr.index_turns(msgs)
+    new_msgs, freed = mgr.complete_effort(msgs, name="feature-x")
+    assert freed > 0
+    # the read should be gone (replaced by an eviction placeholder)
+    assert not any("alpha contents" in str(m) for m in new_msgs)
+    assert any("context evicted" in str(m) for m in new_msgs)
+
+
+def test_complete_effort_keeps_file_needed_by_other_effort(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2])
+    # a second effort also depends on alpha.py
+    mgr.begin_effort("feature-y", messages=msgs[:2], files=["alpha.py"])
+    mgr.index_turns(msgs)
+    new_msgs, freed = mgr.complete_effort(msgs, name="feature-x")
+    # alpha.py is still needed by feature-y → nothing evicted
+    assert freed == 0
+    assert any("alpha contents" in str(m) for m in new_msgs)
+
+
+def test_pin_files_protects_extra_file(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo(path_a="alpha.py", path_b="beta.py")
+    # also read beta.py in a separate mid-stream turn
+    msgs = (
+        msgs[:6]
+        + [_user("read beta"), _read("r2", "beta.py"), _tool_result("r2", "beta contents")]
+        + msgs[6:]
+    )
+    mgr.begin_effort("feature-x", messages=msgs[:2], auto_track=False)
+    added = mgr.pin_files(["beta.py"], name="feature-x")
+    assert added == 1
+    mgr.index_turns(msgs)
+    beta_turn = next(t for t in mgr.turns if any("beta.py" in p for p in t.file_paths))
+    assert mgr.score_turn(beta_turn) == 1.0
+
+
+def test_pin_files_noop_without_effort(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    assert mgr.pin_files(["x.py"]) == 0
+
+
+def test_active_efforts_tracks_open_close(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    mgr.begin_effort("a", messages=[])
+    mgr.begin_effort("b", messages=[])
+    assert {e.name for e in mgr.active_efforts()} == {"a", "b"}
+    mgr.complete_effort([], name="a")
+    assert {e.name for e in mgr.active_efforts()} == {"b"}
+
+
+def test_complete_unknown_effort_is_noop(base_config, fake_backend):
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    out, freed = mgr.complete_effort(msgs, name="nope")
+    assert freed == 0 and out is msgs
+
+
 def test_extract_file_paths_diff_files(base_config, fake_backend):
     messages = [
         _user("diff"),

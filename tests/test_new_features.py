@@ -49,6 +49,80 @@ def _make_tool_executor(tmp_path: Path):
     return te
 
 
+def _make_effort_executor(tmp_path: Path):
+    """A ToolExecutor with a real ContextManager + FakeBackend api and live messages."""
+    from ryu_ai.tools import ToolExecutor
+    from ryu_ai.tasks import TaskManager
+    from ryu_ai.context import ContextManager
+    from ryu_ai.config import Config
+    from ryu_ai.backends import Backend
+
+    class _FakeBackend(Backend):
+        def send_message(self, messages, system=None, tools_override=None):
+            return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+
+        @property
+        def backend_name(self):
+            return "fake"
+
+    cfg = Config()
+    cfg.max_context_token_count = 100_000
+    cfg.max_response_token_count = 8_000
+    backend = _FakeBackend()
+    cm = ContextManager(cfg, backend)
+
+    class FakeAgent:
+        pass
+
+    agent = FakeAgent()
+    agent.config = cfg
+    agent.api = backend
+    agent.messages = []
+    agent.context_mgr = cm
+    agent._undo_history = {}
+
+    te = ToolExecutor.__new__(ToolExecutor)
+    te.agent = agent
+    te.task_mgr = TaskManager()
+    te._session_tool_counts = {}
+    te._session_tool_errors = 0
+    te._session_tool_total = 0
+    te._last_error_call = None
+    return te, cm
+
+
+# ── effort tool ──────────────────────────────────────────────────────────────
+
+class TestEffortTool:
+    def test_begin_requires_name(self, tmp_path):
+        te, _ = _make_effort_executor(tmp_path)
+        out = te._exec_effort({"action": "begin"})
+        assert out.startswith("Error")
+
+    def test_begin_and_status(self, tmp_path):
+        te, cm = _make_effort_executor(tmp_path)
+        te._exec_effort({"action": "begin", "name": "feat", "files": ["a.py"]})
+        assert len(cm.active_efforts()) == 1
+        status = te._exec_effort({"action": "status"})
+        assert "feat" in status
+
+    def test_pin_adds_files(self, tmp_path):
+        te, cm = _make_effort_executor(tmp_path)
+        te._exec_effort({"action": "begin", "name": "feat"})
+        out = te._exec_effort({"action": "pin", "files": ["x.py", "y.py"]})
+        assert "Pinned 2" in out
+
+    def test_end_closes_effort(self, tmp_path):
+        te, cm = _make_effort_executor(tmp_path)
+        te._exec_effort({"action": "begin", "name": "feat"})
+        te._exec_effort({"action": "end", "name": "feat"})
+        assert cm.active_efforts() == []
+
+    def test_unknown_action(self, tmp_path):
+        te, _ = _make_effort_executor(tmp_path)
+        assert te._exec_effort({"action": "frobnicate"}).startswith("Error")
+
+
 # ── 0. format_tool_call full/preview ────────────────────────────────────────
 
 class TestFormatToolCall:
