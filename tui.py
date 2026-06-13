@@ -38,6 +38,50 @@ def _copy_to_system_clipboard(text: str) -> None:
         pass
 
 
+def _force_wrap(area: TextArea, width: int) -> None:
+    """Force the TextArea's wrapped document to re-wrap at *width*.
+
+    height:auto TextAreas can otherwise wrap against a stale or unwrapped
+    document width, which makes long assistant responses clip or overflow
+    instead of soft-wrapping.  We subtract the horizontal chrome (border +
+    padding ≈ 4 cols, and TextArea reserves 1 col for the cursor) so the
+    wrap width matches the actual visible text area.
+    """
+    if width and width > 1:
+        usable = max(1, width - 5)
+        try:
+            area.wrapped_document.wrap(usable)
+        except Exception:
+            pass
+
+
+def _wrapped_height(area: TextArea, width: int) -> int:
+    """Robust wrapped line count for height:auto layouts.
+
+    Always re-wraps to the current width first so the height reflects the
+    *actual* soft-wrapped line count rather than a stale measurement taken
+    before layout (which would clip long, unbroken paragraphs).
+    """
+    _force_wrap(area, width)
+    wh = area.wrapped_document.height
+    if wh and wh > 0:
+        # Trust the wrapped document only when we had a real width to wrap to;
+        # otherwise fall through to the conservative estimate below.
+        if width and width > 1:
+            return wh
+        if wh > 1:
+            return wh
+    raw_lines = area.document.line_count
+    if width and width > 1:
+        usable = max(1, width - 5)
+        estimated = 0
+        for i in range(raw_lines):
+            line_len = len(area.document.get_line(i))
+            estimated += max(1, -(-line_len // usable))  # ceiling division
+        return max(estimated, raw_lines)
+    return max(raw_lines, 1)
+
+
 class _CopyableMixin(TextArea):
     """Mixin that gives read-only TextArea subclasses reliable Ctrl+C copy.
 
@@ -88,26 +132,11 @@ class MessageBlock(_CopyableMixin):
 
     def get_content_height(self, container, viewport, width: int) -> int:
         """Return wrapped line count so height:auto expands correctly."""
-        # After the first layout the wrapped_document is populated and reliable.
-        wh = self.wrapped_document.height
-        if wh > 1:
-            return wh
-        # Before layout (width unknown / 0) fall back to a conservative estimate:
-        # count raw newlines in the document so we're never smaller than needed.
-        raw_lines = self.document.line_count
-        if width > 1:
-            # Estimate wrapped lines by dividing each source line by the available
-            # width (minus 1 for the cursor column TextArea reserves).
-            usable = max(1, width - 1)
-            estimated = 0
-            for i in range(raw_lines):
-                line_len = len(self.document.get_line(i))
-                estimated += max(1, -(-line_len // usable))  # ceiling division
-            return max(estimated, raw_lines)
-        return max(raw_lines, 1)
+        return _wrapped_height(self, width)
 
     def on_resize(self, event) -> None:  # type: ignore[override]
         """Re-wrap on resize so the height stays accurate as the terminal resizes."""
+        _force_wrap(self, event.size.width)
         self._rewrap_and_refresh_virtual_size()
         self.refresh(layout=True)
 
@@ -227,20 +256,10 @@ class SummaryCard(_CopyableMixin):
         super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
 
     def get_content_height(self, container, viewport, width: int) -> int:
-        wh = self.wrapped_document.height
-        if wh > 1:
-            return wh
-        raw_lines = self.document.line_count
-        if width > 1:
-            usable = max(1, width - 1)
-            estimated = 0
-            for i in range(raw_lines):
-                line_len = len(self.document.get_line(i))
-                estimated += max(1, -(-line_len // usable))
-            return max(estimated, raw_lines)
-        return max(raw_lines, 1)
+        return _wrapped_height(self, width)
 
     def on_resize(self, event) -> None:  # type: ignore[override]
+        _force_wrap(self, event.size.width)
         self._rewrap_and_refresh_virtual_size()
         self.refresh(layout=True)
 

@@ -1,4 +1,5 @@
 # Changelog
+- **[191]** (2026-06-13 20:15) defaults→anthropic-aws/claude-opus-4-8 + builtin 'opus' package; fix TUI task-detail pane close (toggle/esc); expandable command & result collapsibles for truncated tool calls; effort blocks for scoped self-cleaning file context (begin/pin/end/status tool, auto-open on focus_task, auto-close on task_complete)
 - **[177]** (2026-06-13 18:20) Add auto-driver mode: Driver agent directs a Worker agent toward a goal
 
 - New ryu_ai/autodrive.py: AutoDriver runs a strict Driver<->Worker

@@ -1,0 +1,17 @@
+title: Knowledge-dense, context-lean memory & context upgrade
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-13T13:21:25'
+updated_at: '2026-06-13T13:21:25'
+result: ''
+description: 'Overhaul ryu''s memory, metadata, and context management to maximize
+  retrievable knowledge while minimizing resident context tokens. Apply research-grade
+  techniques: tiered memory with relevance-gated injection (MemGPT/Letta-style), semantic
+  memory typing, dependency-free TF-IDF relevance scoring, generative memory consolidation
+  on eviction/compaction, and explicit token-budgeted working sets. Definition of
+  done: new MemoryStore with structured entries + salience ranking + relevance retrieval;
+  structured metadata store; context manager distills evicted/compacted turns into
+  durable memory; all wired into core.py system-prompt build and conversation loop;
+  tests pass; ruff clean.'

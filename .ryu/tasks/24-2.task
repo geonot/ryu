@@ -1,0 +1,14 @@
+title: Structured project MetadataStore with provenance & staleness
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-13T13:21:41'
+updated_at: '2026-06-13T13:21:41'
+result: ''
+description: 'Add a structured metadata layer (ryu_ai/metadata.py or extend memory).
+  Replace flat k:v dump with typed entries: value, category (identity|stack|convention|goal|constraint),
+  confidence, ts_updated, source. Compact, grouped rendering for system prompt. update_metadata
+  tool gains optional category/confidence. Backward compatible with existing flat
+  metadata.json. Wire into core.py _load_project_metadata and _exec_update_metadata.
+  Atomic.'

@@ -1,0 +1,6 @@
+{
+  "mem_upgrade_analysis": {
+    "value": "Upgrading ryu memory/metadata/context. Current: MemoryStore=flat k/v in memory.json, naive 80-char trunc, top-20 by insertion order, dumped wholesale into system prompt. Metadata=flat k:v string. Context=priority eviction w/ effort blocks (good) but destructive (200-char placeholder, no recall, no distillation). Files: ryu_ai/memory.py, context.py, config.py, core.py (_build_system_prompt L1338, _load_project_metadata L1159, _execute_compaction L1572, send_user_message L1405). Tools wired in tools.py _exec_memory L1617.",
+    "ts": "2026-06-13T20:21:06+00:00"
+  }
+}

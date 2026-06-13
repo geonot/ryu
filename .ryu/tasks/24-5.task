@@ -1,0 +1,19 @@
+title: Update tools.json schema, system prompt template, and tests
+status: pending
+atomic: true
+priority: high
+blocked_by:
+- 24-1
+- 24-2
+- 24-3
+- 24-4
+created_at: '2026-06-13T13:21:52'
+updated_at: '2026-06-13T13:21:52'
+result: ''
+description: 'Update ryu_ai/tools.json memory tool schema (new actions: search; new
+  optional params: kind, tags, confidence). Update update_metadata schema (category,
+  confidence). Update templates/system_prompt.txt to document the new memory/metadata
+  capabilities concisely. Write/extend tests in tests/ for: salience ranking order,
+  TF-IDF relevance retrieval, token-budgeted injection, backward-compat load of old
+  formats, consolidation on eviction. Ensure ruff clean and full test suite passes.
+  Atomic.'
