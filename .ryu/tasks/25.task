@@ -1,0 +1,18 @@
+title: Enhance tool use, tools, and tool chains
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-13T14:00:04'
+updated_at: '2026-06-13T14:03:51'
+result: 'Shipped 4 tool-use enhancements: (1) pre-dispatch JSON-schema arg validation
+  (missing/unknown/wrong-type) with did-you-mean for typo''d args + unknown tool names;
+  (2) sequence step-output templating {{stepN}}/{{stepN.field}} for real tool chains;
+  (3) tool_help introspection tool; (4) apply_patch unified-diff tool (git apply/patch
+  fallback, dry_run). Wired into tools.json + handler registry + system prompt; 17
+  new tests in test_tool_chains.py; full suite 276 pass, ruff clean.'
+description: 'Greatly improve the agent''s tool-use reliability and capability surface.
+  Subtasks: (1) pre-dispatch JSON-schema argument validation with actionable errors
+  + did-you-mean for unknown tools; (2) sequence tool templating with {{step_N}}/{{step_N.field}}
+  references; (3) tool_help introspection tool; (4) apply_patch unified-diff tool.
+  All changes wired into tools.json + handler registry + tests, ruff clean.'

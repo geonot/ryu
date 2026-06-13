@@ -603,7 +603,7 @@
   },
   {
     "name": "sequence",
-    "description": "Execute a sequence of tool calls in order. Each step runs after the previous completes. Stops on first error unless continue_on_error is true. Use for composing atomic operations like save+install.",
+    "description": "Execute a sequence of tool calls in order. Each step runs after the previous completes. Stops on first error unless continue_on_error is true. Use for composing atomic operations like save+install. TOOL CHAINS: any string in a step's input may reference an earlier step's output with {{stepN}} (full result of the Nth step, 1-indexed) or {{stepN.field}} (a top-level JSON field of that result), so later steps can consume what earlier steps produced.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -738,6 +738,44 @@
       },
       "required": [
         "path_a"
+      ]
+    }
+  },
+  {
+    "name": "tool_help",
+    "description": "Introspect the available tools. Call with no arguments to list every tool with a one-line description; call with 'name' to get the full schema (arguments, types, which are required) of a single tool. Use to recall exact usage before a tricky call instead of guessing argument names.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Optional tool name to get the full schema for. Omit to list all tools."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "apply_patch",
+    "description": "Apply a unified-diff (git diff / diff -u) patch to one or more files in a single call. More robust than str_replace for large, multi-hunk, or multi-file edits: it matches on surrounding context lines and reports exactly which hunks failed instead of silently corrupting a file. Supports creating and deleting files. Use dry_run first to verify a patch applies before committing to it.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "type": "string",
+          "description": "The unified-diff text, including ---/+++ headers and @@ hunk markers. git-style 'a/' 'b/' prefixes are auto-detected (-p1)."
+        },
+        "strip": {
+          "type": "integer",
+          "description": "Path strip level (the -pN value). Auto-detected from headers when omitted (1 for git-style a/ b/ prefixes, else 0)."
+        },
+        "dry_run": {
+          "type": "boolean",
+          "description": "If true, only check whether the patch applies cleanly without modifying any files. Default: false."
+        }
+      },
+      "required": [
+        "patch"
       ]
     }
   },

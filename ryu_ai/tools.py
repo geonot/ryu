@@ -95,6 +95,8 @@ class ToolExecutor:
             # ── new tools (features 2-6) ──────────────────────────────
             "search_files": self._exec_search_files,
             "diff_files": self._exec_diff_files,
+            "tool_help": self._exec_tool_help,
+            "apply_patch": self._exec_apply_patch,
             "task_notes": self._exec_task_notes,
             "memory": self._exec_memory,
             "checkpoint": self._exec_checkpoint,
@@ -335,6 +337,83 @@ class ToolExecutor:
         except Exception:
             log.debug("Failed to append changelog entry", exc_info=True)
 
+    # ── argument validation (pre-dispatch) ────────────────────────────
+    def _did_you_mean(self, name: str, *, limit: int = 3) -> list[str]:
+        """Return close tool-name matches for a typo'd/unknown tool name."""
+        candidates = list(self._handlers) + [
+            t.get("name") for t in self.config.tools if t.get("name")
+        ]
+        candidates = sorted({c for c in candidates if c})
+        return difflib.get_close_matches(name, candidates, n=limit, cutoff=0.5)
+
+    @staticmethod
+    def _type_ok(value: Any, json_type: str) -> bool:
+        """Loose JSON-schema type check (mirrors what backends coerce)."""
+        if json_type == "string":
+            return isinstance(value, str)
+        if json_type == "integer":
+            return isinstance(value, int) and not isinstance(value, bool)
+        if json_type == "number":
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+        if json_type == "boolean":
+            return isinstance(value, bool)
+        if json_type == "array":
+            return isinstance(value, list)
+        if json_type == "object":
+            return isinstance(value, dict)
+        return True  # unknown/unspecified type → accept
+
+    def _validate_args(self, name: str, tool_def: dict, inp: dict) -> str | None:
+        """Validate ``inp`` against a tool's input_schema.
+
+        Returns an actionable error string on failure, or ``None`` if valid.
+        Catches the most common tool-use mistakes (missing required field,
+        wrong type, unknown/typo'd argument) *before* dispatch so the model
+        gets a precise, correctable message instead of a stack trace.
+        """
+        schema = tool_def.get("input_schema") or {}
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+
+        if not isinstance(inp, dict):
+            return f"Error: tool '{name}' expects an object of arguments, got {type(inp).__name__}"
+
+        # Missing required fields.
+        missing = [r for r in required if r not in inp or inp.get(r) in (None, "")]
+        if missing:
+            req_list = ", ".join(f"'{r}'" for r in missing)
+            return (
+                f"Error: tool '{name}' missing required argument(s): {req_list}. "
+                f"Required: {required}. Provided: {sorted(inp)}."
+            )
+
+        # Unknown arguments (only flag when the schema defines properties and
+        # does not allow arbitrary extras). 'previous_result' is injected by
+        # the sequence tool and is always permitted.
+        if props and schema.get("additionalProperties") is not True:
+            allowed = set(props) | {"previous_result"}
+            unknown = [k for k in inp if k not in allowed]
+            if unknown:
+                hints = difflib.get_close_matches(unknown[0], list(props), n=1, cutoff=0.5)
+                hint = f" Did you mean '{hints[0]}'?" if hints else ""
+                return (
+                    f"Error: tool '{name}' got unexpected argument(s): "
+                    f"{', '.join(unknown)}.{hint} Valid arguments: {sorted(props)}."
+                )
+
+        # Type mismatches on provided fields.
+        for key, val in inp.items():
+            spec = props.get(key)
+            if not isinstance(spec, dict):
+                continue
+            jtype = spec.get("type")
+            if jtype and not self._type_ok(val, jtype):
+                return (
+                    f"Error: tool '{name}' argument '{key}' should be {jtype}, "
+                    f"got {type(val).__name__}."
+                )
+        return None
+
     # ── main dispatch ─────────────────────────────────────────────────
     def exec_tool(self, tool_use: dict[str, Any]) -> str:
         name = tool_use.get("name")
@@ -348,6 +427,26 @@ class ToolExecutor:
         self._session_tool_counts[name] = self._session_tool_counts.get(name, 0) + 1
 
         tool_def = self._get_tool_def(name)
+
+        # ── Unknown tool → did-you-mean suggestion ──────────────────
+        if tool_def is None and name not in self._handlers:
+            suggestions = self._did_you_mean(name)
+            hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+            result = f"Error: Unknown tool '{name}'.{hint}"
+            self._session_tool_errors += 1
+            self._last_error_call = (name, dict(inp))
+            self._audit_log(name, inp, result)
+            return result
+
+        # ── Pre-dispatch argument validation ────────────────────────
+        if tool_def is not None and "composed" not in tool_def:
+            err = self._validate_args(name, tool_def, inp)
+            if err is not None:
+                self._session_tool_errors += 1
+                self._last_error_call = (name, dict(inp))
+                self._audit_log(name, inp, err)
+                return err
+
         if tool_def and "composed" in tool_def:
             result = self._exec_composed_tool(tool_def, inp)
             if isinstance(result, str) and result.startswith("Error"):
@@ -1245,12 +1344,48 @@ class ToolExecutor:
         except (EOFError, KeyboardInterrupt):
             return "(user cancelled input)"
 
+    # Matches {{stepN}}, {{step_N}}, {{stepN.field}} placeholders.
+    _SEQ_TEMPLATE_RE = _re.compile(r"\{\{\s*step[_]?(\d+)(?:\.([A-Za-z0-9_]+))?\s*\}\}")
+
+    def _interpolate_step_refs(self, value: Any, prior: list[str]) -> Any:
+        """Substitute {{stepN}} / {{stepN.field}} placeholders in a value.
+
+        ``stepN`` is 1-indexed and refers to a prior step's full string result.
+        ``stepN.field`` attempts to pull a top-level field if the prior result
+        parses as JSON, else falls back to the whole result. Recurses through
+        nested dicts/lists so any string in a step's input can reference
+        upstream output — turning ``sequence`` into a real tool chain.
+        """
+        if isinstance(value, str):
+            def _sub(m: "_re.Match") -> str:
+                idx = int(m.group(1)) - 1
+                if idx < 0 or idx >= len(prior):
+                    return m.group(0)  # out-of-range → leave placeholder intact
+                raw = prior[idx]
+                field = m.group(2)
+                if field:
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict) and field in parsed:
+                            val = parsed[field]
+                            return val if isinstance(val, str) else json.dumps(val)
+                    except (ValueError, TypeError):
+                        pass
+                return raw
+            return self._SEQ_TEMPLATE_RE.sub(_sub, value)
+        if isinstance(value, dict):
+            return {k: self._interpolate_step_refs(v, prior) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._interpolate_step_refs(v, prior) for v in value]
+        return value
+
     def _exec_sequence(self, inp: dict) -> str:
         steps = inp.get("steps", [])
         if not steps:
             return "Error: No steps provided"
         continue_on_error = inp.get("continue_on_error", False)
         results = []
+        step_outputs: list[str] = []   # full result string per executed step
         previous_result: str | None = None
         # Import here to avoid circular import (tools.py → core.py)
         from .core import interpret_tool_result
@@ -1259,9 +1394,15 @@ class ToolExecutor:
             tool_input = dict(step.get("input", {}) or {})
             if not tool_name:
                 results.append(f"Step {i + 1}: Error - no tool name")
+                step_outputs.append("Error - no tool name")
                 if not continue_on_error:
                     break
                 continue
+            # ── Step-output templating (tool chains) ─────────────────
+            # Resolve {{stepN}} / {{stepN.field}} references against the
+            # results of already-executed steps.
+            if step_outputs:
+                tool_input = self._interpolate_step_refs(tool_input, step_outputs)
             # ── Result threading (improvement #7) ────────────────────
             if step.get("pass_result") and previous_result is not None:
                 tool_input["previous_result"] = previous_result
@@ -1273,10 +1414,99 @@ class ToolExecutor:
                 results.append(f"Step {i + 1} ({tool_name}): {sig.action.value}")
                 return result
             results.append(f"Step {i + 1} ({tool_name}): {result}")
+            step_outputs.append(result)
             previous_result = result
             if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
                 break
         return "\n".join(results)
+
+    def _exec_tool_help(self, inp: dict) -> str:
+        """Introspect available tools and their schemas on demand.
+
+        Without a name: list every tool with a one-line description.
+        With a name: full schema (args, types, required, defaults).
+        Lets the agent recall precise usage without bloating every prompt.
+        """
+        name = inp.get("name", "").strip()
+        tools = [t for t in self.config.tools if t.get("name")]
+        if not name:
+            lines = [f"{len(tools)} tools available:"]
+            for t in sorted(tools, key=lambda d: d["name"]):
+                desc = (t.get("description") or "").strip().split("\n")[0]
+                if len(desc) > 90:
+                    desc = desc[:87] + "..."
+                lines.append(f"  • {t['name']}: {desc}")
+            lines.append("\nCall tool_help with a 'name' for the full schema of one tool.")
+            return "\n".join(lines)
+
+        tool_def = self._get_tool_def(name)
+        if tool_def is None:
+            suggestions = self._did_you_mean(name)
+            hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+            return f"Error: no tool named '{name}'.{hint}"
+
+        schema = tool_def.get("input_schema") or {}
+        props = schema.get("properties") or {}
+        required = set(schema.get("required") or [])
+        out = [f"### {name}", "", (tool_def.get("description") or "").strip(), "", "Arguments:"]
+        if not props:
+            out.append("  (none)")
+        for arg, spec in props.items():
+            spec = spec if isinstance(spec, dict) else {}
+            jtype = spec.get("type", "any")
+            req = " [required]" if arg in required else ""
+            adesc = (spec.get("description") or "").strip()
+            out.append(f"  - {arg} ({jtype}){req}: {adesc}")
+        return "\n".join(out)
+
+    def _exec_apply_patch(self, inp: dict) -> str:
+        """Apply a unified-diff patch to one or more files.
+
+        Accepts standard ``diff`` / ``git diff`` output (with ---/+++ headers
+        and @@ hunks). More robust than str_replace for large multi-hunk
+        edits because it matches on context lines and reports which hunks
+        failed rather than silently corrupting a file. Applies via the
+        system ``patch`` tool when available, falling back to ``git apply``.
+        """
+        patch = inp.get("patch", "")
+        if not patch:
+            return "Error: No patch provided"
+        if not patch.endswith("\n"):
+            patch += "\n"
+        strip = inp.get("strip")
+        # Auto-detect strip level from headers (a/ b/ prefixes → -p1).
+        if strip is None:
+            strip = 1 if _re.search(r"^--- a/|^\+\+\+ b/", patch, _re.MULTILINE) else 0
+        dry_run = bool(inp.get("dry_run", False))
+
+        # Prefer `git apply` (handles new/deleted files, better diagnostics);
+        # fall back to GNU `patch`.
+        attempts = [
+            (["git", "apply", f"-p{strip}", "--whitespace=nowarn"]
+             + (["--check"] if dry_run else []) + ["-"], "git apply"),
+            (["patch", f"-p{strip}", "--no-backup-if-mismatch"]
+             + (["--dry-run"] if dry_run else []), "patch"),
+        ]
+        errors = []
+        for cmd, label in attempts:
+            try:
+                result = subprocess.run(
+                    cmd, input=patch, capture_output=True, text=True,
+                    timeout=self.config.shell_timeout,
+                )
+            except FileNotFoundError:
+                errors.append(f"{label}: not installed")
+                continue
+            except subprocess.TimeoutExpired:
+                return f"Error: '{label}' timed out applying patch"
+            if result.returncode == 0:
+                verb = "would apply" if dry_run else "applied"
+                files = sorted(set(_re.findall(r"^\+\+\+ [ab/]*(.+)$", patch, _re.MULTILINE)))
+                flist = ", ".join(f.split("\t")[0] for f in files) if files else "(unknown files)"
+                return f"Patch {verb} cleanly via {label} (-p{strip}). Files: {flist}"
+            errors.append(f"{label} failed (exit {result.returncode}): "
+                          f"{(result.stderr or result.stdout).strip()[:600]}")
+        return "Error: patch did not apply.\n" + "\n".join(errors)
 
     def _exec_upgrade(self, inp: dict) -> str:
         msg = inp.get("message", "")

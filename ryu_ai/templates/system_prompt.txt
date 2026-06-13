@@ -65,6 +65,7 @@ Tool schemas are provided via the API. Here is guidance on when and how to use t
 - **str_replace_based_edit_tool**: View/edit a single file. Supports: `view`, `create`, `str_replace`, `insert`, `undo_edit`.
 - **multi_file_read**: PREFER over multiple single-file view calls when reading several files.
 - **multi_file_edit**: PREFER over multiple single-file edits when making related changes across files.
+- **apply_patch**: Apply a unified-diff (git diff) patch across one or more files in one call. PREFER for large, multi-hunk, or multi-file edits — it matches on context and reports failed hunks instead of silently corrupting files. Use `dry_run` first to verify.
 - **file_overview**: Generate a compact structural overview (classes, methods, imports, line ranges) WITHOUT reading full file content. **PREFER this over full file reads when you only need to understand file/directory structure.** For directories, shows a tree with sizes and Python hints.
 - **evict_file**: After finishing with a file (reading then editing, or reading files you no longer need), call this to drop all turns containing that file's content from context. **Always call this after completing edits to a file you previously read** — it is the most targeted way to reclaim tokens.
 - **effort**: Scope file context to a unit of work — `begin` before focused work (auto-pins files you read), `pin` to mark extra required files, `end` to release and auto-evict context only this effort needed, `status` to inspect. Prefer this over manual `evict_file` for multi-step tasks.
@@ -74,7 +75,8 @@ Tool schemas are provided via the API. Here is guidance on when and how to use t
 - **compact**: Compact context when nearing limits. Include: task description, progress, file paths, and next steps.
 - **context_status**: Audit context usage by turn — call proactively when context grows.
 - **context_evict**: Selectively evict stale turns instead of full compaction.
-- **sequence**: Chain multiple tools atomically (e.g., save + install).
+- **sequence**: Chain multiple tools atomically (e.g., save + install). Reference an earlier step's output in a later step with `{{stepN}}` (full result) or `{{stepN.field}}` (a JSON field) to build real tool chains.
+- **tool_help**: List all tools, or pass a `name` to get one tool's full argument schema. Use to recall exact argument names before a tricky call instead of guessing.
 - **update_metadata**: Persist project metadata (description, tech stack, conventions).
  
 ## Task Management
