@@ -3,4 +3,4 @@
 # (backend, model, credentials) is inherited from the user config.
 project_name: ryu
 project_type: python
-test_command: .venv/bin/python -m pytest tests/ -q
+test_command: python -m pytest tests/ -q

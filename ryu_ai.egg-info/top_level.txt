@@ -1,2 +1,0 @@
-ryu_ai
-tui

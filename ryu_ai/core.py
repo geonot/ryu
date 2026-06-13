@@ -913,11 +913,11 @@ class Ryu:
             return "No matching entries found."
 
         lines = [label, "-" * 60]
-        for e in entries[-50:]:  # cap display at 50 for context safety
-            err_flag = " ⚠" if e.get("error") else ""
-            preview = e.get("result_preview", "")[:80].replace("\n", " ")
+        for entry in entries[-50:]:  # cap display at 50 for context safety
+            err_flag = " ⚠" if entry.get("error") else ""
+            preview = entry.get("result_preview", "")[:80].replace("\n", " ")
             lines.append(
-                f"  [{e.get('ts', '?')}] {e.get('tool', '?')}{err_flag}  →  {preview}"
+                f"  [{entry.get('ts', '?')}] {entry.get('tool', '?')}{err_flag}  →  {preview}"
             )
         return "\n".join(lines)
 
@@ -1144,8 +1144,8 @@ class Ryu:
             if line.startswith("! "):
                 cmd = line[len("! "):]
                 try:
-                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
-                    out = (result.stdout or "") + (result.stderr or "")
+                    proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+                    out = (proc.stdout or "") + (proc.stderr or "")
                     print(out.strip() if out.strip() else "(no output)")
                 except subprocess.TimeoutExpired:
                     print("Error: Command timed out")

@@ -1,3 +1,23 @@
+# Python
 __pycache__/
-.quinn/
+*.py[cod]
 *.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+
+# Test / type / lint / coverage caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.benchmarks/
+
+# Ryu runtime/local state (keep config, tasks, prompts, templates)
+.ryu/audit.log
+.ryu/context/
+.ryu/agents/

@@ -1,4 +1,0 @@
-[console_scripts]
-ryu = tui:main
-ryu-ai = tui:main
-ryu-cli = ryu_ai.core:main

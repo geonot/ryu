@@ -334,6 +334,9 @@ class ToolExecutor:
         name = tool_use.get("name")
         inp = tool_use.get("input", {}) or {}
 
+        if not isinstance(name, str) or not name:
+            return f"Error: tool call missing a valid 'name' (got {name!r})"
+
         # ── Track session stats (improvement #9) ────────────────────
         self._session_tool_total += 1
         self._session_tool_counts[name] = self._session_tool_counts.get(name, 0) + 1

@@ -519,10 +519,10 @@ class RyuClient:
         exc_type: type | None,
         exc_val: BaseException | None,
         exc_tb: Any,
-    ) -> bool:
+    ) -> None:
         # No resources to clean up; conversation history is discarded on GC.
-        # Return False so exceptions propagate normally.
-        return False
+        # Returning None (falsy) lets any in-flight exception propagate normally.
+        return None
 
     # ── Repr ──────────────────────────────────────────────────────────────────
 

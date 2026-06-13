@@ -27,5 +27,8 @@ jobs:
       - name: Ruff lint
         run: ruff check ryu_ai tests
 
+      - name: Mypy
+        run: mypy ryu_ai
+
       - name: Pytest
         run: pytest tests/ -q --cov=ryu_ai --cov-report=term-missing

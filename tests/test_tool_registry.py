@@ -76,6 +76,22 @@ def test_unknown_tool_returns_error(tool_defs, tmp_path):
     assert result.startswith("Error: Unknown tool")
 
 
+def test_missing_or_none_tool_name_returns_guard_error(tool_defs, tmp_path):
+    """A tool call lacking a valid 'name' is rejected before dispatch/stats."""
+    te = _make_executor(tool_defs, tmp_path)
+
+    # Missing name entirely.
+    result_missing = te.exec_tool({"input": {}})
+    assert "missing a valid 'name'" in result_missing
+
+    # Explicit None name.
+    result_none = te.exec_tool({"name": None})
+    assert "missing a valid 'name'" in result_none
+
+    # Guard runs before the stats increment, so no None bucket is created.
+    assert None not in te._session_tool_counts
+
+
 def test_clear_context_handler_signals_and_wipes(tool_defs, tmp_path):
     te = _make_executor(tool_defs, tmp_path)
     te.agent.messages = [{"role": "user", "content": "x"}]

@@ -247,7 +247,7 @@ class OpenRouterBackend(Backend):
         }
         if oai_tools:
             kwargs["tools"] = oai_tools
-        last_err = None
+        last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
             try:
                 resp = self.client.chat.completions.create(**kwargs)
@@ -270,7 +270,9 @@ class OpenRouterBackend(Backend):
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning("OpenRouter connection error, retrying in %ds (attempt %d/%d)", sleep_time, attempt + 1, self.MAX_RETRIES)
                 time.sleep(sleep_time)
-        raise last_err
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError(f"OpenRouter request failed after {self.MAX_RETRIES} retries")
 
     @staticmethod
     def _to_openai_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
@@ -1000,7 +1002,7 @@ class AnthropicAWSBackend(Backend):
         if tools_cfg:
             kwargs["tools"] = tools_cfg
 
-        last_err = None
+        last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
             try:
                 resp = self.client.messages.create(**kwargs)
@@ -1032,7 +1034,9 @@ class AnthropicAWSBackend(Backend):
                     sleep_time, attempt + 1, self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
-        raise last_err
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError(f"Anthropic (AWS) request failed after {self.MAX_RETRIES} retries")
 
     def _to_ryu_response(self, resp: Any, model: str) -> dict[str, Any]:
         """Convert a native Anthropic SDK response object to Ryu's internal dict format."""
