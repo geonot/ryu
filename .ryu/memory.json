@@ -1,6 +1,33 @@
 {
-  "mem_upgrade_analysis": {
-    "value": "DONE (v196). Memory/metadata/context upgrade shipped. New: ryu_ai/memory.py (MemoryStore v2: typed kinds, salience+TF-IDF stemmed retrieval, token-budgeted relevance-gated injection, consolidate/capture), ryu_ai/metadata.py (MetadataStore: typed categories, staleness, grouped render). Wired in core.py (_recent_context_query, _build_system_prompt, _execute_compaction capture) + tools.py (_exec_memory new actions, _exec_update_metadata category/conf) + config knobs memory_inject_token_budget/max_entries. tools.json + system_prompt.txt updated. tests/test_memory_v2.py added. Also fixed TUI wrap (tui.py _force_wrap/_wrapped_height). All tests pass, ruff clean.",
-    "ts": "2026-06-13T20:31:52+00:00"
+  "version": 2,
+  "entries": {
+    "mem_upgrade_analysis": {
+      "key": "mem_upgrade_analysis",
+      "value": "DONE (v196). Memory/metadata/context upgrade shipped. New: ryu_ai/memory.py (MemoryStore v2: typed kinds, salience+TF-IDF stemmed retrieval, token-budgeted relevance-gated injection, consolidate/capture), ryu_ai/metadata.py (MetadataStore: typed categories, staleness, grouped render). Wired in core.py (_recent_context_query, _build_system_prompt, _execute_compaction capture) + tools.py (_exec_memory new actions, _exec_update_metadata category/conf) + config knobs memory_inject_token_budget/max_entries. tools.json + system_prompt.txt updated. tests/test_memory_v2.py added. Also fixed TUI wrap (tui.py _force_wrap/_wrapped_height). All tests pass, ruff clean.",
+      "kind": "fact",
+      "tags": [],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-13T20:31:52+00:00",
+      "ts_accessed": "2026-06-13T20:31:52+00:00",
+      "access_count": 0
+    },
+    "tool_use_enhancements_v198": {
+      "key": "tool_use_enhancements_v198",
+      "value": "v198: Major tool-use upgrade in ryu_ai/tools.py. (1) exec_tool now runs pre-dispatch validation via _validate_args (missing required, unknown args w/ did-you-mean, type mismatch) and _did_you_mean for unknown tool names. (2) _exec_sequence supports {{stepN}}/{{stepN.field}} templating via _interpolate_step_refs + _SEQ_TEMPLATE_RE for tool chains. (3) New tool_help tool (_exec_tool_help): list all or single schema. (4) New apply_patch tool (_exec_apply_patch): unified-diff via git apply w/ patch fallback, auto -pN detect, dry_run. tools.json now 42 tools. Tests in tests/test_tool_chains.py (17). System prompt updated.",
+      "kind": "decision",
+      "tags": [
+        "tools",
+        "tool-chains",
+        "validation"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-13T21:04:02+00:00",
+      "ts_accessed": "2026-06-13T21:04:02+00:00",
+      "access_count": 0
+    }
   }
 }
