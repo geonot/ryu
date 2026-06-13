@@ -206,29 +206,17 @@ class Ryu:
         elif cmd == "/help":
             return self._cmd_help()
         elif cmd == "/free":
-            return self._cmd_free(arg)
-        elif cmd == "/free-refresh":
-            return self._cmd_free_refresh(arg, progress_callback=progress_callback)
+            return self._cmd_free(arg, progress_callback=progress_callback)
         elif cmd == "/freebie":
             return self._cmd_freebie(arg)
         elif cmd == "/reload":
             return self._cmd_reload()
-        elif cmd == "/rollback":
-            return self._cmd_rollback()
         elif cmd == "/clear":
             return self._cmd_clear()
-        elif cmd == "/audit":
-            return self._cmd_audit(arg)
         elif cmd == "/danger":
             return self._cmd_danger(arg)
-        elif cmd == "/retry":
-            return self._cmd_retry(arg)
         elif cmd == "/memory":
             return self._cmd_memory(arg)
-        elif cmd == "/notes":
-            return self._cmd_notes(arg)
-        elif cmd == "/checkpoint":
-            return self._cmd_checkpoint(arg)
         elif cmd == "/drive":
             return self._cmd_drive(arg, progress_callback=progress_callback)
         return None  # not a known command
@@ -236,12 +224,11 @@ class Ryu:
     def _cmd_drive(self, arg: str, progress_callback=None) -> str:
         """Auto-driver mode: a Driver agent directs a Worker agent toward a goal.
 
-        Usage: ``/drive [--rounds N] [--no-tools] <goal>``
+        Usage: ``/drive [--rounds N] <goal>``
         """
         from .autodrive import run_auto_drive
 
         max_rounds = 1000
-        use_tools = True
         tokens = arg.split()
         goal_tokens: list[str] = []
         i = 0
@@ -254,15 +241,11 @@ class Ryu:
                     return "Error: --rounds requires an integer"
                 i += 2
                 continue
-            if tok == "--no-tools":
-                use_tools = False
-                i += 1
-                continue
             goal_tokens.append(tok)
             i += 1
         goal = " ".join(goal_tokens).strip()
         if not goal:
-            return "Usage: /drive [--rounds N] [--no-tools] <goal>"
+            return "Usage: /drive [--rounds N] <goal>"
 
         def _on_turn(turn):
             label = "DRIVER" if turn.speaker == "driver" else "WORKER"
@@ -277,7 +260,7 @@ class Ryu:
             datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
         )
         result = run_auto_drive(
-            self, goal, max_rounds=max_rounds, use_tools=use_tools,
+            self, goal, max_rounds=max_rounds, use_tools=True,
             on_turn=_on_turn, transcript_path=transcript_path,
         )
         return (
@@ -382,8 +365,6 @@ class Ryu:
             lines.append("")
             lines.append("  /models <query>    search all models")
             lines.append("  /models free       list free models")
-            lines.append("  /models cheap      sort by price (cheapest first)")
-            lines.append("  /models top [cat]  top by: context|output|tools|cheap|new")
             lines.append("  /models refresh    refresh model list from API")
             return "\n".join(lines)
 
@@ -677,54 +658,49 @@ class Ryu:
 
     # ── freebie commands ──────────────────────────────────────────────
 
-    def _cmd_free(self, arg: str) -> str:
-        """List the current ranked free model table or show blacklist.
-        
+    def _cmd_free(self, arg: str, progress_callback=None) -> str:
+        """List the current ranked free model table, or refresh.
+
         Usage:
             /free              Show top 30 ranked models
             /free 50           Show top 50 ranked models
-            /free blacklist    Show blacklisted models
+            /free refresh      Fetch + benchmark all free OpenRouter models
+            /free refresh force  Clear blacklist and re-probe all models
         """
         try:
             from .freebie import FreeModelStore
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
+
+        # Handle refresh subcommands
+        arg_stripped = arg.strip()
+        arg_lower = arg_stripped.lower()
+        if arg_lower == "refresh" or arg_lower.startswith("refresh "):
+            # Extract sub-arg after "refresh"
+            sub = arg_stripped[len("refresh"):].strip().lower()
+            return self._cmd_free_refresh(sub, progress_callback=progress_callback)
+
         store = FreeModelStore()
         store.load()
-        
-        # Handle blacklist subcommand
-        if arg.strip().lower() in ("blacklist", "blacklisted", "bl"):
-            blacklisted = store.blacklisted
-            if not blacklisted:
-                return "No models are blacklisted."
-            lines = [f"Blacklisted models ({len(blacklisted)} total):"]
-            lines.append("  " + "-" * 80)
-            for model_id, reason in sorted(blacklisted.items()):
-                lines.append(f"  • {model_id}")
-                lines.append(f"    └─ {reason}")
-            lines.append("")
-            lines.append("  Run '/free-refresh force' to clear blacklist and re-probe all models.")
-            return "\n".join(lines)
-        
+
         if store.is_empty():
             return (
                 "No free model rankings found.\n"
-                "Run /free-refresh to fetch and benchmark free models."
+                "Run /free refresh to fetch and benchmark free models."
             )
         active = getattr(self.config, "model", "")
-        limit = int(arg) if arg.isdigit() else 30
+        limit = int(arg_stripped) if arg_stripped.isdigit() else 30
         return store.format_table(limit=limit, active_model=active)
 
     def _cmd_free_refresh(self, arg: str, progress_callback=None) -> str:
         """Fetch + benchmark + rank all free OpenRouter models.
 
         Usage:
-            /free-refresh            full benchmark run (cache valid models, skip blacklisted)
-            /free-refresh fast       skip probes, rank by context length only
-            /free-refresh force      clear blacklist and re-probe all models
-        
+            /free refresh        Full benchmark run (cache valid models, skip blacklisted)
+            /free refresh force  Clear blacklist and re-probe all models
+
         Args:
-            arg: Command arguments
+            arg: Sub-argument after 'refresh' (e.g. 'force')
             progress_callback: Optional callback fn(msg: str) for live progress updates
         """
         try:
@@ -744,7 +720,6 @@ class Ryu:
             return "No OpenRouter API key found. Set openrouter_api_key in ~/.ryu/config.yml."
 
         arg_lower = arg.strip().lower()
-        skip_probe = arg_lower in ("fast", "skip", "quick")
         force_reprobe_all = arg_lower in ("force", "all", "reprobe")
         messages: list[str] = []
 
@@ -762,7 +737,7 @@ class Ryu:
             api_key,
             store=store,
             progress=_progress,
-            skip_probe=skip_probe,
+            skip_probe=False,
             force_reprobe_all=force_reprobe_all,
         )
         if not ranked:
@@ -804,7 +779,7 @@ class Ryu:
                 f"avail={top.availability_score:.1f})"
             )
         if store.is_stale():
-            lines.append("  ⚠ Rankings are stale — run /free-refresh to update.")
+            lines.append("  ⚠ Rankings are stale — run /free refresh to update.")
         lines.append("  /freebie reset    clear session blacklist")
         return "\n".join(lines)
 
@@ -818,8 +793,6 @@ class Ryu:
             "  /models              List model aliases for the current backend\n"
             "  /models <query>      Search models by name\n"
             "  /models free         List free models\n"
-            "  /models cheap        Sort by price (cheapest first)\n"
-            "  /models top [cat]    Top by: context|output|tools|cheap|new\n"
             "  /models refresh      Refresh model list from API\n"
             "  /backend [name]      Show or switch the API backend\n"
             "  /backends            List available backends\n"
@@ -832,97 +805,29 @@ class Ryu:
             "  /context             Show context turn breakdown with priorities\n"
             "  /status              Show current config + session tool stats\n"
             "  /clear               Wipe conversation history (keeps config)\n"
-            "  /audit [N]           Show last N audit log entries (default 20)\n"
-            "  /audit errors        Show only error entries\n"
-            "  /audit tool <name>   Show entries for a specific tool\n"
             "  /danger              Show dangerous command mode + patterns\n"
             "  /danger allow|warn|block  Change dangerous command policy\n"
             "  /free [N]            Show ranked free model list (top N, default 30)\n"
-            "  /free blacklist      Show blacklisted models (0.0 scores)\n"
-            "  /free-refresh        Fetch + benchmark all free OpenRouter models\n"
-            "  /free-refresh fast   Fast refresh: skip probes, rank by context length\n"
-            "  /free-refresh force  Clear blacklist and re-probe all models\n"
+            "  /free refresh        Fetch + benchmark all free OpenRouter models\n"
+            "  /free refresh force  Clear blacklist and re-probe all models\n"
             "  /freebie             Show FreebieClient session status\n"
             "  /freebie reset       Clear the session model blacklist\n"
             "  /reload              Reinstall ryu (pip install -e .) and restart\n"
-            "  /rollback            Revert last git commit, reinstall, and restart\n"
-            "  /retry               Replay the last failed tool call\n"
-            "  /retry {patch}       Replay with a JSON patch applied to the saved input\n"
             "  /memory              List all memory entries\n"
             "  /memory set k=v      Set memory key (k) to value (v)\n"
-            "  /notes <task_id>     List notes for a task\n"
-            "  /checkpoint [name]   Save a named conversation checkpoint\n"
-            "  /checkpoint list     List all saved checkpoints\n"
-            "  /checkpoint restore <name>  Restore a checkpoint\n"
             "  /drive <goal>        Auto-driver: a Driver agent directs a Worker to a goal\n"
-            "  /drive --rounds N --no-tools <goal>  Tune max rounds / disable Worker tools\n"
+            "  /drive --rounds N <goal>  Tune max rounds\n"
             "  /help                Show this help\n"
             "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
         )
 
-    # ── clear / audit / danger (improvements #1, #4, #11) ─────────────
+    # ── clear / danger ─────────────────────────────────────────────────
 
     def _cmd_clear(self) -> str:
         """Wipe conversation history while keeping config/backend intact."""
         count = len(self.messages)
         self.messages = []
         return f"Context cleared ({count} messages removed). Ready for a fresh conversation."
-
-    def _cmd_audit(self, arg: str) -> str:
-        """Query the audit log.
-
-        Usage:
-            /audit [N]          show last N entries (default 20)
-            /audit errors       show only error entries
-            /audit tool <name>  show entries for a specific tool
-        """
-        audit_path = self.config.data_root / "audit.log"
-        if not audit_path.exists():
-            return "Audit log is empty (no entries yet)."
-
-        try:
-            entries = []
-            with open(audit_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entries.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
-        except OSError as e:
-            return f"Error reading audit log: {e}"
-
-        if not entries:
-            return "Audit log exists but contains no valid entries."
-
-        parts = arg.strip().split(None, 1)
-        sub = parts[0].lower() if parts else ""
-        sub2 = parts[1].strip() if len(parts) > 1 else ""
-
-        if sub == "errors":
-            entries = [e for e in entries if e.get("error")]
-            label = f"Error entries ({len(entries)} total):"
-        elif sub == "tool" and sub2:
-            entries = [e for e in entries if e.get("tool") == sub2]
-            label = f"Entries for tool '{sub2}' ({len(entries)} total):"
-        else:
-            limit = int(sub) if sub.isdigit() else 20
-            entries = entries[-limit:]
-            label = f"Last {len(entries)} audit entries:"
-
-        if not entries:
-            return "No matching entries found."
-
-        lines = [label, "-" * 60]
-        for entry in entries[-50:]:  # cap display at 50 for context safety
-            err_flag = " ⚠" if entry.get("error") else ""
-            preview = entry.get("result_preview", "")[:80].replace("\n", " ")
-            lines.append(
-                f"  [{entry.get('ts', '?')}] {entry.get('tool', '?')}{err_flag}  →  {preview}"
-            )
-        return "\n".join(lines)
 
     def _cmd_danger(self, arg: str) -> str:
         """Show or change the dangerous command policy.
@@ -964,35 +869,7 @@ class Ryu:
         lines.append("Change with:  /danger allow|warn|block")
         return "\n".join(lines)
 
-    # ── reload / rollback ────────────────────────────────────
-
-    def _cmd_retry(self, arg: str) -> str:
-        """Replay the last failed tool call, optionally patching its input.
-
-        Usage:
-            /retry              replay exact same (tool, input)
-            /retry {"k": "v"}  deep-merge JSON patch into saved input before replay
-        """
-        last = self.tool_executor._last_error_call
-        if last is None:
-            return "No failed tool call to retry (no error recorded this session)."
-
-        tool_name, saved_input = last
-        replay_input = dict(saved_input)
-
-        if arg:
-            try:
-                patch = json.loads(arg)
-                if not isinstance(patch, dict):
-                    return "Error: /retry patch must be a JSON object, e.g. {\"path\": \"foo.py\"}"
-                replay_input.update(patch)
-            except json.JSONDecodeError as exc:
-                return f"Error: invalid JSON patch — {exc}"
-
-        fmt = self.tool_executor.format_tool_call(tool_name, replay_input)
-        prefix = f"Retrying: {fmt}\n" + "-" * 40 + "\n"
-        result = self.tool_executor.exec_tool({"name": tool_name, "input": replay_input, "id": "retry"})
-        return prefix + result
+    # ── reload ────────────────────────────────────
 
     def _cmd_memory(self, arg: str) -> str:
         """/memory [list | set key=value | get key | delete key | clear]"""
@@ -1032,53 +909,6 @@ class Ryu:
         # Unknown sub-command: fall through to set-style shorthand
         return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, delete, clear"
 
-    def _cmd_notes(self, arg: str) -> str:
-        """/notes <task_id>  — list notes for a task."""
-        task_id = arg.strip()
-        if not task_id:
-            return "Usage: /notes <task_id>"
-        return self.tool_executor.exec_tool({
-            "name": "task_notes",
-            "input": {"action": "list", "task_id": task_id},
-            "id": "slash_notes",
-        })
-
-    def _cmd_checkpoint(self, arg: str) -> str:
-        """/checkpoint [name | list | restore <name> | delete <name>]"""
-        parts = arg.strip().split(None, 1)
-        sub = parts[0].lower() if parts else ""
-        rest = parts[1].strip() if len(parts) > 1 else ""
-
-        if sub == "list":
-            return self.tool_executor.exec_tool({
-                "name": "checkpoint",
-                "input": {"action": "list"},
-                "id": "slash_checkpoint",
-            })
-        if sub == "restore":
-            if not rest:
-                return "Usage: /checkpoint restore <name>"
-            return self.tool_executor.exec_tool({
-                "name": "checkpoint",
-                "input": {"action": "restore", "name": rest},
-                "id": "slash_checkpoint",
-            })
-        if sub == "delete":
-            if not rest:
-                return "Usage: /checkpoint delete <name>"
-            return self.tool_executor.exec_tool({
-                "name": "checkpoint",
-                "input": {"action": "delete", "name": rest},
-                "id": "slash_checkpoint",
-            })
-        # Treat as save with optional name
-        name = arg.strip() if arg.strip() and sub not in ("list", "restore", "delete") else ""
-        return self.tool_executor.exec_tool({
-            "name": "checkpoint",
-            "input": {"action": "save", "name": name},
-            "id": "slash_checkpoint",
-        })
-
     def _cmd_reload(self) -> str:
         """Reinstall ryu from source then exec-replace the current process."""
         repo_dir = Path(__file__).parent.parent.resolve()
@@ -1091,40 +921,6 @@ class Ryu:
         # Re-exec the current process with the same arguments so the TUI
         # picks up the freshly-installed code.
         return "__RELOAD__"
-
-    def _cmd_rollback(self) -> str:
-        """Revert the last git commit (soft reset), reinstall, and restart."""
-        repo_dir = Path(__file__).parent.parent.resolve()
-
-        # Find current HEAD so we can report what we're rolling back
-        head = subprocess.run(
-            ["git", "log", "--oneline", "-1"],
-            cwd=repo_dir, capture_output=True, text=True, timeout=15,
-        )
-        head_line = head.stdout.strip() if head.returncode == 0 else "unknown"
-
-        # Hard reset to one commit prior — keeps working tree clean
-        reset = subprocess.run(
-            ["git", "reset", "--hard", "HEAD~1"],
-            cwd=repo_dir, capture_output=True, text=True, timeout=15,
-        )
-        if reset.returncode != 0:
-            return f"git reset failed:\n{reset.stderr.strip()}"
-
-        pip = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-e", "."],
-            cwd=repo_dir, capture_output=True, text=True, timeout=120,
-        )
-        if pip.returncode != 0:
-            return f"Rolled back but pip install failed:\n{pip.stderr.strip()}"
-
-        # Report what we landed on
-        new_head = subprocess.run(
-            ["git", "log", "--oneline", "-1"],
-            cwd=repo_dir, capture_output=True, text=True, timeout=15,
-        )
-        new_line = new_head.stdout.strip() if new_head.returncode == 0 else "unknown"
-        return f"__ROLLBACK__:Rolled back from: {head_line}\nNow at:         {new_line}"
 
     # ── REPL ──────────────────────────────────────────────────────────
     def repl(self) -> None:
@@ -1731,9 +1527,6 @@ def main():
                              "agent directs a Worker agent until the goal is met")
     parser.add_argument("--rounds", dest="rounds", type=int, default=20,
                         help="Max Driver<->Worker rounds in auto-driver mode (default 20)")
-    parser.add_argument("--no-tools", dest="no_tools", action="store_true",
-                        help="In auto-driver mode, run the Worker as plain conversation "
-                             "(no tool execution)")
     args = parser.parse_args()
 
     if args.auto_goal:
@@ -1753,7 +1546,7 @@ def main():
             datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
         )
         result = run_auto_drive(
-            r, goal, max_rounds=args.rounds, use_tools=not args.no_tools,
+            r, goal, max_rounds=args.rounds, use_tools=True,
             on_turn=_on_turn, transcript_path=transcript_path,
         )
         print(f"\n--- auto-drive {result.status} after {result.rounds} round(s) ---")

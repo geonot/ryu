@@ -1341,12 +1341,6 @@ class RyuTUI(App):
                     self._update_status()
                     self.set_timer(0.4, self._do_restart)
                     return
-                if result.startswith("__ROLLBACK__:"):
-                    body = result[len("__ROLLBACK__:"):]
-                    self._add_summary_card(body, title="rollback")
-                    self._update_status()
-                    self.set_timer(0.4, self._do_restart)
-                    return
                 self._add_message(result, "assistant")
                 self._update_status()
         except Exception as e:
