@@ -1,5 +1,5 @@
 title: Update tools.json schema, system prompt template, and tests
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by:
@@ -8,8 +8,13 @@ blocked_by:
 - 24-3
 - 24-4
 created_at: '2026-06-13T13:21:52'
-updated_at: '2026-06-13T13:21:52'
-result: ''
+updated_at: '2026-06-13T13:31:39'
+result: Updated tools.json memory schema (actions search/pin/unpin/consolidate; params
+  kind/tags/confidence) and update_metadata schema (category/confidence). Updated
+  system_prompt.txt with a 'Knowledge & Memory' section. Added tests/test_memory_v2.py
+  (stemming, structured entries, salience ranking, relevance search, budgeted/pinned/high-conf
+  injection, backward-compat, consolidation, metadata store). Fixed legacy test referencing
+  _store. Full suite passes (259 tests), ruff clean.
 description: 'Update ryu_ai/tools.json memory tool schema (new actions: search; new
   optional params: kind, tags, confidence). Update update_metadata schema (category,
   confidence). Update templates/system_prompt.txt to document the new memory/metadata
