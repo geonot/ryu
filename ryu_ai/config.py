@@ -131,9 +131,9 @@ DANGEROUS_COMMAND_PATTERNS: list[str] = [
 # ── Backend registry: model short-name → technical name per backend ──
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
-    "opus": "anthropic/claude-opus-4.6",
-    "sonnet": "anthropic/claude-sonnet-4.5",
-    "haiku": "anthropic/claude-3.5-haiku",
+    "opus": "anthropic/claude-opus-4.8",
+    "sonnet": "anthropic/claude-sonnet-4.8",
+    "haiku": "anthropic/claude-4.8-haiku",
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-chat-v3-0324",
     "r1": "deepseek/deepseek-r1",
@@ -154,14 +154,15 @@ _GOOGLE_ALIASES: dict[str, str] = {
 }
 
 _ANTHROPIC_AWS_ALIASES: dict[str, str] = {
-    "opus": "claude-opus-4-6",
-    "sonnet": "claude-sonnet-4-6",
+    "opus": "claude-opus-4-8",
+    "sonnet": "claude-sonnet-4-8",
     "haiku": "claude-3-5-haiku-20241022",
 }
 
 # Pricing in USD per 1M tokens for the Anthropic AWS (workspace) backend.
 # Mirrors Anthropic's direct API pricing — verify at https://www.anthropic.com/pricing
 ANTHROPIC_AWS_PRICING: dict[str, dict[str, float]] = {
+    "claude-opus-4-8": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
     "claude-opus-4-6": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
     "claude-3-5-haiku-20241022": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
@@ -191,11 +192,25 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
 
+# ── Built-in packages ─────────────────────────────────────────────────────────
+# Representative, ready-to-use config bundles that ship with ryu. They are
+# seeded into Config.packages on load so users get a sensible default without
+# having to author any YAML; user/project ``packages:`` entries override them
+# (same name wins) and arbitrary new packages can still be added.
+DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
+    # The flagship default — matches Config's backend/model defaults.
+    "opus": {
+        "backend": "anthropic-aws",
+        "model": "claude-opus-4-8",
+        "provider": "anthropic",
+    },
+}
+
 
 @dataclass
 class Config:
-    backend: str = "bedrock"
-    model: str = "anthropic.claude-sonnet-4-6"
+    backend: str = "anthropic-aws"
+    model: str = "claude-opus-4-8"
     openrouter_api_key: str = ""
     # ── Anthropic AWS (workspace) ─────────────────────────────────────
     anthropic_api_key: str = ""
@@ -265,6 +280,12 @@ class Config:
     @classmethod
     def load(cls, project_config_path: Path | None = None) -> "Config":
         cfg = cls()
+
+        # Seed built-in packages first; user/project YAML packages of the same
+        # name override these via the .update() calls below.
+        cfg.packages.update(
+            {name: Package.from_dict(name, data) for name, data in DEFAULT_PACKAGES.items()}
+        )
 
         user_config = Path.home() / ".ryu" / "config.yml"
         if not user_config.exists():

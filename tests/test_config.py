@@ -121,6 +121,36 @@ def test_load_project_overrides_user(tmp_path, monkeypatch):
     assert cfg.project_type == "rust"
 
 
+def test_defaults_are_anthropic_aws_opus():
+    cfg = Config()
+    assert cfg.backend == "anthropic-aws"
+    assert cfg.model == "claude-opus-4-8"
+
+
+def test_builtin_opus_package_seeded(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _write_yaml(home / ".ryu" / "config.yml", "max_tokens: 100\n")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cfg = Config.load(project_config_path=tmp_path / "absent.yml")
+    assert "opus" in cfg.packages
+    pkg = cfg.packages["opus"]
+    assert pkg.backend == "anthropic-aws"
+    assert pkg.model == "claude-opus-4-8"
+
+
+def test_user_package_overrides_builtin(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _write_yaml(home / ".ryu" / "config.yml", """
+        packages:
+          opus:
+            backend: bedrock
+            model: haiku
+    """)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cfg = Config.load(project_config_path=tmp_path / "absent.yml")
+    assert cfg.packages["opus"].model == "haiku"  # user wins over builtin
+
+
 def test_load_packages_merge(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _write_yaml(home / ".ryu" / "config.yml", """

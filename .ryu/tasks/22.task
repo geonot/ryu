@@ -1,0 +1,10 @@
+title: 'TUI: expandable arrow for truncated command header & result contents'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-13T13:01:25'
+updated_at: '2026-06-13T13:01:25'
+result: ''
+description: In tui.py, commands shown in the textbox header are sometimes truncated.
+  Add an expand arrow to show the full command, and the same for result contents.

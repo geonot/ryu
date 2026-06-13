@@ -1,4 +1,15 @@
 # Changelog
+- **[177]** (2026-06-13 18:20) Add auto-driver mode: Driver agent directs a Worker agent toward a goal
+
+- New ryu_ai/autodrive.py: AutoDriver runs a strict Driver<->Worker
+  alternation; first prompt is the goal. Terminates on [[GOAL ACHIEVED]],
+  [[GOAL UNREACHABLE]], or max_rounds. Worker can run real tools via a
+  subagent wrapper or operate as plain conversation (--no-tools).
+- CLI: --auto/--drive, --rounds, --no-tools; /drive slash command.
+- Transcript persisted to .ryu/autodrive/<ts>.md.
+- Editable driver_prompt.txt / worker_prompt.txt templates loaded via Config
+  with built-in fallbacks.
+- 11 new tests; full suite (186) green; ruff clean.
 - **[175]** (2026-06-10 12:21) Multi-agent orchestration + TUI workspace panels: parallel subagent dispatch with leader orchestration and recursive delegation; nav file-tree editor, live task/agent panels, agent context switching, smart scroll anchoring, preserved scrollback
 - **[173]** (2026-06-06 19:37) Tool & Context System Improvements Sprint: exponential recency scoring, planning/config categories, adler32 cache hardening, compaction headroom guard, O(1) tool-def index, sentinel unification in sequence/composed, bash structured stdout/stderr output, search_files file-size guard + early loop exit, context_evict ultra strategy + consistent feedback, 18 new tests (171 total passing)
 - **[163]** (2026-06-04 12:35) 6 new agent features: /retry, search_files, task_notes, diff_files, memory, checkpoint — 153 tests green

@@ -237,7 +237,7 @@ class Ryu:
         """
         from .autodrive import run_auto_drive
 
-        max_rounds = 20
+        max_rounds = 1000
         use_tools = True
         tokens = arg.split()
         goal_tokens: list[str] = []

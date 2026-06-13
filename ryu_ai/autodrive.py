@@ -148,7 +148,7 @@ class AutoDriver:
         backend: _Speaker,
         *,
         worker_agent: Any | None = None,
-        max_rounds: int = 20,
+        max_rounds: int = 1000,
         driver_system: str | None = None,
         worker_system: str | None = None,
         on_turn: Callable[[DriveTurn], None] | None = None,
@@ -298,7 +298,7 @@ class _SubAgentWorker:
         if self._agent_id is None:
             created = self._orch.handle_tool(
                 "agent_create",
-                {"name": "auto-worker", "system_prompt": self._worker_system},
+                {"name": "autovv-worker", "system_prompt": self._worker_system},
                 caller_id=None,
             )
             # handle_tool returns "Created agent aN ...": parse the id.
@@ -315,7 +315,7 @@ def run_auto_drive(
     ryu: Any,
     goal: str,
     *,
-    max_rounds: int = 20,
+    max_rounds: int = 1000,
     use_tools: bool = True,
     on_turn: Callable[[DriveTurn], None] | None = None,
     transcript_path: Path | None = None,

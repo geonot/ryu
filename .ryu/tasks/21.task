@@ -1,0 +1,10 @@
+title: 'Fix bug: cannot close task description pane in TUI'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-13T13:01:25'
+updated_at: '2026-06-13T13:01:25'
+result: ''
+description: In tui.py, the task description pane cannot be closed. Find the toggle/keybinding
+  and fix so it can be closed again.
