@@ -1,11 +1,12 @@
 title: Design dependency-tracking rules for retained file context
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-13T13:07:09'
-updated_at: '2026-06-13T13:07:09'
-result: ''
+updated_at: '2026-06-13T13:14:27'
+result: 'Dependency rule: a scoped file-read turn is evicted on close only if ALL
+  its files are releasable (not pinned by another active effort, not protected tail).'
 description: Define the logic that determines whether a file's content must be retained
   after an effort completes because the broader context still depends on it (e.g.,
   referenced later, pinned, or part of active state). Done when retention/eviction
