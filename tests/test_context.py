@@ -159,6 +159,52 @@ def test_sanitize_drops_user_turn_that_becomes_empty():
     assert out[-1]["role"] == "assistant"
 
 
+def test_sanitize_drops_trailing_tool_use_orphan():
+    # Regression: a tool_use that is the *last* turn (no following message at
+    # all) must be dropped, else the API rejects with "tool_use ids were found
+    # without tool_result blocks immediately after".
+    messages = [
+        _user("go"),
+        _assistant_tool("t1"),
+        _tool_result("t1"),
+        _assistant_tool("t2"),  # trailing orphan, nothing follows
+    ]
+    out = ContextManager._sanitize_tool_pairs(messages)
+    # no assistant tool_use may lack a following matching tool_result
+    for i, m in enumerate(out):
+        if m.get("role") == "assistant":
+            ids = [b.get("id") for b in m.get("content", [])
+                   if isinstance(b, dict) and b.get("type") == "tool_use"]
+            if not ids:
+                continue
+            nxt = out[i + 1] if i + 1 < len(out) else None
+            res = {b.get("tool_use_id") for b in (nxt.get("content", []) if nxt else [])
+                   if isinstance(b, dict) and b.get("type") == "tool_result"}
+            assert all(tid in res for tid in ids), f"orphaned tool_use {ids} at idx {i}"
+
+
+def test_sanitize_drops_partial_match_assistant():
+    # assistant emits two tool_uses but only one result comes back
+    messages = [
+        _user("go"),
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "x", "input": {}},
+                {"type": "tool_use", "id": "t2", "name": "y", "input": {}},
+            ],
+        },
+        _tool_result("t1"),  # missing t2
+    ]
+    out = ContextManager._sanitize_tool_pairs(messages)
+    # the partially-matched assistant turn and its result turn are removed
+    assert all(
+        not (m.get("role") == "assistant"
+             and any(b.get("type") == "tool_use" for b in m.get("content", [])))
+        for m in out
+    )
+
+
 def test_sanitize_empty_passthrough():
     assert ContextManager._sanitize_tool_pairs([]) == []
 

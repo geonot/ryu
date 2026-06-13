@@ -1431,6 +1431,12 @@ class Ryu:
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:
             print(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+        # Unconditionally enforce the tool_use ↔ tool_result pairing invariant
+        # before every send. auto_evict only sanitizes when it actually evicts,
+        # so a turn orphaned by a prior interruption (exception mid-loop,
+        # rollback, retry, crashover) could otherwise reach the API and trigger
+        # a 400 "tool_use ids were found without tool_result blocks".
+        self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
         try:
             augmented_system = self._build_system_prompt()
             resp = self.api.send_message(self.messages, system=augmented_system)
@@ -1583,6 +1589,8 @@ class Ryu:
             self.messages, freed = self.context_mgr.auto_evict(self.messages)
             if freed:
                 print(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+            # Same invariant guard as the initial send (see above).
+            self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             try:
                 augmented_system = self._build_system_prompt()
                 resp = self.api.send_message(self.messages, system=augmented_system)
