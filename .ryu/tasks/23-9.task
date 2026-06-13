@@ -1,11 +1,12 @@
 title: Add comprehensive tests for effort block scenarios
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-13T13:07:09'
-updated_at: '2026-06-13T13:07:09'
-result: ''
+updated_at: '2026-06-13T13:14:56'
+result: Added 9 context tests (pin/evict/keep-when-needed/pin-extra/noop/lifecycle)
+  + 5 effort-tool handler tests. Full suite 236+ passing.
 description: Write unit and integration tests covering nested/overlapping efforts,
   shared file dependencies, retention after completion, and edge cases (empty effort,
   never-closed effort). Done when tests pass and cover the documented rules with high
