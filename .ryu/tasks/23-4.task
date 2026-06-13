@@ -1,11 +1,12 @@
 title: Design the EffortBlock data structure and API
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-13T13:07:09'
-updated_at: '2026-06-13T13:07:09'
-result: ''
+updated_at: '2026-06-13T13:14:32'
+result: 'EffortBlock dataclass (name, start_msg_idx, pinned_files, auto_track, active)
+  + API: begin_effort/pin_files/complete_effort/active_efforts.'
 description: Specify the data structure(s) to represent an effort block, the file
   references it owns, and the public API (open effort, register file read, close effort,
   query active set). Done when interfaces/signatures and storage layout are documented
