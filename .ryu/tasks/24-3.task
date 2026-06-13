@@ -1,12 +1,16 @@
 title: Generative memory consolidation on eviction & compaction
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by:
 - 24-1
 created_at: '2026-06-13T13:21:41'
-updated_at: '2026-06-13T13:21:41'
-result: ''
+updated_at: '2026-06-13T13:31:23'
+result: 'Generative consolidation: _execute_compaction now captures the LLM-distilled
+  summary into MemoryStore as kind=summary (tags=[compaction]) so distilled knowledge
+  survives eviction of the compacted context. MemoryStore.capture() auto-dedupes by
+  content hash. memory consolidate action merges near-duplicate entries (Jaccard).
+  No extra LLM calls — reuses existing summary.'
 description: Make context loss a knowledge-capture opportunity. In context.py, when
   turns are evicted, optionally distill durable facts (file purposes, decisions, pitfalls
   discovered) into the MemoryStore instead of pure loss. On compaction (_execute_compaction),
