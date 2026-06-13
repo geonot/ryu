@@ -1,11 +1,12 @@
 title: Document effort block mechanism and usage
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-13T13:07:09'
-updated_at: '2026-06-13T13:07:09'
-result: ''
+updated_at: '2026-06-13T13:15:01'
+result: Documented effort blocks in system_prompt.txt (dedicated section + tool guidance
+  entry) and tool description in tools.json.
 description: Write developer documentation explaining the effort-block concept, API
   usage, lifecycle, dependency rules, and integration with eviction. Done when docs
   are added to the repo and reviewed for clarity. Depends on implementation and testing
