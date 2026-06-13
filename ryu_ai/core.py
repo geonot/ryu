@@ -20,6 +20,7 @@ from .backends import Backend, create_backend
 from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
 from .context import ContextManager
 from .memory import MemoryStore
+from .metadata import MetadataStore
 from .tools import ToolExecutor
 
 log = logging.getLogger("ryu")
@@ -115,6 +116,8 @@ class Ryu:
         self.config.ensure_dirs()
         # Persistent memory store (key/value scratchpad)
         self.memory = MemoryStore(self.config.data_root)
+        # Structured project metadata store (typed, provenance-aware)
+        self.metadata = MetadataStore(Path.cwd())
         # System-prompt file cache (invalidated by mtime)
         self._system_prompt_cache: str | None = None
         self._system_prompt_mtime: float = 0.0
@@ -1157,18 +1160,10 @@ class Ryu:
 
     # ── project metadata / AI helpers ─────────────────────────────────
     def _load_project_metadata(self) -> str:
-        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
-        if not metadata_path.exists():
-            return ""
-        try:
-            metadata = json.loads(metadata_path.read_text())
-            if not metadata:
-                return ""
-            # Compact single-line format to save context tokens
-            pairs = ", ".join(f"{k}: {v}" for k, v in metadata.items())
-            return f"\n## Project Metadata\n{pairs}"
-        except (json.JSONDecodeError, FileNotFoundError):
-            return ""
+        # Reload from disk so external edits / tool writes are reflected.
+        self.metadata = MetadataStore(Path.cwd())
+        section = self.metadata.build_prompt_section()
+        return ("\n" + section) if section else ""
 
     def _expand_task_with_ai(self, task: dict[str, Any]) -> str:
         task_id = task["id"]
@@ -1366,11 +1361,40 @@ class Ryu:
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
         # Inject persistent memory when non-empty
-        memory_section = self.memory.build_prompt_section()
+        # Relevance-gated, token-budgeted memory injection: only the memories
+        # most salient + relevant to the *current* work enter context; the rest
+        # stay on disk, recallable via `memory search`.
+        query_text = self._recent_context_query()
+        budget = getattr(self.config, "memory_inject_token_budget", 0) or 700
+        max_entries = getattr(self.config, "memory_inject_max_entries", 0) or 24
+        memory_section = self.memory.build_prompt_section(
+            query_text, token_budget=budget, max_entries=max_entries,
+        )
         if memory_section:
             base_system = base_system + "\n\n" + memory_section
 
         return base_system
+
+    def _recent_context_query(self, window: int = 6) -> str:
+        """Derive a relevance query from the recent working context.
+
+        Concatenates the text of the last *window* conversation messages plus
+        the focused/active task title (if any) so memory retrieval is steered
+        by what the agent is doing right now rather than the whole history.
+        """
+        chunks: list[str] = []
+        for msg in self.messages[-window:]:
+            content = msg.get("content", [])
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "text":
+                        chunks.append(b.get("text", ""))
+        task_title = getattr(self, "_focus_task_title", "") or ""
+        if task_title:
+            chunks.append(task_title)
+        return " ".join(chunks)[-4000:]
 
     def _build_project_commands_section(self) -> str:
         """Build a compact project identity + commands section for the system prompt."""
@@ -1574,6 +1598,22 @@ class Ryu:
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
         path.write_text(summary)
         log.info("Compaction context saved to %s", path)
+
+        # Generative consolidation: a compaction summary is already a
+        # high-value, LLM-distilled snapshot of the session — capture it as a
+        # durable memory so the knowledge survives even this compacted context
+        # being evicted later. Cheap: reuses the existing summary, no new call.
+        try:
+            self.memory.capture(
+                summary[:2000],
+                kind="summary",
+                tags=["compaction"],
+                source="compaction",
+                confidence=0.75,
+                key=f"compaction:{ts}",
+            )
+        except Exception:
+            log.debug("Failed to capture compaction summary into memory", exc_info=True)
 
         self.messages = []
         self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]})

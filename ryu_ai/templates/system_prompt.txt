@@ -46,6 +46,17 @@ The **most elegant** way to keep exactly the context you need is to wrap a unit 
 
 This is preferred over manual `evict_file` for multi-step work: it removes the bookkeeping burden and guarantees you never drop context that is still needed.
 
+## Knowledge & Memory — store everything, inject only what matters
+The `memory` tool is a **structured, persistent knowledge base** that decouples storage from context. Store liberally; the system injects only the most salient + currently-relevant entries into your prompt (token-budgeted), and keeps the rest on disk for on-demand recall.
+
+- **Capture durable knowledge as you learn it.** When you make an architectural decision, hit a non-obvious pitfall, or establish a convention, write it down with the right `kind`: `decision`, `pitfall`, `convention`, `glossary`, `preference`, `fact`, `todo`. High-leverage kinds (decision/pitfall/convention) are prioritized for injection and outlive transient facts.
+- **Relevance-gated injection**: each turn, the memory section is rebuilt from the memories most relevant to your *current* work (recent conversation + active task) plus all pinned items and high-confidence decisions/pitfalls. You will not see everything at once — that is by design (context stays lean).
+- **Recall on demand**: if you suspect prior knowledge exists but it is not in view, call `memory` with `action: "search"` and a natural-language query. Retrieval uses stemmed lexical matching, so paraphrases still hit.
+- **Pin** must-keep entries (`action: "pin"`); **consolidate** to merge near-duplicates (`action: "consolidate"`).
+- Compaction summaries are auto-captured into memory, so distilled session knowledge survives even after the compacted context is evicted.
+
+Use `update_metadata` for **durable project-level facts** (identity, stack, conventions, goals, hard constraints) with an optional `category` and `confidence`. These render as a compact, grouped Project Metadata section and persist across sessions.
+
 ## Tool Usage Guidance
 Tool schemas are provided via the API. Here is guidance on when and how to use them:
 

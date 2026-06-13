@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 def _make_tool_executor(tmp_path: Path):
     """Build a minimal ToolExecutor wired to a throwaway directory."""
     from ryu_ai.memory import MemoryStore
+    from ryu_ai.metadata import MetadataStore
     from ryu_ai.tools import ToolExecutor
     from ryu_ai.tasks import TaskManager
 
@@ -34,6 +35,7 @@ def _make_tool_executor(tmp_path: Path):
         _undo_history: dict = {}
         context_mgr = MagicMock()
         memory: MemoryStore = MemoryStore(tmp_path)
+        metadata: MetadataStore = MetadataStore(tmp_path)
 
         def _build_system_prompt(self) -> str:
             return ""
@@ -458,7 +460,7 @@ class TestMemoryStore:
         assert ms.list_all() == "Memory is empty."
         # File still has old content since session-only clear doesn't flush
         ms2 = MemoryStore(tmp_path)
-        assert "a" in ms2._store  # persisted, not cleared from disk
+        assert ms2.entry("a") is not None  # persisted, not cleared from disk
 
     def test_clear_all_wipes_disk(self, tmp_path):
         from ryu_ai.memory import MemoryStore

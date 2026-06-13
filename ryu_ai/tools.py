@@ -1297,15 +1297,17 @@ class ToolExecutor:
         value = inp.get("value", "")
         if not key:
             return "Error: No key provided"
-        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
-        metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        category = inp.get("category")
+        confidence = inp.get("confidence")
         try:
-            metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
-        except (json.JSONDecodeError, FileNotFoundError):
-            metadata = {}
-        metadata[key] = value
-        metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
-        return f"Metadata '{key}' updated successfully"
+            conf = float(confidence) if confidence is not None else None
+        except (TypeError, ValueError):
+            conf = None
+        store = self.agent.metadata
+        result = store.set(key, str(value), category=category, confidence=conf, source="agent")
+        # Rebuild system prompt so the metadata section reflects the change.
+        self.agent._build_system_prompt()
+        return result
 
     def _exec_set_system(self, inp: dict) -> str:
         project_desc = inp.get("project_description", "")
@@ -1620,13 +1622,24 @@ class ToolExecutor:
         key = inp.get("key", "")
         value = inp.get("value")
         scope = inp.get("scope", "persistent")
+        kind = inp.get("kind")
+        tags = inp.get("tags")
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split(",") if t.strip()]
+        confidence = inp.get("confidence")
+        try:
+            conf = float(confidence) if confidence is not None else None
+        except (TypeError, ValueError):
+            conf = None
 
         if action == "set":
             if not key:
                 return "Error: key is required for 'set'"
             if value is None:
                 return "Error: value is required for 'set'"
-            result = mem.set(key, str(value))
+            result = mem.set(
+                key, str(value), kind=kind, tags=tags, confidence=conf,
+            )
             # Rebuild system prompt so the memory section reflects the new entry
             self.agent._build_system_prompt()
             return result
@@ -1634,8 +1647,29 @@ class ToolExecutor:
             if not key:
                 return "Error: key is required for 'get'"
             return mem.get(key)
+        elif action == "search":
+            q = (value if value is not None else key) or inp.get("query", "")
+            if not q:
+                return "Error: provide a query (use 'value' or 'key') for 'search'"
+            return mem.search(str(q))
+        elif action == "pin":
+            if not key:
+                return "Error: key is required for 'pin'"
+            result = mem.pin(key, pinned=True)
+            self.agent._build_system_prompt()
+            return result
+        elif action == "unpin":
+            if not key:
+                return "Error: key is required for 'unpin'"
+            result = mem.pin(key, pinned=False)
+            self.agent._build_system_prompt()
+            return result
+        elif action == "consolidate":
+            removed = mem.consolidate()
+            self.agent._build_system_prompt()
+            return f"Consolidated memory: merged {removed} near-duplicate entr{'y' if removed == 1 else 'ies'}."
         elif action == "list":
-            return mem.list_all()
+            return mem.list_all(kind=kind, tag=(tags[0] if tags else None))
         elif action == "delete":
             if not key:
                 return "Error: key is required for 'delete'"
@@ -1646,7 +1680,10 @@ class ToolExecutor:
             result = mem.clear(scope=scope)
             self.agent._build_system_prompt()
             return result
-        return f"Error: Unknown action {action!r}. Use 'set', 'get', 'list', 'delete', or 'clear'."
+        return (
+            f"Error: Unknown action {action!r}. Use 'set', 'get', 'search', 'pin', "
+            "'unpin', 'consolidate', 'list', 'delete', or 'clear'."
+        )
 
     # ── checkpoint ────────────────────────────────────────────────────
 

@@ -374,17 +374,25 @@
   },
   {
     "name": "update_metadata",
-    "description": "Update or set a metadata field in the project's .ryu/metadata.json. Use for project-level context that persists across sessions (e.g., project description, tech stack, conventions, current goals).",
+    "description": "Set a typed, provenance-aware project metadata field in .ryu/metadata.json. Use for durable project-level context (identity, tech stack, conventions, goals, hard constraints). Entries are grouped by category and rendered compactly in the system prompt; low-confidence stale entries are flagged.",
     "input_schema": {
       "type": "object",
       "properties": {
         "key": {
           "type": "string",
-          "description": "Metadata key (e.g., 'description', 'stack', 'conventions', 'goals')"
+          "description": "Metadata key (e.g., 'name', 'stack', 'auth', 'goal')"
         },
         "value": {
           "type": "string",
           "description": "Value to set for this key (replaces existing value)"
+        },
+        "category": {
+          "type": "string",
+          "description": "Optional category: identity | stack | convention | goal | constraint | note. Auto-inferred from the key when omitted."
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Optional confidence in [0,1]. Lower values are flagged stale sooner. Default 0.9."
         }
       },
       "required": [
@@ -760,21 +768,34 @@
   },
   {
     "name": "memory",
-    "description": "Persistent key/value scratchpad. Store facts, decisions, and context that should survive across tool calls and context resets. Stored entries appear in the system prompt.",
+    "description": "Persistent, structured knowledge store. Stores far more than fits in context: only the most salient + relevant entries are auto-injected into the system prompt each turn (token-budgeted); everything else stays on disk and is recalled on demand via 'search'. Tag durable insights with a 'kind' so high-leverage knowledge (decisions, pitfalls, conventions) is prioritized over transient facts. Pin must-keep entries. Survives context resets and restarts.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "Operation: 'set', 'get', 'list', 'delete', or 'clear'"
+          "description": "Operation: 'set' | 'get' | 'search' | 'pin' | 'unpin' | 'consolidate' | 'list' | 'delete' | 'clear'. Use 'search' to recall memories not currently injected."
         },
         "key": {
           "type": "string",
-          "description": "Memory key (required for 'set', 'get', 'delete')"
+          "description": "Memory key (required for set/get/pin/unpin/delete). For 'search' you may instead pass the query in 'value'."
         },
         "value": {
           "type": "string",
-          "description": "Value to store (required for 'set')"
+          "description": "Value to store (required for 'set'); or the query string for 'search'."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Semantic type: decision | pitfall | convention | glossary | preference | fact | summary | todo. Decisions/pitfalls/conventions are weighted highest. Also filters 'list'."
+        },
+        "tags": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Optional tags for grouping and retrieval (comma-separated string also accepted)."
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Optional confidence in [0,1] influencing salience and auto-injection. Default 0.9."
         },
         "scope": {
           "type": "string",

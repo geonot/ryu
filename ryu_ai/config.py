@@ -234,6 +234,9 @@ class Config:
     max_context_token_count: int = 0
     max_response_token_count: int = 0
     max_compaction_token_count: int = 0
+    # ── memory injection (relevance-gated working set) ────────────────
+    memory_inject_token_budget: int = 700
+    memory_inject_max_entries: int = 24
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
     planner_prompt_template: str = ""
