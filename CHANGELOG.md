@@ -1,4 +1,5 @@
 # Changelog
+- **[202]** (2026-06-13 21:39) tui: fix right-panel layout - file tree visible, collapse reorder, pane sinking
 - **[200]** (2026-06-13 21:17) fix: enforce tool_use/tool_result pairing before every API send
 
 The Anthropic API rejected requests with "tool_use ids were found without

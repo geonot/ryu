@@ -850,13 +850,16 @@ class RyuTUI(App):
     }
 
     /* Collapsed panes shrink to just their header row and sink to the
-       bottom of the column, yielding their flexible space to the rest. */
+       bottom of the column, yielding their flexible space to the rest.
+       height: 2 = 1 row for the border-top + 1 row for the PaneHeader;
+       without the extra row the border consumes the only cell and the
+       title + arrow are clipped to nothing, making re-expand impossible. */
     FileTreePanel.collapsed,
     TaskPanel.collapsed,
     AgentPanel.collapsed {
-        height: 1;
-        min-height: 1;
-        max-height: 1;
+        height: 2;
+        min-height: 2;
+        max-height: 2;
         border-bottom: none;
         border-top: solid #252535;
     }
