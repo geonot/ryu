@@ -1,0 +1,33 @@
+title: 'TUI v2: right-side workspace overhaul'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-13T14:27:23'
+updated_at: '2026-06-13T14:33:40'
+result: 'Implemented TUI v2 in tui.py: (1) file tree moved to a right-column pane
+  (FileTreePanel); (2) collapsible right panes via PaneHeader with a right-aligned
+  ▼/▶ CollapseToggle — collapsed panes sink to the bottom; (3) ctrl+left/right resize
+  the right column (24-80 cells); (4) file selection opens the editor in the center
+  ContentSwitcher; (5) ctrl+e toggles editor↔conversation (remembers open file), esc
+  returns to conversation, ctrl+b opens/focuses the file tree. Verified with headless
+  textual run_test smoke/editor/reorder tests — all pass.'
+description: 'Major TUI v2 improvements to tui.py:
+
+  1. Move file-tree browser (NavTree) to be a pane on the RIGHT side (currently left).
+
+  2. Add a down-arrow/collapse affordance on the right of each right-pane header/label
+  that collapses that pane to the bottom.
+
+  3. Add a way to make the right panel column wider/narrower (resize keybindings or
+  drag).
+
+  4. Selecting a file opens it in the file editor which takes over the main conversation
+  panel (mostly exists - verify).
+
+  5. A nice way to toggle back to the conversation panel and to/from the editor.
+
+
+  Definition of done: tui.py imports cleanly, app composes, file tree on right, collapsible
+  right panes with visible affordance, resizable right column, file->editor flow works,
+  clean toggle between conversation/editor. Smoke test passes.'

@@ -1,4 +1,15 @@
 # Changelog
+- **[200]** (2026-06-13 21:17) fix: enforce tool_use/tool_result pairing before every API send
+
+The Anthropic API rejected requests with "tool_use ids were found without
+tool_result blocks immediately after" (HTTP 400) when an orphaned tool_use
+block survived in self.messages — e.g. from an exception mid-loop, rollback,
+retry, or crashover. Sanitization previously only ran inside _do_evict, so
+turns left dangling without an eviction would reach the API uncorrected.
+
+Fix: call ContextManager._sanitize_tool_pairs unconditionally immediately
+before both send_message sites in send_user_message. Added regression tests
+for the trailing-orphan and partial-match cases.
 - **[199]** (2026-06-13 21:04) Enhance tool use: pre-dispatch arg validation + did-you-mean, sequence step-output templating ({{stepN}}/{{stepN.field}}), tool_help introspection, apply_patch unified-diff tool
 - **[197]** (2026-06-13 20:32) Knowledge-dense memory & context upgrade: structured tiered MemoryStore (typed kinds, salience + stemmed TF-IDF retrieval, token-budgeted relevance-gated injection, consolidation/capture), provenance-aware MetadataStore, generative consolidation on compaction, relevance-gated system-prompt injection wired into core. Also fix TUI assistant text wrapping.
 - **[191]** (2026-06-13 20:15) defaults→anthropic-aws/claude-opus-4-8 + builtin 'opus' package; fix TUI task-detail pane close (toggle/esc); expandable command & result collapsibles for truncated tool calls; effort blocks for scoped self-cleaning file context (begin/pin/end/status tool, auto-open on focus_task, auto-close on task_complete)

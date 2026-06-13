@@ -279,6 +279,47 @@ class NavTree(DirectoryTree):
         ]
 
 
+class CollapseToggle(Static):
+    """Right-aligned ▼/▶ affordance in a right-pane header.
+
+    Clicking it (or the surrounding header) collapses the pane to a single
+    title row so it tucks down toward the bottom of the right column, giving
+    the remaining expanded panes the freed vertical space.
+    """
+
+    def __init__(self, pane_id: str, **kwargs) -> None:
+        super().__init__("▼", markup=False, **kwargs)
+        self._pane_id = pane_id
+
+    def on_click(self, event) -> None:  # type: ignore[override]
+        event.stop()
+        self.app.toggle_right_pane(self._pane_id)
+
+
+class PaneHeader(Horizontal):
+    """A right-pane header: centered title + right-aligned collapse arrow."""
+
+    def __init__(self, title: str, pane_id: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._title = title
+        self._pane_id = pane_id
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._title, classes="pane-header-title", markup=False)
+        yield CollapseToggle(self._pane_id, classes="pane-header-toggle")
+
+    def on_click(self, event) -> None:  # type: ignore[override]
+        # Clicking anywhere on the header row also toggles the pane.
+        event.stop()
+        self.app.toggle_right_pane(self._pane_id)
+
+    def set_arrow(self, collapsed: bool) -> None:
+        try:
+            self.query_one(CollapseToggle).update("▶" if collapsed else "▼")
+        except Exception:
+            pass
+
+
 class EditorArea(TextArea):
     """Editable code area — ctrl+s saves, escape returns to the conversation."""
 
@@ -342,6 +383,14 @@ class FileEditorPanel(Vertical):
             self.app.notify(f"Save failed: {e}", severity="error", timeout=3.0)
 
 
+class FileTreePanel(Vertical):
+    """Right-column file browser — a collapsible header + the directory tree."""
+
+    def compose(self) -> ComposeResult:
+        yield PaneHeader("files", "files-panel", classes="pane-header")
+        yield NavTree(Path.cwd(), id="nav-tree")
+
+
 class TaskPanel(Vertical):
     """Live task list — selecting a task shows its details and status."""
 
@@ -355,7 +404,7 @@ class TaskPanel(Vertical):
         self._open_task_id: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static("── tasks ──", classes="panel-title", markup=False)
+        yield PaneHeader("tasks", "task-panel", classes="pane-header")
         yield ListView(id="task-list")
         detail = Static("", id="task-detail", markup=False)
         detail.display = False  # hidden until a task is selected
@@ -434,7 +483,7 @@ class AgentPanel(Vertical):
         self._signature: tuple | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static("── agents ──", classes="panel-title", markup=False)
+        yield PaneHeader("agents", "agent-panel", classes="pane-header")
         yield ListView(id="agent-list")
 
     def refresh_agents(self, snapshot: list[dict]) -> None:
@@ -707,17 +756,10 @@ class RyuTUI(App):
     }
 
     NavTree {
-        width: 28;
-        min-width: 20;
-        border-right: solid #252535;
+        height: 1fr;
         background: #0a0a12;
         color: #888899;
         scrollbar-size: 1 1;
-        display: none;
-    }
-
-    NavTree.visible {
-        display: block;
     }
 
     NavTree > .tree--cursor {
@@ -762,15 +804,40 @@ class RyuTUI(App):
     #right-panels {
         width: 34;
         min-width: 24;
+        max-width: 80;
         border-left: solid #252535;
         background: #0a0a12;
     }
 
-    .panel-title {
+    /* ── right-pane headers (title + collapse arrow) ─────────── */
+    .pane-header {
+        height: 1;
+        background: #12121e;
+    }
+
+    .pane-header-title {
+        width: 1fr;
         height: 1;
         color: #448866;
-        background: #12121e;
         text-align: center;
+        padding: 0 0 0 2;
+    }
+
+    .pane-header-toggle {
+        width: 2;
+        height: 1;
+        color: #66aa88;
+        text-align: right;
+        padding: 0 1 0 0;
+    }
+
+    PaneHeader:hover .pane-header-toggle {
+        color: #00ff88;
+    }
+
+    FileTreePanel {
+        height: 2fr;
+        border-bottom: solid #252535;
     }
 
     TaskPanel {
@@ -780,6 +847,21 @@ class RyuTUI(App):
 
     AgentPanel {
         height: 2fr;
+    }
+
+    /* Collapsed panes shrink to just their header row and sink to the
+       bottom of the column, yielding their flexible space to the rest. */
+    FileTreePanel.collapsed,
+    TaskPanel.collapsed,
+    AgentPanel.collapsed {
+        height: 1;
+    }
+
+    FileTreePanel.collapsed NavTree,
+    TaskPanel.collapsed ListView,
+    TaskPanel.collapsed #task-detail,
+    AgentPanel.collapsed ListView {
+        display: none;
     }
 
     #task-list, #agent-list {
@@ -819,9 +901,17 @@ class RyuTUI(App):
     BINDINGS = [
         Binding("ctrl+d", "quit", "Quit"),
         Binding("ctrl+q", "quit", "Quit"),
-        Binding("ctrl+b", "toggle_nav", "Files"),
+        Binding("ctrl+b", "toggle_files", "Files"),
+        Binding("ctrl+e", "toggle_editor", "Editor"),
+        Binding("ctrl+right", "widen_right", "Wider", show=False),
+        Binding("ctrl+left", "narrow_right", "Narrower", show=False),
         Binding("escape", "show_conversation", "Chat", show=False),
     ]
+
+    # Right-column width bounds (cells).
+    _RIGHT_MIN_WIDTH = 24
+    _RIGHT_MAX_WIDTH = 80
+    _RIGHT_STEP = 4
 
     def __init__(self) -> None:
         super().__init__()
@@ -839,6 +929,14 @@ class RyuTUI(App):
         # Queue for steering messages typed while the agent is running.
         # Drained and injected as a synthetic user note on each tool-results cycle.
         self._steering_queue: collections.deque[str] = collections.deque()
+        # Collapse state of each right-column pane (False = expanded).
+        self._collapsed_panes: dict[str, bool] = {
+            "files-panel": True,   # file tree starts collapsed (tucked at top)
+            "task-panel": False,
+            "agent-panel": False,
+        }
+        # Current right-column width in cells.
+        self._right_width = 34
 
     def _get_version(self) -> str:
         try:
@@ -856,12 +954,12 @@ class RyuTUI(App):
         model = self.ryu.config.model if self.ryu else ""
         yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=sys_mode, backend=backend, model=model)
         with Horizontal(id="main-area"):
-            yield NavTree(Path.cwd(), id="nav-tree")
             with ContentSwitcher(initial="conversation", id="center"):
                 yield ConversationPane(id="conversation")
                 yield FileEditorPanel(id="editor")
                 yield AgentTranscript(id="agent-view")
             with Vertical(id="right-panels"):
+                yield FileTreePanel(id="files-panel")
                 yield TaskPanel(id="task-panel")
                 yield AgentPanel(id="agent-panel")
         with Vertical(id="input-container"):
@@ -892,6 +990,11 @@ class RyuTUI(App):
         self.set_interval(2.0, self._refresh_panels)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
+        # Apply initial collapse state for the right-column panes.
+        self.query_one("#right-panels", Vertical).styles.width = self._right_width
+        for pane_id in self._collapsed_panes:
+            self._apply_pane_collapse(pane_id)
+        self._reorder_right_panes()
 
     def _show_startup_config(self) -> None:
         cfg = self.ryu.config
@@ -964,13 +1067,81 @@ class RyuTUI(App):
         elif view == "editor":
             self.query_one("#editor-area", EditorArea).focus()
 
-    def action_toggle_nav(self) -> None:
-        tree = self.query_one("#nav-tree", NavTree)
-        tree.toggle_class("visible")
-        if tree.has_class("visible"):
-            tree.focus()
+    # ── right-column panes: collapse / expand / resize ──────────────────
+    def _apply_pane_collapse(self, pane_id: str) -> None:
+        """Reflect ``self._collapsed_panes[pane_id]`` onto the live widget."""
+        try:
+            pane = self.query_one(f"#{pane_id}", Vertical)
+        except Exception:
+            return
+        collapsed = self._collapsed_panes.get(pane_id, False)
+        pane.set_class(collapsed, "collapsed")
+        # Update the header arrow glyph.
+        try:
+            pane.query_one(PaneHeader).set_arrow(collapsed)
+        except Exception:
+            pass
+
+    def _reorder_right_panes(self) -> None:
+        """Sink collapsed panes to the bottom of the right column.
+
+        Expanded panes keep their natural order at the top (sharing the
+        flexible 1fr space); collapsed panes stack as single-row headers
+        beneath them.
+        """
+        try:
+            container = self.query_one("#right-panels", Vertical)
+        except Exception:
+            return
+        order = ["files-panel", "task-panel", "agent-panel"]
+        expanded = [p for p in order if not self._collapsed_panes.get(p, False)]
+        collapsed = [p for p in order if self._collapsed_panes.get(p, False)]
+        desired = expanded + collapsed
+        for pid in desired:
+            try:
+                container.move_child(self.query_one(f"#{pid}", Vertical), after=-1)
+            except Exception:
+                pass
+
+    def toggle_right_pane(self, pane_id: str) -> None:
+        """Collapse/expand a right-column pane (called from header click)."""
+        self._collapsed_panes[pane_id] = not self._collapsed_panes.get(pane_id, False)
+        self._apply_pane_collapse(pane_id)
+        self._reorder_right_panes()
+
+    def action_toggle_files(self) -> None:
+        """Ctrl+B — expand the file tree (if collapsed) and focus it."""
+        collapsed = self._collapsed_panes.get("files-panel", True)
+        if collapsed:
+            self._collapsed_panes["files-panel"] = False
+            self._apply_pane_collapse("files-panel")
+            self._reorder_right_panes()
+            try:
+                self.query_one("#nav-tree", NavTree).focus()
+            except Exception:
+                pass
         else:
+            # Already open → collapse it again.
+            self.toggle_right_pane("files-panel")
             self._show_view("conversation")
+
+    def action_toggle_editor(self) -> None:
+        """Ctrl+E — flip between the editor and the conversation."""
+        switcher = self.query_one("#center", ContentSwitcher)
+        if switcher.current == "editor":
+            self._show_view("conversation")
+        elif self.query_one("#editor", FileEditorPanel).path is not None:
+            self._show_view("editor")
+        else:
+            self.notify("No file open — pick one from the file tree (ctrl+b)", timeout=2.0)
+
+    def action_widen_right(self) -> None:
+        self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
+        self.query_one("#right-panels", Vertical).styles.width = self._right_width
+
+    def action_narrow_right(self) -> None:
+        self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
+        self.query_one("#right-panels", Vertical).styles.width = self._right_width
 
     def action_show_conversation(self) -> None:
         # Esc also dismisses the task description pane if it is open.
