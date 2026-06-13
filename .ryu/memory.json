@@ -1,6 +1,6 @@
 {
   "mem_upgrade_analysis": {
-    "value": "Upgrading ryu memory/metadata/context. Current: MemoryStore=flat k/v in memory.json, naive 80-char trunc, top-20 by insertion order, dumped wholesale into system prompt. Metadata=flat k:v string. Context=priority eviction w/ effort blocks (good) but destructive (200-char placeholder, no recall, no distillation). Files: ryu_ai/memory.py, context.py, config.py, core.py (_build_system_prompt L1338, _load_project_metadata L1159, _execute_compaction L1572, send_user_message L1405). Tools wired in tools.py _exec_memory L1617.",
-    "ts": "2026-06-13T20:21:06+00:00"
+    "value": "DONE (v196). Memory/metadata/context upgrade shipped. New: ryu_ai/memory.py (MemoryStore v2: typed kinds, salience+TF-IDF stemmed retrieval, token-budgeted relevance-gated injection, consolidate/capture), ryu_ai/metadata.py (MetadataStore: typed categories, staleness, grouped render). Wired in core.py (_recent_context_query, _build_system_prompt, _execute_compaction capture) + tools.py (_exec_memory new actions, _exec_update_metadata category/conf) + config knobs memory_inject_token_budget/max_entries. tools.json + system_prompt.txt updated. tests/test_memory_v2.py added. Also fixed TUI wrap (tui.py _force_wrap/_wrapped_height). All tests pass, ruff clean.",
+    "ts": "2026-06-13T20:31:52+00:00"
   }
 }
