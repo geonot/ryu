@@ -49,6 +49,29 @@ def _make_tool_executor(tmp_path: Path):
     return te
 
 
+# ── 0. format_tool_call full/preview ────────────────────────────────────────
+
+class TestFormatToolCall:
+    def test_preview_truncates_long_bash(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        cmd = "echo " + "x" * 200
+        preview = te.format_tool_call("bash", {"command": cmd})
+        assert preview.endswith("...")
+        assert len(preview) < len(cmd)
+
+    def test_full_does_not_truncate(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        cmd = "echo " + "x" * 200
+        full = te.format_tool_call("bash", {"command": cmd}, full=True)
+        assert cmd in full
+        assert "..." not in full
+
+    def test_full_equals_preview_when_short(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        inp = {"command": "ls"}
+        assert te.format_tool_call("bash", inp) == te.format_tool_call("bash", inp, full=True)
+
+
 # ── 1. /retry ──────────────────────────────────────────────────────────────
 
 class TestRetry:

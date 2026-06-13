@@ -172,8 +172,12 @@ class ToolExecutor:
         return self.agent._undo_history
 
     # ── formatting ────────────────────────────────────────────────────
-    def format_tool_call(self, name: str, inp: dict) -> str:
+    def format_tool_call(self, name: str, inp: dict, full: bool = False) -> str:
+        # When ``full`` is set, previews are not truncated — used by UIs that
+        # offer an expand affordance to reveal the complete invocation.
         def _trunc(s: str, n: int) -> str:
+            if full:
+                return s
             return s[:n - 3] + "..." if len(s) > n else s
 
         def _fmt_task_create(inp: dict) -> str:

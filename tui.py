@@ -127,39 +127,89 @@ class ToolOutput(_CopyableMixin):
 
 
 class ToolBlock(Static):
-    def __init__(self, tool_name: str, output: str | None = None) -> None:
+    """A tool invocation block.
+
+    Renders two independently-expandable sections so that nothing is ever lost
+    to truncation:
+
+    * the **command** header — the border title shows the tool name; a
+      collapsible row shows a one-line preview of the full invocation and
+      expands (▶/▼) to reveal the complete command text.
+    * the **result** — a collapsible whose title previews the first line and
+      expands to the full output in a scrollable, copyable area.
+
+    A section's collapsible is only mounted when the underlying text is
+    actually long enough to be truncated, keeping short tool calls compact.
+    """
+
+    # Width budget for one-line previews before we append the expand affordance.
+    _PREVIEW_WIDTH = 80
+
+    def __init__(
+        self,
+        tool_name: str,
+        output: str | None = None,
+        full_command: str | None = None,
+    ) -> None:
         self.tool_name = tool_name
+        # The complete, untruncated invocation (falls back to the preview).
+        self.full_command = full_command or tool_name
         self.output = output
-        self._collapsible: Collapsible | None = None
+        self._cmd_collapsible: Collapsible | None = None
+        self._out_collapsible: Collapsible | None = None
         super().__init__()
         self.border_title = escape(tool_name.split("(")[0])
 
-    def compose(self) -> ComposeResult:
-        summary = self._get_summary()
-        content = self.output or "..."
-        self._collapsible = Collapsible(
-            ToolOutput(content),
-            title=summary,
-            collapsed=True
-        )
-        yield self._collapsible
+    # ── command (the invocation shown in the header) ──────────────────
+    def _command_text(self) -> str:
+        """Full command/invocation string (everything after the bare name)."""
+        return self.full_command
 
+    def _command_preview(self) -> str:
+        cmd = self._command_text()
+        if len(cmd) <= self._PREVIEW_WIDTH:
+            return escape(cmd)
+        return escape(cmd[: self._PREVIEW_WIDTH]) + " …▼"
+
+    def _command_is_truncated(self) -> bool:
+        return len(self._command_text()) > self._PREVIEW_WIDTH
+
+    # ── result summary ────────────────────────────────────────────────
     def _get_summary(self) -> str:
         if self.output is None:
             return "running..."
         if not self.output:
             return "completed (no output)"
         lines = self.output.split("\n")
-        first_line = lines[0][:80]
-        if len(lines[0]) > 80 or len(lines) > 1:
-            first_line += "..."
+        first_line = lines[0][: self._PREVIEW_WIDTH]
+        if len(lines[0]) > self._PREVIEW_WIDTH or len(lines) > 1:
+            first_line += " …▼"
         return escape(first_line)
+
+    def compose(self) -> ComposeResult:
+        # Command header: only worth a collapsible when it would be truncated.
+        if self._command_is_truncated():
+            self._cmd_collapsible = Collapsible(
+                ToolOutput(self._command_text()),
+                title=self._command_preview(),
+                collapsed=True,
+                classes="cmd-collapsible",
+            )
+            yield self._cmd_collapsible
+
+        content = self.output or "..."
+        self._out_collapsible = Collapsible(
+            ToolOutput(content),
+            title=self._get_summary(),
+            collapsed=True,
+        )
+        yield self._out_collapsible
 
     def update_output(self, output: str) -> None:
         self.output = output
-        if self._collapsible:
-            self._collapsible.title = self._get_summary()
-            output_widget = self._collapsible.query_one(ToolOutput)
+        if self._out_collapsible:
+            self._out_collapsible.title = self._get_summary()
+            output_widget = self._out_collapsible.query_one(ToolOutput)
             output_widget.update(output)  # calls ToolOutput.update → load_text
 
 
@@ -282,11 +332,15 @@ class TaskPanel(Vertical):
         super().__init__(**kwargs)
         self._signature: tuple | None = None
         self._tasks: dict[str, dict] = {}
+        # Track which task's detail is currently open so a second click closes it.
+        self._open_task_id: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Static("── tasks ──", classes="panel-title", markup=False)
         yield ListView(id="task-list")
-        yield Static("", id="task-detail", markup=False)
+        detail = Static("", id="task-detail", markup=False)
+        detail.display = False  # hidden until a task is selected
+        yield detail
 
     def refresh_tasks(self) -> None:
         """Rebuild the list only when the on-disk task set actually changed."""
@@ -310,6 +364,23 @@ class TaskPanel(Vertical):
             item.task_id = t["id"]
             lv.append(item)
 
+    def toggle_detail(self, task_id: str) -> None:
+        """Open the detail pane for ``task_id``; selecting the open task closes it."""
+        if self._open_task_id == task_id:
+            self.close_detail()
+        else:
+            self.show_detail(task_id)
+
+    def close_detail(self) -> None:
+        """Hide the task description pane and forget which task was open."""
+        self._open_task_id = None
+        try:
+            detail = self.query_one("#task-detail", Static)
+            detail.update("")
+            detail.display = False
+        except Exception:
+            pass
+
     def show_detail(self, task_id: str) -> None:
         t = self._tasks.get(task_id)
         if not t:
@@ -326,7 +397,12 @@ class TaskPanel(Vertical):
         result = (t.get("result") or "").strip()
         if result:
             lines.append(f"result: {result[:200]}")
-        self.query_one("#task-detail", Static).update("\n".join(lines))
+        lines.append("")
+        lines.append("(select again or press esc to close)")
+        detail = self.query_one("#task-detail", Static)
+        detail.update("\n".join(lines))
+        detail.display = True
+        self._open_task_id = task_id
 
 
 class AgentPanel(Vertical):
@@ -530,6 +606,17 @@ class RyuTUI(App):
 
     ToolOutput > .text-area--gutter {
         display: none;
+    }
+
+    /* The command-expander row: a subtler tint than the result collapsible
+       so the header reads as "the command" and the lower one as "the output". */
+    .cmd-collapsible {
+        color: #5599bb;
+        background: #0a0a12;
+    }
+
+    .cmd-collapsible CollapsibleTitle {
+        color: #5599bb;
     }
     
     SummaryCard {
@@ -867,6 +954,11 @@ class RyuTUI(App):
             self._show_view("conversation")
 
     def action_show_conversation(self) -> None:
+        # Esc also dismisses the task description pane if it is open.
+        try:
+            self.query_one("#task-panel", TaskPanel).close_detail()
+        except Exception:
+            pass
         if self.query_one("#center", ContentSwitcher).current != "conversation":
             self._show_view("conversation")
 
@@ -880,7 +972,8 @@ class RyuTUI(App):
     def _on_task_selected(self, event: ListView.Selected) -> None:
         task_id = getattr(event.item, "task_id", None)
         if task_id:
-            self.query_one("#task-panel", TaskPanel).show_detail(task_id)
+            # Toggle: selecting the already-open task closes the detail pane.
+            self.query_one("#task-panel", TaskPanel).toggle_detail(task_id)
 
     @on(ListView.Selected, "#agent-list")
     def _on_agent_selected(self, event: ListView.Selected) -> None:
@@ -933,9 +1026,25 @@ class RyuTUI(App):
         divider.add_class("context-divider")
         pane.mount(divider)
 
-    def _add_tool(self, tool_name: str, output: str | None = None) -> ToolBlock:
+    def _tool_desc(self, tool_name: str, tool_input: dict) -> tuple[str, str]:
+        """Return (preview, full) descriptions for a tool invocation.
+
+        The preview is the existing truncated one-liner; the full string is the
+        untruncated invocation used to back the expand affordance in ToolBlock.
+        """
+        fmt = self.ryu.tool_executor.format_tool_call
+        preview = fmt(tool_name, tool_input)
+        full = fmt(tool_name, tool_input, full=True)
+        return preview, full
+
+    def _add_tool(
+        self,
+        tool_name: str,
+        output: str | None = None,
+        full_command: str | None = None,
+    ) -> ToolBlock:
         pane = self.query_one("#conversation", ConversationPane)
-        block = ToolBlock(tool_name, output)
+        block = ToolBlock(tool_name, output, full_command=full_command)
         pane.mount(block)
         return block
 
@@ -1095,15 +1204,15 @@ class RyuTUI(App):
                 tool_input = tool_use.get("input", {}) or {}
 
                 if tool_name == "clear_context":
-                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
-                    self._add_tool(tool_desc, "Context cleared")
+                    tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
+                    self._add_tool(tool_desc, "Context cleared", full_command=tool_full)
                     self.ryu.tool_executor.exec_tool(tool_use)
                     context_cleared = True
                     break
 
                 if tool_name == "compact":
-                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
-                    tb = self._add_tool(tool_desc)
+                    tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
+                    tb = self._add_tool(tool_desc, full_command=tool_full)
                     result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
                     sig = interpret_tool_result(result)
                     if sig.action is ToolAction.COMPACT:
@@ -1116,8 +1225,8 @@ class RyuTUI(App):
                     break
 
                 if tool_name == "get_user_input":
-                    tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
-                    tb = self._add_tool(tool_desc)
+                    tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
+                    tb = self._add_tool(tool_desc, full_command=tool_full)
                     prompt = tool_input.get("prompt", "Input required:")
                     self._update_tool(tb, f"Waiting for input: {prompt}")
                     user_response = await self._get_user_input_async(prompt)
@@ -1125,8 +1234,8 @@ class RyuTUI(App):
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": user_response})
                     continue
 
-                tool_desc = self.ryu.tool_executor.format_tool_call(tool_name, tool_input)
-                tb = self._add_tool(tool_desc)
+                tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
+                tb = self._add_tool(tool_desc, full_command=tool_full)
 
                 result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
                 sig = interpret_tool_result(result)
