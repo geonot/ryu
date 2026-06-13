@@ -28,6 +28,22 @@
       "ts_created": "2026-06-13T21:04:02+00:00",
       "ts_accessed": "2026-06-13T21:04:02+00:00",
       "access_count": 0
+    },
+    "tui_v2_layout": {
+      "key": "tui_v2_layout",
+      "value": "TUI v2 (tui.py): right column #right-panels stacks FileTreePanel + TaskPanel + AgentPanel, each with a PaneHeader (centered title + right-aligned CollapseToggle \u25bc/\u25b6). app.toggle_right_pane(pane_id) collapses/expands (adds .collapsed class height:1, hides body) and _reorder_right_panes() sinks collapsed panes to bottom via container.move_child(after=-1). Bindings: ctrl+b toggle_files, ctrl+e toggle_editor, ctrl+left/right resize column (_right_width 24-80 step4), esc show_conversation. NavTree moved from left to inside FileTreePanel (id still #nav-tree). File select -> ContentSwitcher #center current='editor'. Headless test via app.run_test(); needs non-bedrock backend (openrouter) to init Ryu.",
+      "kind": "convention",
+      "tags": [
+        "tui",
+        "ui",
+        "layout"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-13T21:33:52+00:00",
+      "ts_accessed": "2026-06-13T21:33:52+00:00",
+      "access_count": 0
     }
   }
 }

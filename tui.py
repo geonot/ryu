@@ -855,6 +855,10 @@ class RyuTUI(App):
     TaskPanel.collapsed,
     AgentPanel.collapsed {
         height: 1;
+        min-height: 1;
+        max-height: 1;
+        border-bottom: none;
+        border-top: solid #252535;
     }
 
     FileTreePanel.collapsed NavTree,
@@ -931,7 +935,7 @@ class RyuTUI(App):
         self._steering_queue: collections.deque[str] = collections.deque()
         # Collapse state of each right-column pane (False = expanded).
         self._collapsed_panes: dict[str, bool] = {
-            "files-panel": True,   # file tree starts collapsed (tucked at top)
+            "files-panel": False,  # file tree starts expanded
             "task-panel": False,
             "agent-panel": False,
         }
@@ -1097,9 +1101,27 @@ class RyuTUI(App):
         expanded = [p for p in order if not self._collapsed_panes.get(p, False)]
         collapsed = [p for p in order if self._collapsed_panes.get(p, False)]
         desired = expanded + collapsed
+        # Resolve widget references up-front; skip any that can't be found.
+        widgets = []
         for pid in desired:
             try:
-                container.move_child(self.query_one(f"#{pid}", Vertical), after=-1)
+                widgets.append(self.query_one(f"#{pid}", Vertical))
+            except Exception:
+                pass
+        # Re-insert each widget at the correct position by moving it
+        # relative to the previous one in the desired order.
+        for i, widget in enumerate(widgets):
+            try:
+                if i == 0:
+                    # Move the first desired widget to position 0 (before
+                    # whatever is currently at index 0).
+                    current_first = container._nodes[0]
+                    if widget is not current_first:
+                        container.move_child(widget, before=current_first)
+                else:
+                    # Move each subsequent widget to sit immediately after
+                    # the previous one in our desired sequence.
+                    container.move_child(widget, after=widgets[i - 1])
             except Exception:
                 pass
 
@@ -1111,7 +1133,7 @@ class RyuTUI(App):
 
     def action_toggle_files(self) -> None:
         """Ctrl+B — expand the file tree (if collapsed) and focus it."""
-        collapsed = self._collapsed_panes.get("files-panel", True)
+        collapsed = self._collapsed_panes.get("files-panel", False)
         if collapsed:
             self._collapsed_panes["files-panel"] = False
             self._apply_pane_collapse("files-panel")
