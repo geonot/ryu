@@ -108,6 +108,7 @@ class ToolExecutor:
             "agent_send": lambda inp: self._exec_agent_tool("agent_send", inp),
             "agent_list": lambda inp: self._exec_agent_tool("agent_list", inp),
             "agent_get": lambda inp: self._exec_agent_tool("agent_get", inp),
+            "advisory": lambda inp: self._exec_agent_tool("advisory", inp),
         }
 
     def _exec_agent_tool(self, name: str, inp: dict) -> str:
@@ -254,6 +255,7 @@ class ToolExecutor:
             "agent_send": lambda i: f"agent_send: {i.get('agent_id', '')} — {_trunc(i.get('message', ''), 40)}",
             "agent_list": lambda i: "agent_list",
             "agent_get": lambda i: f"agent_get: {i.get('agent_id', '')}",
+            "advisory": lambda i: (f"advisory: {_trunc(i.get('text', ''), 48)}" if i.get("text") else "advisory: read board"),
         }
 
         formatter = _FORMATTERS.get(name)

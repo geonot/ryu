@@ -44,6 +44,40 @@
       "ts_created": "2026-06-13T21:33:52+00:00",
       "ts_accessed": "2026-06-13T21:33:52+00:00",
       "access_count": 0
+    },
+    "advisory_leader_feature_design": {
+      "key": "advisory_leader_feature_design",
+      "value": "Feature work (v199+): (1) Leader-tier agents: SubAgent gains `leader: bool`; agent_create accepts `leader` arg \u2192 leaders get broad toolset (SUBAGENT_BASE_TOOLS + AGENT_TOOL_NAMES + advisory) and can always recurse. (2) Advisory system: AgentOrchestrator owns AdvisoryBoard = capped deque(maxlen~12) of {from,text,ts}. New `advisory` tool posts advisory; user posts via /advisory slash cmd. Compact digest (token-capped, recent N, only when non-empty) injected into BOTH leader _build_system_prompt AND subagent _system_for. (3) Agents pane: selecting leader/subagent toggles main panel (transcript vs conversation) - wired in tui _on_agent_selected; mark leaders distinctly. (4) Minimize context: advisory digest hard char cap ~600, dedupe, drop stale. Files: agents.py, tools.py, core.py, tui.py, tools.json.",
+      "kind": "decision",
+      "tags": [
+        "advisory",
+        "leader",
+        "agents",
+        "tools"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T08:30:15+00:00",
+      "ts_accessed": "2026-06-15T08:30:15+00:00",
+      "access_count": 0
+    },
+    "advisory_leader_feature_done": {
+      "key": "advisory_leader_feature_done",
+      "value": "SHIPPED: leader-tier agents + advisory system. agents.py: SubAgent.leader bool; AdvisoryBoard (deque maxlen12, post/list/clear/digest with dedupe+char cap); orchestrator.advisories, post_advisory(), advisory_digest(exclude), _t_advisory (text posts / empty reads), LEADER_EXTRA_TOOLS, _tools_for grants leaders full orchestration+task+memory+everyone gets advisory; _system_for injects exclude-self digest + leader role + advisory etiquette; _notify accepts None. tools.json: agent_create.leader param + advisory tool. tools.py: advisory handler + format_tool_call. core.py: /advisory cmd (post/read/clear) + leader digest injected into _build_system_prompt (exclude=leader) + /help entry. tui.py AgentPanel: \u2666 crown marks leaders, sig includes leader. Selecting agent in pane already toggles main panel (transcript view) via _on_agent_selected. Context-minimal: digest hard-capped 600 chars, only injected non-empty.",
+      "kind": "fact",
+      "tags": [
+        "advisory",
+        "leader",
+        "agents",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T08:33:46+00:00",
+      "ts_accessed": "2026-06-15T08:33:46+00:00",
+      "access_count": 0
     }
   }
 }

@@ -487,7 +487,7 @@ class AgentPanel(Vertical):
         yield ListView(id="agent-list")
 
     def refresh_agents(self, snapshot: list[dict]) -> None:
-        sig = tuple((a["id"], a["status"], a["iterations"]) for a in snapshot)
+        sig = tuple((a["id"], a["status"], a["iterations"], a.get("leader", False)) for a in snapshot)
         if sig == self._signature:
             return
         self._signature = sig
@@ -499,8 +499,11 @@ class AgentPanel(Vertical):
         for a in snapshot:
             indent = "  " * max(0, a["depth"] - 1)
             glyph = self._STATUS_GLYPHS.get(a["status"], "○")
+            # Leader-tier coordinators get a crown so they're distinguishable
+            # from ordinary depth-N workers at a glance.
+            tier = "♦ " if a.get("leader") else ""
             label = Label(
-                f"{indent}{glyph} {a['id']} {a['name'][:16]} [{a['status']}]",
+                f"{indent}{glyph} {tier}{a['id']} {a['name'][:16]} [{a['status']}]",
                 markup=False,
             )
             item = ListItem(label)

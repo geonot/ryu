@@ -219,7 +219,34 @@ class Ryu:
             return self._cmd_memory(arg)
         elif cmd == "/drive":
             return self._cmd_drive(arg, progress_callback=progress_callback)
+        elif cmd == "/advisory":
+            return self._cmd_advisory(arg)
         return None  # not a known command
+
+    def _cmd_advisory(self, arg: str) -> str:
+        """Post or inspect a cross-agent advisory.
+
+        Usage:
+          /advisory <text>   post an advisory from the user to all active agents
+          /advisory          show the current advisory board
+          /advisory clear    clear the board
+        """
+        orch = getattr(self, "orchestrator", None)
+        if orch is None:
+            return "Advisory board unavailable."
+        arg = arg.strip()
+        if not arg:
+            digest = orch.advisory_digest(max_items=12, max_chars=1200)
+            return digest or "Advisory board is empty. Use /advisory <text> to post one."
+        if arg.lower() == "clear":
+            n = orch.advisories.clear()
+            return f"Cleared {n} advisory(ies)."
+        orch.post_advisory("user", arg)
+        return (
+            "Advisory posted as [user] — all active agents (and the leader) will see "
+            "it on their next turn. Use it to steer everyone while you rebuild, clear "
+            "caches, or edit shared files."
+        )
 
     def _cmd_drive(self, arg: str, progress_callback=None) -> str:
         """Auto-driver mode: a Driver agent directs a Worker agent toward a goal.
@@ -817,6 +844,8 @@ class Ryu:
             "  /memory set k=v      Set memory key (k) to value (v)\n"
             "  /drive <goal>        Auto-driver: a Driver agent directs a Worker to a goal\n"
             "  /drive --rounds N <goal>  Tune max rounds\n"
+            "  /advisory <text>     Post a steering advisory to all active agents\n"
+            "  /advisory            Show the advisory board   (/advisory clear to reset)\n"
             "  /help                Show this help\n"
             "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
         )
@@ -1168,6 +1197,16 @@ class Ryu:
         )
         if memory_section:
             base_system = base_system + "\n\n" + memory_section
+
+        # Cross-agent advisories: inject a compact, token-bounded digest so the
+        # leader stays aware of what subagents (and the user) are doing in the
+        # shared source tree. Only injected when non-empty; excludes the
+        # leader's own posts to avoid echo.
+        orch = getattr(self, "orchestrator", None)
+        if orch is not None:
+            advisory_section = orch.advisory_digest(exclude="leader")
+            if advisory_section:
+                base_system = base_system + "\n\n" + advisory_section
 
         return base_system
 

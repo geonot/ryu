@@ -867,7 +867,7 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent with custom system instructions. Subagents run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test). Subagents can recursively create their own subagents up to a depth limit. Returns the new agent's ID.",
+    "description": "Create a subagent with custom system instructions. Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true to create a LEADER-TIER coordinator instead: it gets a broad toolset (orchestration, task management, memory, observability), may always delegate to its own workers regardless of depth, and is meant to plan+synthesize rather than do the grunt work itself. Returns the new agent's ID.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -878,6 +878,10 @@
         "system_prompt": {
           "type": "string",
           "description": "System instructions defining the agent's role, expertise, constraints, and output expectations"
+        },
+        "leader": {
+          "type": "boolean",
+          "description": "If true, create a leader-tier coordinator (broad toolset, may delegate to its own workers, plans+synthesizes). Default false (a restricted worker)."
         }
       },
       "required": [
@@ -967,6 +971,20 @@
       "required": [
         "agent_id"
       ]
+    }
+  },
+  {
+    "name": "advisory",
+    "description": "Post (or read) a short shared advisory so all active agents and the human stay aware of each other's activity in the SAME source tree. Post before churny/destructive actions — rebuilding, clearing caches, mass-editing files, long iterations — so peers don't misread the resulting weirdness as breakage. Call with no text to read the current board. Advisories are token-bounded and auto-expire from a small ring buffer, so they are cheap to use liberally.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The advisory message (e.g. 'rebuilding the package, expect import churn for ~1 min'). Omit to read the current advisory board instead of posting."
+        }
+      },
+      "required": []
     }
   }
 ]

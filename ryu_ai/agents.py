@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -60,6 +61,25 @@ AGENT_TOOL_NAMES = {
     "agent_send",
     "agent_list",
     "agent_get",
+    "advisory",
+}
+
+# Tools a *leader-tier* subagent may use: the full base toolset plus the
+# context/session-mutating tools that ordinary workers are denied.  Leaders
+# are long-lived coordinators, so they get observability + orchestration
+# regardless of depth.  They still cannot touch the human-only or
+# process-restarting tools (get_user_input, upgrade, finish, set_system).
+LEADER_EXTRA_TOOLS = {
+    "task_create",
+    "task_list",
+    "task_get",
+    "task_update",
+    "task_complete",
+    "task_next",
+    "memory",
+    "tool_help",
+    "apply_patch",
+    "checkpoint",
 }
 
 
@@ -83,6 +103,7 @@ class SubAgent:
     system_prompt: str
     parent_id: str | None = None
     depth: int = 1
+    leader: bool = False
     status: AgentStatus = AgentStatus.IDLE
     messages: list[dict[str, Any]] = field(default_factory=list)
     result: str = ""
@@ -90,6 +111,68 @@ class SubAgent:
     iterations: int = 0
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
+
+
+class AdvisoryBoard:
+    """A tiny, thread-safe shared bulletin for cross-agent situational awareness.
+
+    Agents working in the *same* source tree post short advisories about what
+    they are doing ("rebuilding X", "editing tools.py", "cleared the cache") so
+    peers — and the leader — don't misinterpret transient weirdness.  The human
+    can post too (via ``/advisory``) to steer everyone at once.
+
+    Context discipline is the whole point: the board is a small ring buffer and
+    renders to a hard-capped digest, so injecting it into every prompt costs a
+    bounded handful of tokens no matter how chatty agents get.
+    """
+
+    def __init__(self, maxlen: int = 12) -> None:
+        self._items: deque[dict[str, str]] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+        self._seq = 0
+
+    def post(self, source: str, text: str) -> dict[str, str]:
+        text = " ".join((text or "").split())[:240]
+        source = (source or "?").strip()[:24]
+        with self._lock:
+            # Collapse an immediate duplicate from the same source (idempotent
+            # re-posts shouldn't grow the board).
+            if self._items and self._items[-1]["from"] == source and self._items[-1]["text"] == text:
+                return dict(self._items[-1])
+            self._seq += 1
+            item = {"id": str(self._seq), "from": source, "text": text, "ts": _now()}
+            self._items.append(item)
+        return dict(item)
+
+    def list(self) -> list[dict[str, str]]:
+        with self._lock:
+            return [dict(i) for i in self._items]
+
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._items)
+            self._items.clear()
+        return n
+
+    def digest(self, max_items: int = 6, max_chars: int = 600, exclude: str | None = None) -> str:
+        """Render a compact, token-bounded digest for prompt injection.
+
+        ``exclude`` drops advisories whose source matches (an agent need not be
+        told about its own posts).  Returns ``""`` when there's nothing to say,
+        so callers inject nothing rather than an empty header.
+        """
+        with self._lock:
+            items = [i for i in self._items if i["from"] != exclude]
+        if not items:
+            return ""
+        recent = items[-max_items:]
+        lines = ["## Active advisories (peer/user situational awareness)"]
+        for i in recent:
+            lines.append(f"- [{i['from']}] {i['text']}")
+        out = "\n".join(lines)
+        if len(out) > max_chars:
+            out = out[:max_chars].rstrip() + "…"
+        return out
 
 
 def format_transcript(messages: list[dict[str, Any]], max_chars: int = 0) -> str:
@@ -147,6 +230,8 @@ class AgentOrchestrator:
         self._lock = threading.RLock()
         self._cost_lock = threading.Lock()
         self._next_id = 1
+        # Shared cross-agent situational-awareness bulletin (see AdvisoryBoard).
+        self.advisories = AdvisoryBoard()
         # UI hook: called with {"event": str, "agent_id": str} on transitions.
         # Invoked from worker threads — bridge appropriately (call_from_thread).
         self.on_event: Callable[[dict[str, Any]], None] | None = None
@@ -161,6 +246,7 @@ class AgentOrchestrator:
                     "name": a.name,
                     "parent_id": a.parent_id,
                     "depth": a.depth,
+                    "leader": a.leader,
                     "status": a.status.value,
                     "iterations": a.iterations,
                     "result": a.result,
@@ -198,6 +284,8 @@ class AgentOrchestrator:
                 return self._t_list()
             if name == "agent_get":
                 return self._t_get(inp)
+            if name == "advisory":
+                return self._t_advisory(inp, caller_id)
             return f"Error: Unknown agent tool '{name}'"
         except Exception as e:  # never let orchestration kill the main loop
             log.exception("agent tool %s failed", name)
@@ -207,6 +295,7 @@ class AgentOrchestrator:
     def _t_create(self, inp: dict, caller_id: str | None) -> str:
         name = (inp.get("name") or "").strip()
         system_prompt = (inp.get("system_prompt") or "").strip()
+        leader = bool(inp.get("leader", False))
         if not name:
             return "Error: No name provided"
         if not system_prompt:
@@ -223,13 +312,16 @@ class AgentOrchestrator:
             self._next_id += 1
             sub = SubAgent(
                 id=agent_id, name=name, system_prompt=system_prompt,
-                parent_id=caller_id, depth=depth,
+                parent_id=caller_id, depth=depth, leader=leader,
             )
             self.agents[agent_id] = sub
         self._notify("create", sub)
-        recurse = " It may delegate further (agent_create/agent_dispatch)." if depth < self.max_depth else ""
+        # Leaders can always recurse (they coordinate); workers only below cap.
+        can_recurse = leader or depth < self.max_depth
+        recurse = " It may delegate further (agent_create/agent_dispatch)." if can_recurse else ""
+        tier = "leader-tier coordinator" if leader else f"worker (depth {depth})"
         return (
-            f"Created agent {agent_id} '{name}' (depth {depth}).{recurse}\n"
+            f"Created agent {agent_id} '{name}' — {tier}.{recurse}\n"
             f"Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: \"{agent_id}\", task: \"...\"}}]}}"
         )
 
@@ -295,12 +387,41 @@ class AgentOrchestrator:
         snap = self.snapshot()
         if not snap:
             return "No agents created yet. Use agent_create to define one."
-        lines = ["ID    DEPTH  STATUS    NAME                  PARENT"]
+        lines = ["ID    TIER     STATUS    NAME                  PARENT"]
         for a in snap:
+            tier = "leader" if a.get("leader") else f"d{a['depth']}"
             lines.append(
-                f"{a['id']:<5} {a['depth']:<6} {a['status']:<9} {a['name'][:20]:<21} {a['parent_id'] or '-'}"
+                f"{a['id']:<5} {tier:<8} {a['status']:<9} {a['name'][:20]:<21} {a['parent_id'] or '-'}"
             )
         return "\n".join(lines)
+
+    # ── advisory board (cross-agent situational awareness) ────────────
+    def _t_advisory(self, inp: dict, caller_id: str | None) -> str:
+        text = (inp.get("text") or inp.get("message") or "").strip()
+        if not text:
+            # No text → treat as a read of the current board.
+            digest = self.advisories.digest(max_items=12, max_chars=1200)
+            return digest or "Advisory board is empty."
+        source = self._source_label(caller_id)
+        self.advisories.post(source, text)
+        self._notify("advisory", self.agents.get(caller_id) if caller_id else None)
+        return f"Advisory posted as [{source}]. Peers and the leader will see it on their next turn."
+
+    def _source_label(self, caller_id: str | None) -> str:
+        if not caller_id:
+            return "leader"
+        with self._lock:
+            sub = self.agents.get(caller_id)
+        return sub.name[:24] if sub else caller_id
+
+    def post_advisory(self, source: str, text: str) -> dict[str, str]:
+        """Public entry: leader/user/TUI post an advisory directly."""
+        item = self.advisories.post(source, text)
+        self._notify("advisory", None)
+        return item
+
+    def advisory_digest(self, exclude: str | None = None, max_items: int = 6, max_chars: int = 600) -> str:
+        return self.advisories.digest(max_items=max_items, max_chars=max_chars, exclude=exclude)
 
     def _t_get(self, inp: dict) -> str:
         agent_id = (inp.get("agent_id") or "").strip()
@@ -392,26 +513,50 @@ class AgentOrchestrator:
     # ── helpers ───────────────────────────────────────────────────────
     def _tools_for(self, sub: SubAgent) -> list[dict[str, Any]]:
         allowed = set(SUBAGENT_BASE_TOOLS)
-        if sub.depth < self.max_depth:
+        # Everyone can post advisories — it's the shared-awareness primitive.
+        allowed.add("advisory")
+        if sub.leader:
+            # Leaders coordinate: full orchestration + planning/observability,
+            # and they may always delegate regardless of depth.
+            allowed |= AGENT_TOOL_NAMES | LEADER_EXTRA_TOOLS
+        elif sub.depth < self.max_depth:
             allowed |= AGENT_TOOL_NAMES
         return [t for t in self.agent.config.tools if t.get("name") in allowed]
 
     def _system_for(self, sub: SubAgent) -> str:
+        can_recurse = sub.leader or sub.depth < self.max_depth
         recurse = (
             "You may delegate sub-work: agent_create defines a helper with its own "
-            "system instructions, agent_dispatch runs tasks on helpers (in parallel)."
-            if sub.depth < self.max_depth
+            "system instructions (pass leader:true to make it a coordinator), "
+            "agent_dispatch runs tasks on helpers (in parallel)."
+            if can_recurse
             else "You may NOT create further subagents — complete the work yourself."
         )
+        role = (
+            f"You are LEADER-TIER agent '{sub.name}' (id {sub.id}) — a coordinator "
+            "that plans, delegates to workers, and synthesizes their results"
+            if sub.leader
+            else f"You are subagent '{sub.name}' (id {sub.id}, depth {sub.depth})"
+        )
+        advisory = (
+            "You SHARE this source tree with other agents and the human. Before "
+            "large/destructive actions (rebuilds, cache clears, mass edits) post an "
+            "`advisory` so peers don't misread the churn; check incoming advisories "
+            "below before assuming something is broken."
+        )
+        # Compact, token-bounded peer/user awareness digest (excludes self).
+        digest = self.advisory_digest(exclude=sub.name[:24])
+        digest_block = f"\n\n{digest}" if digest else ""
         return (
-            f"You are subagent '{sub.name}' (id {sub.id}, depth {sub.depth}) working "
-            f"under a leader agent in `{Path.cwd()}`.\n"
+            f"{role} working under a leader in `{Path.cwd()}`.\n"
             "No human is available — never ask for user input; work autonomously.\n"
             "When your task is complete, reply with a final plain-text report and no "
             "tool calls; that text is returned verbatim to your leader.\n"
+            f"{advisory}\n"
             f"{recurse}\n"
             "--- OPERATOR INSTRUCTIONS ---\n"
             f"{sub.system_prompt}"
+            f"{digest_block}"
         )
 
     def _record_cost(self, resp: dict[str, Any]) -> None:
@@ -435,6 +580,7 @@ class AgentOrchestrator:
                 "name": sub.name,
                 "parent_id": sub.parent_id,
                 "depth": sub.depth,
+                "leader": sub.leader,
                 "status": sub.status.value,
                 "iterations": sub.iterations,
                 "system_prompt": sub.system_prompt,
@@ -446,11 +592,15 @@ class AgentOrchestrator:
         except Exception:
             log.debug("failed to persist agent %s", sub.id, exc_info=True)
 
-    def _notify(self, event: str, sub: SubAgent) -> None:
+    def _notify(self, event: str, sub: SubAgent | None) -> None:
         cb = self.on_event
         if cb is None:
             return
         try:
-            cb({"event": event, "agent_id": sub.id, "status": sub.status.value})
+            cb({
+                "event": event,
+                "agent_id": sub.id if sub else None,
+                "status": sub.status.value if sub else None,
+            })
         except Exception:
             log.debug("agent event callback failed", exc_info=True)

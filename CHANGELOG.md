@@ -1,4 +1,5 @@
 # Changelog
+- **[204]** (2026-06-13 22:04) Clean up /help menu: remove /models cheap|top, /rollback, /retry, /notes, /checkpoint, --no-tools from /drive, /audit, /free-refresh → /free refresh [force], remove fast option and blacklist subcommand from /free
 - **[203]** (2026-06-13 21:45) fix: collapsed right panes now use height:2 so border-top doesn't eat the PaneHeader row
 - **[202]** (2026-06-13 21:39) tui: fix right-panel layout - file tree visible, collapse reorder, pane sinking
 - **[200]** (2026-06-13 21:17) fix: enforce tool_use/tool_result pairing before every API send
