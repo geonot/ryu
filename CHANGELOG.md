@@ -1,4 +1,17 @@
 # Changelog
+- **[205]** (2026-06-15 08:34) feat: leader-tier subagents + cross-agent advisory board
+
+- agents.py: SubAgent.leader flag; AdvisoryBoard (capped ring buffer, dedupe,
+  token-bounded digest); orchestrator post_advisory/advisory_digest/_t_advisory;
+  LEADER_EXTRA_TOOLS so leaders get full orchestration+task+memory toolset and
+  can always delegate; _system_for injects exclude-self advisory digest + role;
+  every agent can post advisories.
+- tools.json: agent_create gains leader:bool param; new advisory tool (post/read).
+- tools.py: advisory handler + format_tool_call entry.
+- core.py: /advisory slash command (post/read/clear); leader advisory digest
+  injected into system prompt (token-capped, only when non-empty); /help entry.
+- tui.py: AgentPanel marks leaders with ♦; selecting an agent toggles main panel.
+- Context-minimal: digest hard-capped to ~600 chars, deduped, dropped when empty.
 - **[204]** (2026-06-13 22:04) Clean up /help menu: remove /models cheap|top, /rollback, /retry, /notes, /checkpoint, --no-tools from /drive, /audit, /free-refresh → /free refresh [force], remove fast option and blacklist subcommand from /free
 - **[203]** (2026-06-13 21:45) fix: collapsed right panes now use height:2 so border-top doesn't eat the PaneHeader row
 - **[202]** (2026-06-13 21:39) tui: fix right-panel layout - file tree visible, collapse reorder, pane sinking

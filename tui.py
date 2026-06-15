@@ -1361,6 +1361,11 @@ class RyuTUI(App):
             if freed:
                 self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
                 self._update_status()
+            # Enforce tool_use ⇔ tool_result pairing before every API send.
+            # Mirrors core.py's send_user_message guard: orphaned tool_use
+            # blocks left by an interrupted loop (e.g. finish, exception,
+            # rollback) would otherwise cause a 400 from the Anthropic API.
+            self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
                 augmented_system = self.ryu._build_system_prompt()
@@ -1409,6 +1414,8 @@ class RyuTUI(App):
             context_cleared = False
             compaction_triggered = False
             compaction_summary = ""
+            finish_triggered = False
+            finish_payload = ""
 
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
@@ -1469,10 +1476,12 @@ class RyuTUI(App):
 
                 if sig.action is ToolAction.FINISH:
                     self._update_tool(tb, "Finished ✓")
-                    self._add_summary_card(sig.payload, title="finish")
-                    self._update_status()
-                    # Context preserved — just stop the loop
-                    return
+                    finish_triggered = True
+                    finish_payload = sig.payload
+                    # Add result for the finish tool_use so the message list
+                    # stays protocol-valid (tool_use must have a tool_result).
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
+                    break
 
                 if sig.action is ToolAction.TASK_DONE:
                     self._update_tool(tb, "Task complete ✓")
@@ -1513,6 +1522,20 @@ class RyuTUI(App):
 
                 # Continue in the TUI async loop
                 self._process_message("Compaction complete. Continue.")
+                return
+
+            if finish_triggered:
+                # Flush the tool_result(s) accumulated so far (including the
+                # finish result added above) so the message list stays
+                # protocol-valid, then stop — context is preserved.
+                result_ids = {r["tool_use_id"] for r in tool_results}
+                for tu in tool_uses:
+                    if tu["id"] not in result_ids:
+                        tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "(skipped: finish triggered)"})
+                if tool_results:
+                    self.ryu.messages.append({"role": "user", "content": tool_results})
+                self._add_summary_card(finish_payload, title="finish")
+                self._update_status()
                 return
 
             result_ids = {r["tool_use_id"] for r in tool_results}
