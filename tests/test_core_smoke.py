@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from ryu_ai.context import ContextManager
 from ryu_ai.core import Ryu
+from ryu_ai.sessions import SessionManager
 from ryu_ai.tools import ToolExecutor
 
 from .conftest import FakeBackend
@@ -22,14 +23,16 @@ def _make_ryu(base_config, responses) -> Ryu:
     ryu.config.tools = []
     ryu.allow_user_input = False
     ryu.api = FakeBackend(responses)
-    ryu.messages = []
-    ryu._undo_history = {}
-    ryu.system_mode = "code"
     ryu.session_cost = 0.0
     ryu.active_package = None
     ryu._system_prompt_cache = "SYSTEM"
     ryu._system_prompt_mtime = 0.0
-    ryu.context_mgr = ContextManager(base_config, ryu.api)
+    # messages / context_mgr / system_mode / _undo_history are delegated to the
+    # active Session, so build the SessionManager before touching them.
+    ryu.sessions = SessionManager(ContextManager(base_config, ryu.api))
+    ryu.messages = []
+    ryu._undo_history = {}
+    ryu.system_mode = "code"
     ryu.tool_executor = ToolExecutor(ryu)
     return ryu
 

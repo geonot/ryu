@@ -42,8 +42,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-13T21:33:52+00:00",
-      "ts_accessed": "2026-06-13T21:33:52+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-06-15T13:40:52+00:00",
+      "access_count": 1
     },
     "advisory_leader_feature_design": {
       "key": "advisory_leader_feature_design",
@@ -59,8 +59,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T08:30:15+00:00",
-      "ts_accessed": "2026-06-15T08:30:15+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-06-15T13:40:52+00:00",
+      "access_count": 1
     },
     "advisory_leader_feature_done": {
       "key": "advisory_leader_feature_done",
@@ -76,8 +76,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T08:33:46+00:00",
-      "ts_accessed": "2026-06-15T08:33:46+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-06-15T13:40:58+00:00",
+      "access_count": 2
     },
     "drive_unit_peer_msg_design": {
       "key": "drive_unit_peer_msg_design",
@@ -93,8 +93,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T10:24:52+00:00",
-      "ts_accessed": "2026-06-15T10:24:52+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-06-15T13:40:52+00:00",
+      "access_count": 1
     },
     "drive_unit_peer_msg_done": {
       "key": "drive_unit_peer_msg_done",
@@ -110,7 +110,24 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T10:30:40+00:00",
-      "ts_accessed": "2026-06-15T10:30:40+00:00",
+      "ts_accessed": "2026-06-15T13:40:52+00:00",
+      "access_count": 1
+    },
+    "interactive_sessions_done": {
+      "key": "interactive_sessions_done",
+      "value": "SHIPPED [212]: Switchable interactive primary/leader sessions in agents pane (task 27). New ryu_ai/sessions.py (Session dataclass + SessionManager: main id=\"0\" uncloseable, create/switch/close/rename/snapshot, fallback-on-close). Ryu.__init__ builds self.sessions=SessionManager(ContextManager); messages/context_mgr/system_mode/_undo_history are now @property delegating to sessions.active so the whole conversation loop is session-agnostic (self.messages=[] routes via setter). New Ryu.new_session() + _cmd_session() + /session|/sessions slash cmd (list|new|switch|close|rename). TUI (tui.py): AgentPanel.refresh_agents(snapshot, sessions) renders a 'sessions' tier (only when >1) above 'subagents'; items carry session_id vs agent_id. _on_agent_selected routes session rows to _switch_session. Per-session scrollback: _add_message/_add_tool/_add_summary_card/_add_context_divider append render records to sessions.active.scrollback; _rebuild_conversation replays them on switch; _update_tool mutates the stashed record. _switch_session/_spawn_session guarded against switching while _processing (worker writes active session). Bindings: Ctrl+N new session, Ctrl+Tab next. /session intercepted in TUI handle_submit for focus+scrollback swap. Tests: tests/test_sessions.py (11). test_core_smoke._make_ryu updated to build SessionManager before property access.",
+      "kind": "fact",
+      "tags": [
+        "sessions",
+        "tui",
+        "agents",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T13:51:02+00:00",
+      "ts_accessed": "2026-06-15T13:51:02+00:00",
       "access_count": 0
     }
   }

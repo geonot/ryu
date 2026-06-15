@@ -21,6 +21,7 @@ from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_A
 from .context import ContextManager
 from .memory import MemoryStore
 from .metadata import MetadataStore
+from .sessions import SessionManager
 from .tools import ToolExecutor
 
 log = logging.getLogger("ryu")
@@ -102,11 +103,13 @@ class Ryu:
         elif not self.config.model and _aliases:
             _default_alias = "sonnet" if self.api.backend_name in ("bedrock", "aws") else "elephant" if self.api.backend_name == "openrouter" else "sonnet"
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
-        self.messages: List[dict[str, Any]] = []
-        self._undo_history: dict[str, list[str]] = {}
-        self.system_mode: str = "code"
         self.session_cost: float = 0.0
-        self.context_mgr = ContextManager(self.config, self.api)
+        # Interactive top-level sessions. The active session owns the live
+        # `messages` / `context_mgr` / `system_mode` / `_undo_history`, exposed
+        # below as properties so the whole conversation loop stays agnostic of
+        # which session it is operating on. Session "0" ("main") is the
+        # original primary and can never be closed.
+        self.sessions = SessionManager(ContextManager(self.config, self.api))
         self.tool_executor = ToolExecutor(self)
         # Multi-agent orchestration: leader-dispatched parallel subagents
         self.orchestrator = AgentOrchestrator(self)
@@ -139,6 +142,95 @@ class Ryu:
                     "default_package '%s' not found in packages config",
                     self.config.default_package,
                 )
+
+    # ── active-session delegation ──────────────────────────────────────
+    # `messages`, `context_mgr`, `system_mode` and `_undo_history` live on the
+    # active Session. The entire conversation loop reads/writes these as plain
+    # attributes; the property setters keep them routed to the active session,
+    # so `self.messages = []` (clear/compact/focus) mutates only that session.
+    @property
+    def messages(self) -> List[dict[str, Any]]:
+        return self.sessions.active.messages
+
+    @messages.setter
+    def messages(self, value: List[dict[str, Any]]) -> None:
+        self.sessions.active.messages = value
+
+    @property
+    def context_mgr(self) -> ContextManager:
+        return self.sessions.active.context_mgr
+
+    @context_mgr.setter
+    def context_mgr(self, value: ContextManager) -> None:
+        self.sessions.active.context_mgr = value
+
+    @property
+    def system_mode(self) -> str:
+        return self.sessions.active.system_mode
+
+    @system_mode.setter
+    def system_mode(self, value: str) -> None:
+        self.sessions.active.system_mode = value
+
+    @property
+    def _undo_history(self) -> dict[str, list[str]]:
+        return self.sessions.active.undo_history
+
+    @_undo_history.setter
+    def _undo_history(self, value: dict[str, list[str]]) -> None:
+        self.sessions.active.undo_history = value
+
+    # ── session management ─────────────────────────────────────────────
+    def new_session(self, name: str | None = None):
+        """Spawn a new interactive top-level session with its own context.
+
+        Does NOT switch to it — the caller (TUI) decides when to switch so it
+        can snapshot the current scrollback first.
+        """
+        return self.sessions.create(ContextManager(self.config, self.api), name=name)
+
+    def _cmd_session(self, arg: str) -> str:
+        """`/session` — list / new / switch / close / rename interactive sessions.
+
+        Note: in the TUI the actual focus-switch + scrollback swap is handled by
+        the front-end (it intercepts /session). This core handler is the
+        headless/REPL fallback and the source of truth for list/new/close.
+        """
+        parts = arg.split(None, 1)
+        sub = parts[0].lower() if parts else "list"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if sub in ("", "list", "ls"):
+            lines = ["Sessions:"]
+            for s in self.sessions.snapshot(self.api.count_tokens_estimate):
+                mark = "*" if s["active"] else " "
+                tag = " (main)" if s["main"] else ""
+                lines.append(
+                    f"  {mark} {s['id']}: {s['name']}{tag} — "
+                    f"{s['messages']} msgs, ~{s['tokens']:,} tok"
+                )
+            return "\n".join(lines)
+        if sub == "new":
+            sess = self.new_session(name=rest or None)
+            self.sessions.switch(sess.id)
+            return f"Created and switched to session '{sess.id}' ({sess.name})."
+        if sub in ("switch", "go"):
+            if not self.sessions.switch(rest):
+                return f"No such session '{rest}'."
+            return f"Switched to session '{rest}' ({self.sessions.active.name})."
+        if sub in ("close", "rm"):
+            ok, msg = self.sessions.close(rest)
+            return msg
+        if sub == "rename":
+            rn = rest.split(None, 1)
+            if len(rn) < 2:
+                return "Usage: /session rename <id> <new name>"
+            if not self.sessions.rename(rn[0], rn[1]):
+                return f"No such session '{rn[0]}'."
+            return f"Renamed session '{rn[0]}' to '{rn[1]}'."
+        return (
+            "Usage: /session [list | new [name] | switch <id> | "
+            "close <id> | rename <id> <name>]"
+        )
 
     # ── cost tracking ─────────────────────────────────────────────────
     def _record_cost(self, resp: dict[str, Any]) -> None:
@@ -221,6 +313,8 @@ class Ryu:
             return self._cmd_drive(arg, progress_callback=progress_callback)
         elif cmd == "/advisory":
             return self._cmd_advisory(arg)
+        elif cmd == "/session" or cmd == "/sessions":
+            return self._cmd_session(arg)
         return None  # not a known command
 
     def _cmd_advisory(self, arg: str) -> str:
@@ -848,6 +942,11 @@ class Ryu:
             "   the drive_start / drive_status / drive_close tools)\n"
             "  /advisory <text>     Post a steering advisory to all active agents\n"
             "  /advisory            Show the advisory board   (/advisory clear to reset)\n"
+            "  /session             List interactive top-level sessions\n"
+            "  /session new [name]  Spawn a new session and switch to it (TUI: Ctrl+N)\n"
+            "  /session switch <id> Switch focus to a session (TUI: Ctrl+Tab cycles)\n"
+            "  /session close [id]  Close a session (cannot close main)\n"
+            "  /session rename <id> <name>  Rename a session\n"
             "  /help                Show this help\n"
             "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
         )

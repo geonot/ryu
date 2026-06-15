@@ -676,7 +676,18 @@ class TaskPanel(Vertical):
 
 
 class AgentPanel(Vertical):
-    """Live agent list — leader + subagents. Selecting switches the center view."""
+    """Live agent list — interactive sessions + subagents.
+
+    The pane has two tiers:
+      * **sessions** — N human-driven top-level conversations. Selecting one
+        makes it the *active* session: input routes to it and the conversation
+        view swaps to its scrollback.
+      * **subagents** — non-interactive dispatched workers. Selecting one shows
+        a read-only transcript in the center view.
+
+    List items carry either ``session_id`` (a session row) or ``agent_id`` (a
+    subagent row) so the app's selection handler can tell them apart.
+    """
 
     _STATUS_GLYPHS = {"running": "▶", "done": "✓", "error": "✗", "idle": "○"}
 
@@ -688,16 +699,47 @@ class AgentPanel(Vertical):
         yield PaneHeader("agents", "agent-panel", classes="pane-header")
         yield ListView(id="agent-list")
 
-    def refresh_agents(self, snapshot: list[dict]) -> None:
-        sig = tuple((a["id"], a["status"], a["iterations"], a.get("leader", False)) for a in snapshot)
+    def refresh_agents(self, snapshot: list[dict], sessions: list[dict] | None = None) -> None:
+        sessions = sessions or []
+        sig = (
+            tuple((s["id"], s["name"], s["active"], s["messages"]) for s in sessions),
+            tuple((a["id"], a["status"], a["iterations"], a.get("leader", False)) for a in snapshot),
+        )
         if sig == self._signature:
             return
         self._signature = sig
         lv = self.query_one("#agent-list", ListView)
+        # Preserve the highlighted row across rebuilds so the cursor doesn't
+        # jump while the user is navigating.
+        prev_index = lv.index
         lv.clear()
-        leader = ListItem(Label("● leader (orchestrator)", markup=False))
-        leader.agent_id = None
-        lv.append(leader)
+
+        # ── sessions tier ──────────────────────────────────────────────
+        if sessions:
+            hdr = ListItem(Label("── sessions ──", markup=False))
+            hdr.session_id = None
+            hdr.agent_id = None
+            hdr.disabled = True
+            lv.append(hdr)
+            for s in sessions:
+                dot = "●" if s["active"] else "○"
+                tag = " (main)" if s["main"] else ""
+                label = Label(
+                    f"{dot} {s['id']}: {s['name'][:18]}{tag}  ({s['messages']})",
+                    markup=False,
+                )
+                item = ListItem(label)
+                item.session_id = s["id"]
+                item.agent_id = None
+                lv.append(item)
+
+        # ── subagents tier ─────────────────────────────────────────────
+        if snapshot:
+            hdr2 = ListItem(Label("── subagents ──", markup=False))
+            hdr2.session_id = None
+            hdr2.agent_id = None
+            hdr2.disabled = True
+            lv.append(hdr2)
         for a in snapshot:
             indent = "  " * max(0, a["depth"] - 1)
             glyph = self._STATUS_GLYPHS.get(a["status"], "○")
@@ -710,7 +752,11 @@ class AgentPanel(Vertical):
             )
             item = ListItem(label)
             item.agent_id = a["id"]
+            item.session_id = None
             lv.append(item)
+
+        if prev_index is not None and 0 <= prev_index < len(lv):
+            lv.index = prev_index
 
 
 class AgentTranscript(_CopyableMixin):
@@ -1322,6 +1368,8 @@ class RyuTUI(App):
         Binding("ctrl+right", "widen_right", "Wider", show=False),
         Binding("ctrl+left", "narrow_right", "Narrower", show=False),
         Binding("escape", "show_conversation", "Chat", show=False),
+        Binding("ctrl+n", "new_session", "New session"),
+        Binding("ctrl+tab", "next_session", "Next session", show=False),
     ]
 
     # Right-column width bounds (cells).
@@ -1464,7 +1512,14 @@ class RyuTUI(App):
             pass
         try:
             snapshot = self.ryu.orchestrator.snapshot() if self.ryu else []
-            self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot)
+            sessions = (
+                self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate)
+                if self.ryu else []
+            )
+            # Only surface the sessions tier once a second session exists, so
+            # single-session use stays visually identical to before.
+            sess_arg = sessions if len(sessions) > 1 else []
+            self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot, sess_arg)
             if self._viewing_agent:
                 transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
                 self.query_one("#agent-view", AgentTranscript).show(transcript)
@@ -1631,11 +1686,17 @@ class RyuTUI(App):
 
     @on(ListView.Selected, "#agent-list")
     def _on_agent_selected(self, event: ListView.Selected) -> None:
+        # Session row → switch the active interactive session.
+        session_id = getattr(event.item, "session_id", None)
+        if session_id is not None:
+            self._switch_session(session_id)
+            return
         agent_id = getattr(event.item, "agent_id", None)
         if agent_id is None:
-            # Leader selected → orchestrator conversation
+            # Header row or leader → show the active conversation.
             self._show_view("conversation")
             return
+        # Subagent row → read-only transcript.
         self._viewing_agent = agent_id
         transcript = self.ryu.orchestrator.get_transcript(agent_id)
         view = self.query_one("#agent-view", AgentTranscript)
@@ -1653,6 +1714,18 @@ class RyuTUI(App):
             active_package=self.ryu.active_package or "",
         )
 
+    # ── per-session scrollback records ──────────────────────────────────
+    # Each interactive session has its own visible conversation. We record a
+    # lightweight description of every mounted block so we can tear down and
+    # rebuild the conversation pane when the user switches sessions. ToolBlock
+    # records keep a mutable dict so live output updates are captured too.
+    def _scrollback(self) -> list:
+        """Render-record list for the *active* session (lazily created)."""
+        sess = self.ryu.sessions.active
+        if not isinstance(sess.scrollback, list):
+            sess.scrollback = []
+        return sess.scrollback
+
     def _add_message(self, content: str, role: str) -> None:
         # NOTE: no explicit scroll_end — the pane is anchored (see on_mount),
         # so it follows new content only while the user is at the bottom.
@@ -1662,6 +1735,7 @@ class RyuTUI(App):
         block.add_class(role)
         block.border_title = "user" if role == "user" else "assistant"
         pane.mount(block)
+        self._scrollback().append({"kind": "message", "content": content, "role": role})
         # Don't steal focus from the input while the agent is running
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
@@ -1672,6 +1746,7 @@ class RyuTUI(App):
         card = SummaryCard(content)
         card.border_title = title
         pane.mount(card)
+        self._scrollback().append({"kind": "summary", "content": content, "title": title})
 
     def _add_context_divider(self, label: str) -> None:
         """Mark a context boundary in the scrollback instead of wiping it."""
@@ -1679,6 +1754,7 @@ class RyuTUI(App):
         divider = Static(f"──────── {label} ────────", markup=False)
         divider.add_class("context-divider")
         pane.mount(divider)
+        self._scrollback().append({"kind": "divider", "label": label})
 
     def _tool_desc(self, tool_name: str, tool_input: dict) -> tuple[str, str]:
         """Return (preview, full) descriptions for a tool invocation.
@@ -1700,10 +1776,91 @@ class RyuTUI(App):
         pane = self.query_one("#conversation", ConversationPane)
         block = ToolBlock(tool_name, output, full_command=full_command)
         pane.mount(block)
+        rec = {
+            "kind": "tool",
+            "tool_name": tool_name,
+            "output": output,
+            "full_command": full_command,
+        }
+        self._scrollback().append(rec)
+        # Stash the record on the block so live output updates land in it too.
+        block._record = rec
         return block
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
         block.update_output(output)
+        rec = getattr(block, "_record", None)
+        if rec is not None:
+            rec["output"] = output
+
+    # ── session switching ───────────────────────────────────────────────
+    def _rebuild_conversation(self) -> None:
+        """Tear down the conversation pane and replay the active session's records."""
+        pane = self.query_one("#conversation", ConversationPane)
+        # Remove every existing conversation child (messages, tools, dividers,
+        # startup config card, etc.) and replay from the active session.
+        for child in list(pane.children):
+            child.remove()
+        for rec in self._scrollback():
+            kind = rec.get("kind")
+            if kind == "message":
+                block = MessageBlock(rec["content"], rec["role"])
+                block.add_class(rec["role"])
+                block.border_title = "user" if rec["role"] == "user" else "assistant"
+                pane.mount(block)
+            elif kind == "summary":
+                card = SummaryCard(rec["content"])
+                card.border_title = rec.get("title", "complete")
+                pane.mount(card)
+            elif kind == "divider":
+                divider = Static(f"──────── {rec['label']} ────────", markup=False)
+                divider.add_class("context-divider")
+                pane.mount(divider)
+            elif kind == "tool":
+                block = ToolBlock(
+                    rec["tool_name"], rec.get("output"), full_command=rec.get("full_command")
+                )
+                block._record = rec
+                pane.mount(block)
+
+    def _switch_session(self, session_id: str) -> None:
+        """Make ``session_id`` the active session and swap the conversation view.
+
+        The current session's scrollback is already kept up to date as records
+        are appended, so switching is just: flip the active pointer, rebuild the
+        pane from the new session's records, and refocus input.
+        """
+        if session_id == self.ryu.sessions.active_id:
+            self._show_view("conversation")
+            return
+        if self._processing:
+            # The running worker mutates the active session's messages; switching
+            # mid-run would misroute its output. Block until it settles.
+            self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
+            return
+        if not self.ryu.sessions.switch(session_id):
+            self.notify(f"No such session '{session_id}'", timeout=2.0)
+            return
+        self._show_view("conversation")
+        self._rebuild_conversation()
+        sess = self.ryu.sessions.active
+        if not self._scrollback():
+            # Fresh session — give it a hello banner so the pane isn't blank.
+            self._add_message(
+                f"[session '{sess.name}' — fresh context. Type to begin.]", "assistant"
+            )
+        self._update_status()
+        self._refresh_panels()
+        self.query_one("#user-input", ChatInput).focus()
+
+    def _spawn_session(self, name: str | None = None) -> None:
+        """Create a new interactive session and switch focus to it."""
+        if self._processing:
+            self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
+            return
+        sess = self.ryu.new_session(name=name)
+        self._switch_session(sess.id)
+        self.notify(f"New session '{sess.name}' (id {sess.id})", timeout=2.0)
 
     def _do_restart(self) -> None:
         """Re-exec the current process to pick up newly installed code."""
@@ -1751,6 +1908,14 @@ class RyuTUI(App):
 
         # ── Case 3: normal idle submission ──
         if text.startswith("/"):
+            # /session is front-end owned: switching focus + swapping the
+            # conversation scrollback must happen on the UI thread, not in the
+            # headless core handler.
+            cmd = text.split(None, 1)[0].lower()
+            if cmd in ("/session", "/sessions"):
+                self._add_message(text, "user")
+                self._handle_session_command(text)
+                return
             self._add_message(text, "user")
             self._process_slash_command(text)
             return
@@ -1786,6 +1951,64 @@ class RyuTUI(App):
             self._add_message(f"Command error: {str(e)}", "assistant")
         finally:
             self._set_processing(False)
+
+    def _handle_session_command(self, text: str) -> None:
+        """Front-end `/session` handler: list / new / switch / close / rename.
+
+        For mutating ops that change focus (new/switch) we drive the UI swap
+        directly. List/close/rename delegate to core and echo the result.
+        """
+        parts = text.split(None, 2)
+        sub = parts[1].lower() if len(parts) > 1 else "list"
+        rest = parts[2].strip() if len(parts) > 2 else ""
+        mgr = self.ryu.sessions
+        if sub in ("list", "ls"):
+            self._add_message(self.ryu._cmd_session("list"), "assistant")
+            return
+        if sub == "new":
+            self._spawn_session(name=rest or None)
+            return
+        if sub in ("switch", "go"):
+            if not mgr.exists(rest):
+                self._add_message(f"No such session '{rest}'.", "assistant")
+                return
+            self._switch_session(rest)
+            return
+        if sub in ("close", "rm"):
+            target = rest or mgr.active_id
+            switch_away = target == mgr.active_id
+            ok, msg = mgr.close(target)
+            self._add_message(msg, "assistant")
+            if ok and switch_away:
+                # We closed the active session; rebuild for the new active one.
+                self._rebuild_conversation()
+                self._update_status()
+            self._refresh_panels()
+            return
+        if sub == "rename":
+            self._add_message(self.ryu._cmd_session(f"rename {rest}"), "assistant")
+            self._refresh_panels()
+            return
+        self._add_message(
+            "Usage: /session [list | new [name] | switch <id> | close [id] | rename <id> <name>]",
+            "assistant",
+        )
+
+    def action_new_session(self) -> None:
+        """Ctrl+N — spawn a fresh interactive session and focus it."""
+        self._spawn_session()
+
+    def action_next_session(self) -> None:
+        """Ctrl+Tab — cycle focus to the next interactive session."""
+        order = [s["id"] for s in self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate)]
+        if len(order) < 2:
+            return
+        cur = self.ryu.sessions.active_id
+        try:
+            nxt = order[(order.index(cur) + 1) % len(order)]
+        except ValueError:
+            nxt = order[0]
+        self._switch_session(nxt)
 
     @work(exclusive=True)
     async def _process_message(self, text: str) -> None:

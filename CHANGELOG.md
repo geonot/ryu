@@ -1,4 +1,5 @@
 # Changelog
+- **[211]** (2026-06-15 11:41) tui: fix file-tree reload (preserve expand/cursor), add Ctrl+P fuzzy file finder modal, multi-document editor with esc-close and ctrl+left/right paging
 - **[210]** (2026-06-15 10:30) feat: peer/leader agent messaging + supervised background drive units (drive_start/status/close)
 - **[210]** feat: peer/leader messaging + supervised background drive units
 
