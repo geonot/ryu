@@ -394,8 +394,8 @@ class EditorArea(TextArea):
     Key handling:
       ^S            save this document
       esc           close this document (and reveal the next, or the chat)
-      ctrl+right    page to the next open document
-      ctrl+left     page to the previous open document
+      ctrl+.        page to the next open document
+      ctrl+,        page to the previous open document
     """
 
     BINDINGS = [
@@ -415,12 +415,12 @@ class EditorArea(TextArea):
             event.stop()
             self.app.query_one("#editor", FileEditorPanel).close_current()
             return
-        if event.key == "ctrl+right":
+        if event.key == "ctrl+period":
             event.prevent_default()
             event.stop()
             self.app.query_one("#editor", FileEditorPanel).page(1)
             return
-        if event.key == "ctrl+left":
+        if event.key == "ctrl+comma":
             event.prevent_default()
             event.stop()
             self.app.query_one("#editor", FileEditorPanel).page(-1)
@@ -441,7 +441,7 @@ class FileEditorPanel(Vertical):
 
     Each opened file gets its own ``EditorArea`` stacked into an inner
     ``ContentSwitcher`` so documents open "on top of each other". Paging
-    (ctrl+left / ctrl+right) flips between them; esc closes the visible one
+    (ctrl+, / ctrl+.) flips between them; esc closes the visible one
     and reveals the next (or the conversation when none remain).
     """
 
