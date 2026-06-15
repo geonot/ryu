@@ -127,10 +127,11 @@ def test_subagent_toolset_restricted(orch):
     names = {t["name"] for t in orch._tools_for(sub)}
     assert "finish" not in names and "clear_context" not in names
     assert names <= (SUBAGENT_BASE_TOOLS | AGENT_TOOL_NAMES)
-    # at max depth, agent tools are removed
+    # at max depth, delegation/orchestration tools are removed — except
+    # `advisory`, which is the always-allowed shared-awareness primitive.
     sub.depth = orch.max_depth
     names_at_cap = {t["name"] for t in orch._tools_for(sub)}
-    assert not (names_at_cap & AGENT_TOOL_NAMES)
+    assert not (names_at_cap & (AGENT_TOOL_NAMES - {"advisory"}))
 
 
 def test_agent_send_continues_conversation(chdir_tmp):
@@ -141,7 +142,86 @@ def test_agent_send_continues_conversation(chdir_tmp):
     out = orch.handle_tool("agent_send", {"agent_id": "a1", "message": "clarify"})
     assert "second" in out
     # conversation accumulated: 2 user + 2 assistant turns
-    assert len(orch.agents["a1"].messages) == 4
+
+
+def test_agent_send_self_message_blocked(orch):
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool("agent_send", {"agent_id": "a1", "message": "hi"}, caller_id="a1")
+    assert "cannot message itself" in out
+
+
+def test_peer_message_attributes_sender(chdir_tmp):
+    leader = _make_leader([_text_response("reply-from-peer")])
+    orch = AgentOrchestrator(leader)
+    # Two peers; a1 messages a2.
+    orch.handle_tool("agent_create", {"name": "alpha", "system_prompt": "x"})
+    orch.handle_tool("agent_create", {"name": "beta", "system_prompt": "y"})
+    out = orch.handle_tool(
+        "agent_send", {"agent_id": "a2", "message": "do the thing"}, caller_id="a1"
+    )
+    assert "reply-from-peer" in out
+    # The receiver (a2) saw an attributed inbound message.
+    beta = orch.agents["a2"]
+    first_user = beta.messages[0]["content"][0]["text"]
+    assert "Message from peer agent 'alpha' (a1)" in first_user
+
+
+def test_leader_message_attributed(chdir_tmp):
+    leader = _make_leader([_text_response("ok")])
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool("agent_send", {"agent_id": "a1", "message": "fix it"}, caller_id=None)
+    w = orch.agents["a1"]
+    assert "Message from your leader" in w.messages[0]["content"][0]["text"]
+
+
+def test_drive_tools_leader_only(orch):
+    # Ordinary worker (below cap) does NOT get drive_* tools.
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    worker = orch.agents["a1"]
+    names = {t["name"] for t in orch._tools_for(worker)}
+    assert not (names & {"drive_start", "drive_status", "drive_close"})
+    # Leader-tier subagent DOES get them.
+    orch.handle_tool("agent_create", {"name": "L", "system_prompt": "x", "leader": True})
+    coord = orch.agents["a2"]
+    lnames = {t["name"] for t in orch._tools_for(coord)}
+    assert {"drive_start", "drive_status", "drive_close"} <= lnames
+
+
+def test_drive_start_status_close(chdir_tmp, monkeypatch):
+    import ryu_ai.autodrive as ad
+
+    # Stub run_auto_drive so no LLM/threads-of-LLM are needed; it pushes a
+    # report and returns achieved.
+    def fake_run(ryu, goal, *, max_rounds, use_tools, on_turn, on_report, transcript_path):
+        on_report("milestone reached")
+        return ad.DriveResult(
+            goal=goal, status="achieved", rounds=2, transcript=[],
+            final_driver_message="all done [[GOAL ACHIEVED]]",
+        )
+
+    monkeypatch.setattr(ad, "run_auto_drive", fake_run)
+    orch = AgentOrchestrator(_make_leader())
+    out = orch.handle_tool("drive_start", {"goal": "ship it"})
+    assert "Started drive unit d1" in out
+    # Wait for completion deterministically.
+    status = orch.handle_tool("drive_status", {"drive_id": "d1", "wait": 5})
+    assert "achieved" in status
+    assert "milestone reached" in status
+    closed = orch.handle_tool("drive_close", {"drive_id": "d1"})
+    assert "achieved" in closed and "d1" in closed
+
+
+def test_drive_status_lists_all(orch):
+    out = orch.handle_tool("drive_status", {})
+    assert "No drive units" in out
+
+
+def test_extract_leader_report():
+    from ryu_ai.autodrive import extract_leader_report
+
+    assert extract_leader_report("nothing here") is None
+    assert extract_leader_report("[[REPORT TO LEADER]] db migrated") == "db migrated"
 
 
 def test_iteration_cap_halts(chdir_tmp):

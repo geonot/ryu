@@ -986,5 +986,59 @@
       },
       "required": []
     }
+  },
+  {
+    "name": "drive_start",
+    "description": "Spawn a SUPERVISED background auto-drive unit toward a goal and return immediately with a drive id. The unit runs a Driver agent that autonomously directs a tool-capable Worker agent (the /drive model) in its own thread, so you (the leader) keep working without blocking. The Driver pushes interim reports up to you (read them with drive_status) and the loop ends on goal-achieved/unreachable or a round cap. Use for long-running, self-supervising objectives you want to fire-and-monitor rather than babysit, or to run several independent goals concurrently. Poll with drive_status, terminate/collect with drive_close.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string",
+          "description": "The goal the Driver must achieve by directing the Worker. Be concrete and verifiable."
+        },
+        "max_rounds": {
+          "type": "integer",
+          "description": "Max Driver<->Worker round-trips before the unit times out. Default 40."
+        }
+      },
+      "required": [
+        "goal"
+      ]
+    }
+  },
+  {
+    "name": "drive_status",
+    "description": "Check a supervised drive unit: its status (running/achieved/unreachable/max_rounds/failed/closed), round count, reports the Driver pushed up to you, and the latest driver message. Omit drive_id to list all units. Pass wait:N to block up to N seconds (capped) for the unit to finish before returning.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "drive_id": {
+          "type": "string",
+          "description": "ID of the drive unit (from drive_start). Omit to list all units."
+        },
+        "wait": {
+          "type": "number",
+          "description": "Optional seconds to block waiting for completion (capped at 300). Omit for an instant snapshot."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "drive_close",
+    "description": "Close out a supervised drive unit: stops reporting it as live, joins briefly to collect a final state, and returns its final status, pushed reports, and final driver message. Use when you have what you need or want to abandon a unit.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "drive_id": {
+          "type": "string",
+          "description": "ID of the drive unit to close (from drive_start)."
+        }
+      },
+      "required": [
+        "drive_id"
+      ]
+    }
   }
 ]

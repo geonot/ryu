@@ -1,4 +1,53 @@
 # Changelog
+- **[210]** feat: peer/leader messaging + supervised background drive units
+
+Peer messaging (agents.py):
+- AgentOrchestrator._t_send is now caller_id-aware. The leader replies to a
+  subagent (caller_id=None) AND a subagent can message a sibling/peer or its
+  parent (caller_id=<its id>). Self-messaging is blocked. The inbound message
+  is attributed to its sender ("Message from peer agent 'X' (aN)" / "Message
+  from your leader") so the receiver knows who is talking and replies back
+  through the same channel. agent_send was already in the worker toolset; the
+  attribution + self-guard make true peer↔peer reply usable.
+
+Supervised background drive units (agents.py + autodrive.py + tools.json):
+- New leader-tier tools drive_start / drive_status / drive_close turn the
+  blocking /drive Driver↔Worker loop into a background, pollable unit. The
+  leader fires drive_start (returns a drive id immediately, runs in a daemon
+  thread), keeps working, and supervises via drive_status (status, rounds,
+  pushed reports, latest driver msg; optional wait:N to block) / drive_close
+  (collect final summary).
+- autodrive.py: new non-terminal [[REPORT TO LEADER]] sentinel + on_report
+  callback let the Driver push interim milestones up to the leader's outbox
+  without ending the loop; extract_leader_report() parses it. DRIVER_SYSTEM
+  documents the push.
+- DriveUnit dataclass + DriveManager state on the orchestrator track units.
+  drive_* are a coordinator privilege (leader + leader-tier subagents only);
+  ordinary workers are denied them (DRIVE_TOOL_NAMES carved out of the worker
+  grant) to keep the delegation tree bounded.
+- Value: long-running self-supervising objectives the leader fire-and-monitors
+  instead of blocking on, and several independent goals run concurrently.
+
+- **[209]** (2026-06-15 08:52) fix: prevent orphaned tool_use after finish in TUI — resolves 400 API error
+
+Root cause: tui.py's ToolAction.FINISH handler returned immediately without
+appending a tool_result for the finish tool_use block. This left self.ryu.messages
+ending in an unpaired assistant turn with tool_use, causing the Anthropic API to
+return 400 "tool_use ids were found without tool_result blocks" on the next send.
+
+Fix (tui.py):
+1. FINISH handler now sets finish_triggered=True + appends tool_result for the
+   finish tool_use_id, then breaks (instead of returning immediately).
+2. New finish_triggered block after the tool-loop: stubs any remaining tool_uses,
+   appends all tool_results to self.ryu.messages (protocol-valid), shows the
+   summary card, then returns.
+3. _process_message now calls _sanitize_tool_pairs after auto_evict as a
+   defensive backstop before every API send — mirrors core.py's existing guard
+   that was already protecting the CLI path.
+
+Regression test added in tests/test_core_smoke.py: verifies that after finish
+every tool_use_id has a matching tool_result_id and that _sanitize_tool_pairs
+finds nothing to strip.
 - **[208]** (2026-06-15 08:51) fix: TUI finish tool left orphaned tool_use, causing 400 on next API call
 
 Root cause: tui.py's ToolAction.FINISH handler returned immediately without

@@ -45,6 +45,18 @@ log = logging.getLogger("ryu")
 # anywhere in the Driver's reply.
 _ACHIEVED = re.compile(r"\[\[\s*GOAL\s+ACHIEVED\s*\]\]", re.IGNORECASE)
 _UNREACHABLE = re.compile(r"\[\[\s*GOAL\s+UNREACHABLE\s*\]\]", re.IGNORECASE)
+# Non-terminal sentinel: the Driver pushes a progress/result note up to the
+# leader without ending the loop. Everything after the marker (to end of line
+# or message) is captured as the pushed report.
+_REPORT = re.compile(r"\[\[\s*REPORT\s+TO\s+LEADER\s*\]\]\s*(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def extract_leader_report(driver_text: str) -> str | None:
+    """Return the text the Driver pushed to the leader, or None if no push."""
+    m = _REPORT.search(driver_text or "")
+    if not m:
+        return None
+    return (m.group(1) or "").strip() or "(driver pushed an empty report)"
 
 
 class _Speaker(Protocol):
@@ -120,7 +132,11 @@ message with the exact token [[GOAL ACHIEVED]] and a one-line summary of the \
 result.
 - If the goal is genuinely impossible or the Worker is stuck after real \
 effort, end your message with [[GOAL UNREACHABLE]] and explain why.
-- Never emit those tokens prematurely. The Worker cannot see this system \
+- To surface an interim milestone or finding to your supervising leader \
+WITHOUT ending the loop, include a line beginning with [[REPORT TO LEADER]] \
+followed by the note. Use this to flag progress, decisions, or blockers the \
+leader should know about while you keep driving.
+- Never emit the GOAL tokens prematurely. The Worker cannot see this system \
 prompt; communicate everything it needs explicitly.
 """
 
@@ -152,6 +168,7 @@ class AutoDriver:
         driver_system: str | None = None,
         worker_system: str | None = None,
         on_turn: Callable[[DriveTurn], None] | None = None,
+        on_report: Callable[[str], None] | None = None,
         record_cost: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         """
@@ -171,6 +188,7 @@ class AutoDriver:
         self.driver_system = driver_system or DRIVER_SYSTEM
         self.worker_system = worker_system or WORKER_SYSTEM
         self.on_turn = on_turn
+        self.on_report = on_report
         self._record_cost = record_cost
 
         # Each side keeps its own conversation. The peer's last message is fed
@@ -198,6 +216,14 @@ class AutoDriver:
             turn = DriveTurn(rnd, "driver", driver_text)
             transcript.append(turn)
             self._emit(turn)
+
+            # Non-terminal push to the supervising leader.
+            report = extract_leader_report(driver_text)
+            if report is not None and self.on_report is not None:
+                try:
+                    self.on_report(report)
+                except Exception:
+                    log.debug("on_report callback failed", exc_info=True)
 
             if _ACHIEVED.search(driver_text):
                 status = "achieved"
@@ -318,6 +344,7 @@ def run_auto_drive(
     max_rounds: int = 1000,
     use_tools: bool = True,
     on_turn: Callable[[DriveTurn], None] | None = None,
+    on_report: Callable[[str], None] | None = None,
     transcript_path: Path | None = None,
 ) -> DriveResult:
     """Convenience entry point wiring auto-drive to a live Ryu instance.
@@ -345,6 +372,7 @@ def run_auto_drive(
         driver_system=driver_system,
         worker_system=worker_system,
         on_turn=on_turn,
+        on_report=on_report,
         record_cost=getattr(ryu, "_record_cost", None),
     )
     result = driver.run(goal)

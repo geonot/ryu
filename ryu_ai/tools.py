@@ -109,6 +109,9 @@ class ToolExecutor:
             "agent_list": lambda inp: self._exec_agent_tool("agent_list", inp),
             "agent_get": lambda inp: self._exec_agent_tool("agent_get", inp),
             "advisory": lambda inp: self._exec_agent_tool("advisory", inp),
+            "drive_start": lambda inp: self._exec_agent_tool("drive_start", inp),
+            "drive_status": lambda inp: self._exec_agent_tool("drive_status", inp),
+            "drive_close": lambda inp: self._exec_agent_tool("drive_close", inp),
         }
 
     def _exec_agent_tool(self, name: str, inp: dict) -> str:
@@ -256,6 +259,9 @@ class ToolExecutor:
             "agent_list": lambda i: "agent_list",
             "agent_get": lambda i: f"agent_get: {i.get('agent_id', '')}",
             "advisory": lambda i: (f"advisory: {_trunc(i.get('text', ''), 48)}" if i.get("text") else "advisory: read board"),
+            "drive_start": lambda i: f"drive_start: {_trunc(i.get('goal', ''), 48)}",
+            "drive_status": lambda i: f"drive_status: {i.get('drive_id', 'all')}",
+            "drive_close": lambda i: f"drive_close: {i.get('drive_id', '')}",
         }
 
         formatter = _FORMATTERS.get(name)

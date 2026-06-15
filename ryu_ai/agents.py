@@ -5,8 +5,22 @@ Design
 The primary Ryu instance is the *leader* (orchestrator).  It can:
   * ``agent_create``  — define a subagent with custom system instructions
   * ``agent_dispatch``— run one or more tasks on subagents (parallel threads)
-  * ``agent_send``    — continue a conversation with an existing subagent
+  * ``agent_send``    — message a subagent (and, for subagents, a peer/parent)
   * ``agent_list`` / ``agent_get`` — observability
+  * ``drive_start`` / ``drive_status`` / ``drive_close`` — spawn & supervise a
+    background Driver↔Worker auto-drive unit (see DriveUnit)
+
+Peer messaging: ``agent_send`` is caller-aware. The leader uses it to reply to
+a subagent; a subagent uses it to message a sibling/peer or its parent. The
+inbound message is attributed to its sender so the receiver can reply back.
+
+Supervised drive units: a coordinator (the leader, or a leader-tier subagent)
+calls ``drive_start`` to launch a background unit where a Driver persona
+autonomously directs a tool-capable Worker toward a goal. The leader does not
+block — it polls ``drive_status`` (reading any reports the Driver pushed up via
+the ``[[REPORT TO LEADER]]`` sentinel) and ``drive_close``s the unit when done.
+This decouples long-running, self-supervising objectives from the leader's own
+turn loop and lets several such objectives run concurrently.
 
 Subagents run a bounded, non-interactive tool loop against the SAME backend
 as the leader but with their OWN message list, their OWN system prompt, and a
@@ -62,6 +76,19 @@ AGENT_TOOL_NAMES = {
     "agent_list",
     "agent_get",
     "advisory",
+    "drive_start",
+    "drive_status",
+    "drive_close",
+}
+
+# Supervised auto-drive unit tools — a coordinator privilege. The leader (and
+# leader-tier subagents) may spawn a background Driver↔Worker unit, poll its
+# progress, and close it out. Ordinary workers are denied these to keep the
+# delegation tree legible and bounded.
+DRIVE_TOOL_NAMES = {
+    "drive_start",
+    "drive_status",
+    "drive_close",
 }
 
 # Tools a *leader-tier* subagent may use: the full base toolset plus the
@@ -109,6 +136,30 @@ class SubAgent:
     result: str = ""
     error: str = ""
     iterations: int = 0
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+
+
+@dataclass
+class DriveUnit:
+    """A supervised, background Driver↔Worker auto-drive unit.
+
+    The leader spawns a unit toward a goal; it runs in its own thread. The
+    Driver directs the Worker until the goal is achieved/unreachable or rounds
+    run out. The Driver may push interim notes up to the leader's ``outbox``
+    (the leader reads them via ``drive_status``).
+    """
+
+    id: str
+    goal: str
+    status: str = "running"          # running|achieved|unreachable|max_rounds|failed|closed
+    rounds: int = 0
+    max_rounds: int = 40
+    owner_id: str | None = None      # leader=None, or a leader-tier subagent id
+    outbox: list[str] = field(default_factory=list)   # Driver→leader pushed reports
+    last_driver: str = ""
+    last_worker: str = ""
+    error: str = ""
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -232,6 +283,10 @@ class AgentOrchestrator:
         self._next_id = 1
         # Shared cross-agent situational-awareness bulletin (see AdvisoryBoard).
         self.advisories = AdvisoryBoard()
+        # Supervised background auto-drive units (see DriveUnit / drive_* tools).
+        self.drives: dict[str, DriveUnit] = {}
+        self._drive_threads: dict[str, threading.Thread] = {}
+        self._next_drive_id = 1
         # UI hook: called with {"event": str, "agent_id": str} on transitions.
         # Invoked from worker threads — bridge appropriately (call_from_thread).
         self.on_event: Callable[[dict[str, Any]], None] | None = None
@@ -279,13 +334,19 @@ class AgentOrchestrator:
             if name == "agent_dispatch":
                 return self._t_dispatch(inp, caller_id)
             if name == "agent_send":
-                return self._t_send(inp)
+                return self._t_send(inp, caller_id)
             if name == "agent_list":
                 return self._t_list()
             if name == "agent_get":
                 return self._t_get(inp)
             if name == "advisory":
                 return self._t_advisory(inp, caller_id)
+            if name == "drive_start":
+                return self._t_drive_start(inp, caller_id)
+            if name == "drive_status":
+                return self._t_drive_status(inp)
+            if name == "drive_close":
+                return self._t_drive_close(inp)
             return f"Error: Unknown agent tool '{name}'"
         except Exception as e:  # never let orchestration kill the main loop
             log.exception("agent tool %s failed", name)
@@ -370,18 +431,43 @@ class AgentOrchestrator:
         )
         return "\n\n".join(sections) + footer
 
-    def _t_send(self, inp: dict) -> str:
+    def _t_send(self, inp: dict, caller_id: str | None = None) -> str:
+        """Send a message to another agent and return its reply.
+
+        Works for the leader (caller_id=None) replying to a subagent AND for a
+        subagent messaging a peer/sibling or its parent (caller_id=<its id>).
+        The inbound message is attributed to its sender so the receiver knows
+        who is talking and can address its reply back.
+        """
         agent_id = (inp.get("agent_id") or "").strip()
         message = (inp.get("message") or "").strip()
         if not agent_id or not message:
             return "Error: agent_id and message are required"
+        if caller_id and agent_id == caller_id:
+            return "Error: an agent cannot message itself"
         with self._lock:
             sub = self.agents.get(agent_id)
         if sub is None:
             return f"Error: Unknown agent '{agent_id}'"
         if sub.status is AgentStatus.RUNNING:
-            return f"Error: Agent {agent_id} is busy"
-        return self._run(sub, message)
+            return (
+                f"Error: Agent {agent_id} is busy (running). Try again after it "
+                "finishes, or post an `advisory` to reach it asynchronously."
+            )
+        # Attribute peer/leader messages so the receiver knows the sender and
+        # that a reply is expected back through the same channel.
+        if caller_id:
+            sender = self._source_label(caller_id)
+            framed = (
+                f"[Message from peer agent '{sender}' ({caller_id})]\n{message}\n\n"
+                "Reply with your response; it will be returned to the sender."
+            )
+        else:
+            framed = (
+                f"[Message from your leader]\n{message}\n\n"
+                "Reply with your response; it will be returned to the leader."
+            )
+        return self._run(sub, framed)
 
     def _t_list(self) -> str:
         snap = self.snapshot()
@@ -432,6 +518,153 @@ class AgentOrchestrator:
         if sub is None:
             return f"Error: Unknown agent '{agent_id}'"
         return self.get_transcript(agent_id)[-6000:]
+
+    # ── supervised auto-drive units ───────────────────────────────────
+    def _t_drive_start(self, inp: dict, caller_id: str | None) -> str:
+        goal = (inp.get("goal") or "").strip()
+        if not goal:
+            return "Error: No goal provided"
+        try:
+            max_rounds = max(1, int(inp.get("max_rounds", 40)))
+        except (TypeError, ValueError):
+            return "Error: max_rounds must be an integer"
+
+        with self._lock:
+            drive_id = f"d{self._next_drive_id}"
+            self._next_drive_id += 1
+            unit = DriveUnit(
+                id=drive_id, goal=goal, max_rounds=max_rounds, owner_id=caller_id,
+            )
+            self.drives[drive_id] = unit
+
+        def _runner() -> None:
+            from .autodrive import run_auto_drive
+
+            def _on_turn(turn) -> None:
+                unit.rounds = max(unit.rounds, turn.round)
+                if turn.speaker == "driver":
+                    unit.last_driver = turn.text
+                else:
+                    unit.last_worker = turn.text
+                unit.updated_at = _now()
+                self._notify("drive", None)
+
+            def _on_report(text: str) -> None:
+                unit.outbox.append(f"[r{unit.rounds}] {text}")
+                unit.updated_at = _now()
+                self._notify("drive", None)
+
+            try:
+                transcript_path = (
+                    Path.cwd() / ".ryu" / "autodrive" / f"{drive_id}.md"
+                )
+                result = run_auto_drive(
+                    self.agent, goal, max_rounds=max_rounds, use_tools=True,
+                    on_turn=_on_turn, on_report=_on_report,
+                    transcript_path=transcript_path,
+                )
+                unit.status = result.status
+                unit.rounds = result.rounds
+                unit.last_driver = result.final_driver_message
+                unit.last_worker = result.final_worker_message
+            except Exception as e:  # noqa: BLE001 — never crash the host
+                log.exception("drive unit %s failed", drive_id)
+                unit.status = "failed"
+                unit.error = str(e)
+            finally:
+                unit.updated_at = _now()
+                self._notify("drive", None)
+
+        t = threading.Thread(target=_runner, name=f"ryu-drive-{drive_id}", daemon=True)
+        with self._lock:
+            self._drive_threads[drive_id] = t
+        t.start()
+        self._notify("drive", None)
+        return (
+            f"Started drive unit {drive_id} (background, up to {max_rounds} rounds).\n"
+            f"Goal: {goal[:200]}\n"
+            "It runs a Driver directing a Worker autonomously. Poll with "
+            f"drive_status {{drive_id: \"{drive_id}\"}} to see progress and any "
+            "pushed reports; drive_close to terminate and collect the summary."
+        )
+
+    def _t_drive_status(self, inp: dict) -> str:
+        drive_id = (inp.get("drive_id") or "").strip()
+        if not drive_id:
+            # No id → summarize all units.
+            with self._lock:
+                units = list(self.drives.values())
+            if not units:
+                return "No drive units. Start one with drive_start {goal: \"…\"}."
+            lines = ["ID    STATUS       ROUNDS  REPORTS  GOAL"]
+            for u in units:
+                lines.append(
+                    f"{u.id:<5} {u.status:<12} {u.rounds:<7} {len(u.outbox):<8} {u.goal[:40]}"
+                )
+            return "\n".join(lines)
+
+        with self._lock:
+            unit = self.drives.get(drive_id)
+        if unit is None:
+            return f"Error: Unknown drive unit '{drive_id}'"
+
+        # Optional bounded wait so the leader can block briefly for completion.
+        wait = inp.get("wait")
+        if wait:
+            try:
+                timeout = float(wait) if wait is not True else 30.0
+            except (TypeError, ValueError):
+                timeout = 30.0
+            with self._lock:
+                t = self._drive_threads.get(drive_id)
+            if t is not None:
+                t.join(timeout=max(0.0, min(timeout, 300.0)))
+
+        done = unit.status not in ("running",)
+        reports = "\n".join(f"  • {r}" for r in unit.outbox) or "  (none yet)"
+        lines = [
+            f"drive {unit.id} — status: {unit.status} ({unit.rounds} rounds)",
+            f"goal: {unit.goal}",
+            f"reports pushed to leader:\n{reports}",
+        ]
+        if unit.error:
+            lines.append(f"error: {unit.error}")
+        if unit.last_driver:
+            lines.append(f"latest driver: {unit.last_driver[:600]}")
+        if not done:
+            lines.append(
+                "(still running — call drive_status again, add wait:N to block, "
+                "or drive_close to stop it)"
+            )
+        return "\n".join(lines)
+
+    def _t_drive_close(self, inp: dict) -> str:
+        drive_id = (inp.get("drive_id") or "").strip()
+        if not drive_id:
+            return "Error: No drive_id provided"
+        with self._lock:
+            unit = self.drives.get(drive_id)
+            t = self._drive_threads.get(drive_id)
+        if unit is None:
+            return f"Error: Unknown drive unit '{drive_id}'"
+
+        # Cooperative close: the loop runs in a daemon thread we cannot forcibly
+        # kill, but marking it closed stops us reporting it as live and lets the
+        # leader move on. Best-effort short join to collect a final state.
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+        if unit.status == "running":
+            # Thread still alive after the grace join: detach and mark closed.
+            unit.status = "closed"
+            unit.updated_at = _now()
+        reports = "\n".join(f"  • {r}" for r in unit.outbox) or "  (none)"
+        return (
+            f"Closed drive unit {unit.id} — final status: {unit.status} "
+            f"({unit.rounds} rounds).\n"
+            f"goal: {unit.goal}\n"
+            f"reports pushed:\n{reports}\n"
+            f"final driver message: {unit.last_driver[:800]}"
+        )
 
     # ── subagent execution loop ───────────────────────────────────────
     def _run(self, sub: SubAgent, user_text: str) -> str:
@@ -520,7 +753,9 @@ class AgentOrchestrator:
             # and they may always delegate regardless of depth.
             allowed |= AGENT_TOOL_NAMES | LEADER_EXTRA_TOOLS
         elif sub.depth < self.max_depth:
-            allowed |= AGENT_TOOL_NAMES
+            # Ordinary workers get peer messaging + recursive delegation, but
+            # NOT the supervised drive-unit tools (a coordinator privilege).
+            allowed |= AGENT_TOOL_NAMES - DRIVE_TOOL_NAMES
         return [t for t in self.agent.config.tools if t.get("name") in allowed]
 
     def _system_for(self, sub: SubAgent) -> str:

@@ -78,6 +78,40 @@
       "ts_created": "2026-06-15T08:33:46+00:00",
       "ts_accessed": "2026-06-15T08:33:46+00:00",
       "access_count": 0
+    },
+    "drive_unit_peer_msg_design": {
+      "key": "drive_unit_peer_msg_design",
+      "value": "Feature: (1) peer/reply messaging \u2014 make AgentOrchestrator._t_send caller_id-aware: block self-send, attribute inbound message with sender label (\"Message from <sender>:\"), so leader\u2194sub and sub\u2194peer replies work (agent_send already in AGENT_TOOL_NAMES given to non-leaf workers). (2) Async supervised DRIVE UNIT: convert blocking /drive into background units the leader spawns+polls. New DriveManager on orchestrator + DriveUnit dataclass (id d1.., goal, status running/achieved/unreachable/failed/closed, driver+worker agent ids, thread, transcript, leader_outbox, rounds). AutoDriver gains [[REPORT TO LEADER]] sentinel captured into outbox (non-terminal push). Leader tools: drive_start(goal,max_rounds)->returns drive id immediately (bg thread), drive_status(drive_id?,wait?)->progress/completion/pushed msgs, drive_close(drive_id)->terminate+final summary. Tools registered in tools.py + agents.py AGENT_TOOL_NAMES-style routing; leader-only (not ordinary workers).",
+      "kind": "decision",
+      "tags": [
+        "agents",
+        "drive",
+        "peer-messaging",
+        "async"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T10:24:52+00:00",
+      "ts_accessed": "2026-06-15T10:24:52+00:00",
+      "access_count": 0
+    },
+    "drive_unit_peer_msg_done": {
+      "key": "drive_unit_peer_msg_done",
+      "value": "SHIPPED [210]: (1) Peer/leader messaging \u2014 _t_send caller_id-aware, blocks self-send, attributes inbound (\"Message from peer agent 'X' (aN)\" / \"Message from your leader\"); peer\u2194peer + leader\u2194sub reply works. (2) Supervised background drive units: drive_start/drive_status/drive_close leader-tier tools (DRIVE_TOOL_NAMES, denied to ordinary workers). drive_start spawns daemon-thread AutoDriver, returns id immediately. autodrive.py: [[REPORT TO LEADER]] non-terminal sentinel + on_report callback + extract_leader_report(); Driver pushes interim notes to unit.outbox. DriveUnit dataclass + drives/_drive_threads/_next_drive_id on orchestrator. drive_status supports wait:N. All in tools.json + tools.py registry. Tests in tests/test_agents.py (21 pass). Fixed pre-existing test_subagent_toolset_restricted bug (advisory always-allowed).",
+      "kind": "fact",
+      "tags": [
+        "agents",
+        "drive",
+        "peer-messaging",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T10:30:40+00:00",
+      "ts_accessed": "2026-06-15T10:30:40+00:00",
+      "access_count": 0
     }
   }
 }
