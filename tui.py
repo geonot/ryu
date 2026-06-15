@@ -12,7 +12,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
-from textual.markup import escape
+from textual.content import Content
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -189,33 +189,40 @@ class ToolBlock(Static):
         self._cmd_collapsible: Collapsible | None = None
         self._out_collapsible: Collapsible | None = None
         super().__init__()
-        self.border_title = escape(tool_name.split("(")[0])
+        # Literal Content so tool names containing markup-shaped tokens
+        # (e.g. "[", "[/]") are never parsed as console markup.
+        self.border_title = Content(tool_name.split("(")[0])
 
     # ── command (the invocation shown in the header) ──────────────────
     def _command_text(self) -> str:
         """Full command/invocation string (everything after the bare name)."""
         return self.full_command
 
-    def _command_preview(self) -> str:
+    def _command_preview(self) -> Content:
         cmd = self._command_text()
         if len(cmd) <= self._PREVIEW_WIDTH:
-            return escape(cmd)
-        return escape(cmd[: self._PREVIEW_WIDTH]) + " …▼"
+            return Content(cmd)
+        # Literal Content — never markup-parsed (see _get_summary).
+        return Content(cmd[: self._PREVIEW_WIDTH] + " …▼")
 
     def _command_is_truncated(self) -> bool:
         return len(self._command_text()) > self._PREVIEW_WIDTH
 
     # ── result summary ────────────────────────────────────────────────
-    def _get_summary(self) -> str:
+    def _get_summary(self) -> Content:
         if self.output is None:
-            return "running..."
+            return Content("running...")
         if not self.output:
-            return "completed (no output)"
+            return Content("completed (no output)")
         lines = self.output.split("\n")
         first_line = lines[0][: self._PREVIEW_WIDTH]
         if len(lines[0]) > self._PREVIEW_WIDTH or len(lines) > 1:
             first_line += " …▼"
-        return escape(first_line)
+        # Return a LITERAL Content rather than a markup string. Collapsible
+        # titles are run through Content.from_text(), which parses console
+        # markup; tool output containing markup-shaped tokens (e.g. "[link=",
+        # "[/]") would otherwise raise MarkupError mid-render.
+        return Content(first_line)
 
     def compose(self) -> ComposeResult:
         # Command header: only worth a collapsible when it would be truncated.

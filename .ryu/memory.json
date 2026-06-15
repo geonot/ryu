@@ -129,6 +129,24 @@
       "ts_created": "2026-06-15T13:51:02+00:00",
       "ts_accessed": "2026-06-15T13:51:02+00:00",
       "access_count": 0
+    },
+    "tui_collapsible_markup_pitfall": {
+      "key": "tui_collapsible_markup_pitfall",
+      "value": "PITFALL+FIX [214]: Textual Collapsible(title=...) runs the title through Content.from_text() which PARSES console markup. ToolBlock fed tool output (esp. memory values) as titles; markup-shaped tokens ([link=, [/], [/bold]) raised MarkupError 'Expected markup value (found ...)' mid-render \u2014 the \u2026\u25bc in the error is ToolBlock's truncation affordance, confirming it's the collapsible-title path. textual.markup.escape() is INSUFFICIENT (only escapes balanced [...]). FIX: tui.py ToolBlock._command_preview/_get_summary now return literal Content(...) instead of escape(str); border_title also Content (Textual coerces it back to the bare name, harmless). Removed `from textual.markup import escape`, added `from textual.content import Content`. RULE: never pass arbitrary/tool-derived text into a markup-parsed Textual slot (Collapsible title, markup=True Static/Label) \u2014 wrap in Content. Regression test: tests/test_tui_markup.py.",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "markup",
+        "toolblock",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T13:59:58+00:00",
+      "ts_accessed": "2026-06-15T13:59:58+00:00",
+      "access_count": 0
     }
   }
 }
