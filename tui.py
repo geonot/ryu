@@ -394,10 +394,10 @@ class EditorArea(TextArea):
     Key handling:
       ^S            save this document
       esc           close this document (and reveal the next, or the chat)
-      ctrl+,        page to the previous open document (app-level priority binding)
-      ctrl+.        page to the next open document     (app-level priority binding)
-      ctrl+left     narrow the right panel             (app-level priority binding)
-      ctrl+right    widen the right panel              (app-level priority binding)
+      f7 / ctrl+,   page to the previous open document (app-level priority binding)
+      f8 / ctrl+.   page to the next open document     (app-level priority binding)
+      f5 / ctrl+left   narrow the right panel          (app-level priority binding)
+      f6 / ctrl+right  widen the right panel           (app-level priority binding)
     """
 
     BINDINGS = [
@@ -565,7 +565,7 @@ class FileEditorPanel(Vertical):
             return
         idx = self._index_of(self._current_id())
         pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
-        hint = "^S save · esc close · ^,/^. page" if len(self._docs) > 1 else "^S save · esc close"
+        hint = "^S save · esc close · f7/f8 page" if len(self._docs) > 1 else "^S save · esc close"
         header.update(f"{pager} {path}  —  {hint}".strip())
 
     def save(self) -> None:
@@ -1364,10 +1364,20 @@ class RyuTUI(App):
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
+        # Right-panel resize. ctrl+left/right work in modern terminals (kitty,
+        # iTerm2, Ghostty); f5/f6 are the universally-delivered fallback for
+        # terminals that don't encode ctrl+arrow (e.g. xfce4-terminal/VTE).
         Binding("ctrl+right", "widen_right", "Wider", show=False, priority=True),
         Binding("ctrl+left", "narrow_right", "Narrower", show=False, priority=True),
+        Binding("f6", "widen_right", "Wider panel", show=False, priority=True),
+        Binding("f5", "narrow_right", "Narrower panel", show=False, priority=True),
+        # Editor paging. ctrl+,/ctrl+. are swallowed as literal ',' '.' by many
+        # terminals (VTE inserts the char into the TextArea), so f7/f8 are the
+        # reliable fallback that works even while the editor is focused.
         Binding("ctrl+period", "page_editor_next", "Next file", show=False, priority=True),
         Binding("ctrl+comma", "page_editor_prev", "Prev file", show=False, priority=True),
+        Binding("f8", "page_editor_next", "Next file", show=False, priority=True),
+        Binding("f7", "page_editor_prev", "Prev file", show=False, priority=True),
         Binding("escape", "show_conversation", "Chat", show=False),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
@@ -1461,7 +1471,7 @@ class RyuTUI(App):
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
         # Apply initial collapse state for the right-column panes.
-        self.query_one("#right-panels", Vertical).styles.width = self._right_width
+        self._apply_right_width()
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
         self._reorder_right_panes()
@@ -1657,13 +1667,28 @@ class RyuTUI(App):
         editor.load(path)
         self._show_view("editor")
 
+    def _apply_right_width(self, *, announce: bool = False) -> None:
+        """Push ``self._right_width`` onto the right column and force a relayout."""
+        try:
+            panel = self.query_one("#right-panels", Vertical)
+        except Exception:
+            return
+        # Set both width and min/max so the explicit value wins over the CSS
+        # bounds, then refresh layout so the change is visible immediately.
+        panel.styles.width = self._right_width
+        panel.styles.min_width = self._right_width
+        panel.styles.max_width = self._right_width
+        self.refresh(layout=True)
+        if announce:
+            self.notify(f"Right panel width: {self._right_width}", timeout=1.0)
+
     def action_widen_right(self) -> None:
         self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
-        self.query_one("#right-panels", Vertical).styles.width = self._right_width
+        self._apply_right_width(announce=True)
 
     def action_narrow_right(self) -> None:
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
-        self.query_one("#right-panels", Vertical).styles.width = self._right_width
+        self._apply_right_width(announce=True)
 
     def action_page_editor_next(self) -> None:
         """Ctrl+.  — page to the next open document (works from any focused widget)."""

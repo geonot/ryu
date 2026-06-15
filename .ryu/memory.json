@@ -147,6 +147,26 @@
       "ts_created": "2026-06-15T13:59:58+00:00",
       "ts_accessed": "2026-06-15T13:59:58+00:00",
       "access_count": 0
+    },
+    "tui_terminal_hostile_keys_fix": {
+      "key": "tui_terminal_hostile_keys_fix",
+      "value": "PITFALL+FIX [tui.py]: ctrl+,/ctrl+. (paging) and ctrl+left/ctrl+right (right-panel resize) DO NOT WORK in xfce4-terminal/VTE (Kali 'Terminal Emulator') \u2014 VTE sends literal ','/'.' (inserted into the focused TextArea) and doesn't encode ctrl+arrow, so the App priority bindings never fire. FIX: added universally-delivered function-key aliases \u2014 f7/f8 page prev/next, f5/f6 narrow/widen \u2014 kept the ctrl combos for kitty/iTerm2/Ghostty. Also made resize robust: new _apply_right_width() sets styles.width AND min_width AND max_width to self._right_width then self.refresh(layout=True), with a notify() for feedback. Header hint + EditorArea docstring updated.",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "keybindings",
+        "vte",
+        "xfce4",
+        "paging",
+        "resize"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T14:13:40+00:00",
+      "ts_accessed": "2026-06-15T14:13:40+00:00",
+      "access_count": 0
     }
   }
 }

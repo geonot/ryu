@@ -1,4 +1,5 @@
 # Changelog
+- **[216]** (2026-06-15 14:06) Fix right-panel paging and sizing: add priority=True to ctrl+left/right resize bindings so they override TextArea word-motion; promote paging to app-level priority bindings (ctrl+period/comma) so they work from any focused widget; fix header hint from ←/→ to ,/.
 - **[215]** (2026-06-15 14:02) fix editor tab navigation: ctrl+,/ctrl+. replace ctrl+left/ctrl+right (which were stolen by app-level widen/narrow bindings)
 - **[214]** (2026-06-15 14:00) Fix MarkupError when rendering tool output with markup-shaped tokens (e.g. memory values containing [link=, [/], [/bold]). ToolBlock now passes Collapsible titles + border_title as literal Content instead of escape()'d strings, so Textual never markup-parses tool output. Regression test added (tests/test_tui_markup.py).
 - **[213]** (2026-06-15 13:51) Switchable interactive primary/leader sessions in agents pane (task 27): SessionManager with per-session messages/context/scrollback, Ryu property delegation, /session command, TUI sessions tier + switch/spawn (Ctrl+N/Ctrl+Tab), 11 new tests
