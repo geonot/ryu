@@ -38,7 +38,7 @@ def _make_ryu(base_config, responses) -> Ryu:
 
 
 def test_smoke_plain_text_turn(base_config, monkeypatch, chdir_tmp):
-    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
     ryu = _make_ryu(
         base_config,
         [{"content": [{"type": "text", "text": "hello world"}], "stop_reason": "end_turn"}],
@@ -52,7 +52,7 @@ def test_smoke_plain_text_turn(base_config, monkeypatch, chdir_tmp):
 
 def test_smoke_tool_loop(base_config, monkeypatch, chdir_tmp):
     """Model emits a bash tool_use, we feed back the result, model ends turn."""
-    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
     responses = [
         {
             "content": [
@@ -90,7 +90,7 @@ def test_smoke_finish_preserves_context(base_config, monkeypatch, chdir_tmp):
     """__FINISH__ must PRESERVE the message history (regression for the CLI
     bug where send_user_message wiped self.messages, diverging from the TUI
     and from _exec_finish's documented 'context preserved' semantics)."""
-    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
     # Patch the finish tool to emit a __FINISH__ sentinel without doing IO.
     responses = [
         {
@@ -128,7 +128,7 @@ def test_finish_no_orphaned_tool_use(base_config, monkeypatch, chdir_tmp):
     ContextManager._sanitize_tool_pairs, which is now also called by the TUI
     before every API send as a defensive backstop.
     """
-    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
     responses = [
         {
             "content": [
@@ -170,7 +170,7 @@ def test_finish_no_orphaned_tool_use(base_config, monkeypatch, chdir_tmp):
 
 def test_smoke_clear_context_signal(base_config, monkeypatch, chdir_tmp):
     """clear_context tool wipes the message list and breaks the loop."""
-    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
     responses = [
         {
             "content": [

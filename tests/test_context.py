@@ -496,3 +496,55 @@ def test_extract_file_paths_diff_files(base_config, fake_backend):
     names = [p.split("/")[-1] for p in turns[0].file_paths]
     assert "a.py" in names
     assert "b.py" in names
+
+
+# ── cache-aware auto-eviction ─────────────────────────────────────────────
+def _big_turn(i, size):
+    """A user+assistant turn whose JSON serialises to roughly ``size`` tokens."""
+    filler = "x" * (size * 4)  # ~4 chars/token in the estimate
+    return [_user(f"turn {i} {filler}"), _assistant_text(f"reply {i}")]
+
+
+def test_auto_evict_noop_below_trigger(base_config, fake_backend):
+    """Under the (late) trigger threshold nothing is evicted — the cache is
+    preserved turn-to-turn rather than nibbled every message."""
+    mgr = _mgr(base_config, fake_backend)
+    # avail = 92_000; trigger at 0.78 -> ~71_760. Stay well under.
+    messages = []
+    for i in range(5):
+        messages += _big_turn(i, 5_000)  # ~25k total, below trigger
+    out, freed = mgr.auto_evict(messages)
+    assert freed == 0
+    assert out is messages  # untouched -> identical object, cache intact
+
+
+def test_auto_evict_fires_near_ceiling_and_frees_meaningfully(base_config, fake_backend):
+    """Once usage crosses the late trigger we free a big chunk in one shot
+    (not a trivial nibble)."""
+    mgr = _mgr(base_config, fake_backend)
+    messages = []
+    for i in range(20):
+        messages += _big_turn(i, 5_000)  # ~100k, over the 78% trigger
+    before = mgr.count_tokens(messages)
+    out, freed = mgr.auto_evict(messages)
+    assert freed >= mgr.AUTO_EVICT_MIN_FREE
+    after = mgr.count_tokens(out)
+    assert after < before
+    # Brought down toward the target band, not just barely under trigger.
+    assert after <= int(mgr._available_tokens() * mgr.AUTO_EVICT_TRIGGER)
+
+
+def test_auto_evict_targets_oldest_contiguous_span(base_config, fake_backend):
+    """Evicted turns form a contiguous prefix run starting at the oldest, so
+    the surviving suffix stays byte-identical and the cache breakpoint just
+    advances (rather than the prefix becoming swiss cheese)."""
+    mgr = _mgr(base_config, fake_backend)
+    messages = []
+    for i in range(20):
+        messages += _big_turn(i, 5_000)
+    mgr.auto_evict(messages)
+    evicted = [t.turn_id for t in mgr.turns if t.evicted]
+    assert evicted, "expected some evictions"
+    # contiguous and starting at the oldest evictable turn (turn 0 is protected)
+    assert evicted == list(range(evicted[0], evicted[0] + len(evicted)))
+    assert evicted[0] == 1  # turn 0 always protected, span starts right after

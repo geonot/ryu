@@ -75,6 +75,18 @@ class ContextManager:
     HARD_THRESHOLD = 0.80
     PROTECTED_TAIL = 4
 
+    # ── cache-aware auto-eviction ─────────────────────────────────────────
+    # Auto-eviction rewrites the message list, which invalidates the provider
+    # prompt cache from the first rewritten position onward. To make that
+    # rewrite *worth it* we (a) only trigger near the hard ceiling rather than
+    # at the soft threshold, and (b) when we do fire, free down to a lower
+    # target in one shot so the cache is busted infrequently and freed tokens
+    # are meaningful — instead of nibbling a few hundred tokens every turn
+    # (the worst case: tiny savings, full cache invalidation, every turn).
+    AUTO_EVICT_TRIGGER = 0.78   # fraction of available context to start at
+    AUTO_EVICT_TARGET = 0.55    # free down to this fraction once triggered
+    AUTO_EVICT_MIN_FREE = 8_000  # don't bother evicting for less than this
+
     def __init__(self, config: Config, backend: Backend):
         self.config = config
         self.backend = backend
@@ -382,38 +394,81 @@ class ContextManager:
         return current > self._available_tokens() * self.SOFT_THRESHOLD
 
     def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        """Cache-aware automatic eviction.
+
+        Eviction rewrites the message list and therefore busts the provider
+        prompt cache from the first rewritten turn onward. To keep that cost
+        rare and worthwhile we:
+
+        1. **Trigger late** — only when usage crosses ``AUTO_EVICT_TRIGGER``
+           (near the hard ceiling), or when we're within one compaction budget
+           of the hard limit. Below that we leave the conversation untouched so
+           the cache keeps paying off turn after turn.
+        2. **Free a big contiguous chunk** — down to ``AUTO_EVICT_TARGET`` in
+           one shot, preferring the *oldest contiguous run* of evictable turns.
+           Evicting the oldest prefix span (rather than scattered mid-stream
+           turns) moves the cache breakpoint forward cleanly and only once,
+           instead of fragmenting the prefix and re-invalidating every turn.
+        3. **Skip trivial evictions** — if we can't free at least
+           ``AUTO_EVICT_MIN_FREE`` tokens, do nothing (a few-hundred-token
+           rewrite would cost more in lost cache than it saves).
+        """
         self.index_turns(messages)
         current = self.count_tokens(messages)
         avail = self._available_tokens()
 
-        # Evict early if we're within one compaction budget of the hard limit
+        # Trigger near the hard ceiling, or within one compaction budget of it.
         compaction_headroom = getattr(self.config, "max_compaction_token_count", 0)
         headroom_threshold = avail - compaction_headroom
         near_limit = compaction_headroom > 0 and current > headroom_threshold
-
-        if current <= avail * self.SOFT_THRESHOLD and not near_limit:
+        if current <= avail * self.AUTO_EVICT_TRIGGER and not near_limit:
             return messages, 0
 
-        # Target 85% of SOFT_THRESHOLD to leave real headroom (was 90%)
-        target = int(avail * self.SOFT_THRESHOLD * 0.85)
+        target = int(avail * self.AUTO_EVICT_TARGET)
         to_free = current - target
         if to_free <= 0:
             return messages, 0
 
-        candidates = self.get_eviction_candidates()
-        evict_ids: list[int] = []
-        freed = 0
-        for turn, _score in candidates:
-            if freed >= to_free:
-                break
-            evict_ids.append(turn.turn_id)
-            freed += turn.token_cost
-
-        if not evict_ids:
+        evict_ids, freed = self._select_oldest_contiguous(to_free)
+        if not evict_ids or freed < self.AUTO_EVICT_MIN_FREE:
             return messages, 0
 
-        log.info("Auto-evicting %d turns to free ~%d tokens", len(evict_ids), freed)
+        log.info(
+            "Auto-evicting %d turn(s) (oldest contiguous span) to free ~%d tokens "
+            "[usage %d/%d]", len(evict_ids), freed, current, avail,
+        )
         return self._do_evict(messages, evict_ids), freed
+
+    def _select_oldest_contiguous(self, to_free: int) -> tuple[list[int], int]:
+        """Pick the oldest contiguous run of evictable turns summing to
+        ``to_free`` tokens.
+
+        Walking oldest→newest and stopping at the first protected/pinned turn
+        keeps the evicted region a single prefix block. This is the
+        cache-friendly choice: the surviving suffix stays byte-identical, so
+        the moving cache breakpoint simply advances past the collapsed prefix
+        instead of the prefix being riddled with placeholder holes.
+        """
+        total = len(self.turns)
+        tail_start = total - self.PROTECTED_TAIL
+        evict_ids: list[int] = []
+        freed = 0
+        for turn in self.turns:  # already oldest→newest
+            if freed >= to_free:
+                break
+            # Stop once we reach the protected recency tail — never fragment it.
+            if turn.turn_id >= tail_start:
+                break
+            if turn.evicted:
+                # already-collapsed turn — part of the prefix, keep walking
+                continue
+            # Skip leading always-protected turns (turn 0) or pinned-by-effort
+            # turns without aborting: they stay, the span resumes after them.
+            if self.score_turn(turn) >= 1.0:
+                continue
+            evict_ids.append(turn.turn_id)
+            freed += turn.token_cost
+        return evict_ids, freed
 
     def evict_specific(self, messages: list[dict[str, Any]], turn_ids: list[int]) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)

@@ -167,6 +167,40 @@
       "ts_created": "2026-06-15T14:13:40+00:00",
       "ts_accessed": "2026-06-15T14:31:46+00:00",
       "access_count": 1
+    },
+    "cache_diagnosis_v1": {
+      "key": "cache_diagnosis_v1",
+      "value": "PROMPT CACHE BROKEN (3 layers): (1) NO cache_control breakpoints anywhere in backends.py \u2014 Anthropic/Bedrock caching is opt-in per block; without ephemeral markers there is ZERO caching, every turn re-bills full prefix, cache_read/write read 0. (2) _build_system_prompt (core.py ~1259) rebuilds system EVERY turn with volatile tails: current_datetime (per-second), context_token_count (per-turn), memory section + advisory digest (per-turn) \u2192 largest reused prefix cache-misses every turn even WITH caching. (3) auto_evict rewrites OLDEST/lowest-score turns first (the cacheable prefix), freeing only to 85% of soft threshold \u2192 minimal tokens, maximal cache invalidation. Fix: split system static|volatile, add cache_control breakpoints, make eviction cache-aware (chunked, only at hard threshold).",
+      "kind": "pitfall",
+      "tags": [
+        "cache",
+        "context",
+        "eviction",
+        "cost"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T19:58:25+00:00",
+      "ts_accessed": "2026-06-15T19:58:25+00:00",
+      "access_count": 0
+    },
+    "tui_keybindings_final_scheme": {
+      "key": "tui_keybindings_final_scheme",
+      "value": "TUI panel/paging hotkeys FINAL scheme (tui.py, root): alt+h=narrower panel, alt+l=wider panel, alt+j=prev file, alt+k=next file; aliases f5/f6 (resize) f7/f8 (page). NEVER bind ctrl+[ (==ESC 0x1b, triggers editor close), ctrl+arrow or ctrl+punct (VTE/xfce4 mangle). resolve_hotkey: _PANEL_PAGE_ACTIONS named table \u2192 alt+<char> via _ALT_CHAR_ACTIONS \u2192 meta/alt flag + event.character fallback. Dispatched from App.on_key AND ChatInput/EditorArea._on_key so fires regardless of focus. Agents panel: always pass full sessions snapshot (don't gate on len>1) + empty placeholder. config.prompt_cache toggles cache breakpoints.",
+      "kind": "convention",
+      "tags": [
+        "tui",
+        "keybindings",
+        "agents-panel",
+        "vte"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-06-15T20:32:03+00:00",
+      "ts_accessed": "2026-06-15T20:32:03+00:00",
+      "access_count": 0
     }
   }
 }

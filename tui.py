@@ -394,10 +394,10 @@ class EditorArea(TextArea):
     Key handling:
       ^S            save this document
       esc           close this document (and reveal the next, or the chat)
-      alt+, (or f7 / ctrl+,)   page to the previous open document
-      alt+. (or f8 / ctrl+.)   page to the next open document
-      alt+[ (or f5 / ctrl+left)   narrow the right panel
-      alt+] (or f6 / ctrl+right)  widen the right panel
+      alt+j (or f7)   page to the previous open document
+      alt+k (or f8)   page to the next open document
+      alt+h (or f5)   narrow the right panel
+      alt+l (or f6)   widen the right panel
     These are dispatched by RyuTUI.dispatch_hotkey before the editor can
     consume the key, so they work even while typing in this area.
     """
@@ -439,7 +439,7 @@ class FileEditorPanel(Vertical):
 
     Each opened file gets its own ``EditorArea`` stacked into an inner
     ``ContentSwitcher`` so documents open "on top of each other". Paging
-    (alt+, / alt+.) flips between them; esc closes the visible one
+    (alt+j / alt+k) flips between them; esc closes the visible one
     and reveals the next (or the conversation when none remain).
     """
 
@@ -571,7 +571,7 @@ class FileEditorPanel(Vertical):
             return
         idx = self._index_of(self._current_id())
         pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
-        hint = "^S save · esc close · alt+,/alt+. page" if len(self._docs) > 1 else "^S save · esc close"
+        hint = "^S save · esc close · alt+j/alt+k page" if len(self._docs) > 1 else "^S save · esc close"
         header.update(f"{pager} {path}  —  {hint}".strip())
 
     def save(self) -> None:
@@ -759,6 +759,14 @@ class AgentPanel(Vertical):
             item.agent_id = a["id"]
             item.session_id = None
             lv.append(item)
+
+        # Never leave the pane blank — a totally empty list reads as "broken".
+        if not sessions and not snapshot:
+            hint = ListItem(Label("(no sessions or agents)", markup=False))
+            hint.session_id = None
+            hint.agent_id = None
+            hint.disabled = True
+            lv.append(hint)
 
         if prev_index is not None and 0 <= prev_index < len(lv):
             lv.index = prev_index
@@ -1374,27 +1382,30 @@ class RyuTUI(App):
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
-        # ── Right-panel resize ──────────────────────────────────────────────
-        # PRIMARY:  alt+[ / alt+]   (alt+char is ESC-prefixed and delivered
-        #   cleanly by every terminal we care about, including xfce4/VTE which
-        #   mangles both ctrl+arrow and ctrl+punctuation). These are the ones
-        #   advertised in the UI and guaranteed to fire even while a TextArea
-        #   is focused (see RyuTUI.on_key, which dispatches before the widget).
-        # ALIASES (modern terminals only): ctrl+left/right, f5/f6.
-        Binding("alt+left_square_bracket", "narrow_right", "Narrower panel", show=False, priority=True),
-        Binding("alt+right_square_bracket", "widen_right", "Wider panel", show=False, priority=True),
-        Binding("ctrl+right", "widen_right", "Wider", show=False, priority=True),
-        Binding("ctrl+left", "narrow_right", "Narrower", show=False, priority=True),
-        Binding("f6", "widen_right", "Wider panel", show=False, priority=True),
+        # ── Right-panel resize & file paging — ONE robust scheme ────────────
+        # We standardise on **alt+<letter>** as the primary chord and the
+        # **function keys** as aliases. Rationale, learned the hard way:
+        #   * ctrl+[ is literally ESC at the terminal layer (ctrl+[ == 0x1b),
+        #     so it was triggering the editor's "escape = close file" — that's
+        #     the "ctrl+[ closes one" bug. Never bind ctrl+bracket.
+        #   * ctrl+arrow and ctrl+punctuation are mangled / swallowed by VTE
+        #     (xfce4-terminal) and several multiplexers.
+        #   * alt+<letter> is delivered as a clean ESC-prefixed sequence by
+        #     essentially every terminal (VTE, kitty, alacritty, tmux, ssh),
+        #     never collides with text entry, and is easy to remember.
+        # Mnemonics (vim-flavoured):
+        #   resize:  alt+h = narrower,  alt+l = wider     (h/l = left/right)
+        #   paging:  alt+j = prev file, alt+k = next file  (j/k = up/down list)
+        # All are priority bindings AND re-dispatched from RyuTUI.on_key and the
+        # TextArea subclasses, so they fire regardless of which widget is focused.
+        Binding("alt+h", "narrow_right", "Narrower panel", show=False, priority=True),
+        Binding("alt+l", "widen_right", "Wider panel", show=False, priority=True),
         Binding("f5", "narrow_right", "Narrower panel", show=False, priority=True),
-        # ── Editor paging (cycle through open documents) ────────────────────
-        # PRIMARY:  alt+, / alt+.   ALIASES: ctrl+,/ctrl+. (modern), f7/f8.
-        Binding("alt+comma", "page_editor_prev", "Prev file", show=False, priority=True),
-        Binding("alt+full_stop", "page_editor_next", "Next file", show=False, priority=True),
-        Binding("ctrl+period", "page_editor_next", "Next file", show=False, priority=True),
-        Binding("ctrl+comma", "page_editor_prev", "Prev file", show=False, priority=True),
-        Binding("f8", "page_editor_next", "Next file", show=False, priority=True),
+        Binding("f6", "widen_right", "Wider panel", show=False, priority=True),
+        Binding("alt+j", "page_editor_prev", "Prev file", show=False, priority=True),
+        Binding("alt+k", "page_editor_next", "Next file", show=False, priority=True),
         Binding("f7", "page_editor_prev", "Prev file", show=False, priority=True),
+        Binding("f8", "page_editor_next", "Next file", show=False, priority=True),
         Binding("escape", "show_conversation", "Chat", show=False),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
@@ -1544,10 +1555,10 @@ class RyuTUI(App):
                 self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate)
                 if self.ryu else []
             )
-            # Only surface the sessions tier once a second session exists, so
-            # single-session use stays visually identical to before.
-            sess_arg = sessions if len(sessions) > 1 else []
-            self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot, sess_arg)
+            # Always surface the sessions tier (including the lone main session)
+            # so the panel is never mysteriously empty — the user can always see
+            # and select the active session, and subagents appear beneath it.
+            self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot, sessions)
             if self._viewing_agent:
                 transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
                 self.query_one("#agent-view", AgentTranscript).show(transcript)
@@ -1707,46 +1718,47 @@ class RyuTUI(App):
     # TextArea subclasses (ChatInput/EditorArea._on_key, fires *before* the
     # widget consumes the key). Match on event.key first, then fall back to
     # the (modifier, character) pair for terminals that don't name the combo.
-    #   panel: alt+[ / alt+]      paging: alt+, / alt+.
+    #   resize: alt+h / alt+l   paging: alt+j / alt+k   (aliases: f5-f8)
     _PANEL_PAGE_ACTIONS: dict[str, str] = {
         # right-panel resize
-        "alt+left_square_bracket": "narrow_right",
-        "alt+right_square_bracket": "widen_right",
-        "ctrl+left": "narrow_right",
-        "ctrl+right": "widen_right",
+        "alt+h": "narrow_right",
+        "alt+l": "widen_right",
         "f5": "narrow_right",
         "f6": "widen_right",
         # document paging
-        "alt+comma": "page_editor_prev",
-        "alt+full_stop": "page_editor_next",
-        "ctrl+comma": "page_editor_prev",
-        "ctrl+period": "page_editor_next",
+        "alt+j": "page_editor_prev",
+        "alt+k": "page_editor_next",
         "f7": "page_editor_prev",
         "f8": "page_editor_next",
+    }
+
+    # alt+<letter> as it may surface on terminals that report the raw char
+    # plus the meta flag rather than the canonical "alt+x" key name.
+    _ALT_CHAR_ACTIONS: dict[str, str] = {
+        "h": "narrow_right", "l": "widen_right",
+        "j": "page_editor_prev", "k": "page_editor_next",
     }
 
     @classmethod
     def resolve_hotkey(cls, event) -> str | None:
         """Return the action name for a key event, or None.
 
-        Robust against terminals that name alt+char inconsistently: we accept
-        either the canonical Textual key name or a META-prefixed character
-        (event.key like 'alt+,' / event.character == ',' with the alt flag).
+        Two-stage match for maximum terminal robustness:
+          1. canonical Textual key name ("alt+h", "f5", …);
+          2. meta/alt flag + raw character ("h"), for terminals that surface
+             alt-chords as ESC-prefixed characters without a named combo.
         """
         action = cls._PANEL_PAGE_ACTIONS.get(event.key)
         if action is not None:
             return action
-        # Fallback: alt+<punct> where the driver surfaced the raw character.
-        key = event.key
+        key = getattr(event, "key", "") or ""
         if key.startswith("alt+"):
-            ch = key[4:]
-            char_map = {
-                ",": "page_editor_prev", "comma": "page_editor_prev",
-                ".": "page_editor_next", "full_stop": "page_editor_next",
-                "[": "narrow_right", "left_square_bracket": "narrow_right",
-                "]": "widen_right", "right_square_bracket": "widen_right",
-            }
-            return char_map.get(ch)
+            return cls._ALT_CHAR_ACTIONS.get(key[4:])
+        # Some drivers deliver alt+x as character 'x' with a meta flag set.
+        if getattr(event, "character", None) and (
+            getattr(event, "meta", False) or getattr(event, "alt", False)
+        ):
+            return cls._ALT_CHAR_ACTIONS.get(event.character)
         return None
 
     def dispatch_hotkey(self, event) -> bool:
@@ -1772,19 +1784,32 @@ class RyuTUI(App):
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
         self._apply_right_width(announce=True)
 
+    def _page_editor(self, delta: int) -> None:
+        """Flip open documents; surface the editor first if it's hidden so
+        paging works from the conversation/agent views too."""
+        try:
+            editor = self.query_one("#editor", FileEditorPanel)
+        except Exception:
+            return
+        if editor.open_count == 0:
+            self.notify("No open files to page through.", timeout=1.0)
+            return
+        # If the editor isn't the visible view, just reveal it (don't also flip,
+        # so the first press shows the current file rather than skipping one).
+        switcher = self.query_one("#center", ContentSwitcher)
+        if switcher.current != "editor":
+            self._show_view("editor")
+            editor._focus_current()
+            return
+        editor.page(delta)
+
     def action_page_editor_next(self) -> None:
         """Page to the next open document (works from any focused widget)."""
-        try:
-            self.query_one("#editor", FileEditorPanel).page(1)
-        except Exception:
-            pass
+        self._page_editor(1)
 
     def action_page_editor_prev(self) -> None:
         """Page to the previous open document (works from any focused widget)."""
-        try:
-            self.query_one("#editor", FileEditorPanel).page(-1)
-        except Exception:
-            pass
+        self._page_editor(-1)
 
     def action_show_conversation(self) -> None:
         # Esc also dismisses the task description pane if it is open.

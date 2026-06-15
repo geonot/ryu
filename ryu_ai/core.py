@@ -1257,6 +1257,30 @@ class Ryu:
         return self._system_prompt_cache
 
     def _build_system_prompt(self) -> str:
+        """Backward-compatible flat system prompt (stable body + volatile tail).
+
+        Most callers want a single string; the cache-aware send path uses
+        :meth:`_build_system_blocks` instead, which keeps the stable and
+        volatile parts separate so a cache breakpoint can sit between them.
+        """
+        stable, volatile = self._build_system_parts()
+        return stable if not volatile else f"{stable}\n\n{volatile}"
+
+    def _build_system_parts(self) -> tuple[str, str]:
+        """Return ``(stable_body, volatile_tail)`` for the system prompt.
+
+        The *stable body* is everything that does not change turn-to-turn
+        within a session: the base instructions, project identity/metadata,
+        commands, and static context budget numbers. It is the cacheable
+        prefix — a single ``cache_control`` breakpoint at its end lets the
+        provider reuse it on every subsequent request.
+
+        The *volatile tail* holds the handful of things that legitimately
+        change every turn — the live context-usage snapshot, the
+        relevance-gated memory digest, and cross-agent advisories. It is
+        small and deliberately placed *after* the cache breakpoint so it
+        never invalidates the cached body.
+        """
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
 
         is_first_message = not any(
@@ -1273,20 +1297,34 @@ class Ryu:
             base_system = self.config.system_prompt_template or ""
             self.system_mode = "code"
 
-        context_token_count = self.api.count_tokens_estimate(self.messages)
-
-        base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip())
+        # ── stable substitutions (cacheable) ──────────────────────────────
+        # NOTE: we deliberately do NOT inject a live timestamp or the live
+        # token count into the cached body — both change every turn/second and
+        # would bust the prompt cache on every request. The date alone is
+        # stable within a session; the live token snapshot moves to the tail.
+        base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
         base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
-        base_system = base_system.replace("{{ context_token_count }}", str(context_token_count))
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
         base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))
         base_system = base_system.replace("{{ max_compaction_token_count }}", str(self.config.max_compaction_token_count))
+        # Any legacy live-count placeholder left in a custom prompt: neutralise
+        # it (point the model at the tail / context_status instead).
+        base_system = base_system.replace("{{ context_token_count }}", "(see live status below)")
 
         metadata_section = self._load_project_metadata()
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
-        # Inject persistent memory when non-empty
+        # ── volatile tail (never cached) ──────────────────────────────────
+        tail_parts: list[str] = []
+
+        # Live context-usage snapshot — coarse so small per-turn drift does not
+        # spam re-reads, but precise enough to steer eviction/compaction.
+        ctx_tokens = self.api.count_tokens_estimate(self.messages)
+        tail_parts.append(
+            f"## Live Status\n- Current context token count: ~{ctx_tokens}"
+        )
+
         # Relevance-gated, token-budgeted memory injection: only the memories
         # most salient + relevant to the *current* work enter context; the rest
         # stay on disk, recallable via `memory search`.
@@ -1297,19 +1335,34 @@ class Ryu:
             query_text, token_budget=budget, max_entries=max_entries,
         )
         if memory_section:
-            base_system = base_system + "\n\n" + memory_section
+            tail_parts.append(memory_section)
 
-        # Cross-agent advisories: inject a compact, token-bounded digest so the
-        # leader stays aware of what subagents (and the user) are doing in the
-        # shared source tree. Only injected when non-empty; excludes the
-        # leader's own posts to avoid echo.
+        # Cross-agent advisories: a compact, token-bounded digest so the leader
+        # stays aware of what subagents (and the user) are doing in the shared
+        # source tree. Excludes the leader's own posts to avoid echo.
         orch = getattr(self, "orchestrator", None)
         if orch is not None:
             advisory_section = orch.advisory_digest(exclude="leader")
             if advisory_section:
-                base_system = base_system + "\n\n" + advisory_section
+                tail_parts.append(advisory_section)
 
-        return base_system
+        return base_system, "\n\n".join(tail_parts)
+
+    def _build_system_blocks(self) -> list[dict[str, Any]] | str:
+        """Cache-aware system prompt as Anthropic content blocks.
+
+        Returns a two-block list ``[stable(+cache_control), volatile]`` when a
+        volatile tail exists, else just the stable string. Backends that
+        understand structured ``system`` apply the ``cache_control`` marker;
+        others fall back to flattening (see ``Backend._system_to_text``).
+        """
+        stable, volatile = self._build_system_parts()
+        if not volatile:
+            return stable
+        return [
+            {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": volatile},
+        ]
 
     def _recent_context_query(self, window: int = 6) -> str:
         """Derive a relevance query from the recent working context.
@@ -1374,7 +1427,7 @@ class Ryu:
         # a 400 "tool_use ids were found without tool_result blocks".
         self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
         try:
-            augmented_system = self._build_system_prompt()
+            augmented_system = self._build_system_blocks()
             resp = self.api.send_message(self.messages, system=augmented_system)
             self._record_cost(resp)
         except Exception as e:
@@ -1528,7 +1581,7 @@ class Ryu:
             # Same invariant guard as the initial send (see above).
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             try:
-                augmented_system = self._build_system_prompt()
+                augmented_system = self._build_system_blocks()
                 resp = self.api.send_message(self.messages, system=augmented_system)
                 self._record_cost(resp)
             except Exception as e:

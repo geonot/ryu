@@ -271,3 +271,61 @@ def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "totally-unknown-model")
     assert out["usage"] == {"input_tokens": 10, "output_tokens": 5}
     assert "cost" not in out  # no pricing entry -> no cost block
+
+
+# ── prompt-cache breakpoints ──────────────────────────────────────────────
+def test_system_to_text_flattens_structured_blocks():
+    blocks = [
+        {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "volatile"},
+    ]
+    assert AnthropicAWSBackend._system_to_text(blocks) == "stable\n\nvolatile"
+    assert AnthropicAWSBackend._system_to_text("plain") == "plain"
+    assert AnthropicAWSBackend._system_to_text(None) is None
+
+
+def test_split_system_separates_stable_and_volatile():
+    blocks = [
+        {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "volatile"},
+    ]
+    stable, volatile = AnthropicAWSBackend._split_system(blocks)
+    assert stable == "stable"
+    assert volatile == "volatile"
+    # plain string is entirely stable
+    assert AnthropicAWSBackend._split_system("all") == ("all", "")
+
+
+def test_tools_cache_breakpoint_marks_last_tool_only():
+    tools = [{"name": "a"}, {"name": "b"}, {"name": "c"}]
+    out = AnthropicAWSBackend._with_tools_cache_breakpoint(tools)
+    assert "cache_control" not in out[0]
+    assert "cache_control" not in out[1]
+    assert out[-1]["cache_control"] == {"type": "ephemeral"}
+    # original list is not mutated
+    assert "cache_control" not in tools[-1]
+
+
+def test_message_cache_breakpoint_marks_last_block_of_last_message():
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "done"},
+        ]},
+    ]
+    out = AnthropicAWSBackend._with_message_cache_breakpoint(messages)
+    # only the final block of the final message is marked
+    assert out[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in out[0]["content"][0]
+    # original not mutated
+    assert "cache_control" not in messages[-1]["content"][-1]
+
+
+def test_message_cache_breakpoint_normalises_string_content():
+    messages = [{"role": "user", "content": "plain string turn"}]
+    out = AnthropicAWSBackend._with_message_cache_breakpoint(messages)
+    block = out[-1]["content"][0]
+    assert block["type"] == "text"
+    assert block["text"] == "plain string turn"
+    assert block["cache_control"] == {"type": "ephemeral"}

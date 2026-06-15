@@ -80,12 +80,79 @@ class Backend(ABC):
     @abstractmethod
     def backend_name(self) -> str: ...
 
+    @staticmethod
+    def _system_to_text(system: Any) -> str | None:
+        """Flatten a system prompt to plain text.
+
+        ``system`` may be a plain string, ``None``, or a list of Anthropic
+        content blocks (``{"type": "text", "text": ...}``) carrying optional
+        ``cache_control`` markers. Backends that cannot use structured system
+        prompts (OpenRouter/Google/Bedrock) call this to recover the flat text;
+        the cache markers are simply dropped (no-op for those providers).
+        """
+        if system is None or isinstance(system, str):
+            return system
+        if isinstance(system, list):
+            parts = [
+                b.get("text", "")
+                for b in system
+                if isinstance(b, dict) and b.get("type") == "text"
+            ]
+            joined = "\n\n".join(p for p in parts if p)
+            return joined or None
+        return str(system)
+
+    @staticmethod
+    def _split_system(system: Any) -> tuple[str, str]:
+        """Split a system prompt into ``(stable, volatile)`` text.
+
+        Structured input is a list of content blocks; the block carrying a
+        ``cache_control`` marker (and everything before it) is the stable
+        prefix, the rest is volatile. A plain string is treated as entirely
+        stable. Returns empty strings for missing parts.
+        """
+        if system is None:
+            return "", ""
+        if isinstance(system, str):
+            return system, ""
+        if isinstance(system, list):
+            stable: list[str] = []
+            volatile: list[str] = []
+            seen_breakpoint = False
+            for b in system:
+                if not isinstance(b, dict) or b.get("type") != "text":
+                    continue
+                text = b.get("text", "")
+                if not seen_breakpoint:
+                    stable.append(text)
+                    if b.get("cache_control"):
+                        seen_breakpoint = True
+                else:
+                    volatile.append(text)
+            # No explicit breakpoint → first block stable, rest volatile.
+            if not seen_breakpoint and len(stable) > 1:
+                volatile = stable[1:]
+                stable = stable[:1]
+            return "\n\n".join(stable), "\n\n".join(volatile)
+        return str(system), ""
+
+    def _cache_enabled(self) -> bool:
+        """Whether prompt caching breakpoints should be emitted.
+
+        Controlled by ``config.prompt_cache`` (default on). Lets a user disable
+        cache markers entirely for providers/models that reject them.
+        """
+        return bool(getattr(self.config, "prompt_cache", True))
+
 
 # ── Shared OpenAI-format conversion helpers (used by OpenRouter and Google) ──
 
 def _openai_format_messages(
-    messages: list[dict[str, Any]], system: str | None
+    messages: list[dict[str, Any]], system: Any = None
 ) -> list[dict[str, Any]]:
+    # ``system`` may arrive as structured cache-aware blocks; flatten to text
+    # (these providers don't honour Anthropic cache_control markers anyway).
+    system = Backend._system_to_text(system)
     out: list[dict[str, Any]] = []
     if system:
         out.append({"role": "system", "content": system})
@@ -638,8 +705,20 @@ class BedrockBackend(Backend):
                 "maxTokens": self.config.max_tokens,
             },
         }
-        if system:
-            kwargs["system"] = [{"text": system}]
+        # Bedrock Converse supports prompt caching via a `cachePoint` block
+        # appended after the stable system text. We mark the stable system
+        # prefix so it is reused across turns (the volatile tail, when present,
+        # is flattened in after the cache point and reprocessed cheaply).
+        system_stable, system_volatile = self._split_system(system)
+        if system_stable or system_volatile:
+            sys_blocks: list[dict[str, Any]] = []
+            if system_stable:
+                sys_blocks.append({"text": system_stable})
+                if self._cache_enabled():
+                    sys_blocks.append({"cachePoint": {"type": "default"}})
+            if system_volatile:
+                sys_blocks.append({"text": system_volatile})
+            kwargs["system"] = sys_blocks
         if bedrock_tools:
             kwargs["toolConfig"] = {"tools": bedrock_tools}
 
@@ -972,8 +1051,9 @@ class AnthropicAWSBackend(Backend):
                 "model": self._resolve_model(),
                 "messages": messages,
             }
-            if system:
-                kwargs["system"] = system
+            sys_text = self._system_to_text(system)
+            if sys_text:
+                kwargs["system"] = sys_text
             tools_cfg = tools if tools is not None else (getattr(self.config, "tools", []) or [])
             if tools_cfg:
                 kwargs["tools"] = tools_cfg
@@ -982,6 +1062,53 @@ class AnthropicAWSBackend(Backend):
         except Exception as e:  # noqa: BLE001 — advisory only, never fatal
             log.debug("AnthropicAWS count_tokens unavailable, falling back: %s", e)
             return None
+
+    @staticmethod
+    def _with_tools_cache_breakpoint(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Mark the final tool with ``cache_control`` so the whole tool schema
+        block (large and fully static) is cached as one prefix segment."""
+        if not tools:
+            return tools
+        out = [dict(t) for t in tools]
+        out[-1] = {**out[-1], "cache_control": {"type": "ephemeral"}}
+        return out
+
+    @staticmethod
+    def _with_message_cache_breakpoint(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Place a single *moving* ``cache_control`` breakpoint near the tail.
+
+        Anthropic caches the longest matching prefix up to and including a
+        marked block. We mark the last content block of the **last** message:
+        on the next request the entire prior conversation (everything up to and
+        including that block) is a cache hit, and only the freshly-appended
+        turn is processed at full price. This is the single highest-leverage
+        change for cost: a long agent loop reuses its whole history each turn.
+
+        We never mutate the caller's list/blocks in place; only a shallow copy
+        of the final message and its last block is made.
+        """
+        if not messages:
+            return messages
+        out = list(messages)
+        last = dict(out[-1])
+        content = last.get("content")
+        if isinstance(content, list) and content:
+            new_content = list(content)
+            tail = new_content[-1]
+            if isinstance(tail, dict):
+                # tool_result/text blocks accept cache_control; skip anything
+                # exotic to stay protocol-safe.
+                if tail.get("type") in ("text", "tool_result", "tool_use", "image"):
+                    new_content[-1] = {**tail, "cache_control": {"type": "ephemeral"}}
+                    last["content"] = new_content
+                    out[-1] = last
+        elif isinstance(content, str) and content:
+            # Normalise a bare-string content into a single cached text block.
+            last["content"] = [
+                {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
+            ]
+            out[-1] = last
+        return out
 
     def send_message(
         self,
@@ -992,15 +1119,19 @@ class AnthropicAWSBackend(Backend):
         model = self._resolve_model()
         tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
 
+        cache_on = self._cache_enabled()
         kwargs: dict[str, Any] = {
             "model": model,
-            "messages": messages,  # already in Anthropic format — no conversion
+            "messages": self._with_message_cache_breakpoint(messages) if cache_on else messages,
             "max_tokens": self.config.max_tokens,
         }
         if system:
-            kwargs["system"] = system
+            # ``system`` arrives as cache-aware structured blocks from core;
+            # pass them through so the ephemeral breakpoint on the stable block
+            # is honoured. Strip markers if caching is disabled.
+            kwargs["system"] = system if cache_on else self._system_to_text(system)
         if tools_cfg:
-            kwargs["tools"] = tools_cfg
+            kwargs["tools"] = self._with_tools_cache_breakpoint(tools_cfg) if cache_on else tools_cfg
 
         last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):

@@ -237,6 +237,12 @@ class Config:
     # ── memory injection (relevance-gated working set) ────────────────
     memory_inject_token_budget: int = 700
     memory_inject_max_entries: int = 24
+    # ── prompt caching ────────────────────────────────────────────────
+    # When True (default), cache-capable backends (Anthropic, Bedrock) emit
+    # cache_control breakpoints on the static system prefix, the tool schema,
+    # and a moving point at the conversation tail so each turn reuses the
+    # prior prefix. Set False to disable for models that reject cache markers.
+    prompt_cache: bool = True
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
     planner_prompt_template: str = ""

@@ -1,0 +1,15 @@
+title: 'Fix TUI: agents panel empty + resize/paging keybindings'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-15T13:19:29'
+updated_at: '2026-06-15T13:19:29'
+result: ''
+description: '(1) Agents panel list shows empty even when sessions/agents exist —
+  diagnose refresh_agents feeding (snapshot/sessions) and the signature gate. (2)
+  Pick ONE robust modifier scheme for right-panel resize + file paging that fires
+  regardless of focus and regardless of terminal (avoid ctrl+punctuation/ctrl+arrow
+  which VTE mangles). User reports ctrl+[ closes a file, ctrl+] does nothing, alt+-/alt++
+  do nothing. Resolve once and for all. DoD: agents panel populates; resize wider/narrower
+  + page prev/next all work from any focus.'

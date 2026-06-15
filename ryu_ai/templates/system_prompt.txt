@@ -12,18 +12,16 @@ Key points:
 - Do not respond to the user until the request is completed.
 - Clear the context entirely when the task is completed.
 
-Current Date/Time: {{ current_datetime }}
 Working Directory: `{{ cwd }}`
 {{ project_metadata }}
 {{ project_commands }}
 
 ## Context Management
-- Current context token count: {{ context_token_count }}
 - Max context token count: {{ max_context_token_count }}
 - Max response token count: {{ max_response_token_count }}
 - Max compaction token count: {{ max_compaction_token_count }}
 
-**IMPORTANT**: If `context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count`, you are approaching context limits. Before calling `compact`, first try selective eviction: call `context_status` to identify stale turns, then `context_evict` with `strategy: "aggressive"` to free space. Only call `compact` if selective eviction is insufficient to bring usage under control.
+**IMPORTANT**: Your live context usage is reported at the end of this prompt (and precisely via the `context_status` tool). If `context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count`, you are approaching context limits. Before calling `compact`, first try selective eviction: call `context_status` to identify stale turns, then `context_evict` with `strategy: "aggressive"` to free space. Only call `compact` if selective eviction is insufficient to bring usage under control.
 
 ## Smart Context Management
 The system supports **priority-based selective eviction** — prefer this over full compaction when possible.
