@@ -1,4 +1,25 @@
 # Changelog
+- **[208]** (2026-06-15 08:51) fix: TUI finish tool left orphaned tool_use, causing 400 on next API call
+
+Root cause: tui.py's ToolAction.FINISH handler returned immediately without
+appending a tool_result for the finish tool_use block. The message list was
+left with an unpaired assistant tool_use, which Anthropic's API rejects with:
+  "tool_use ids were found without tool_result blocks immediately after"
+
+Fixes:
+1. tui.py: FINISH now sets finish_triggered=True, appends the tool_result for
+   the finish tool_use (and stubs any remaining parallel tool_uses as
+   "skipped"), flushes the full tool_results list into messages, then shows
+   the summary card and returns — identical pattern to core.py's FINISH path.
+
+2. tui.py _process_message: calls _sanitize_tool_pairs after auto_evict before
+   every API send, mirroring core.py's send_user_message. This is a defensive
+   backstop that catches any orphan left by exceptions, rollbacks, or future
+   similar bugs.
+
+3. tests/test_core_smoke.py: adds test_finish_no_orphaned_tool_use which
+   asserts every tool_use id has a matching tool_result after finish, and that
+   _sanitize_tool_pairs produces no changes (nothing to repair).
 - **[207]** (2026-06-15 08:45) fix: TUI orphaned tool_use 400 error after finish tool
 
 The `finish` tool in the TUI loop returned immediately without appending
