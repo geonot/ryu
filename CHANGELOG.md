@@ -1,4 +1,5 @@
 # Changelog
+- **[210]** (2026-06-15 10:30) feat: peer/leader agent messaging + supervised background drive units (drive_start/status/close)
 - **[210]** feat: peer/leader messaging + supervised background drive units
 
 Peer messaging (agents.py):

@@ -14,10 +14,12 @@ from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.markup import escape
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widgets import (
     Collapsible,
     ContentSwitcher,
     DirectoryTree,
+    Input,
     Label,
     ListItem,
     ListView,
@@ -278,6 +280,65 @@ class NavTree(DirectoryTree):
             if p.name not in self._IGNORE and not p.name.endswith(".egg-info")
         ]
 
+    def reload_preserving_state(self) -> None:
+        """Reload the tree from disk while keeping expanded folders + cursor.
+
+        Plain ``DirectoryTree.reload()`` collapses everything back to the root,
+        which is why the tree appeared "not to reload properly" — a refresh
+        nuked the user's place in the tree. Here we snapshot the set of
+        expanded directory paths and the cursor path, reload, then re-expand
+        and restore the cursor once the new nodes have materialised.
+        """
+        try:
+            expanded = self._snapshot_expanded()
+            cursor_path = None
+            if self.cursor_node is not None and self.cursor_node.data is not None:
+                cursor_path = self.cursor_node.data.path
+        except Exception:
+            expanded, cursor_path = set(), None
+        self._restore_after_reload(expanded, cursor_path)
+
+    def _snapshot_expanded(self) -> set[str]:
+        paths: set[str] = set()
+
+        def walk(node) -> None:
+            for child in node.children:
+                data = getattr(child, "data", None)
+                if data is not None and child.allow_expand and child.is_expanded:
+                    paths.add(str(data.path))
+                    walk(child)
+
+        walk(self.root)
+        return paths
+
+    @work(exclusive=True, group="navtree-reload")
+    async def _restore_after_reload(self, expanded: set[str], cursor_path) -> None:
+        await self.reload()
+        # Re-expand previously-open folders, descending breadth-first so a
+        # parent is populated before we try to open its children.
+        pending = [self.root]
+        while pending:
+            node = pending.pop(0)
+            for child in node.children:
+                data = getattr(child, "data", None)
+                if data is None:
+                    continue
+                if str(data.path) in expanded and child.allow_expand:
+                    if not child.is_expanded:
+                        child.expand()
+                    try:
+                        await self.reload_node(child)
+                    except Exception:
+                        pass
+                    pending.append(child)
+        # Restore the cursor to its former line if that path still exists.
+        if cursor_path is not None:
+            for line, node in enumerate(self._tree_lines):
+                data = getattr(node.node, "data", None)
+                if data is not None and data.path == cursor_path:
+                    self.move_cursor_to_line(line)
+                    break
+
 
 class CollapseToggle(Static):
     """Right-aligned ▼/▶ affordance in a right-pane header.
@@ -321,11 +382,22 @@ class PaneHeader(Horizontal):
 
 
 class EditorArea(TextArea):
-    """Editable code area — ctrl+s saves, escape returns to the conversation."""
+    """Editable code area for one open document.
+
+    Key handling:
+      ^S            save this document
+      esc           close this document (and reveal the next, or the chat)
+      ctrl+right    page to the next open document
+      ctrl+left     page to the previous open document
+    """
 
     BINDINGS = [
         Binding("ctrl+s", "save_file", "Save", priority=True),
     ]
+
+    def __init__(self, *args, doc_path: Path | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.doc_path: Path | None = doc_path
 
     def action_save_file(self) -> None:
         self.app.query_one("#editor", FileEditorPanel).save()
@@ -334,7 +406,17 @@ class EditorArea(TextArea):
         if event.key == "escape":
             event.prevent_default()
             event.stop()
-            self.app._show_view("conversation")
+            self.app.query_one("#editor", FileEditorPanel).close_current()
+            return
+        if event.key == "ctrl+right":
+            event.prevent_default()
+            event.stop()
+            self.app.query_one("#editor", FileEditorPanel).page(1)
+            return
+        if event.key == "ctrl+left":
+            event.prevent_default()
+            event.stop()
+            self.app.query_one("#editor", FileEditorPanel).page(-1)
             return
         await super()._on_key(event)
 
@@ -348,37 +430,157 @@ _EDITOR_LANG_MAP = {
 
 
 class FileEditorPanel(Vertical):
-    """In-TUI file editor entered by selecting a file in the nav tree."""
+    """In-TUI multi-document editor.
+
+    Each opened file gets its own ``EditorArea`` stacked into an inner
+    ``ContentSwitcher`` so documents open "on top of each other". Paging
+    (ctrl+left / ctrl+right) flips between them; esc closes the visible one
+    and reveals the next (or the conversation when none remain).
+    """
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.path: Path | None = None
+        # Ordered list of open documents: (editor_id, Path).
+        self._docs: list[tuple[str, Path]] = []
+        self._doc_seq = 0
 
     def compose(self) -> ComposeResult:
         yield Static("(no file)", id="editor-path", markup=False)
-        yield EditorArea("", id="editor-area", show_line_numbers=True, soft_wrap=False, tab_behavior="indent")
+        yield ContentSwitcher(id="editor-switcher")
+
+    # ── document model ──────────────────────────────────────────────
+    @property
+    def path(self) -> Path | None:
+        """Path of the currently-visible document (None when empty)."""
+        cur = self._current_id()
+        for eid, p in self._docs:
+            if eid == cur:
+                return p
+        return None
+
+    @property
+    def open_count(self) -> int:
+        return len(self._docs)
+
+    def _current_id(self) -> str | None:
+        try:
+            return self.query_one("#editor-switcher", ContentSwitcher).current
+        except Exception:
+            return None
+
+    def _index_of(self, editor_id: str | None) -> int:
+        for i, (eid, _p) in enumerate(self._docs):
+            if eid == editor_id:
+                return i
+        return -1
 
     def load(self, path: Path) -> None:
-        self.path = path
-        area = self.query_one("#editor-area", EditorArea)
+        """Open ``path`` in a new editor on top, or focus it if already open."""
+        path = Path(path)
+        switcher = self.query_one("#editor-switcher", ContentSwitcher)
+        # Already open? Just bring it to the front.
+        for eid, p in self._docs:
+            if p == path:
+                switcher.current = eid
+                self._sync_header()
+                self._focus_current()
+                return
+        self._doc_seq += 1
+        eid = f"editor-doc-{self._doc_seq}"
         try:
             text = path.read_text()
         except Exception as e:
             text = f"(could not read {path}: {e})"
         try:
-            area.language = _EDITOR_LANG_MAP.get(path.suffix.lower())
+            language = _EDITOR_LANG_MAP.get(path.suffix.lower())
+        except Exception:
+            language = None
+        area = EditorArea(
+            text,
+            id=eid,
+            doc_path=path,
+            show_line_numbers=True,
+            soft_wrap=False,
+            tab_behavior="indent",
+        )
+        switcher.add_content(area, set_current=True)
+        try:
+            area.language = language
         except Exception:
             area.language = None  # tree-sitter grammar unavailable — plain text
-        area.load_text(text)
-        self.query_one("#editor-path", Static).update(f"{path}  —  ^S save · esc close")
+        self._docs.append((eid, path))
+        self._sync_header()
+        self._focus_current()
+
+    def close_current(self) -> None:
+        """Close the visible document; reveal the next or fall back to chat."""
+        cur = self._current_id()
+        idx = self._index_of(cur)
+        if idx < 0:
+            self.app._show_view("conversation")
+            return
+        switcher = self.query_one("#editor-switcher", ContentSwitcher)
+        eid, _p = self._docs.pop(idx)
+        try:
+            switcher.get_child_by_id(eid).remove()
+        except Exception:
+            pass
+        if not self._docs:
+            switcher.current = None
+            self._sync_header()
+            self.app._show_view("conversation")
+            return
+        # Reveal the neighbour that took this slot (or the new last one).
+        new_idx = min(idx, len(self._docs) - 1)
+        switcher.current = self._docs[new_idx][0]
+        self._sync_header()
+        self._focus_current()
+
+    def page(self, delta: int) -> None:
+        """Flip to the next (+1) / previous (-1) open document, wrapping."""
+        if len(self._docs) <= 1:
+            return
+        cur = self._current_id()
+        idx = self._index_of(cur)
+        if idx < 0:
+            idx = 0
+        new_idx = (idx + delta) % len(self._docs)
+        self.query_one("#editor-switcher", ContentSwitcher).current = self._docs[new_idx][0]
+        self._sync_header()
+        self._focus_current()
+
+    def _focus_current(self) -> None:
+        cur = self._current_id()
+        if cur is None:
+            return
+        try:
+            self.query_one(f"#{cur}", EditorArea).focus()
+        except Exception:
+            pass
+
+    def _sync_header(self) -> None:
+        path = self.path
+        header = self.query_one("#editor-path", Static)
+        if path is None:
+            header.update("(no file)")
+            return
+        idx = self._index_of(self._current_id())
+        pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
+        hint = "^S save · esc close · ^←/^→ page" if len(self._docs) > 1 else "^S save · esc close"
+        header.update(f"{pager} {path}  —  {hint}".strip())
 
     def save(self) -> None:
-        if not self.path:
+        path = self.path
+        cur = self._current_id()
+        if not path or cur is None:
             return
-        area = self.query_one("#editor-area", EditorArea)
         try:
-            self.path.write_text(area.text)
-            self.app.notify(f"Saved {self.path.name}", timeout=1.5)
+            area = self.query_one(f"#{cur}", EditorArea)
+        except Exception:
+            return
+        try:
+            path.write_text(area.text)
+            self.app.notify(f"Saved {path.name}", timeout=1.5)
         except Exception as e:
             self.app.notify(f"Save failed: {e}", severity="error", timeout=3.0)
 
@@ -553,6 +755,157 @@ class ChatInput(TextArea):
         await super()._on_key(event)
 
 
+def _fuzzy_score(query: str, text: str) -> int | None:
+    """Subsequence fuzzy match scorer.
+
+    Returns ``None`` when ``query`` is not a (case-insensitive) subsequence of
+    ``text``; otherwise a score where higher is better. Rewards contiguous
+    runs, matches right after a path separator / word boundary, and matches
+    near the start; lightly penalises long gaps.
+    """
+    if not query:
+        return 0
+    q = query.lower()
+    t = text.lower()
+    score = 0
+    qi = 0
+    prev_match = -2
+    run = 0
+    for ti, ch in enumerate(t):
+        if qi < len(q) and ch == q[qi]:
+            # Boundary bonus: start of string, or after a separator.
+            if ti == 0 or t[ti - 1] in "/._-":
+                score += 10
+            if ti == prev_match + 1:
+                run += 1
+                score += 5 + run * 2  # contiguous run, accelerating
+            else:
+                run = 0
+            score += max(0, 6 - (ti - prev_match - 1))  # gap penalty
+            prev_match = ti
+            qi += 1
+    if qi != len(q):
+        return None
+    # Prefer shorter paths and matches in the basename.
+    score -= len(t) // 40
+    base = t.rsplit("/", 1)[-1]
+    if q in base:
+        score += 15
+    if t.endswith(q):
+        score += 5
+    return score
+
+
+class FileFinderScreen(ModalScreen):
+    """Ctrl+P quick-open: a text field with a live fuzzy-filtered file list.
+
+    Typing filters the project's files on every change; the dropdown beneath
+    shows ranked results. Enter (or selecting a row) opens the file; up/down
+    move the selection; esc dismisses.
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss_finder", "Close", priority=True),
+        Binding("down", "cursor_down", "Down", show=False),
+        Binding("up", "cursor_up", "Up", show=False),
+        Binding("enter", "open_selected", "Open", show=False, priority=True),
+    ]
+
+    _IGNORE_DIRS = {
+        ".git", "__pycache__", "node_modules", ".venv", "venv",
+        ".mypy_cache", ".pytest_cache", ".ruff_cache", ".ryu",
+    }
+    _MAX_RESULTS = 200
+
+    def __init__(self, root: Path, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._root = root
+        self._files: list[str] = []  # repo-relative paths
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="finder-box"):
+            yield Input(placeholder="Go to file…", id="finder-input")
+            yield ListView(id="finder-results")
+
+    def on_mount(self) -> None:
+        self._files = self._index_files()
+        self._populate("")
+        self.query_one("#finder-input", Input).focus()
+
+    def _index_files(self) -> list[str]:
+        out: list[str] = []
+        root = self._root
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in self._IGNORE_DIRS and not d.endswith(".egg-info")
+            ]
+            for fn in filenames:
+                full = Path(dirpath) / fn
+                try:
+                    rel = full.relative_to(root)
+                except ValueError:
+                    rel = full
+                out.append(str(rel))
+        out.sort()
+        return out
+
+    def _populate(self, query: str) -> None:
+        lv = self.query_one("#finder-results", ListView)
+        lv.clear()
+        query = query.strip()
+        if not query:
+            matches = self._files[: self._MAX_RESULTS]
+        else:
+            scored = []
+            for rel in self._files:
+                s = _fuzzy_score(query, rel)
+                if s is not None:
+                    scored.append((s, rel))
+            scored.sort(key=lambda x: (-x[0], len(x[1]), x[1]))
+            matches = [rel for _s, rel in scored[: self._MAX_RESULTS]]
+        for rel in matches:
+            item = ListItem(Label(rel, markup=False))
+            item.rel_path = rel
+            lv.append(item)
+        if matches:
+            lv.index = 0
+
+    @on(Input.Changed, "#finder-input")
+    def _on_query_changed(self, event: Input.Changed) -> None:
+        self._populate(event.value)
+
+    @on(Input.Submitted, "#finder-input")
+    def _on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_open_selected()
+
+    @on(ListView.Selected, "#finder-results")
+    def _on_row_selected(self, event: ListView.Selected) -> None:
+        rel = getattr(event.item, "rel_path", None)
+        if rel:
+            self._open(rel)
+
+    def action_cursor_down(self) -> None:
+        self.query_one("#finder-results", ListView).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        self.query_one("#finder-results", ListView).action_cursor_up()
+
+    def action_open_selected(self) -> None:
+        lv = self.query_one("#finder-results", ListView)
+        item = lv.highlighted_child
+        rel = getattr(item, "rel_path", None) if item else None
+        if rel:
+            self._open(rel)
+
+    def action_dismiss_finder(self) -> None:
+        self.dismiss(None)
+
+    def _open(self, rel: str) -> None:
+        path = (self._root / rel).resolve()
+        self.dismiss(path)
+
+
 class StatusBar(Static):
     def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0, active_package: str = "") -> None:
         self._version = version
@@ -610,6 +963,9 @@ class StatusBar(Static):
 
 class RyuTUI(App):
     TITLE = ""
+    # We provide our own Ctrl+P quick-open (FileFinderScreen); disable
+    # Textual's built-in command palette so it doesn't steal the binding.
+    ENABLE_COMMAND_PALETTE = False
     
     CSS = """
     Screen {
@@ -786,13 +1142,17 @@ class RyuTUI(App):
         padding: 0 1;
     }
 
-    #editor-area {
+    #editor-switcher {
+        height: 1fr;
+    }
+
+    EditorArea {
         height: 1fr;
         border: solid #252535;
         background: #0e0e18;
     }
 
-    #editor-area:focus {
+    EditorArea:focus {
         border: solid #00ff88;
     }
 
@@ -906,6 +1266,51 @@ class RyuTUI(App):
         color: #666688;
         margin: 1 0 0 0;
     }
+
+    /* ── Ctrl+P quick-open file finder (modal) ───────────────── */
+    FileFinderScreen {
+        align: center top;
+        background: #0a0a1288;
+    }
+
+    #finder-box {
+        width: 80%;
+        max-width: 120;
+        height: auto;
+        max-height: 80%;
+        margin: 4 0 0 0;
+        border: solid #00ff88;
+        background: #0e0e18;
+    }
+
+    #finder-input {
+        height: 3;
+        border: none;
+        background: #12121e;
+        color: #c8c8d4;
+    }
+
+    #finder-input:focus {
+        border: none;
+    }
+
+    #finder-results {
+        height: auto;
+        max-height: 20;
+        background: #0e0e18;
+        scrollbar-size: 1 1;
+    }
+
+    #finder-results > ListItem {
+        background: #0e0e18;
+        color: #888899;
+        padding: 0 1;
+    }
+
+    #finder-results > ListItem.--highlight {
+        background: #1a3328;
+        color: #00ff88;
+    }
     """
 
     BINDINGS = [
@@ -913,6 +1318,7 @@ class RyuTUI(App):
         Binding("ctrl+q", "quit", "Quit"),
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
+        Binding("ctrl+p", "find_file", "Go to file"),
         Binding("ctrl+right", "widen_right", "Wider", show=False),
         Binding("ctrl+left", "narrow_right", "Narrower", show=False),
         Binding("escape", "show_conversation", "Chat", show=False),
@@ -998,6 +1404,11 @@ class RyuTUI(App):
         # orchestrator worker-thread events onto the UI thread.
         self._viewing_agent: str | None = None
         self.set_interval(2.0, self._refresh_panels)
+        # Keep the file tree in sync with the filesystem (the agent writes
+        # files out-of-band). Reload on a slower cadence than the panels and
+        # skip it while the tree is focused so we never yank the cursor while
+        # the user is navigating.
+        self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
         # Apply initial collapse state for the right-column panes.
@@ -1060,6 +1471,20 @@ class RyuTUI(App):
         except Exception:
             pass
 
+    def _reload_file_tree(self) -> None:
+        """Refresh the nav tree from disk, preserving expand state + cursor."""
+        try:
+            tree = self.query_one("#nav-tree", NavTree)
+        except Exception:
+            return
+        # Don't disturb the user mid-navigation.
+        if tree.has_focus:
+            return
+        try:
+            tree.reload_preserving_state()
+        except Exception:
+            pass
+
     def _on_agent_event(self, event: dict[str, Any]) -> None:
         """Orchestrator callback — fires on subagent worker threads."""
         try:
@@ -1075,7 +1500,7 @@ class RyuTUI(App):
         if view == "conversation":
             self.query_one("#user-input", ChatInput).focus()
         elif view == "editor":
-            self.query_one("#editor-area", EditorArea).focus()
+            self.query_one("#editor", FileEditorPanel)._focus_current()
 
     # ── right-column panes: collapse / expand / resize ──────────────────
     def _apply_pane_collapse(self, pane_id: str) -> None:
@@ -1163,6 +1588,19 @@ class RyuTUI(App):
         else:
             self.notify("No file open — pick one from the file tree (ctrl+b)", timeout=2.0)
 
+    def action_find_file(self) -> None:
+        """Ctrl+P — pop the fuzzy file finder; open the chosen file."""
+        def _opened(path: Path | None) -> None:
+            if path is not None:
+                self._open_file_path(path)
+        self.push_screen(FileFinderScreen(Path.cwd()), _opened)
+
+    def _open_file_path(self, path: Path) -> None:
+        """Open a file in the (multi-document) editor and reveal it."""
+        editor = self.query_one("#editor", FileEditorPanel)
+        editor.load(path)
+        self._show_view("editor")
+
     def action_widen_right(self) -> None:
         self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
         self.query_one("#right-panels", Vertical).styles.width = self._right_width
@@ -1182,9 +1620,7 @@ class RyuTUI(App):
 
     @on(DirectoryTree.FileSelected, "#nav-tree")
     def _on_file_selected(self, event: DirectoryTree.FileSelected) -> None:
-        editor = self.query_one("#editor", FileEditorPanel)
-        editor.load(event.path)
-        self._show_view("editor")
+        self._open_file_path(event.path)
 
     @on(ListView.Selected, "#task-list")
     def _on_task_selected(self, event: ListView.Selected) -> None:
