@@ -394,8 +394,10 @@ class EditorArea(TextArea):
     Key handling:
       ^S            save this document
       esc           close this document (and reveal the next, or the chat)
-      ctrl+.        page to the next open document
-      ctrl+,        page to the previous open document
+      ctrl+,        page to the previous open document (app-level priority binding)
+      ctrl+.        page to the next open document     (app-level priority binding)
+      ctrl+left     narrow the right panel             (app-level priority binding)
+      ctrl+right    widen the right panel              (app-level priority binding)
     """
 
     BINDINGS = [
@@ -414,16 +416,6 @@ class EditorArea(TextArea):
             event.prevent_default()
             event.stop()
             self.app.query_one("#editor", FileEditorPanel).close_current()
-            return
-        if event.key == "ctrl+period":
-            event.prevent_default()
-            event.stop()
-            self.app.query_one("#editor", FileEditorPanel).page(1)
-            return
-        if event.key == "ctrl+comma":
-            event.prevent_default()
-            event.stop()
-            self.app.query_one("#editor", FileEditorPanel).page(-1)
             return
         await super()._on_key(event)
 
@@ -573,7 +565,7 @@ class FileEditorPanel(Vertical):
             return
         idx = self._index_of(self._current_id())
         pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
-        hint = "^S save · esc close · ^←/^→ page" if len(self._docs) > 1 else "^S save · esc close"
+        hint = "^S save · esc close · ^,/^. page" if len(self._docs) > 1 else "^S save · esc close"
         header.update(f"{pager} {path}  —  {hint}".strip())
 
     def save(self) -> None:
@@ -1372,8 +1364,10 @@ class RyuTUI(App):
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
-        Binding("ctrl+right", "widen_right", "Wider", show=False),
-        Binding("ctrl+left", "narrow_right", "Narrower", show=False),
+        Binding("ctrl+right", "widen_right", "Wider", show=False, priority=True),
+        Binding("ctrl+left", "narrow_right", "Narrower", show=False, priority=True),
+        Binding("ctrl+period", "page_editor_next", "Next file", show=False, priority=True),
+        Binding("ctrl+comma", "page_editor_prev", "Prev file", show=False, priority=True),
         Binding("escape", "show_conversation", "Chat", show=False),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
@@ -1670,6 +1664,20 @@ class RyuTUI(App):
     def action_narrow_right(self) -> None:
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
         self.query_one("#right-panels", Vertical).styles.width = self._right_width
+
+    def action_page_editor_next(self) -> None:
+        """Ctrl+.  — page to the next open document (works from any focused widget)."""
+        try:
+            self.query_one("#editor", FileEditorPanel).page(1)
+        except Exception:
+            pass
+
+    def action_page_editor_prev(self) -> None:
+        """Ctrl+,  — page to the previous open document (works from any focused widget)."""
+        try:
+            self.query_one("#editor", FileEditorPanel).page(-1)
+        except Exception:
+            pass
 
     def action_show_conversation(self) -> None:
         # Esc also dismisses the task description pane if it is open.
