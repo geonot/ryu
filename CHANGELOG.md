@@ -1,4 +1,22 @@
 # Changelog
+- **[206]** (2026-06-15 08:41) fix: TUI finish tool leaves orphaned tool_use blocks causing 400 on next request
+
+Root cause: in tui.py's _process_message loop, ToolAction.FINISH handled via
+bare `return` — skipped appending tool_result for the finish tool_use and any
+remaining stubs, leaving the assistant turn with an unpaired tool_use block in
+self.ryu.messages. The next API call (on any subsequent user message) would
+hit Anthropic's 400: "tool_use ids were found without tool_result blocks".
+
+Fix (two layers):
+1. Primary: change FINISH handler to set `finish_triggered=True`, append the
+   tool_result for the finish tool_use, break out of the for-loop, then handle
+   after the loop — stub all remaining unresolved tool_uses, flush tool_results
+   to messages, render summary card, return. Mirrors core.py's FINISH pattern.
+
+2. Defensive: add _sanitize_tool_pairs() call at the start of _process_message
+   (after auto_evict), matching the guard already present in core.py's
+   send_user_message. Catches any orphans from exceptions, rollbacks, or other
+   interrupted loops before they reach the API.
 - **[205]** (2026-06-15 08:34) feat: leader-tier subagents + cross-agent advisory board
 
 - agents.py: SubAgent.leader flag; AdvisoryBoard (capped ring buffer, dedupe,
