@@ -1,11 +1,17 @@
 title: 'Fix TUI: agents panel empty + resize/paging keybindings'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-06-15T13:19:29'
-updated_at: '2026-06-15T13:19:29'
-result: ''
+updated_at: '2026-06-15T13:32:21'
+result: Fixed TUI agents panel + keybindings. Agents panel was blank because the sessions
+  tier was gated behind len(sessions)>1; now always renders sessions + a placeholder
+  so it's never empty. Keybindings unified on alt+<letter> (alt+h/l resize, alt+j/k
+  page files) with f5-f8 aliases, robust resolver (named table + alt-char + meta-char
+  fallback) firing regardless of focus. Removed ctrl+[ (==ESC, was closing files),
+  ctrl+arrow and ctrl+punct (VTE-mangled). Paging reveals the editor when hidden.
+  New tests/test_tui_hotkeys.py. Full suite + ruff green.
 description: '(1) Agents panel list shows empty even when sessions/agents exist —
   diagnose refresh_agents feeding (snapshot/sessions) and the signature gate. (2)
   Pick ONE robust modifier scheme for right-panel resize + file paging that fires
