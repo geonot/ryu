@@ -1,4 +1,29 @@
 # Changelog
+- **[207]** (2026-06-15 08:45) fix: TUI orphaned tool_use 400 error after finish tool
+
+The `finish` tool in the TUI loop returned immediately without appending
+a `tool_result` for the finish `tool_use` block (or stubs for any
+remaining concurrent tool_uses). This left `self.ryu.messages` ending in
+an assistant turn with unpaired `tool_use` ids. On the next user message
+the Anthropic API returned HTTP 400:
+  "tool_use ids were found without tool_result blocks immediately after"
+
+Root cause: `ToolAction.FINISH` handler in `tui.py::_process_message`
+called `return` without flushing accumulated tool_results to messages.
+The existing safety-net at lines 1518–1521 never ran because `return`
+bypassed it entirely.
+
+Fix (two-part):
+1. TUI FINISH handler: replace bare `return` with `break` + flag
+   (`finish_triggered`). Post-loop, stub any un-matched tool_uses with
+   "(skipped: finish triggered)", append full tool_results to messages,
+   show the summary card, then return. Mirrors core.py's pattern exactly.
+
+2. `_process_message` entry: add `_sanitize_tool_pairs` call after
+   `auto_evict` as a defensive backstop, identical to core.py's
+   `send_user_message` guard. This catches any orphans left by
+   exceptions, rollbacks, or other interrupted loops before they reach
+   the API.
 - **[206]** (2026-06-15 08:41) fix: TUI finish tool leaves orphaned tool_use blocks causing 400 on next request
 
 Root cause: in tui.py's _process_message loop, ToolAction.FINISH handled via

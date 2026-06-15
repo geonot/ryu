@@ -113,6 +113,58 @@ def test_smoke_finish_preserves_context(base_config, monkeypatch, chdir_tmp):
     )
 
 
+def test_finish_no_orphaned_tool_use(base_config, monkeypatch, chdir_tmp):
+    """Regression: after finish, messages must NOT contain an orphaned tool_use.
+
+    The bug (fixed in tui.py): the TUI's FINISH handler returned immediately
+    without appending a tool_result for the finish tool_use, leaving the
+    assistant turn's tool_use block unpaired.  The next API call then received
+    a 400 error: "tool_use ids were found without tool_result blocks".
+
+    This test verifies the invariant via the CLI path (core.py) and via
+    ContextManager._sanitize_tool_pairs, which is now also called by the TUI
+    before every API send as a defensive backstop.
+    """
+    monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
+    responses = [
+        {
+            "content": [
+                {"type": "tool_use", "id": "f_orphan", "name": "finish", "input": {"message": "done"}},
+            ],
+            "stop_reason": "tool_use",
+        },
+    ]
+    ryu = _make_ryu(base_config, responses)
+    monkeypatch.setattr(
+        ryu.tool_executor, "exec_tool", lambda tu: "__FINISH__:v206 done"
+    )
+    ryu.send_user_message("wrap up")
+
+    # 1. The tool_use must be paired: a tool_result with matching id must exist.
+    tool_use_ids = {
+        b.get("id")
+        for m in ryu.messages
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_use"
+    }
+    tool_result_ids = {
+        b.get("tool_use_id")
+        for m in ryu.messages
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_result"
+    }
+    assert tool_use_ids == tool_result_ids, (
+        f"Orphaned tool_use ids: {tool_use_ids - tool_result_ids}"
+    )
+
+    # 2. Defensive backstop: _sanitize_tool_pairs must produce the same list
+    #    (nothing to strip, since pairs are already valid).
+    sanitized = ryu.context_mgr._sanitize_tool_pairs(ryu.messages)
+    assert sanitized == ryu.messages, "sanitize changed messages — orphan was present"
+
+
 def test_smoke_clear_context_signal(base_config, monkeypatch, chdir_tmp):
     """clear_context tool wipes the message list and breaks the loop."""
     monkeypatch.setattr(Ryu, "_build_system_prompt", lambda self: "SYSTEM")
