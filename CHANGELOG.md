@@ -1,4 +1,5 @@
 # Changelog
+- **[217]** (2026-06-15 14:13) tui: fix paging & right-panel resize in xfce4-terminal/VTE — add f7/f8 (page) and f5/f6 (resize) function-key bindings as reliable fallbacks for terminals that swallow ctrl+,/ctrl+. and ctrl+arrow; make resize relayout robustly via _apply_right_width()
 - **[216]** (2026-06-15 14:06) Fix right-panel paging and sizing: add priority=True to ctrl+left/right resize bindings so they override TextArea word-motion; promote paging to app-level priority bindings (ctrl+period/comma) so they work from any focused widget; fix header hint from ←/→ to ,/.
 - **[215]** (2026-06-15 14:02) fix editor tab navigation: ctrl+,/ctrl+. replace ctrl+left/ctrl+right (which were stolen by app-level widen/narrow bindings)
 - **[214]** (2026-06-15 14:00) Fix MarkupError when rendering tool output with markup-shaped tokens (e.g. memory values containing [link=, [/], [/bold]). ToolBlock now passes Collapsible titles + border_title as literal Content instead of escape()'d strings, so Textual never markup-parses tool output. Regression test added (tests/test_tui_markup.py).

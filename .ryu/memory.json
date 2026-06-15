@@ -150,7 +150,7 @@
     },
     "tui_terminal_hostile_keys_fix": {
       "key": "tui_terminal_hostile_keys_fix",
-      "value": "PITFALL+FIX [tui.py]: ctrl+,/ctrl+. (paging) and ctrl+left/ctrl+right (right-panel resize) DO NOT WORK in xfce4-terminal/VTE (Kali 'Terminal Emulator') \u2014 VTE sends literal ','/'.' (inserted into the focused TextArea) and doesn't encode ctrl+arrow, so the App priority bindings never fire. FIX: added universally-delivered function-key aliases \u2014 f7/f8 page prev/next, f5/f6 narrow/widen \u2014 kept the ctrl combos for kitty/iTerm2/Ghostty. Also made resize robust: new _apply_right_width() sets styles.width AND min_width AND max_width to self._right_width then self.refresh(layout=True), with a notify() for feedback. Header hint + EditorArea docstring updated.",
+      "value": "PITFALL+FIX [tui.py, root not ryu_ai/]: ctrl+arrow and ctrl+,/ctrl+. are mangled by xfce4-terminal/VTE (inserts literal char into focused TextArea; ctrl+arrow not encoded). F-keys (f5-f8) are unreliable too (terminal/tmux collisions). FINAL FIX (v-current): PRIMARY bindings are now alt+[ / alt+] (narrow/widen right panel) and alt+, / alt+. (page prev/next doc) \u2014 alt+char is ESC-prefixed and delivered cleanly by VTE. ctrl+* and f5/f6/f7/f8 kept as aliases for modern terminals. The real bulletproofing is NOT the binding system (it loses to focused TextAreas): added RyuTUI._PANEL_PAGE_ACTIONS dict + classmethod resolve_hotkey(event) (matches event.key, falls back to alt+<rawchar>) + dispatch_hotkey(event)->bool. App.on_key calls dispatch_hotkey as last resort; BOTH EditorArea._on_key and ChatInput._on_key call self.app.dispatch_hotkey(event) BEFORE super()._on_key so the hotkeys win over char insertion. Header hint + docstrings updated to alt+,/alt+. . Verified: import OK (validates binding names), resolve_hotkey unit cases pass, ruff clean.",
       "kind": "pitfall",
       "tags": [
         "tui",
@@ -165,8 +165,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T14:13:40+00:00",
-      "ts_accessed": "2026-06-15T14:13:40+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-06-15T14:31:46+00:00",
+      "access_count": 1
     }
   }
 }

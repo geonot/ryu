@@ -394,10 +394,12 @@ class EditorArea(TextArea):
     Key handling:
       ^S            save this document
       esc           close this document (and reveal the next, or the chat)
-      f7 / ctrl+,   page to the previous open document (app-level priority binding)
-      f8 / ctrl+.   page to the next open document     (app-level priority binding)
-      f5 / ctrl+left   narrow the right panel          (app-level priority binding)
-      f6 / ctrl+right  widen the right panel           (app-level priority binding)
+      alt+, (or f7 / ctrl+,)   page to the previous open document
+      alt+. (or f8 / ctrl+.)   page to the next open document
+      alt+[ (or f5 / ctrl+left)   narrow the right panel
+      alt+] (or f6 / ctrl+right)  widen the right panel
+    These are dispatched by RyuTUI.dispatch_hotkey before the editor can
+    consume the key, so they work even while typing in this area.
     """
 
     BINDINGS = [
@@ -417,6 +419,10 @@ class EditorArea(TextArea):
             event.stop()
             self.app.query_one("#editor", FileEditorPanel).close_current()
             return
+        # Panel-resize / document-paging hotkeys must win over the editor, which
+        # would otherwise insert the literal punctuation char (VTE behaviour).
+        if self.app.dispatch_hotkey(event):
+            return
         await super()._on_key(event)
 
 
@@ -433,7 +439,7 @@ class FileEditorPanel(Vertical):
 
     Each opened file gets its own ``EditorArea`` stacked into an inner
     ``ContentSwitcher`` so documents open "on top of each other". Paging
-    (ctrl+, / ctrl+.) flips between them; esc closes the visible one
+    (alt+, / alt+.) flips between them; esc closes the visible one
     and reveals the next (or the conversation when none remain).
     """
 
@@ -565,7 +571,7 @@ class FileEditorPanel(Vertical):
             return
         idx = self._index_of(self._current_id())
         pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
-        hint = "^S save · esc close · f7/f8 page" if len(self._docs) > 1 else "^S save · esc close"
+        hint = "^S save · esc close · alt+,/alt+. page" if len(self._docs) > 1 else "^S save · esc close"
         header.update(f"{pager} {path}  —  {hint}".strip())
 
     def save(self) -> None:
@@ -796,6 +802,10 @@ class ChatInput(TextArea):
             event.prevent_default()
             event.stop()
             self.post_message(self.Submitted(self.text))
+            return
+        # Panel-resize / document-paging hotkeys must win over the input box,
+        # which would otherwise insert the literal punctuation char.
+        if self.app.dispatch_hotkey(event):
             return
         await super()._on_key(event)
 
@@ -1364,16 +1374,23 @@ class RyuTUI(App):
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
-        # Right-panel resize. ctrl+left/right work in modern terminals (kitty,
-        # iTerm2, Ghostty); f5/f6 are the universally-delivered fallback for
-        # terminals that don't encode ctrl+arrow (e.g. xfce4-terminal/VTE).
+        # ── Right-panel resize ──────────────────────────────────────────────
+        # PRIMARY:  alt+[ / alt+]   (alt+char is ESC-prefixed and delivered
+        #   cleanly by every terminal we care about, including xfce4/VTE which
+        #   mangles both ctrl+arrow and ctrl+punctuation). These are the ones
+        #   advertised in the UI and guaranteed to fire even while a TextArea
+        #   is focused (see RyuTUI.on_key, which dispatches before the widget).
+        # ALIASES (modern terminals only): ctrl+left/right, f5/f6.
+        Binding("alt+left_square_bracket", "narrow_right", "Narrower panel", show=False, priority=True),
+        Binding("alt+right_square_bracket", "widen_right", "Wider panel", show=False, priority=True),
         Binding("ctrl+right", "widen_right", "Wider", show=False, priority=True),
         Binding("ctrl+left", "narrow_right", "Narrower", show=False, priority=True),
         Binding("f6", "widen_right", "Wider panel", show=False, priority=True),
         Binding("f5", "narrow_right", "Narrower panel", show=False, priority=True),
-        # Editor paging. ctrl+,/ctrl+. are swallowed as literal ',' '.' by many
-        # terminals (VTE inserts the char into the TextArea), so f7/f8 are the
-        # reliable fallback that works even while the editor is focused.
+        # ── Editor paging (cycle through open documents) ────────────────────
+        # PRIMARY:  alt+, / alt+.   ALIASES: ctrl+,/ctrl+. (modern), f7/f8.
+        Binding("alt+comma", "page_editor_prev", "Prev file", show=False, priority=True),
+        Binding("alt+full_stop", "page_editor_next", "Next file", show=False, priority=True),
         Binding("ctrl+period", "page_editor_next", "Next file", show=False, priority=True),
         Binding("ctrl+comma", "page_editor_prev", "Prev file", show=False, priority=True),
         Binding("f8", "page_editor_next", "Next file", show=False, priority=True),
@@ -1682,6 +1699,71 @@ class RyuTUI(App):
         if announce:
             self.notify(f"Right panel width: {self._right_width}", timeout=1.0)
 
+    # ── Definitive key dispatch ────────────────────────────────────────────
+    # The binding system loses to focused TextAreas in some Textual/terminal
+    # combos (VTE inserts the literal char before the priority binding fires).
+    # This table is the single source of truth for the panel/paging hotkeys,
+    # consulted both here (App.on_key, fires during bubbling) and inside the
+    # TextArea subclasses (ChatInput/EditorArea._on_key, fires *before* the
+    # widget consumes the key). Match on event.key first, then fall back to
+    # the (modifier, character) pair for terminals that don't name the combo.
+    #   panel: alt+[ / alt+]      paging: alt+, / alt+.
+    _PANEL_PAGE_ACTIONS: dict[str, str] = {
+        # right-panel resize
+        "alt+left_square_bracket": "narrow_right",
+        "alt+right_square_bracket": "widen_right",
+        "ctrl+left": "narrow_right",
+        "ctrl+right": "widen_right",
+        "f5": "narrow_right",
+        "f6": "widen_right",
+        # document paging
+        "alt+comma": "page_editor_prev",
+        "alt+full_stop": "page_editor_next",
+        "ctrl+comma": "page_editor_prev",
+        "ctrl+period": "page_editor_next",
+        "f7": "page_editor_prev",
+        "f8": "page_editor_next",
+    }
+
+    @classmethod
+    def resolve_hotkey(cls, event) -> str | None:
+        """Return the action name for a key event, or None.
+
+        Robust against terminals that name alt+char inconsistently: we accept
+        either the canonical Textual key name or a META-prefixed character
+        (event.key like 'alt+,' / event.character == ',' with the alt flag).
+        """
+        action = cls._PANEL_PAGE_ACTIONS.get(event.key)
+        if action is not None:
+            return action
+        # Fallback: alt+<punct> where the driver surfaced the raw character.
+        key = event.key
+        if key.startswith("alt+"):
+            ch = key[4:]
+            char_map = {
+                ",": "page_editor_prev", "comma": "page_editor_prev",
+                ".": "page_editor_next", "full_stop": "page_editor_next",
+                "[": "narrow_right", "left_square_bracket": "narrow_right",
+                "]": "widen_right", "right_square_bracket": "widen_right",
+            }
+            return char_map.get(ch)
+        return None
+
+    def dispatch_hotkey(self, event) -> bool:
+        """If ``event`` is a panel/paging hotkey, run it and return True."""
+        action = self.resolve_hotkey(event)
+        if action is None:
+            return False
+        getattr(self, f"action_{action}")()
+        event.prevent_default()
+        event.stop()
+        return True
+
+    def on_key(self, event) -> None:
+        # Last-resort catch for when a non-TextArea widget has focus and the
+        # priority binding still didn't fire (terminal-specific encodings).
+        self.dispatch_hotkey(event)
+
     def action_widen_right(self) -> None:
         self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
         self._apply_right_width(announce=True)
@@ -1691,14 +1773,14 @@ class RyuTUI(App):
         self._apply_right_width(announce=True)
 
     def action_page_editor_next(self) -> None:
-        """Ctrl+.  — page to the next open document (works from any focused widget)."""
+        """Page to the next open document (works from any focused widget)."""
         try:
             self.query_one("#editor", FileEditorPanel).page(1)
         except Exception:
             pass
 
     def action_page_editor_prev(self) -> None:
-        """Ctrl+,  — page to the previous open document (works from any focused widget)."""
+        """Page to the previous open document (works from any focused widget)."""
         try:
             self.query_one("#editor", FileEditorPanel).page(-1)
         except Exception:
