@@ -16,6 +16,7 @@ from textual.content import Content
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
+    Button,
     Collapsible,
     ContentSwitcher,
     DirectoryTree,
@@ -23,12 +24,43 @@ from textual.widgets import (
     Label,
     ListItem,
     ListView,
+    RadioButton,
+    RadioSet,
     Static,
     TextArea,
 )
 
+import json as _json
+
 from ryu_ai import Ryu
 from ryu_ai.core import ToolAction, interpret_tool_result
+
+# ── TUI settings persistence ──────────────────────────────────────────────────
+_SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
+
+_FONT_SIZE_PRESETS: dict[str, dict] = {
+    "xs": {"label": "XS  (compact)",   "padding": 0, "msg_padding": "0 0", "input_min": 2, "input_max": 6},
+    "s":  {"label": "S   (small)",      "padding": 0, "msg_padding": "0 1", "input_min": 2, "input_max": 8},
+    "m":  {"label": "M   (normal)",     "padding": 1, "msg_padding": "0 1", "input_min": 3, "input_max": 10},
+    "l":  {"label": "L   (spacious)",   "padding": 1, "msg_padding": "1 1", "input_min": 4, "input_max": 12},
+    "xl": {"label": "XL  (very large)", "padding": 2, "msg_padding": "1 2", "input_min": 5, "input_max": 14},
+}
+_FONT_SIZE_ORDER = ["xs", "s", "m", "l", "xl"]
+
+
+def _load_tui_settings() -> dict:
+    try:
+        return _json.loads(_SETTINGS_PATH.read_text())
+    except Exception:
+        return {}
+
+
+def _save_tui_settings(data: dict) -> None:
+    try:
+        _SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SETTINGS_PATH.write_text(_json.dumps(data, indent=2))
+    except Exception:
+        pass
 
 
 def _copy_to_system_clipboard(text: str) -> None:
@@ -969,6 +1001,96 @@ class FileFinderScreen(ModalScreen):
         self.dismiss(path)
 
 
+class SettingsScreen(ModalScreen):
+    """Ctrl+, — UI settings: font family preference and UI scale.
+
+    Font family is stored as a preference string (the user must apply it in
+    their terminal emulator; we can't change terminal fonts from inside a TUI).
+    UI scale adjusts padding / min-heights across key widgets to create a
+    density effect analogous to font-size zoom.
+
+    Settings are persisted to ~/.ryu/tui_settings.json on Save.
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss_settings", "Close", priority=True),
+        Binding("ctrl+s", "save_settings", "Save", priority=True),
+    ]
+
+    def __init__(self, current_settings: dict, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._initial = current_settings.copy()
+        self._font_family = current_settings.get("font_family", "")
+        self._font_size = current_settings.get("font_size", "m")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="settings-box"):
+            yield Static("⚙  Settings", id="settings-title")
+
+            yield Static("Font Family", classes="settings-section-label")
+            yield Static(
+                "Your preferred terminal font — set this in your terminal emulator.",
+                classes="settings-hint",
+            )
+            yield Input(
+                value=self._font_family,
+                placeholder="e.g. JetBrains Mono, Fira Code, Cascadia Code …",
+                id="font-family-input",
+            )
+            yield Button("⎘ Copy", id="font-copy-btn")
+
+            yield Static("UI Scale / Density", classes="settings-section-label")
+            yield Static(
+                "Adjusts padding and spacing across the interface.",
+                classes="settings-hint",
+            )
+            with RadioSet(id="font-size-radio"):
+                for key in _FONT_SIZE_ORDER:
+                    preset = _FONT_SIZE_PRESETS[key]
+                    yield RadioButton(
+                        preset["label"],
+                        value=(key == self._font_size),
+                        id=f"size-{key}",
+                    )
+
+            yield Static("", id="settings-status")
+
+            with Horizontal(classes="settings-btn-row"):
+                yield Button("Cancel", id="settings-cancel-btn")
+                yield Button("Save", id="settings-save-btn")
+
+    def on_mount(self) -> None:
+        self.query_one("#font-family-input", Input).focus()
+
+    # ── interactions ─────────────────────────────────────────────────────────
+
+    @on(Button.Pressed, "#font-copy-btn")
+    def _copy_font(self) -> None:
+        text = self.query_one("#font-family-input", Input).value.strip()
+        if text:
+            _copy_to_system_clipboard(text)
+            self.query_one("#settings-status", Static).update("✓ Copied to clipboard")
+
+    @on(RadioSet.Changed, "#font-size-radio")
+    def _size_changed(self, event: RadioSet.Changed) -> None:
+        btn_id = event.pressed.id or ""
+        if btn_id.startswith("size-"):
+            self._font_size = btn_id[5:]
+
+    @on(Button.Pressed, "#settings-save-btn")
+    def action_save_settings(self) -> None:
+        font_family = self.query_one("#font-family-input", Input).value.strip()
+        result = {
+            "font_family": font_family,
+            "font_size": self._font_size,
+        }
+        self.dismiss(result)
+
+    @on(Button.Pressed, "#settings-cancel-btn")
+    def action_dismiss_settings(self) -> None:
+        self.dismiss(None)
+
+
 class StatusBar(Static):
     def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0, active_package: str = "") -> None:
         self._version = version
@@ -1388,6 +1510,119 @@ class RyuTUI(App):
         background: #1a3328;
         color: #00ff88;
     }
+
+    /* ── Settings modal ─────────────────────────────────────────── */
+    SettingsScreen {
+        align: center middle;
+        background: #0a0a1288;
+    }
+
+    #settings-box {
+        width: 64;
+        height: auto;
+        max-height: 80%;
+        border: solid #00ff88;
+        background: #0e0e18;
+        padding: 1 2;
+    }
+
+    #settings-title {
+        width: 100%;
+        height: 1;
+        color: #00ff88;
+        text-align: center;
+        margin-bottom: 1;
+    }
+
+    .settings-section-label {
+        color: #448866;
+        margin-top: 1;
+    }
+
+    .settings-hint {
+        color: #555566;
+        margin-bottom: 1;
+    }
+
+    #font-family-input {
+        height: 3;
+        border: solid #252535;
+        background: #12121e;
+        color: #c8c8d4;
+        margin-bottom: 0;
+    }
+
+    #font-family-input:focus {
+        border: solid #00ff88;
+    }
+
+    #font-copy-btn {
+        width: auto;
+        min-width: 10;
+        height: 1;
+        background: #1a3328;
+        color: #00ff88;
+        border: none;
+        margin-top: 0;
+        margin-bottom: 1;
+    }
+
+    #font-copy-btn:hover {
+        background: #254840;
+    }
+
+    #font-size-radio {
+        height: auto;
+        background: #0e0e18;
+        border: none;
+        margin-bottom: 1;
+    }
+
+    #font-size-radio > RadioButton {
+        background: #0e0e18;
+        color: #888899;
+    }
+
+    #font-size-radio > RadioButton.-selected {
+        color: #00ff88;
+    }
+
+    .settings-btn-row {
+        height: 3;
+        align-horizontal: right;
+        margin-top: 1;
+    }
+
+    #settings-save-btn {
+        background: #1a3328;
+        color: #00ff88;
+        border: solid #448866;
+        margin-left: 1;
+        min-width: 10;
+    }
+
+    #settings-save-btn:hover {
+        background: #254840;
+    }
+
+    #settings-cancel-btn {
+        background: #1a1a2e;
+        color: #888899;
+        border: solid #333355;
+        min-width: 10;
+    }
+
+    #settings-cancel-btn:hover {
+        background: #252535;
+        color: #c8c8d4;
+    }
+
+    #settings-status {
+        height: 1;
+        color: #448866;
+        text-align: center;
+        margin-top: 0;
+    }
     """
 
     BINDINGS = [
@@ -1423,6 +1658,7 @@ class RyuTUI(App):
         Binding("escape", "show_conversation", "Chat", show=False),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
+        Binding("ctrl+comma", "open_settings", "Settings", show=False, priority=True),
     ]
 
     # Right-column width bounds (cells).
@@ -1454,6 +1690,9 @@ class RyuTUI(App):
         }
         # Current right-column width in cells.
         self._right_width = 34
+        # TUI settings (font family pref + UI scale).
+        self._tui_settings: dict = _load_tui_settings()
+        self._font_size: str = self._tui_settings.get("font_size", "m")
 
     def _get_version(self) -> str:
         try:
@@ -1517,6 +1756,8 @@ class RyuTUI(App):
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
         self._reorder_right_panes()
+        # Apply saved UI scale from settings.
+        self._apply_font_size(self._font_size)
 
     def _show_startup_config(self) -> None:
         cfg = self.ryu.config
@@ -1797,6 +2038,65 @@ class RyuTUI(App):
     def action_narrow_right(self) -> None:
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
         self._apply_right_width(announce=True)
+
+    # ── Settings modal ────────────────────────────────────────────────────────
+
+    def action_open_settings(self) -> None:
+        """Ctrl+, — open the settings modal."""
+        def _on_settings_saved(result: dict | None) -> None:
+            if result is None:
+                return  # cancelled
+            self._tui_settings.update(result)
+            self._font_size = result.get("font_size", self._font_size)
+            _save_tui_settings(self._tui_settings)
+            self._apply_font_size(self._font_size)
+
+        self.push_screen(SettingsScreen(self._tui_settings), _on_settings_saved)
+
+    def _apply_font_size(self, size_key: str) -> None:
+        """Apply a UI-density preset by patching inline styles on key widgets.
+
+        Textual is a terminal widget toolkit — it cannot change the terminal's
+        actual font size.  Instead we adjust padding and min/max heights to
+        create a spacious vs. compact feel that mirrors what a font-size zoom
+        would do in a graphical editor.
+        """
+        preset = _FONT_SIZE_PRESETS.get(size_key, _FONT_SIZE_PRESETS["m"])
+        pad = preset["padding"]
+        input_min = preset["input_min"]
+        input_max = preset["input_max"]
+
+        # ConversationPane padding
+        try:
+            pane = self.query_one("#conversation", ConversationPane)
+            pane.styles.padding = (0, pad + 1)
+        except Exception:
+            pass
+
+        # MessageBlock / SummaryCard: adjust padding via dynamic CSS injection
+        # We inject an override block and call refresh_css so it takes effect.
+        mp = preset["msg_padding"]  # e.g. "0 1"
+        override_css = f"""
+MessageBlock {{
+    padding: {mp};
+}}
+SummaryCard {{
+    padding: {mp};
+}}
+"""
+        try:
+            self.stylesheet.add_source(override_css)
+            self.refresh_css()
+        except Exception:
+            pass
+
+        # ChatInput height
+        try:
+            chat = self.query_one("#user-input", ChatInput)
+            chat.styles.min_height = input_min
+            chat.styles.max_height = input_max
+        except Exception:
+            pass
 
     def _page_editor(self, delta: int) -> None:
         """Flip open documents; surface the editor first if it's hidden so

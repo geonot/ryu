@@ -1,4 +1,5 @@
 # Changelog
+- **[222]** (2026-06-17 19:59) UI improvements: task detail soft-wrap on resize, tighter padding throughout
 - **[221]** (2026-06-15 20:32) Fix prompt caching + cache-aware eviction; fix TUI agents panel and unify resize/paging keybindings
 
 Caching (cost): root cause was no cache_control breakpoints anywhere (caching
