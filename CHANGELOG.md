@@ -1,4 +1,32 @@
 # Changelog
+- **[221]** (2026-06-15 20:32) Fix prompt caching + cache-aware eviction; fix TUI agents panel and unify resize/paging keybindings
+
+Caching (cost): root cause was no cache_control breakpoints anywhere (caching
+effectively OFF on Anthropic/Bedrock) + system prompt rebuilt every turn with
+volatile content + eviction rewriting the oldest cacheable prefix every turn.
+- core.py: split system into _build_system_parts() -> (stable, volatile);
+  _build_system_blocks() returns [stable(+cache_control ephemeral), volatile].
+  Removed live datetime (date-only now) and live token count from the cached
+  body; moved live token snapshot to the volatile tail. Templates updated.
+- backends.py: _system_to_text/_split_system/_cache_enabled helpers; AnthropicAWS
+  passes structured system through and adds _with_tools_cache_breakpoint (last
+  tool) + _with_message_cache_breakpoint (moving point on last block of last
+  message); Bedrock adds a cachePoint after the stable system block;
+  OpenRouter/Google flatten system via _system_to_text.
+- config.py: prompt_cache toggle (default True).
+- context.py: cache-aware auto_evict — trigger late (0.78), free to 0.55 in one
+  shot, evict the oldest contiguous prefix span only (skip leading protected,
+  stop at protected tail), skip sub-8k nibbles.
+
+TUI: agents panel was blank because the sessions tier was gated behind
+len(sessions)>1; now always renders sessions + placeholder. Keybindings unified
+on alt+<letter> (alt+h/l resize, alt+j/k page) with f5-f8 aliases and a robust
+resolver (named table + alt-char + meta-char fallback) firing regardless of
+focus. Removed ctrl+[ (==ESC, was closing files), ctrl+arrow, ctrl+punct
+(VTE-mangled). Paging reveals the editor when hidden.
+
+Tests: new test_tui_hotkeys.py; cache-breakpoint + cache-aware-eviction tests
+added to test_backends.py / test_context.py. Full suite + ruff green.
 - **[218]** (2026-06-15 14:31) tui: bulletproof panel-resize/doc-paging hotkeys (alt+[/]/,/. primary) with focus-proof dispatch
 - **[217]** (2026-06-15 14:13) tui: fix paging & right-panel resize in xfce4-terminal/VTE — add f7/f8 (page) and f5/f6 (resize) function-key bindings as reliable fallbacks for terminals that swallow ctrl+,/ctrl+. and ctrl+arrow; make resize relayout robustly via _apply_right_width()
 - **[216]** (2026-06-15 14:06) Fix right-panel paging and sizing: add priority=True to ctrl+left/right resize bindings so they override TextArea word-motion; promote paging to app-level priority bindings (ctrl+period/comma) so they work from any focused widget; fix header hint from ←/→ to ,/.

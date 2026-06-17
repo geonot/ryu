@@ -128,8 +128,8 @@ class MessageBlock(_CopyableMixin):
     always get the right size on the first pass.
     """
 
-    def __init__(self, content: str, role: str = "user") -> None:
-        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None)
+    def __init__(self, content: str, role: str = "user", **kwargs) -> None:
+        super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
         self.role = role
 
     def get_content_height(self, container, viewport, width: int) -> int:
@@ -613,7 +613,7 @@ class TaskPanel(Vertical):
     def compose(self) -> ComposeResult:
         yield PaneHeader("tasks", "task-panel", classes="pane-header")
         yield ListView(id="task-list")
-        detail = Static("", id="task-detail", markup=False)
+        detail = MessageBlock("", role="", id="task-detail")
         detail.display = False  # hidden until a task is selected
         yield detail
 
@@ -650,8 +650,8 @@ class TaskPanel(Vertical):
         """Hide the task description pane and forget which task was open."""
         self._open_task_id = None
         try:
-            detail = self.query_one("#task-detail", Static)
-            detail.update("")
+            detail = self.query_one("#task-detail", MessageBlock)
+            detail.load_text("")
             detail.display = False
         except Exception:
             pass
@@ -674,8 +674,8 @@ class TaskPanel(Vertical):
             lines.append(f"result: {result[:200]}")
         lines.append("")
         lines.append("(select again or press esc to close)")
-        detail = self.query_one("#task-detail", Static)
-        detail.update("\n".join(lines))
+        detail = self.query_one("#task-detail", MessageBlock)
+        detail.load_text("\n".join(lines))
         detail.display = True
         self._open_task_id = task_id
 
@@ -1047,7 +1047,7 @@ class RyuTUI(App):
     ConversationPane {
         height: 1fr;
         border: none;
-        padding: 1 2;
+        padding: 0 1;
         scrollbar-size: 1 1;
         background: #0a0a12;
         scrollbar-color: #333355;
@@ -1057,7 +1057,7 @@ class RyuTUI(App):
     MessageBlock {
         width: 100%;
         height: auto;
-        margin: 1 0 0 0;
+        margin: 0 0 0 0;
         padding: 0 1;
         border: solid #333355;
         /* suppress TextArea's default gutter / line-number chrome */
@@ -1082,7 +1082,7 @@ class RyuTUI(App):
     
     ToolBlock {
         width: 100%;
-        margin: 1 0 0 0;
+        margin: 0 0 0 0;
         padding: 0;
         color: #66aa88;
         border: solid #336655;
@@ -1112,7 +1112,7 @@ class RyuTUI(App):
     SummaryCard {
         width: 100%;
         height: auto;
-        margin: 1 0 0 0;
+        margin: 0 0 0 0;
         padding: 0 1;
         color: #00ff88;
         border: solid #00ff88;
@@ -1125,14 +1125,14 @@ class RyuTUI(App):
     }
     
     Collapsible {
-        padding: 0 1;
+        padding: 0 0;
     }
     
     #input-container {
         height: auto;
         max-height: 12;
         dock: bottom;
-        padding: 0 1 1 1;
+        padding: 0 1 0 1;
         background: #0a0a12;
     }
     
@@ -1293,6 +1293,7 @@ class RyuTUI(App):
     FileTreePanel.collapsed NavTree,
     TaskPanel.collapsed ListView,
     TaskPanel.collapsed #task-detail,
+    TaskPanel.collapsed MessageBlock#task-detail,
     AgentPanel.collapsed ListView {
         display: none;
     }
@@ -1320,7 +1321,20 @@ class RyuTUI(App):
         color: #66aa88;
         background: #0e0e18;
         padding: 0 1;
+        border: none;
         border-top: solid #252535;
+        margin: 0;
+    }
+
+    MessageBlock#task-detail {
+        height: auto;
+        max-height: 12;
+        color: #66aa88;
+        background: #0e0e18;
+        padding: 0 1;
+        border: none;
+        border-top: solid #252535;
+        margin: 0;
     }
 
     .context-divider {
