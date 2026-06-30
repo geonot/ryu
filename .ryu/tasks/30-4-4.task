@@ -1,0 +1,36 @@
+title: Add tests for compaction and crashover paths in core.py
+status: pending
+atomic: true
+priority: medium
+blocked_by:
+- 30-1-2
+- 30-2-2
+created_at: '2026-06-30T13:48:58'
+updated_at: '2026-06-30T13:48:58'
+result: ''
+description: 'Add integration tests for the compaction and crashover paths in `core.py`.
+  These are high-risk paths (data loss on failure) with no dedicated test coverage.
+
+
+  Tests to add in `tests/test_compaction.py`:
+
+  1. `test_execute_compaction_saves_checkpoint` — after compaction, `.ryu/context/pre_compact_*.json`
+  exists (requires task 30-2-2)
+
+  2. `test_execute_compaction_resets_messages` — after compaction, `ryu.messages`
+  starts fresh with only the compaction context
+
+  3. `test_execute_compaction_captures_memory_entry` — a `kind="summary"` memory entry
+  is created
+
+  4. `test_compaction_cascade_guard` — if the post-compaction message list is already
+  near the trigger threshold, the second `send_user_message` does NOT trigger another
+  compaction (requires task 30-1-2)
+
+  5. `test_crashover_saves_summary_file` — `request_crashover` writes a file to `.ryu/context/crashover_*.txt`
+
+  6. `test_crashover_resets_messages_to_summary` — after crashover, `self.messages`
+  contains the `[CRASHOVER_SUMMARY]` message
+
+
+  Definition of done: 6 new tests; all pass; ruff clean.'

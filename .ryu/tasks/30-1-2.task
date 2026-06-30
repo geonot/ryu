@@ -1,0 +1,22 @@
+title: 'Guard compaction cascade: prevent _execute_compaction from re-triggering itself'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:45:23'
+updated_at: '2026-06-30T13:45:23'
+result: ''
+description: 'Guard `_execute_compaction` in `core.py` against a cascade loop. After
+  compaction, `send_user_message("Compaction complete. Continue.")` is called, which
+  runs auto_evict again. If the compaction summary itself was near the token limit,
+  a second compaction could immediately trigger.
+
+
+  Fix: before calling `send_user_message` in `_execute_compaction`, assert/verify
+  that `count_tokens(self.messages)` is well below `AUTO_EVICT_TRIGGER * available`.
+  If not, log an error and return instead of recursing. Add a test that mocks a large
+  compaction summary and confirms the guard fires.
+
+
+  Definition of done: `_execute_compaction` cannot trigger itself recursively; test
+  covers the guard path; pytest green.'

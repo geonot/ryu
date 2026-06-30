@@ -1,0 +1,31 @@
+title: Automatic Bedrock region rotation on 429 throttle (use existing _rotate_on_throttle)
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:47:21'
+updated_at: '2026-06-30T13:47:21'
+result: ''
+description: 'Add automatic Bedrock region rotation on 429 throttling responses. Currently
+  `BedrockBackend` retries with backoff but stays on the same region. The infrastructure
+  for manual rotation exists (`_rotate_on_throttle`) but isn''t called automatically.
+
+
+  Implementation:
+
+  1. In `BedrockBackend._send_message_impl`, inside the retry loop: on a 429 / throttling
+  exception, before sleeping, call `self._rotate_on_throttle()` to advance to the
+  next region/geo combination.
+
+  2. Log the rotation: `log.info("Bedrock 429 — rotating to region=%s geo=%s", new_region,
+  new_geo)`.
+
+  3. Ensure retry count is per-region so the loop cycles through all regions before
+  giving up (not just 3 retries on the same region).
+
+  4. Add a config toggle `bedrock_auto_rotate: bool = True` so users who are pinned
+  to a region can disable it.
+
+
+  Definition of done: a mocked 429 on region A triggers rotation to region B for the
+  next retry; the config toggle disables rotation; tests verify both paths.'

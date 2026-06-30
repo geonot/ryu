@@ -1,0 +1,33 @@
+title: Provide safe defaults for critical numeric config fields (max_tokens, max_context_token_count,
+  etc.)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:45:56'
+updated_at: '2026-06-30T13:45:56'
+result: ''
+description: 'Provide safe defaults for critical numeric config fields so a missing
+  or zero value doesn''t cause cryptic API failures.
+
+
+  In `Config.load()`, after loading user and project config, add a post-load normalization
+  step:
+
+  - If `max_tokens <= 0`: set to a safe backend-appropriate default (e.g., 8192) AND
+  log a warning that the default was applied.
+
+  - If `max_context_token_count <= 0`: set to a backend-appropriate default (e.g.,
+  180000 for claude-sonnet, 100000 otherwise) AND warn.
+
+  - If `max_response_token_count <= 0`: set to `max_tokens`.
+
+  - If `max_compaction_token_count <= 0`: set to `min(16000, max_tokens)`.
+
+
+  Add per-backend default tables in config.py. Document the defaults in README.
+
+
+  Definition of done: `ryu-cli --exec "hello"` works with a minimal config containing
+  only `backend` and API key; the applied defaults are visible in `/status` output;
+  tests cover the default-application path.'

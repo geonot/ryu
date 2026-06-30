@@ -1,0 +1,42 @@
+title: Add integration tests for TUI _process_message loop (highest-risk untested
+  path)
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:48:46'
+updated_at: '2026-06-30T13:48:46'
+result: ''
+description: 'Add integration tests for the TUI''s core message processing loop (the
+  `_process_message` async method in `tui.py`). This is the highest-risk untested
+  path: 2,746 lines with async tool dispatch, signal handling (FINISH, COMPACT, CLEAR_CONTEXT,
+  FOCUS_TASK), and session switching.
+
+
+  Approach: use Textual''s `pilot` test infrastructure or mock the Ryu instance with
+  FakeBackend (already in conftest.py) and test the loop''s signal handling directly
+  without a full UI.
+
+
+  Tests to add in `tests/test_tui_loop.py`:
+
+  1. `test_normal_tool_call_renders_result` — a tool_use → tool_result cycle appends
+  the result to messages
+
+  2. `test_finish_signal_stops_loop_preserves_context` — FINISH doesn''t clear messages
+
+  3. `test_clear_context_signal_wipes_messages` — CLEAR_CONTEXT empties messages
+
+  4. `test_compact_signal_triggers_compaction` — COMPACT calls `_execute_compaction`
+
+  5. `test_focus_task_resets_to_task_context` — FOCUS_TASK replaces messages with
+  task prompt
+
+  6. `test_parallel_tool_uses_all_get_results` — multiple tool_use blocks in one response
+  all get tool_result entries
+
+  7. `test_orphaned_tool_use_sanitized_before_send` — `_sanitize_tool_pairs` is called
+  before every API send
+
+
+  Definition of done: 7 new tests in `test_tui_loop.py`; all pass; ruff clean.'

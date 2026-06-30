@@ -1,0 +1,20 @@
+title: Enforce max depth cap on leader-tier agents (currently unbounded)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:45:33'
+updated_at: '2026-06-30T13:45:33'
+result: ''
+description: 'Cap leader-tier subagent recursion depth. Currently `can_recurse = leader
+  or depth < self.max_depth` allows unbounded leader→leader→leader chains. Add a separate
+  `max_leader_depth` (default: 2) and enforce it in `_t_create`. A leader at depth
+  > max_leader_depth should be denied creation with a clear error message.
+
+
+  Changes: `AgentOrchestrator.__init__`: add `max_leader_depth=2`. `_t_create`: check
+  `if leader and depth > self.max_leader_depth: return error`. Add test `test_leader_depth_cap_enforced`.
+
+
+  Definition of done: leader chain cannot exceed max_leader_depth; worker cap still
+  enforces max_depth; both tested; pytest green.'

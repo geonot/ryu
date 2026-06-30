@@ -1,0 +1,29 @@
+title: Add per-dispatch timeout to agent_dispatch (prevent indefinite leader blocking)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:46:31'
+updated_at: '2026-06-30T13:46:31'
+result: ''
+description: 'Add per-dispatch timeout to `agent_dispatch`. Currently the leader waits
+  indefinitely if a subagent hangs. Add an optional `timeout_seconds` field to each
+  dispatch entry (default: None = no timeout) and to `_t_dispatch`.
+
+
+  Implementation:
+
+  1. Add `timeout_seconds: int | None` to the tools.json `agent_dispatch` schema as
+  an optional parameter.
+
+  2. In `_t_dispatch`, when running with ThreadPoolExecutor, call `future.result(timeout=timeout_seconds)`
+  instead of bare `future.result()`. Catch `concurrent.futures.TimeoutError` and mark
+  the agent status as `"timeout"` with an appropriate error message.
+
+  3. The aggregate result should include the timed-out agent''s error so the leader
+  can see which dispatch failed.
+
+
+  Definition of done: a dispatch with `timeout_seconds=5` against a slow mock agent
+  times out and returns a descriptive error; the leader continues with partial results;
+  test covers timeout path.'

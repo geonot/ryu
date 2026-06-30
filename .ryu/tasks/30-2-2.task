@@ -1,0 +1,27 @@
+title: Auto-checkpoint message history before compaction (recovery path)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:46:20'
+updated_at: '2026-06-30T13:46:20'
+result: ''
+description: 'Auto-checkpoint before compaction in `core.py: _execute_compaction`.
+  Before wiping `self.messages`, save the full message list to `.ryu/context/pre_compact_<ts>.json`
+  so the session can be recovered if the model-generated summary is inadequate.
+
+
+  Implementation:
+
+  1. In `_execute_compaction`, before `self.messages = []`, write `json.dumps(self.messages)`
+  to `.ryu/context/pre_compact_<ts>.json`.
+
+  2. Add a `/restore-compact <ts>` slash command that loads this file back into `self.messages`.
+
+  3. Keep at most 3 such files (delete oldest on creation of new one).
+
+  4. Log the path of the saved checkpoint so the user can see it in output.
+
+
+  Definition of done: every compaction writes a recoverable checkpoint; `/restore-compact`
+  reloads it; old checkpoints are pruned; test covers write + prune logic.'

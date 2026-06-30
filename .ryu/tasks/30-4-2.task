@@ -1,0 +1,30 @@
+title: Add ryu-setup interactive config wizard for first-time onboarding
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:48:33'
+updated_at: '2026-06-30T13:48:33'
+result: ''
+description: 'Add a `ryu-setup` or `ryu init` command that interactively creates `~/.ryu/config.yml`
+  with correct values for a chosen backend.
+
+
+  Implementation:
+
+  1. Add a `setup` entry point in `pyproject.toml` pointing to a new `ryu_ai/setup.py:
+  main()`.
+
+  2. The wizard: (a) asks which backend (bedrock / anthropic-aws / openrouter / google),
+  (b) prompts for the required credential fields for that backend, (c) prompts for
+  model alias (showing available options), (d) sets sane defaults for `max_tokens`,
+  `max_context_token_count`, `max_response_token_count`, `max_compaction_token_count`
+  based on backend+model, (e) writes `~/.ryu/config.yml`, (f) runs a test API call
+  to verify credentials work.
+
+  3. If `~/.ryu/config.yml` already exists, ask before overwriting.
+
+
+  Definition of done: `ryu-setup` produces a valid, working config for at least the
+  anthropic-aws and openrouter backends; the credential test call gives clear success/failure
+  feedback; the generated config includes all four token limit fields with safe defaults.'

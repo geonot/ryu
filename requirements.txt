@@ -3,3 +3,5 @@ openai>=1.0.0
 PyYAML>=6.0
 textual>=0.40.0
 pyperclip>=1.8.0
+boto3
+anthropic

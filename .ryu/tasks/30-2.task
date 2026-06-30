@@ -1,0 +1,12 @@
+title: 'P1: Reliability & Safety Hardening'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:44:44'
+updated_at: '2026-06-30T13:44:44'
+result: ''
+description: 'P1 reliability and safety hardening: makes the system trustworthy for
+  sustained daily use. Includes self-modification rollback, compaction checkpoint,
+  dispatch timeout, dangerous command hardening, drive unit failure notification,
+  and config validation with sane defaults.'

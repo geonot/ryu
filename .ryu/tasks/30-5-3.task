@@ -1,0 +1,33 @@
+title: Build minimal regression eval harness (ryu-eval) for post-upgrade validation
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-06-30T13:49:35'
+updated_at: '2026-06-30T13:49:35'
+result: ''
+description: 'Build a minimal regression harness that the agent runs against itself
+  after `upgrade` to confirm no capability regression.
+
+
+  Implementation:
+
+  1. Create `tests/eval/` directory with a set of deterministic tool-use scenarios:
+  (a) `bash` execution and output capture, (b) `multi_file_read` of a known file,
+  (c) `task_create` + `task_list` + `task_complete` round-trip, (d) `memory` set +
+  get + search, (e) `agent_create` + `agent_dispatch` with a trivial task.
+
+  2. Each scenario runs via `FakeBackend` (already in conftest.py) with a pre-scripted
+  tool-use response sequence. The scenario asserts the resulting `messages` list has
+  the expected structure.
+
+  3. Add a `ryu-eval` entry point in `pyproject.toml` that runs `pytest tests/eval/
+  -q`.
+
+  4. Update the `upgrade` composed tool (or its documentation) to suggest running
+  `ryu-eval` before marking the upgrade complete.
+
+
+  Definition of done: `ryu-eval` passes on the current codebase; it is fast (< 5 seconds,
+  no network calls); at least 5 scenarios are covered; a regression in `_exec_bash`
+  or `_exec_task_create` would be caught.'

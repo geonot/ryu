@@ -1,0 +1,29 @@
+title: Add per-tool execution timing (duration_ms) to audit log entries
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:47:35'
+updated_at: '2026-06-30T13:47:35'
+result: ''
+description: 'Add per-tool execution timing to the audit log. Currently each audit
+  log entry records timestamp, tool name, input, result_len, result_preview, and error
+  flag — but not how long the tool took. Slow tools (bash, multi_file_read of large
+  files, agent_dispatch) are invisible in the audit trail.
+
+
+  Implementation:
+
+  1. In `ToolExecutor.exec_tool`, wrap the `handler(inp)` call with `time.perf_counter()`
+  before and after.
+
+  2. Add `"duration_ms": int((t1 - t0) * 1000)` to the audit log entry in `_audit_log`.
+
+  3. Add `"turn": self._session_tool_total` (the call sequence number) to the entry
+  for ordering.
+
+  4. Update `_cmd_status` to show the top-3 slowest tool calls of the session.
+
+
+  Definition of done: every audit log entry has `duration_ms`; `/status` shows session
+  slow-tool stats; test checks the field is present and is a non-negative int.'

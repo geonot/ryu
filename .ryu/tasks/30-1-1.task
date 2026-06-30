@@ -1,0 +1,16 @@
+title: Fix remaining datetime.utcnow() deprecation in tools.py changelog writer
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:45:13'
+updated_at: '2026-06-30T13:45:13'
+result: ''
+description: 'Fix deprecated `datetime.utcnow()` call in `tools.py: _append_changelog`
+  (line ~332). Replace with `datetime.now(timezone.utc)` to match the fix already
+  applied everywhere else in v143/v145. Also verify no other `.utcnow()` calls remain
+  in the codebase. Run `grep -rn utcnow ryu_ai/ tui.py` to find all occurrences first.
+
+
+  Definition of done: zero `utcnow` references in ryu_ai/ or tui.py; pytest still
+  green; no DeprecationWarning from ryu_ai.* in test run.'

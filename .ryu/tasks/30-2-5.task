@@ -1,0 +1,28 @@
+title: Auto-notify leader via advisory when a drive unit reaches a terminal state
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:46:54'
+updated_at: '2026-06-30T13:46:54'
+result: ''
+description: 'Notify the leader when a supervised drive unit fails or finishes. Currently
+  `drive_status` must be polled; a failed unit is silently lost if the leader doesn''t
+  check.
+
+
+  Implementation:
+
+  1. Add an `on_complete` callback hook to `DriveUnit` that fires when the unit transitions
+  to a terminal state (`achieved`, `unreachable`, `max_rounds`, `failed`).
+
+  2. In `AgentOrchestrator._t_drive_start`, wire this callback to post an advisory
+  to the board: `[drive:{drive_id}] <status>: <summary>` so the leader sees it on
+  the next turn without explicit polling.
+
+  3. Also: ensure the `drive_status` return value clearly distinguishes "running"
+  from all terminal states, and includes the error traceback when `status == "failed"`.
+
+
+  Definition of done: a drive unit that fails posts an advisory automatically; `drive_status`
+  on a failed unit returns the error text; test covers both paths.'

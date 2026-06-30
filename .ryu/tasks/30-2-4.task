@@ -1,0 +1,31 @@
+title: Harden dangerous command detection to cover variant flag forms (rm --recursive,
+  find -delete, etc.)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:46:43'
+updated_at: '2026-06-30T13:46:43'
+result: ''
+description: 'Harden the dangerous command detection in `tools.py: _exec_bash`. Current
+  patterns (8 regex) miss common variant forms (e.g., `rm --recursive --force`, `rm
+  -r -f`, `find . -delete`).
+
+
+  Implementation:
+
+  1. Expand `DANGEROUS_COMMAND_PATTERNS` in config.py to cover: `rm --recursive`,
+  `rm -r -f`, `rm -f -r`, `find .* -delete`, `find .* -exec rm`, `git clean -fdx`
+  (aggressive), `truncate -s 0 /`, `shred /dev/`.
+
+  2. Add a canonicalization step in `_exec_bash` that normalizes long-form flags to
+  short-form before pattern matching (e.g., `--recursive` → `-r`, `--force` → `-f`).
+
+  3. Consider normalizing `rm -r -f` into a canonical sorted form `-fr` for pattern
+  matching.
+
+  4. Add tests for each new pattern.
+
+
+  Definition of done: all listed variants are caught by the `warn`/`block` policy;
+  existing patterns still match; at least one test per new pattern; pytest green.'

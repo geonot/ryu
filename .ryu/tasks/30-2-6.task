@@ -1,0 +1,32 @@
+title: Add file-claim registry to prevent silent concurrent subagent write conflicts
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:47:09'
+updated_at: '2026-06-30T13:47:09'
+result: ''
+description: 'Add file-lock based conflict detection for concurrent subagent writes
+  to the same file. Currently two parallel subagents can both write to `ryu_ai/tools.py`
+  and the last writer wins silently.
+
+
+  Implementation:
+
+  1. Add a `FileAccessRegistry` to `AgentOrchestrator` — a thread-safe `dict[str,
+  str]` mapping normalized file path → agent_id that claimed it.
+
+  2. In `ToolExecutor._exec_multi_file_edit`, `_exec_edit_tool` (str_replace/create/insert),
+  and `_exec_apply_patch`: before writing, try to claim each target file. If already
+  claimed by another agent, return an error: "Error: <path> is currently being edited
+  by agent <id> ''<name>''. Post an advisory or wait for that agent to finish."
+
+  3. Claims are released when the agent''s dispatch completes (in `AgentOrchestrator._run`,
+  after the tool loop finishes).
+
+  4. The leader (caller_id=None) is never blocked by subagent claims (it is the supervisor).
+
+
+  Definition of done: two parallel subagents cannot silently clobber the same file;
+  the second writer gets a clear error; the claim is released on agent completion;
+  test simulates the conflict scenario.'

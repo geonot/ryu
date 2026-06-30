@@ -1,0 +1,27 @@
+title: Add /stats command for structured session health summary
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:48:09'
+updated_at: '2026-06-30T13:48:09'
+result: ''
+description: 'Add a `/session-summary` or `/stats` command that produces a structured
+  session health report: total tool calls, error rate, most-used tools, total cost,
+  context turns evicted vs total, memory entries written this session, agents created/dispatched,
+  drive units run. This gives the user a full picture of what happened in a session.
+
+
+  Implementation:
+
+  1. Add `_cmd_stats(self) -> str` in `core.py` that aggregates: `tool_executor._session_tool_counts`,
+  `_session_tool_errors`, `session_cost`, context turn stats, `len(orchestrator.agents)`,
+  `len(orchestrator.drives)`, `memory.list_all()` entry count.
+
+  2. Register as `/stats` in `handle_slash_command`.
+
+  3. Add to `/help` output.
+
+
+  Definition of done: `/stats` returns a readable multi-line summary of session activity;
+  the output is self-explanatory without requiring knowledge of internals.'

@@ -1,0 +1,35 @@
+title: Add pre-upgrade git tag and rollback path to upgrade/finish tools
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:46:10'
+updated_at: '2026-06-30T13:46:10'
+result: ''
+description: 'Add automatic git-stash-based rollback to `upgrade` and `finish` tools.
+  Before editing source files and calling `pip install -e .`, the agent should be
+  able to recover from a broken self-modification.
+
+
+  Implementation:
+
+  1. In `tools.py: _exec_upgrade` and `_exec_finish` (or their composed tool definitions
+  in tools.json), run `git stash` before the install. If `pip install -e .` returns
+  nonzero, automatically run `git stash pop` and return an error describing the failure
+  and that the stash was restored.
+
+  2. Add a `/rollback` slash command (or restore the existing one if removed) that
+  runs `git stash pop` to undo the last upgrade stash.
+
+  3. Alternatively, use `git tag ryu-pre-upgrade-<VERSION>` before upgrade so the
+  agent can `git checkout <tag>` rather than relying on stash.
+
+
+  Preferred approach: git tag (more explicit, survives multiple upgrades). Tag format:
+  `ryu-pre-<VERSION>`.
+
+
+  Definition of done: `upgrade` tags the current HEAD before installing; a failed
+  install leaves the source tree untouched (tag is present, stash contains nothing
+  extra); `/rollback` (or equivalent) checks out the last pre-upgrade tag; tests cover
+  the failure path.'

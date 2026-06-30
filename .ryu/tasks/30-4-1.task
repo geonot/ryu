@@ -1,0 +1,35 @@
+title: Update README to accurately reflect v223 (tools count, features, config docs)
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-06-30T13:48:21'
+updated_at: '2026-06-30T13:48:21'
+result: ''
+description: 'Update README.md to match the current state of the codebase (v223):
+
+
+  1. Change "Version: 177" to "Version: 223" (or make it dynamic via `VERSION` file
+  reference).
+
+  2. Change "39 built-in tools" to "46 built-in tools" and update the tools list to
+  include the 7 missing tools: `advisory`, `drive_start`, `drive_status`, `drive_close`,
+  `apply_patch`, `diff_files`, `tool_help`.
+
+  3. Update the feature list to reflect: sessions, leader-tier agents, drive units,
+  advisory board, prompt caching, effort blocks.
+
+  4. Add a "Configuration" section with complete per-backend credential field documentation
+  (which env vars / config keys each backend needs, with examples).
+
+  5. Add a "Recommended minimal config" table showing safe defaults for `max_tokens`,
+  `max_context_token_count`, `max_response_token_count`, `max_compaction_token_count`
+  per backend.
+
+  6. Fix "Minimal Quinn-derived" in pyproject.toml description — this is no longer
+  accurate.
+
+
+  Definition of done: README accurately reflects v223 feature set; all 46 tools are
+  listed; each backend''s credential fields are documented; pyproject description
+  is updated.'

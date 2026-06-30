@@ -1,0 +1,26 @@
+title: Ryu Remediation & Improvement Roadmap
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-06-30T13:44:31'
+updated_at: '2026-06-30T13:44:31'
+result: ''
+description: 'Master parent task for all remediation and improvement work identified
+  in the technical review (v223). Organized into five priority tiers:
+
+
+  P0 — Correctness bugs and safety gaps that can cause data loss, broken state, or
+  silent failures today.
+
+  P1 — Reliability and safety hardening: makes the system trustworthy for daily use.
+
+  P2 — Observability and debuggability: makes failures visible and diagnosable.
+
+  P3 — Quality of life: onboarding, documentation, developer experience.
+
+  P4 — Strategic improvements: eval harness, streaming, token accuracy, extensibility.
+
+
+  Definition of done: all child tasks complete, README accurate, test suite green,
+  ryu lint clean.'
