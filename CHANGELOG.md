@@ -1,4 +1,5 @@
 # Changelog
+- **[228]** (2026-07-31 08:17) TUI: right-column rail mode (alt+r/f9), auto-minimise on last-pane-collapse and narrow terminals, sidebar UX pass
 - **[228]** (2026-07-31 01:17) Right column: rail mode, auto-minimise, and a sidebar UX pass
 
 The right column had one failure mode that dominated everything else: collapse

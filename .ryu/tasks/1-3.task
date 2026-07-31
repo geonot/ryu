@@ -1,11 +1,13 @@
 title: Analyze timeout configurations and blocking operations
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-05-07T14:56:38'
-updated_at: '2026-05-07T14:56:38'
-result: ''
+updated_at: '2026-07-31T01:32:39'
+result: 'Verified in code: ranker.py _PROBE_TIMEOUT=15.0s (was 60s), _DEFAULT_CONCURRENCY=8
+  (was 4). The blocking call was the TUI slash-command handler invoking handle_slash_command
+  synchronously.'
 description: 'Requires: Code flow analysis completed.
 
 
