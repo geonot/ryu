@@ -4,24 +4,21 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:46:20'
-updated_at: '2026-06-30T13:46:20'
+updated_at: '2026-07-31T01:42:17'
 result: ''
-description: 'Auto-checkpoint before compaction in `core.py: _execute_compaction`.
-  Before wiping `self.messages`, save the full message list to `.ryu/context/pre_compact_<ts>.json`
-  so the session can be recovered if the model-generated summary is inadequate.
+description: '_execute_compaction (core.py:1593) replaces self.messages with a summary.
+  That is a lossy, irreversible operation with no recovery path — if the summary is
+  bad, the session''s history is gone. The checkpoint tool already exists (save/restore
+  named conversation snapshots, persisted to disk) so the primitive is in place; it
+  just isn''t wired to the compaction path.
 
 
-  Implementation:
-
-  1. In `_execute_compaction`, before `self.messages = []`, write `json.dumps(self.messages)`
-  to `.ryu/context/pre_compact_<ts>.json`.
-
-  2. Add a `/restore-compact <ts>` slash command that loads this file back into `self.messages`.
-
-  3. Keep at most 3 such files (delete oldest on creation of new one).
-
-  4. Log the path of the saved checkpoint so the user can see it in output.
+  Fix: auto-save a checkpoint (e.g. "pre-compaction-<ts>") immediately before the
+  message list is replaced, and mention the checkpoint name in the compaction notice
+  so the operator knows how to get back. Bound the number of retained auto-checkpoints
+  so they don''t accumulate forever.
 
 
-  Definition of done: every compaction writes a recoverable checkpoint; `/restore-compact`
-  reloads it; old checkpoints are pruned; test covers write + prune logic.'
+  Definition of done: after a compaction, `checkpoint list` shows the pre-compaction
+  snapshot and restoring it returns the full pre-compaction history; retention is
+  capped and tested. Pairs with 30-1-2 — same code path.'

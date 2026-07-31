@@ -4,19 +4,22 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:23'
-updated_at: '2026-06-30T13:45:23'
+updated_at: '2026-07-31T01:42:17'
 result: ''
-description: 'Guard `_execute_compaction` in `core.py` against a cascade loop. After
-  compaction, `send_user_message("Compaction complete. Continue.")` is called, which
-  runs auto_evict again. If the compaction summary itself was near the token limit,
-  a second compaction could immediately trigger.
+description: 'core.py:1571-1573 — when compaction_triggered fires, _execute_compaction(summary)
+  runs and the loop returns. _execute_compaction (core.py:1593) writes the summary,
+  consolidates memory and rebuilds self.messages. Nothing prevents the rebuilt message
+  list from immediately being over budget again and re-triggering compaction on the
+  next turn, and nothing prevents a compact tool call issued *during* compaction handling
+  from re-entering.
 
 
-  Fix: before calling `send_user_message` in `_execute_compaction`, assert/verify
-  that `count_tokens(self.messages)` is well below `AUTO_EVICT_TRIGGER * available`.
-  If not, log an error and return instead of recursing. Add a test that mocks a large
-  compaction summary and confirms the guard fires.
+  Fix: add a re-entrancy guard (_compacting flag) plus a floor check — if the post-compaction
+  message list is still above the compaction threshold, escalate to a hard truncation
+  rather than looping. Log when the guard fires; a silent cascade is exactly the "system
+  lies to itself" failure mode.
 
 
-  Definition of done: `_execute_compaction` cannot trigger itself recursively; test
-  covers the guard path; pytest green.'
+  Definition of done: a test drives a message list that stays oversized after compaction
+  and asserts compaction runs once, escalates, and terminates. Pairs with 30-2-2 (checkpoint
+  before compaction) — do them together.'

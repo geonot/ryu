@@ -4,17 +4,28 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:33'
-updated_at: '2026-06-30T13:45:33'
+updated_at: '2026-07-31T01:41:48'
 result: ''
-description: 'Cap leader-tier subagent recursion depth. Currently `can_recurse = leader
-  or depth < self.max_depth` allows unbounded leader→leader→leader chains. Add a separate
-  `max_leader_depth` (default: 2) and enforce it in `_t_create`. A leader at depth
-  > max_leader_depth should be denied creation with a clear error message.
+description: 'agents.py enforces max_depth for workers but exempts leaders in three
+  places, and the exemption is unbounded:
+
+  - agents.py:369 — _t_create rejects depth > max_depth, but
+
+  - agents.py:381 — `can_recurse = leader or depth < self.max_depth`
+
+  - agents.py:755/762 — _tools_for / _system_for grant leaders AGENT_TOOL_NAMES "regardless
+  of depth"
 
 
-  Changes: `AgentOrchestrator.__init__`: add `max_leader_depth=2`. `_t_create`: check
-  `if leader and depth > self.max_leader_depth: return error`. Add test `test_leader_depth_cap_enforced`.
+  So a leader can create a leader, which can create a leader, forever. A runaway fan-out
+  burns budget with no ceiling and no operator signal.
 
 
-  Definition of done: leader chain cannot exceed max_leader_depth; worker cap still
-  enforces max_depth; both tested; pytest green.'
+  Fix: keep the leader privilege (it is the point of the tier) but bound it — e.g.
+  a separate, higher LEADER_MAX_DEPTH cap, plus a global live-agent count ceiling
+  since depth alone does not bound breadth. Error message must say which limit was
+  hit.
+
+
+  Definition of done: a test that recursively creates leaders terminates with a clear
+  error at a documented bound; the existing worker-depth behaviour is unchanged.'

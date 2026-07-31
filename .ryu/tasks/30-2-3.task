@@ -4,26 +4,21 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:46:31'
-updated_at: '2026-06-30T13:46:31'
+updated_at: '2026-07-31T01:42:30'
 result: ''
-description: 'Add per-dispatch timeout to `agent_dispatch`. Currently the leader waits
-  indefinitely if a subagent hangs. Add an optional `timeout_seconds` field to each
-  dispatch entry (default: None = no timeout) and to `_t_dispatch`.
+description: 'agents.py:416 — agent_dispatch runs dispatches in a ThreadPoolExecutor
+  and blocks until all complete. There is no per-dispatch timeout, so a single subagent
+  stuck in a long tool call (or a backend that never returns) blocks the leader indefinitely
+  with no way to reclaim control. This is the worst failure mode in the orchestration
+  layer because it is silent: the TUI just sits there.
 
 
-  Implementation:
-
-  1. Add `timeout_seconds: int | None` to the tools.json `agent_dispatch` schema as
-  an optional parameter.
-
-  2. In `_t_dispatch`, when running with ThreadPoolExecutor, call `future.result(timeout=timeout_seconds)`
-  instead of bare `future.result()`. Catch `concurrent.futures.TimeoutError` and mark
-  the agent status as `"timeout"` with an appropriate error message.
-
-  3. The aggregate result should include the timed-out agent''s error so the leader
-  can see which dispatch failed.
+  Fix: add a per-dispatch timeout (configurable, with a sane default), report timed-out
+  agents in the aggregated result as an explicit partial-failure rather than dropping
+  them, and leave the agent''s transcript inspectable via agent_get. Make sure a timeout
+  does not corrupt the orchestrator''s agent registry.
 
 
-  Definition of done: a dispatch with `timeout_seconds=5` against a slow mock agent
-  times out and returns a descriptive error; the leader continues with partial results;
-  test covers timeout path.'
+  Definition of done: dispatching a deliberately hanging agent returns within the
+  timeout with a clear "agent X timed out after Ns" line alongside the results of
+  the agents that did finish; test covers the mixed success/timeout case.'

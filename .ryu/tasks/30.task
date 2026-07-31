@@ -4,23 +4,27 @@ atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:44:31'
-updated_at: '2026-06-30T13:44:31'
+updated_at: '2026-07-31T01:44:08'
 result: ''
-description: 'Master parent task for all remediation and improvement work identified
-  in the technical review (v223). Organized into five priority tiers:
-
-
-  P0 — Correctness bugs and safety gaps that can cause data loss, broken state, or
-  silent failures today.
-
-  P1 — Reliability and safety hardening: makes the system trustworthy for daily use.
-
-  P2 — Observability and debuggability: makes failures visible and diagnosable.
-
-  P3 — Quality of life: onboarding, documentation, developer experience.
-
-  P4 — Strategic improvements: eval harness, streaming, token accuracy, extensibility.
-
-
-  Definition of done: all child tasks complete, README accurate, test suite green,
-  ryu lint clean.'
+description: "Master parent for remediation and improvement work identified in the\
+  \ technical review, re-audited and re-scoped at v235.\n\nTiers:\nP0 (30-1) — correctness\
+  \ bugs that cause data loss, broken state or silent failure today.\nP1 (30-2) —\
+  \ reliability and safety hardening, including the ryu-eval regression harness that\
+  \ guards every self-modification.\nP2 (30-3) — observability: structured traces\
+  \ first, readers on top of them.\nP3 (30-4) — onboarding, docs, DX, and the untested\
+  \ TUI loop.\nP4 (30-5) — strategic capability work; nothing here should start while\
+  \ P0/P1 are open.\n\nSuggested execution order (dependency- and risk-ordered, not\
+  \ tier-ordered):\n  1. 30-1-1 (utcnow) — trivial, unblocks nothing but costs minutes.\n\
+  \  2. 30-2-8 (ryu-eval) — build the guardrail before making risky self-edits.\n\
+  \  3. 30-1-2 + 30-2-2 together (compaction cascade + pre-compaction checkpoint;\
+  \ same code path), then 30-4-4 which tests both.\n  4. 30-1-5 (config defaults),\
+  \ then 30-4-2 (setup wizard) which depends on those defaults existing.\n  5. 30-1-3\
+  \ (leader depth cap), 30-2-3 (dispatch timeout), then 30-2-6 (file-claim registry)\
+  \ which needs the timeout's release path.\n  6. 30-2-1 (upgrade rollback), 30-2-4\
+  \ (dangerous-command variants).\n  7. 30-3-1 (traces) then 30-3-4 (/stats, /trace).\n\
+  \  8. Everything else.\n\nAudit notes: 30-1-4 (non-unique old_str) and 30-2-7 (Bedrock\
+  \ region rotation) were closed as already-implemented; former top-level task 8 was\
+  \ merged into 30-3-1; 30-3-2 was merged into 30-3-1; former task 9 was reduced to\
+  \ the doc-consolidation remainder and moved to 30-4-5; task 17 was closed as a duplicate\
+  \ umbrella of shipped TUI work.\n\nDefinition of done: all child tasks complete,\
+  \ README accurate, test suite green, ruff clean."

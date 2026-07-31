@@ -5,29 +5,22 @@ atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:56'
-updated_at: '2026-06-30T13:45:56'
+updated_at: '2026-07-31T01:42:03'
 result: ''
-description: 'Provide safe defaults for critical numeric config fields so a missing
-  or zero value doesn''t cause cryptic API failures.
+description: 'config.py:264-265 declares max_tokens and max_context_token_count with
+  default 0. config.py:406-409 detects the bad values but only log.warning()s and
+  proceeds — so a user with an incomplete ~/.ryu/config.yml gets a confusing API-level
+  failure (or a context manager dividing by zero) instead of an actionable message
+  at startup.
 
 
-  In `Config.load()`, after loading user and project config, add a post-load normalization
-  step:
-
-  - If `max_tokens <= 0`: set to a safe backend-appropriate default (e.g., 8192) AND
-  log a warning that the default was applied.
-
-  - If `max_context_token_count <= 0`: set to a backend-appropriate default (e.g.,
-  180000 for claude-sonnet, 100000 otherwise) AND warn.
-
-  - If `max_response_token_count <= 0`: set to `max_tokens`.
-
-  - If `max_compaction_token_count <= 0`: set to `min(16000, max_tokens)`.
+  Fix: give every critical numeric field a working default derived from the selected
+  model where possible, and make the validation decisive — either fill in the default
+  and log at INFO what was assumed, or raise a ConfigError naming the exact file and
+  key. Silent-warn-then-fail-later is the worst of both.
 
 
-  Add per-backend default tables in config.py. Document the defaults in README.
-
-
-  Definition of done: `ryu-cli --exec "hello"` works with a minimal config containing
-  only `backend` and API key; the applied defaults are visible in `/status` output;
-  tests cover the default-application path.'
+  Definition of done: launching with an empty config.yml either works with documented
+  defaults or fails immediately with a message naming the file and the missing key;
+  a test covers both paths. Note tui.py already surfaces startup exceptions in-UI
+  via _startup_error, so raising is safe for the TUI.'

@@ -1,28 +1,25 @@
 title: Auto-notify leader via advisory when a drive unit reaches a terminal state
 status: pending
 atomic: true
-priority: high
+priority: low
 blocked_by: []
 created_at: '2026-06-30T13:46:54'
-updated_at: '2026-06-30T13:46:54'
+updated_at: '2026-07-31T01:42:47'
 result: ''
-description: 'Notify the leader when a supervised drive unit fails or finishes. Currently
-  `drive_status` must be polled; a failed unit is silently lost if the leader doesn''t
-  check.
+description: 'drive_start spawns a supervised unit whose Driver pushes reports up;
+  the leader only learns about terminal states (achieved/unreachable/max_rounds/failed)
+  by polling drive_status. If the leader is mid-task it may never poll, so a finished
+  or failed drive sits unnoticed.
 
 
-  Implementation:
-
-  1. Add an `on_complete` callback hook to `DriveUnit` that fires when the unit transitions
-  to a terminal state (`achieved`, `unreachable`, `max_rounds`, `failed`).
-
-  2. In `AgentOrchestrator._t_drive_start`, wire this callback to post an advisory
-  to the board: `[drive:{drive_id}] <status>: <summary>` so the leader sees it on
-  the next turn without explicit polling.
-
-  3. Also: ensure the `drive_status` return value clearly distinguishes "running"
-  from all terminal states, and includes the error traceback when `status == "failed"`.
+  Fix: on terminal state, post an advisory to the AdvisoryBoard naming the drive id,
+  final status and a one-line result, so the next system-prompt render surfaces it
+  without polling.
 
 
-  Definition of done: a drive unit that fails posts an advisory automatically; `drive_status`
-  on a failed unit returns the error text; test covers both paths.'
+  Deprioritised to low: this is a convenience over an existing working mechanism (drive_status
+  already reports everything), not a correctness fix. Do it after the P0/P1 items.
+
+
+  Definition of done: closing or completing a drive unit leaves an advisory the leader
+  sees on its next turn; test asserts the advisory is posted for each terminal status.'
