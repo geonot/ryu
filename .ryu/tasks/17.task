@@ -1,11 +1,17 @@
 title: 'TUI v2: Multi-agent panels, file explorer, smart scroll, parallel subagents'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-06-10T04:29:53'
-updated_at: '2026-06-10T04:29:53'
-result: ''
+updated_at: '2026-07-31T01:39:17'
+result: 'Superseded — every one of the 10 listed items shipped under the tasks that
+  followed it: summary cards + smart scroll (SummaryCard, ConversationPane.anchor()),
+  right-side panel stack and file explorer + editor (tasks 18/26, editor pass v227,
+  rail pass v228), parallel subagents with custom system prompts and recursive dispatch
+  (task 18, agents.py agent_create/agent_dispatch), agent switcher (AgentTranscript
+  + AgentPanel), leader-tier coordination (task 27 sessions + leader agents). Closed
+  as a duplicate umbrella rather than tracked twice.'
 description: 'Major TUI overhaul with the following features:
 
   1. Summary after task completion (finish leaves scrollback, shows summary card)
