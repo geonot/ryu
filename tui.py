@@ -4,8 +4,10 @@ import asyncio
 import collections
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from textual import on, work
@@ -73,6 +75,9 @@ global
   ctrl+,      settings         f1        this help
   alt+h/alt+l narrower / wider right panel   (aliases f5 / f6)
   alt+j/alt+k previous / next open file      (aliases f7 / f8)
+  alt+r       minimise / restore right column (alias f9)
+              (collapsing the last pane minimises it automatically;
+               click a vertical rail label to pop that pane back out)
 
 editor
   ctrl+s      save             ctrl+w    close tab (prompts if unsaved)
@@ -440,7 +445,7 @@ class NavTree(DirectoryTree):
 
 
 class CollapseToggle(Static):
-    """Right-aligned ▼/▶ affordance in a right-pane header.
+    """Right-aligned ▾/▸ affordance in a right-pane header.
 
     Clicking it (or the surrounding header) collapses the pane to a single
     title row so it tucks down toward the bottom of the right column, giving
@@ -448,7 +453,7 @@ class CollapseToggle(Static):
     """
 
     def __init__(self, pane_id: str, **kwargs) -> None:
-        super().__init__("▼", markup=False, **kwargs)
+        super().__init__("▾", markup=False, **kwargs)
         self._pane_id = pane_id
 
     def on_click(self, event) -> None:  # type: ignore[override]
@@ -457,16 +462,70 @@ class CollapseToggle(Static):
 
 
 class PaneHeader(Horizontal):
-    """A right-pane header: centered title + right-aligned collapse arrow."""
+    """A right-pane header.
 
-    def __init__(self, title: str, pane_id: str, **kwargs) -> None:
+    Three visual modes, one widget:
+
+      * **expanded**  ``▍ files            ⟨badge⟩ ▾``
+      * **collapsed** same row, arrow flipped to ``▸``
+      * **rail**      the whole column is minimised to a few cells wide and the
+        header becomes the *only* thing left, so the title is re-rendered
+        vertically (one glyph per row, centred) — the classic IDE activity-bar
+        treatment. The badge and arrow are hidden; the strip stays clickable.
+    """
+
+    def __init__(self, title: str, pane_id: str, glyph: str = "", **kwargs) -> None:
         super().__init__(**kwargs)
         self._title = title
         self._pane_id = pane_id
+        self._glyph = glyph
+        self._badge = ""
+        self._rail = False
+        # Height (rows) of the rail segment; 0 = not yet laid out.
+        self._rail_rows = 0
+
+    # ── label rendering ────────────────────────────────────────────────
+    def _label_text(self) -> str:
+        if self._rail:
+            # Vertical: glyph on top, then the name one cell per row. Upper
+            # case reads far better in a 1-cell-wide column. If the rail
+            # segment is too short for the whole word we degrade gracefully:
+            # glyph + as many letters as fit, then glyph alone.
+            rows = [self._glyph] if self._glyph else []
+            rows += list(self._title.upper())
+            rows = [r for r in rows if r]
+            budget = self._rail_rows
+            if budget and len(rows) > budget:
+                # A half-written word ("FIL") is worse than no word: fall back
+                # to the icon alone, which is unambiguous at any height.
+                rows = rows[:1]
+            return "\n".join(rows)
+        return f"{self._glyph} {self._title}".strip()
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        """Re-cut the vertical label when the rail segment changes height."""
+        if not self._rail:
+            return
+        try:
+            rows = int(event.size.height)
+        except Exception:
+            return
+        if rows == self._rail_rows:
+            return
+        self._rail_rows = rows
+        try:
+            self.query_one(".pane-header-title", Static).update(self._label_text())
+        except Exception:
+            pass
 
     def compose(self) -> ComposeResult:
-        yield Static(self._title, classes="pane-header-title", markup=False)
+        yield Static(self._label_text(), classes="pane-header-title", markup=False)
+        yield Static("", classes="pane-header-badge", markup=False)
         yield CollapseToggle(self._pane_id, classes="pane-header-toggle")
+
+    def on_mount(self) -> None:
+        # A rail is only two cells wide; the tooltip is what makes it legible.
+        self.tooltip = f"{self._title} — click to collapse / expand  (alt+r: whole column)"
 
     def on_click(self, event) -> None:  # type: ignore[override]
         # Clicking anywhere on the header row also toggles the pane.
@@ -475,7 +534,36 @@ class PaneHeader(Horizontal):
 
     def set_arrow(self, collapsed: bool) -> None:
         try:
-            self.query_one(CollapseToggle).update("▶" if collapsed else "▼")
+            self.query_one(CollapseToggle).update("▸" if collapsed else "▾")
+        except Exception:
+            pass
+
+    def set_badge(self, text: str) -> None:
+        """Right-aligned count/status hint (e.g. ``3/7``). Empty hides it."""
+        if text == self._badge:
+            return
+        self._badge = text
+        try:
+            self.query_one(".pane-header-badge", Static).update(text)
+        except Exception:
+            pass
+        # The badge is hidden in rail mode, so signal "something is happening"
+        # by accenting the vertical label instead of dropping the signal.
+        self.set_class(text.endswith("▸"), "busy")
+
+    def set_rail(self, rail: bool) -> None:
+        """Switch between the horizontal header and the vertical rail label."""
+        if rail == self._rail:
+            return
+        self._rail = rail
+        if rail:
+            try:
+                self._rail_rows = int(self.size.height)
+            except Exception:
+                self._rail_rows = 0
+        self.set_class(rail, "rail")
+        try:
+            self.query_one(".pane-header-title", Static).update(self._label_text())
         except Exception:
             pass
 
@@ -1485,7 +1573,7 @@ class FileTreePanel(Vertical):
     """Right-column file browser — a collapsible header + the directory tree."""
 
     def compose(self) -> ComposeResult:
-        yield PaneHeader("files", "files-panel", classes="pane-header")
+        yield PaneHeader("files", "files-panel", glyph="≡", classes="pane-header")
         yield NavTree(Path.cwd(), id="nav-tree")
 
 
@@ -1516,7 +1604,7 @@ class TaskPanel(Vertical):
             self.show_detail(self._open_task_id)
 
     def compose(self) -> ComposeResult:
-        yield PaneHeader("tasks", "task-panel", classes="pane-header")
+        yield PaneHeader("tasks", "task-panel", glyph="✓", classes="pane-header")
         yield ListView(id="task-list")
         detail = MessageBlock("", role="", id="task-detail")
         detail.display = False  # hidden until a task is selected
@@ -1538,18 +1626,34 @@ class TaskPanel(Vertical):
         self._signature = sig
         self._rendered_width = avail
         self._tasks = {t["id"]: t for t in tasks}
+        # Header badge: at-a-glance progress without opening the pane.
+        try:
+            done = sum(1 for t in tasks if t.get("status") == "complete")
+            self.query_one(PaneHeader).set_badge(f"{done}/{len(tasks)}" if tasks else "")
+        except Exception:
+            pass
         lv = self.query_one("#task-list", ListView)
         prev_index = lv.index
         lv.clear()
         for t in tasks:
             depth = t["id"].count("-")
-            glyph = self._STATUS_GLYPHS.get(t.get("status", "pending"), "○")
+            status = t.get("status", "pending")
+            glyph = self._STATUS_GLYPHS.get(status, "○")
             prefix = f"{'  ' * depth}{glyph} {t['id']} "
             title = _ellipsize(t.get("title", ""), max(4, avail - len(prefix)))
             label = Label(f"{prefix}{title}", markup=False)
-            item = ListItem(label)
+            # Status drives colour via CSS rather than inline markup, so the
+            # label text stays copy-pasteable and markup-safe.
+            item = ListItem(label, classes=f"row-{status}")
+            if t.get("blocked_by"):
+                item.add_class("row-blocked")
             item.task_id = t["id"]
             lv.append(item)
+        if not tasks:
+            empty = ListItem(Label("no tasks yet", markup=False), classes="row-empty")
+            empty.task_id = None
+            empty.disabled = True
+            lv.append(empty)
         if prev_index is not None and 0 <= prev_index < len(lv):
             lv.index = prev_index
 
@@ -1625,7 +1729,7 @@ class AgentPanel(Vertical):
         self._last_sessions: list[dict] = []
 
     def compose(self) -> ComposeResult:
-        yield PaneHeader("agents", "agent-panel", classes="pane-header")
+        yield PaneHeader("agents", "agent-panel", glyph="◆", classes="pane-header")
         yield ListView(id="agent-list")
 
     def on_resize(self, event) -> None:  # type: ignore[override]
@@ -1651,6 +1755,14 @@ class AgentPanel(Vertical):
         if sig == self._signature:
             return
         self._signature = sig
+        # Header badge: live workers are the only number worth a glance.
+        try:
+            running = sum(1 for a in snapshot if a.get("status") == "running")
+            total = len(sessions) + len(snapshot)
+            badge = f"{running}▸" if running else (str(total) if total else "")
+            self.query_one(PaneHeader).set_badge(badge)
+        except Exception:
+            pass
         lv = self.query_one("#agent-list", ListView)
         # Preserve the highlighted row across rebuilds so the cursor doesn't
         # jump while the user is navigating.
@@ -1658,12 +1770,17 @@ class AgentPanel(Vertical):
         lv.clear()
 
         # ── sessions tier ──────────────────────────────────────────────
+        def _section(title: str) -> None:
+            """A full-width, width-aware section rule (‘sessions ────’)."""
+            rule = "─" * max(0, avail - len(title) - 1)
+            item = ListItem(Label(f"{title} {rule}", markup=False), classes="row-section")
+            item.session_id = None
+            item.agent_id = None
+            item.disabled = True
+            lv.append(item)
+
         if sessions:
-            hdr = ListItem(Label("── sessions ──", markup=False))
-            hdr.session_id = None
-            hdr.agent_id = None
-            hdr.disabled = True
-            lv.append(hdr)
+            _section("sessions")
             for s in sessions:
                 dot = "●" if s["active"] else "○"
                 tag = " (main)" if s["main"] else ""
@@ -1674,18 +1791,14 @@ class AgentPanel(Vertical):
                     f"{prefix}{name}{suffix}",
                     markup=False,
                 )
-                item = ListItem(label)
+                item = ListItem(label, classes="row-active" if s["active"] else "")
                 item.session_id = s["id"]
                 item.agent_id = None
                 lv.append(item)
 
         # ── subagents tier ─────────────────────────────────────────────
         if snapshot:
-            hdr2 = ListItem(Label("── subagents ──", markup=False))
-            hdr2.session_id = None
-            hdr2.agent_id = None
-            hdr2.disabled = True
-            lv.append(hdr2)
+            _section("subagents")
         for a in snapshot:
             indent = "  " * max(0, a["depth"] - 1)
             glyph = self._STATUS_GLYPHS.get(a["status"], "○")
@@ -1693,20 +1806,25 @@ class AgentPanel(Vertical):
             # from ordinary depth-N workers at a glance.
             tier = "♦ " if a.get("leader") else ""
             prefix = f"{indent}{glyph} {tier}{a['id']} "
-            suffix = f" [{a['status']}]"
+            # The glyph and the row colour already encode status, so spending
+            # ~10 cells on the word "[running]" was pure waste in a 34-cell
+            # column. Show the iteration count instead — that's the number
+            # that actually changes while you watch.
+            iters = a.get("iterations") or 0
+            suffix = f"  ·{iters}" if iters else ""
             name = _ellipsize(a["name"], max(4, avail - len(prefix) - len(suffix)))
             label = Label(
                 f"{prefix}{name}{suffix}",
                 markup=False,
             )
-            item = ListItem(label)
+            item = ListItem(label, classes=f"row-{a['status']}")
             item.agent_id = a["id"]
             item.session_id = None
             lv.append(item)
 
         # Never leave the pane blank — a totally empty list reads as "broken".
         if not sessions and not snapshot:
-            hint = ListItem(Label("(no sessions or agents)", markup=False))
+            hint = ListItem(Label("no sessions or agents", markup=False), classes="row-empty")
             hint.session_id = None
             hint.agent_id = None
             hint.disabled = True
@@ -2003,8 +2121,195 @@ class SettingsScreen(ModalScreen):
         self.dismiss(None)
 
 
+# ── header bar ────────────────────────────────────────────────────────────────
+# Palette. Kept next to the widget (rather than in the CSS block) because the
+# header paints per-segment styles into a Content, not via CSS classes.
+_HDR_ACCENT = "#00ff88"   # brand
+_HDR_DIM    = "#4e4e68"   # separators / de-emphasised text
+_HDR_LABEL  = "#6f6f90"   # "ctx", "system:" etc.
+_HDR_VALUE  = "#c9c9d6"   # the actual values
+_HDR_INFO   = "#5fb3ff"   # neutral highlight (paths, sessions)
+_HDR_WARN   = "#ffaa00"
+_HDR_ALERT  = "#ff5555"
+_HDR_PLAN   = "#c58aff"   # subscription plan badge
+_HDR_FREE   = "#57d98a"   # free-tier badge
+
+_HDR_SEP = "  "
+_HDR_SPINNER = ("◐", "◓", "◑", "◒")
+_HDR_GAUGE_CELLS = 8
+_HDR_MIN_GAP = 2
+
+# Backends whose usage is billed against a subscription, not per token.
+_SUBSCRIPTION_BACKENDS = {"claude-code", "claude_code", "claude", "cc"}
+
+
+@dataclass
+class _HdrSeg:
+    """One header segment.
+
+    row:       0 = primary (identity/engine), 1 = secondary (live state).
+    side:      "l" hugs the left edge, "r" the right.
+    prio:      higher survives longer when the row must shed content.
+    min_width: if non-zero the segment is *truncated* down to this floor
+               before it becomes eligible for removal.
+    """
+
+    row: int
+    side: str
+    prio: int
+    content: Content
+    min_width: int = 0
+    # Optional re-render hook: given a target cell width, return a Content that
+    # fits it. Flexible segments re-elide (keeping the meaningful part) instead
+    # of being blunt-truncated into nonsense like ``system:system_prom…``.
+    shrink: Callable[[int], Content] | None = None
+
+
+def _short_model(model: str) -> str:
+    """``anthropic/claude-sonnet-4-5-20250929`` → ``claude-sonnet-4-5``.
+
+    Drops the vendor prefix, the OpenRouter ``:free``/``:beta`` suffix and a
+    trailing ``YYYYMMDD`` snapshot stamp, which carries no decision-relevant
+    information in a header and costs 9 cells.
+    """
+    if not model:
+        return ""
+    name = model.rsplit("/", 1)[-1].split(":")[0]
+    parts = name.split("-")
+    if len(parts) > 1 and len(parts[-1]) == 8 and parts[-1].isdigit():
+        parts = parts[:-1]
+    return "-".join(parts) or name
+
+
+def _fmt_tokens(n: int) -> str:
+    """Compact token count: 812, 4.2k, 128k, 1.2M."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "?"
+    if n < 1000:
+        return str(n)
+    if n < 10_000:
+        return f"{n / 1000:.1f}k"
+    if n < 1_000_000:
+        return f"{n // 1000}k"
+    return f"{n / 1_000_000:.1f}M"
+
+
+def _short_path(path: str, budget: int) -> str:
+    """Fit a filesystem path into *budget* cells, preserving the basename.
+
+    Collapses ``$HOME`` to ``~`` first, then elides interior path segments
+    (``~/proj/…/system_prompt.txt``) rather than blunt-truncating the tail,
+    because the filename is the part that identifies the prompt.
+    """
+    if not path:
+        return ""
+    text = str(path)
+    try:
+        home = str(Path.home())
+        if text == home:
+            text = "~"
+        elif text.startswith(home + os.sep):
+            text = "~" + text[len(home):]
+    except Exception:
+        pass
+    if budget <= 0:
+        return ""
+    if len(text) <= budget:
+        return text
+    parts = [p for p in text.split(os.sep) if p != ""]
+    if not parts:
+        return _ellipsize(text, budget)
+    name = parts[-1]
+    if len(name) + 2 >= budget:
+        # Only the basename fits (or not even). Elide its MIDDLE so the
+        # extension survives — "system_…prompt.txt" identifies the file,
+        # "system_prom…" does not.
+        return _elide_middle(name, budget)
+    head = "~" if text.startswith("~") else (os.sep if text.startswith(os.sep) else parts[0])
+    tail_start = len(parts) - 1
+    best = f"{head}{os.sep}…{os.sep}{name}"
+    if len(best) > budget:
+        best = f"…{os.sep}{name}"
+        return best if len(best) <= budget else _ellipsize(name, budget)
+    # Re-admit as many trailing segments as still fit.
+    while tail_start > 0:
+        cand = head + os.sep + "…" + os.sep + os.sep.join(parts[tail_start - 1:])
+        if len(cand) > budget:
+            break
+        best = cand
+        tail_start -= 1
+    return best
+
+
+def _elide_middle(text: str, width: int) -> str:
+    """Trim the middle of *text* so both ends stay legible."""
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    if width <= 3:
+        return "…" * width
+    keep = width - 1
+    head = (keep + 1) // 2
+    tail = keep - head
+    return text[:head] + "…" + (text[len(text) - tail:] if tail else "")
+
+
+def _is_free_model(model: str) -> bool:
+    m = (model or "").lower()
+    return m.endswith(":free") or m.endswith("/free") or ":free:" in m
+
+
+def _cost_is_relevant(backend: str, model: str) -> bool:
+    """True when a dollar figure is meaningful for this backend/model pair.
+
+    Subscription auth (Claude Pro/Max via ``claude-code``) and OpenRouter
+    ``:free`` models cost nothing per token, so a ``$0.0000`` readout is pure
+    noise — the header shows a billing badge instead.
+    """
+    if (backend or "").lower().strip() in _SUBSCRIPTION_BACKENDS:
+        return False
+    return not _is_free_model(model)
+
+
+def _billing_badge(backend: str, model: str, plan: str = "") -> tuple[str, str] | None:
+    """``(text, style)`` for the non-monetary billing badge, or ``None``."""
+    b = (backend or "").lower().strip()
+    if b in _SUBSCRIPTION_BACKENDS:
+        label = (plan or "").strip().lower() or "sub"
+        return (label, f"{_HDR_PLAN} bold")
+    if _is_free_model(model):
+        return ("free", f"{_HDR_FREE} bold")
+    return None
+
+
 class StatusBar(Static):
-    def __init__(self, version: str = "?", cwd: str = ".", tokens: int = 0, sys_mode: str = "code", backend: str = "", model: str = "", cost: float = 0.0, active_package: str = "") -> None:
+    """Docked header: identity, engine, system prompt, context gauge, billing.
+
+    The bar is *responsive*: segments carry a priority and are dropped
+    lowest-first until the line fits the live width, so a narrow terminal
+    degrades to ``◆ ryu · model · ctx`` instead of clipping mid-word.  Left
+    and right clusters are justified against the two edges.
+    """
+
+    def __init__(
+        self,
+        version: str = "?",
+        cwd: str = ".",
+        tokens: int = 0,
+        sys_mode: str = "code",
+        backend: str = "",
+        model: str = "",
+        cost: float = 0.0,
+        active_package: str = "",
+        system_path: str = "",
+        max_context: int = 0,
+        plan: str = "",
+        session: str = "",
+        state: str = "idle",
+    ) -> None:
         self._version = version
         self._cwd = cwd
         self._tokens = tokens
@@ -2013,49 +2318,264 @@ class StatusBar(Static):
         self._model = model
         self._cost = cost
         self._active_package = active_package
-        super().__init__(self._format())
+        self._system_path = system_path
+        self._max_context = max_context
+        self._plan = plan
+        self._session = session
+        self._state = state
+        self._spin = 0
+        super().__init__(self._render_bar())
 
-    def _format(self) -> str:
-        now = datetime.now()
-        # Short date: M/D/YY H:MM  (no zero-padding for month/day/hour)
-        date_str = f"{now.month}/{now.day}/{now.strftime('%y')} {now.hour}:{now.minute:02d}"
-        # Cost: compact — sub-cent precision if < $1
-        cost_display = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
-        model_short = self._model.rsplit("/", 1)[-1].split(":")[0] if self._model else "?"
-        cwd_display = self._cwd
-        if len(cwd_display) > 30:
-            cwd_display = "…" + cwd_display[-29:]
-        parts = []
-        parts.append(f"v{self._version}")
+    # ── derived bits ──────────────────────────────────────────────────
+    @property
+    def _cost_shown(self) -> bool:
+        return _cost_is_relevant(self._backend, self._model)
+
+    def _ctx_ratio(self) -> float | None:
+        if not self._max_context or self._max_context <= 0:
+            return None
+        return max(0.0, min(1.0, self._tokens / self._max_context))
+
+    def _state_bits(self) -> tuple[str, str, str]:
+        """``(glyph, style, label)`` for the activity indicator."""
+        if self._state == "working":
+            return (_HDR_SPINNER[self._spin % len(_HDR_SPINNER)], _HDR_WARN, "working")
+        if self._state == "input":
+            return ("◆", _HDR_INFO, "awaiting input")
+        if self._state == "error":
+            return ("■", _HDR_ALERT, "error")
+        return ("", _HDR_DIM, "")
+
+    # ── segment construction ──────────────────────────────────────────
+    def _segments(self, width: int) -> list[_HdrSeg]:
+        """Build every header segment for the current state.
+
+        Each segment declares the row it belongs to (0 = primary,
+        1 = secondary), the edge it hugs, and a drop priority. Lower priority
+        is shed first when the terminal is too narrow.
+        """
+        segs: list[_HdrSeg] = []
+
+        def add(row: int, side: str, prio: int, content: Content,
+                min_width: int = 0, shrink: Callable[[int], Content] | None = None) -> None:
+            if content.cell_length:
+                segs.append(_HdrSeg(row, side, prio, content, min_width, shrink))
+
+        wide = width >= 100
+        roomy = width >= 76
+
+        # ── row 0 · WHERE I AM (left) / WHAT I RUN ON (right) ─────────
+        add(0, "l", 100, Content.assemble(
+            ("◆ ", _HDR_ACCENT),
+            ("ryu", f"{_HDR_ACCENT} bold"),
+            (f" {self._version}", _HDR_DIM),
+        ))
+
+        if self._cwd:
+            add(0, "l", 84, Content.assemble(
+                (_short_path(self._cwd, 34 if roomy else 20), _HDR_VALUE),
+            ))
+
+        if self._session:
+            add(0, "l", 66, Content.assemble(
+                ("§ ", _HDR_DIM), (_ellipsize(self._session, 18), _HDR_INFO),
+            ))
+
         if self._active_package:
-            parts.append(f"pkg:{self._active_package}")
-        if self._backend:
-            parts.append(f"{self._backend}:{model_short}")
-        parts.append(f"sys:{self._sys_mode}")
-        parts.append(f"ctx:{self._tokens:,}" if self._tokens >= 1000 else f"ctx:{self._tokens}")
-        parts.append(cost_display)
-        parts.append(cwd_display)
-        parts.append(date_str)
-        return " │ ".join(parts)
+            add(0, "l", 58, Content.assemble(
+                ("pkg ", _HDR_LABEL), (self._active_package, _HDR_VALUE),
+            ))
 
-    def update_status(self, version: str | None = None, cwd: str | None = None, tokens: int | None = None, sys_mode: str | None = None, backend: str | None = None, model: str | None = None, cost: float | None = None, active_package: str | None = None) -> None:
-        if version is not None:
-            self._version = version
-        if cwd is not None:
-            self._cwd = cwd
-        if tokens is not None:
-            self._tokens = tokens
-        if sys_mode is not None:
-            self._sys_mode = sys_mode
-        if backend is not None:
-            self._backend = backend
-        if model is not None:
-            self._model = model
-        if cost is not None:
-            self._cost = cost
-        if active_package is not None:
-            self._active_package = active_package
-        self.update(self._format())
+        if self._backend or self._model:
+            model_short = _short_model(self._model)
+            add(0, "r", 90, Content.assemble(
+                (self._backend or "", _HDR_LABEL),
+                (":" if self._backend and model_short else "", _HDR_DIM),
+                (model_short, f"{_HDR_VALUE} bold"),
+            ))
+
+        # Billing: a dollar figure only when tokens actually cost money;
+        # otherwise a plan/free badge, so the slot is never a noisy "$0.0000".
+        if self._cost_shown:
+            amount = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
+            tone = _HDR_ALERT if self._cost >= 20.0 else _HDR_WARN if self._cost >= 5.0 else _HDR_VALUE
+            add(0, "r", 78, Content.assemble((amount, tone)))
+        else:
+            badge = _billing_badge(self._backend, self._model, self._plan)
+            if badge is not None:
+                add(0, "r", 78, Content.assemble((badge[0], badge[1])))
+
+        # ── row 1 · LIVE STATE (left) / ACTIVE PROMPT (right) ─────────
+        # Idle is the default and needs no glyph — a permanent grey dot is
+        # noise. Only non-idle states earn a slot.
+        glyph, tone, label = self._state_bits()
+        if glyph:
+            if label and roomy:
+                add(1, "l", 86, Content.assemble((glyph, tone), (f" {label}", _HDR_LABEL)))
+            else:
+                add(1, "l", 86, Content.assemble((glyph, tone)))
+
+        add(1, "l", 92, self._ctx_content(wide))
+
+        if self._sys_mode and self._sys_mode not in ("code", ""):
+            add(1, "l", 62, Content.assemble(
+                ("mode ", _HDR_LABEL), (_ellipsize(self._sys_mode, 20), _HDR_VALUE),
+            ))
+
+        # system:<file_path> — which prompt is actually in force. Flexible: it
+        # re-elides interior path segments as the terminal narrows, and only
+        # gives up once even ``system:<basename>`` will not fit.
+        if self._system_path:
+            path = self._system_path
+
+            def _sys(cells: int, _p: str = path) -> Content:
+                return Content.assemble(
+                    ("system:", _HDR_LABEL),
+                    (_short_path(_p, max(3, cells - len("system:"))), _HDR_INFO),
+                )
+
+            full_budget = max(12, (width if width > 0 else 120) - 44)
+            floor = len("system:") + min(len(Path(path).name), 16)
+            add(1, "r", 70, _sys(len("system:") + full_budget),
+                min_width=floor, shrink=_sys)
+
+        return segs
+
+    def _ctx_content(self, wide: bool) -> Content:
+        """The context gauge — the most decision-relevant number in the app."""
+        ratio = self._ctx_ratio()
+        if ratio is None:
+            return Content.assemble(
+                ("ctx ", _HDR_LABEL), (_fmt_tokens(self._tokens), _HDR_VALUE),
+            )
+        pct = ratio * 100
+        tone = _HDR_ALERT if pct >= 85 else _HDR_WARN if pct >= 65 else _HDR_ACCENT
+        pieces: list[tuple[str, str]] = [("ctx ", _HDR_LABEL)]
+        if wide:
+            filled = int(round(ratio * _HDR_GAUGE_CELLS))
+            filled = max(0, min(_HDR_GAUGE_CELLS, filled))
+            # A partially-consumed gauge should never read as fully empty.
+            if filled == 0 and ratio > 0:
+                filled = 1
+            pieces.append(("▰" * filled, tone))
+            pieces.append(("▱" * (_HDR_GAUGE_CELLS - filled), _HDR_DIM))
+            pieces.append((" ", _HDR_DIM))
+        pieces.append((_fmt_tokens(self._tokens), _HDR_VALUE))
+        pieces.append((f"/{_fmt_tokens(self._max_context)}", _HDR_DIM))
+        pieces.append((f" {pct:.0f}%", tone))
+        return Content.assemble(*pieces)
+
+    # ── layout ────────────────────────────────────────────────────────
+    def _render_bar(self) -> Content:
+        width = self._width()
+        segs = self._segments(width)
+        if width <= 0:
+            # Pre-layout: emit something sane rather than guessing a geometry.
+            return Content("\n").join([
+                Content(_HDR_SEP).join([s.content for s in segs if s.row == r])
+                for r in (0, 1)
+            ])
+        rows = [self._render_row([s for s in segs if s.row == r], width) for r in (0, 1)]
+        return Content("\n").join(rows)
+
+    def _render_row(self, segs: list[_HdrSeg], width: int) -> Content:
+        """Justify one row: left cluster at the left edge, right at the right.
+
+        Segments are dropped lowest-priority-first until the row fits. A
+        segment declaring ``min_width`` is truncated down to that floor before
+        being considered for removal, so the system-prompt path shrinks
+        gracefully instead of disappearing the moment space gets tight.
+        """
+        segs = list(segs)
+        sep = Content(_HDR_SEP)
+
+        def clusters(items: list[_HdrSeg]) -> tuple[Content, Content]:
+            left = sep.join([s.content for s in items if s.side == "l"])
+            right = sep.join([s.content for s in items if s.side == "r"])
+            return left, right
+
+        left, right = clusters(segs)
+        while segs and left.cell_length + right.cell_length + _HDR_MIN_GAP > width:
+            overflow = left.cell_length + right.cell_length + _HDR_MIN_GAP - width
+            flexible = [
+                s for s in segs
+                if s.shrink is not None and s.content.cell_length > s.min_width
+            ]
+            if flexible:
+                # Shrink the most generous flexible segment first.
+                target = max(flexible, key=lambda s: s.content.cell_length - s.min_width)
+                slack = target.content.cell_length - target.min_width
+                want = target.content.cell_length - min(slack, overflow)
+                shrunk = target.shrink(want)  # type: ignore[misc]
+                if shrunk.cell_length >= target.content.cell_length:
+                    # Re-render could not get any smaller — stop flexing it and
+                    # let the drop path handle it, else we spin forever.
+                    target.min_width = target.content.cell_length
+                else:
+                    target.content = shrunk
+            else:
+                segs.remove(min(segs, key=lambda s: s.prio))
+            left, right = clusters(segs)
+
+        if not segs:
+            return Content("")
+        gap = width - left.cell_length - right.cell_length
+        if gap <= 0:
+            return left.truncate(width, ellipsis=True)
+        return Content("").join([left, Content(" " * gap), right])
+
+    def _width(self) -> int:
+        try:
+            # content_size excludes padding/border; size does not. Using the
+            # wrong one makes the right cluster overhang by the padding.
+            w = int(self.content_size.width)
+            if w > 0:
+                return w
+            return int(self.size.width)
+        except Exception:
+            return 0
+
+    # ── public API ────────────────────────────────────────────────────
+    def refresh_bar(self) -> None:
+        self.update(self._render_bar())
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        self.refresh_bar()
+
+    def tick(self) -> bool:
+        """Advance the spinner. Returns True if a repaint happened."""
+        if self._state != "working":
+            return False
+        self._spin += 1
+        self.refresh_bar()
+        return True
+
+    def update_status(
+        self,
+        version: str | None = None,
+        cwd: str | None = None,
+        tokens: int | None = None,
+        sys_mode: str | None = None,
+        backend: str | None = None,
+        model: str | None = None,
+        cost: float | None = None,
+        active_package: str | None = None,
+        system_path: str | None = None,
+        max_context: int | None = None,
+        plan: str | None = None,
+        session: str | None = None,
+        state: str | None = None,
+    ) -> None:
+        for attr, value in (
+            ("_version", version), ("_cwd", cwd), ("_tokens", tokens),
+            ("_sys_mode", sys_mode), ("_backend", backend), ("_model", model),
+            ("_cost", cost), ("_active_package", active_package),
+            ("_system_path", system_path), ("_max_context", max_context),
+            ("_plan", plan), ("_session", session), ("_state", state),
+        ):
+            if value is not None:
+                setattr(self, attr, value)
+        self.refresh_bar()
 
 
 class RyuTUI(App):
@@ -2069,13 +2589,19 @@ class RyuTUI(App):
         background: #0a0a12;
     }
     
+    /* Header bar. Segments are justified in Python (left/right clusters),
+       so text-align MUST stay left and padding must be symmetric — otherwise
+       the computed gap and the painted gap disagree and the right cluster
+       drifts off the edge. */
     StatusBar {
         dock: top;
-        height: 1;
+        height: 2;
         width: 100%;
-        background: #12121e;
-        color: #00ff88;
-        text-align: center;
+        padding: 0 1;
+        background: #16162a;
+        color: #c9c9d6;
+        text-align: left;
+        border-bottom: solid #262640;
     }
     
     ConversationPane {
@@ -2366,18 +2892,34 @@ class RyuTUI(App):
         background: #0a0a12;
     }
 
-    /* ── right-pane headers (title + collapse arrow) ─────────── */
+    /* ── right-pane headers (glyph + title + badge + arrow) ──── */
     .pane-header {
         height: 1;
         background: #12121e;
+    }
+
+    PaneHeader:hover {
+        background: #181828;
     }
 
     .pane-header-title {
         width: 1fr;
         height: 1;
         color: #448866;
-        text-align: center;
-        padding: 0 0 0 2;
+        text-align: left;
+        padding: 0 0 0 1;
+    }
+
+    PaneHeader:hover .pane-header-title {
+        color: #66ccaa;
+    }
+
+    .pane-header-badge {
+        width: auto;
+        height: 1;
+        color: #556677;
+        text-align: right;
+        padding: 0 1 0 1;
     }
 
     .pane-header-toggle {
@@ -2390,6 +2932,74 @@ class RyuTUI(App):
 
     PaneHeader:hover .pane-header-toggle {
         color: #00ff88;
+    }
+
+    /* ── minimised rail: the whole right column is a 3-cell strip ──
+       Each pane keeps only its header, re-rendered as a vertical label.
+       Panes split the height evenly so every rail is a click target. */
+    #right-panels.rail {
+        border-left: solid #252535;
+    }
+
+    #right-panels.rail FileTreePanel,
+    #right-panels.rail TaskPanel,
+    #right-panels.rail AgentPanel {
+        height: 1fr;
+        min-height: 3;
+        max-height: 100%;
+        border-top: none;
+        border-bottom: solid #252535;
+    }
+
+    #right-panels.rail AgentPanel {
+        border-bottom: none;
+    }
+
+    PaneHeader.rail {
+        height: 1fr;
+        width: 100%;
+        background: #0e0e18;
+        align: center middle;
+    }
+
+    PaneHeader.rail:hover {
+        background: #16162a;
+    }
+
+    PaneHeader.rail .pane-header-title {
+        width: 1fr;
+        height: auto;
+        padding: 0;
+        text-align: center;
+        content-align: center middle;
+        color: #55997a;
+    }
+
+    PaneHeader.rail:hover .pane-header-title {
+        color: #00ff88;
+    }
+
+    /* Work in flight: the badge is hidden on the rail, so the label carries
+       the signal instead. */
+    PaneHeader.busy .pane-header-title,
+    PaneHeader.rail.busy .pane-header-title {
+        color: #ffaa00;
+    }
+
+    PaneHeader.busy .pane-header-badge {
+        color: #ffaa00;
+    }
+
+    PaneHeader.rail .pane-header-badge,
+    PaneHeader.rail .pane-header-toggle {
+        display: none;
+    }
+
+    #right-panels.rail NavTree,
+    #right-panels.rail ListView,
+    #right-panels.rail #task-detail,
+    #right-panels.rail MessageBlock#task-detail {
+        display: none;
     }
 
     FileTreePanel {
@@ -2444,6 +3054,29 @@ class RyuTUI(App):
     #task-list > ListItem.--highlight, #agent-list > ListItem.--highlight {
         background: #1a3328;
         color: #00ff88;
+    }
+
+    /* ── row semantics: status is carried by colour, not by markup ──
+       (labels stay markup=False so titles with [brackets] can't blow up
+       and every row remains copy-pasteable verbatim). */
+    #task-list > ListItem.row-complete { color: #4d6b5c; }
+    #task-list > ListItem.row-in_progress { color: #ffaa00; }
+    #task-list > ListItem.row-pending { color: #98a0b0; }
+    #task-list > ListItem.row-blocked { color: #7a6a80; }
+
+    #agent-list > ListItem.row-running { color: #ffaa00; }
+    #agent-list > ListItem.row-done { color: #4d6b5c; }
+    #agent-list > ListItem.row-error { color: #ff6666; }
+    #agent-list > ListItem.row-active { color: #00ff88; }
+
+    #task-list > ListItem.row-section, #agent-list > ListItem.row-section {
+        color: #3a4a5a;
+        background: #0a0a12;
+    }
+
+    #task-list > ListItem.row-empty, #agent-list > ListItem.row-empty {
+        color: #44506a;
+        text-style: italic;
     }
 
     #task-detail {
@@ -2668,6 +3301,8 @@ class RyuTUI(App):
         Binding("alt+k", "page_editor_next", "Next file", show=False, priority=True),
         Binding("f7", "page_editor_prev", "Prev file", show=False, priority=True),
         Binding("f8", "page_editor_next", "Next file", show=False, priority=True),
+        Binding("alt+r", "toggle_right_column", "Right column", show=False, priority=True),
+        Binding("f9", "toggle_right_column", "Right column", show=False, priority=True),
         Binding("escape", "show_conversation", "Chat", show=False),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
@@ -2701,6 +3336,13 @@ class RyuTUI(App):
             "task-panel": False,
             "agent-panel": False,
         }
+        # Rail mode: the whole right column minimised to a vertical strip.
+        self._rail: bool = False
+        # Collapse state to restore when leaving rail mode.
+        self._pre_rail: dict[str, bool] = {}
+        # True when *we* railed the column because the terminal got narrow
+        # (so we may un-rail it later); False when the user asked for it.
+        self._auto_rail: bool = False
         # TUI settings (font family pref + UI scale + right-column width).
         self._tui_settings: dict = _load_tui_settings()
         self._font_size: str = self._tui_settings.get("font_size", "m")
@@ -2710,6 +3352,7 @@ class RyuTUI(App):
         except (TypeError, ValueError):
             saved_width = 34
         self._right_width = max(self._RIGHT_MIN_WIDTH, min(self._RIGHT_MAX_WIDTH, saved_width))
+        self._rail = bool(self._tui_settings.get("right_rail", False))
 
     def _get_version(self) -> str:
         try:
@@ -2721,11 +3364,46 @@ class RyuTUI(App):
     def _get_token_count(self) -> int:
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
+    def _system_prompt_path(self) -> str:
+        """Path of the system prompt actually in force (project override wins)."""
+        custom = Path.cwd() / ".ryu" / "system_prompt.txt"
+        if custom.exists():
+            return str(custom)
+        return str(Path(__file__).parent / "ryu_ai" / "templates" / "system_prompt.txt")
+
+    def _plan_label(self) -> str:
+        """Subscription plan (pro/max) when the backend is subscription-billed."""
+        try:
+            return str(getattr(self.ryu.api, "subscription_type", "") or "")
+        except Exception:
+            return ""
+
+    def _session_label(self) -> str:
+        """Active session name, or "" when only the main session exists."""
+        try:
+            if len(self.ryu.sessions) <= 1:
+                return ""
+            return str(self.ryu.sessions.active.name or "")
+        except Exception:
+            return ""
+
     def compose(self) -> ComposeResult:
         sys_mode = self.ryu.get_system_mode() if self.ryu else "error"
         backend = self.ryu.api.backend_name if self.ryu else ""
         model = self.ryu.config.model if self.ryu else ""
-        yield StatusBar(version=self._version, cwd=Path.cwd().name, tokens=0, sys_mode=sys_mode, backend=backend, model=model)
+        max_ctx = self.ryu.config.max_context_token_count if self.ryu else 0
+        yield StatusBar(
+            version=self._version,
+            cwd=str(Path.cwd()),
+            tokens=0,
+            sys_mode=sys_mode,
+            backend=backend,
+            model=model,
+            system_path=self._system_prompt_path() if self.ryu else "",
+            max_context=max_ctx,
+            plan=self._plan_label() if self.ryu else "",
+            state="error" if self._startup_error else "idle",
+        )
         with Horizontal(id="main-area"):
             with ContentSwitcher(initial="conversation", id="center"):
                 yield ConversationPane(id="conversation")
@@ -2750,13 +3428,14 @@ class RyuTUI(App):
             pane.mount(block)
             self.query_one("#user-input", ChatInput).disabled = True
             return
-        self._show_startup_config()
         # Smart scroll: anchor keeps the pane pinned to the bottom as new
         # content arrives, but RELEASES while the user scrolls back through
         # history and re-engages once they return to the bottom.
         self.query_one("#conversation", ConversationPane).anchor()
         self.query_one("#user-input", ChatInput).focus()
-        self.set_interval(30, self._refresh_clock)
+        # Header spinner: only repaints while the agent is actually working.
+        self.set_interval(0.4, self._tick_header)
+        self._update_status()
         # Live side panels: poll task files + agent registry, and bridge
         # orchestrator worker-thread events onto the UI thread.
         self._viewing_agent: str | None = None
@@ -2769,51 +3448,24 @@ class RyuTUI(App):
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
         # Apply initial collapse state for the right-column panes.
-        self._apply_right_width()
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
         self._reorder_right_panes()
+        # Rail mode last: it owns the column width and the header rendering.
+        if self._rail:
+            self._pre_rail = dict(self._collapsed_panes)
+            self._apply_rail()
+        else:
+            self._apply_right_width()
         # Apply saved UI scale from settings.
         self._apply_font_size(self._font_size)
 
-    def _show_startup_config(self) -> None:
-        cfg = self.ryu.config
-        
-        custom_prompt = Path.cwd() / ".ryu" / "system_prompt.txt"
-        if custom_prompt.exists():
-            prompt_display = str(custom_prompt)
-        else:
-            prompt_display = str(Path(__file__).parent / "ryu_ai" / "templates" / "system_prompt.txt")
-
-        lines = [
-            f"v{self._version}  |  {self.ryu.api.backend_name}:{cfg.model}",
-            f"context: {cfg.max_context_token_count:,} max / {cfg.max_response_token_count:,} response / {cfg.max_compaction_token_count:,} compact",
-            f"system: {prompt_display}",
-            f"cwd: {Path.cwd()}",
-        ]
-        
-        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
-        if metadata_path.exists():
-            try:
-                import json
-                meta = json.loads(metadata_path.read_text())
-                if meta.get("description"):
-                    desc = meta["description"]
-                    if len(desc) > 60:
-                        desc = desc[:57] + "..."
-                    lines.append(f"project: {desc}")
-            except Exception:
-                pass
-        
-        config_msg = "\n".join(lines)
-        pane = self.query_one("#conversation", ConversationPane)
-        block = Static(config_msg, markup=False)
-        block.styles.color = "#666688"
-        block.styles.margin = (0, 0, 1, 0)
-        pane.mount(block)
-
-    def _refresh_clock(self) -> None:
-        self.query_one(StatusBar).update(self.query_one(StatusBar)._format())
+    def _tick_header(self) -> None:
+        """Drive the header's activity spinner (no-op while idle)."""
+        try:
+            self.query_one(StatusBar).tick()
+        except Exception:
+            pass
 
     # ── side panels: dynamic refresh ────────────────────────────────
     def _refresh_panels(self) -> None:
@@ -2930,14 +3582,129 @@ class RyuTUI(App):
             except Exception:
                 pass
 
+    # ── the rail: right column minimised to a vertical strip ───────────
+    _RAIL_WIDTH = 4
+    _PANE_ORDER: ClassVar[tuple[str, ...]] = ("files-panel", "task-panel", "agent-panel")
+
+    def _all_panes_collapsed(self) -> bool:
+        return all(self._collapsed_panes.get(p, False) for p in self._PANE_ORDER)
+
+    def _apply_rail(self) -> None:
+        """Reflect ``self._rail`` onto the column, its panes and their headers."""
+        try:
+            column = self.query_one("#right-panels", Vertical)
+        except Exception:
+            return
+        column.set_class(self._rail, "rail")
+        for pane_id in self._PANE_ORDER:
+            try:
+                self.query_one(f"#{pane_id}", Vertical).query_one(PaneHeader).set_rail(self._rail)
+            except Exception:
+                pass
+        self._apply_right_width()
+
+    def enter_rail(self) -> None:
+        """Minimise the right column to a clickable vertical rail."""
+        if self._rail:
+            return
+        # Remember which panes were open so restoring feels like undo.
+        self._pre_rail = dict(self._collapsed_panes)
+        self._rail = True
+        self._apply_rail()
+        # An auto-rail is a response to the terminal, not a preference —
+        # don't burn it into settings.
+        if not self._auto_rail:
+            self._persist_right_width()
+
+    def exit_rail(self, only: str | None = None) -> None:
+        """Restore the right column.
+
+        ``only`` (a pane id) expands just that pane and leaves the rest
+        collapsed — that's what clicking a single rail label should do.
+        Otherwise the pre-rail layout is restored, falling back to *all
+        expanded* when the pre-rail state was itself fully collapsed.
+        """
+        if not self._rail:
+            return
+        self._rail = False
+        if only is not None:
+            # An explicit "open this one" overrides an automatic rail, so a
+            # later resize won't yank the column shut again.
+            self._auto_rail = False
+            self._collapsed_panes = {p: p != only for p in self._PANE_ORDER}
+        else:
+            restore = self._pre_rail or {}
+            if not restore or all(restore.get(p, False) for p in self._PANE_ORDER):
+                restore = dict.fromkeys(self._PANE_ORDER, False)
+            self._collapsed_panes = {p: restore.get(p, False) for p in self._PANE_ORDER}
+        self._apply_rail()
+        for pane_id in self._PANE_ORDER:
+            self._apply_pane_collapse(pane_id)
+        self._reorder_right_panes()
+        self._relayout_right_panes()
+        if not self._auto_rail:
+            self._persist_right_width()
+
+    def action_toggle_right_column(self) -> None:
+        """alt+r / f9 — minimise the right column to a rail, or bring it back."""
+        self._auto_rail = False
+        if self._rail:
+            self.exit_rail()
+            self.notify("Right column restored", timeout=1.0)
+        else:
+            self.enter_rail()
+            self.notify("Right column minimised — alt+r to restore", timeout=1.5)
+
+    # ── responsive: don't let the sidebar strangle the conversation ─────
+    _MIN_CENTER_WIDTH = 56
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        """Auto-rail on terminals too narrow to host both columns.
+
+        The center column is where the work happens; below
+        ``_MIN_CENTER_WIDTH`` usable cells the sidebar is doing more harm than
+        good, so it folds to the rail and unfolds again when there's room.
+        ``_auto_rail`` records that *we* folded it, so a user who explicitly
+        minimised the column never gets it re-opened behind their back.
+        """
+        try:
+            total = int(event.size.width)
+        except Exception:
+            return
+        cramped = (total - self._right_width) < self._MIN_CENTER_WIDTH
+        if cramped and not self._rail:
+            self._auto_rail = True
+            self.enter_rail()
+        elif not cramped and self._rail and self._auto_rail:
+            self._auto_rail = False
+            self.exit_rail()
+
     def toggle_right_pane(self, pane_id: str) -> None:
-        """Collapse/expand a right-column pane (called from header click)."""
+        """Collapse/expand a right-column pane (called from header click).
+
+        Two extra behaviours make the column feel like a real IDE sidebar:
+          * clicking a rail label pops the column back out on that pane;
+          * collapsing the *last* open pane minimises the whole column
+            instead of leaving three dead header rows eating 34 cells.
+        """
+        if self._rail:
+            self.exit_rail(only=pane_id)
+            return
         self._collapsed_panes[pane_id] = not self._collapsed_panes.get(pane_id, False)
         self._apply_pane_collapse(pane_id)
         self._reorder_right_panes()
+        if self._all_panes_collapsed():
+            self.enter_rail()
 
     def action_toggle_files(self) -> None:
         """Ctrl+B — expand the file tree (if collapsed) and focus it."""
+        if self._rail:
+            self.exit_rail(only="files-panel")
+            try:
+                self.query_one("#nav-tree", NavTree).focus()
+            except Exception:
+                pass
+            return
         collapsed = self._collapsed_panes.get("files-panel", False)
         if collapsed:
             self._collapsed_panes["files-panel"] = False
@@ -3030,18 +3797,21 @@ class RyuTUI(App):
             panel = self.query_one("#right-panels", Vertical)
         except Exception:
             return
+        # In rail mode the column is pinned to a narrow strip; the user's
+        # chosen width is preserved and reapplied on restore.
+        width = self._RAIL_WIDTH if self._rail else self._right_width
         # Set both width and min/max so the explicit value wins over the CSS
         # bounds, then refresh layout so the change is visible immediately.
-        panel.styles.width = self._right_width
-        panel.styles.min_width = self._right_width
-        panel.styles.max_width = self._right_width
+        panel.styles.width = width
+        panel.styles.min_width = width
+        panel.styles.max_width = width
         self.refresh(layout=True)
         # Textual only fires Resize on widgets whose size actually changed, and
         # the panes cache their rendered rows -- so explicitly invalidate them
         # here.  Without this the labels keep their old truncation width and
         # widening the pane appears to do nothing to the text.
         self.call_after_refresh(self._relayout_right_panes)
-        if announce:
+        if announce and not self._rail:
             self.notify(f"Right panel width: {self._right_width}", timeout=1.0)
 
     def _relayout_right_panes(self) -> None:
@@ -3075,6 +3845,9 @@ class RyuTUI(App):
         "alt+k": "page_editor_next",
         "f7": "page_editor_prev",
         "f8": "page_editor_next",
+        # whole right column: minimise to a rail / restore
+        "alt+r": "toggle_right_column",
+        "f9": "toggle_right_column",
     }
 
     # App-global chords that a focused TextArea would otherwise eat.
@@ -3095,6 +3868,7 @@ class RyuTUI(App):
     _ALT_CHAR_ACTIONS: dict[str, str] = {
         "h": "narrow_right", "l": "widen_right",
         "j": "page_editor_prev", "k": "page_editor_next",
+        "r": "toggle_right_column",
     }
 
     @classmethod
@@ -3138,18 +3912,30 @@ class RyuTUI(App):
         self.dispatch_hotkey(event)
 
     def action_widen_right(self) -> None:
+        # Widening out of rail mode is the natural "give me the column back".
+        if self._rail:
+            self.exit_rail()
+            return
         self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
         self._apply_right_width(announce=True)
         self._persist_right_width()
 
     def action_narrow_right(self) -> None:
+        # Narrowing past the minimum tips the column into rail mode rather
+        # than bottoming out silently.
+        if self._rail:
+            return
+        if self._right_width <= self._RIGHT_MIN_WIDTH:
+            self.enter_rail()
+            return
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
         self._apply_right_width(announce=True)
         self._persist_right_width()
 
     def _persist_right_width(self) -> None:
-        """Remember the pane width so it survives a restart."""
+        """Remember the pane width + rail state so they survive a restart."""
         self._tui_settings["right_width"] = self._right_width
+        self._tui_settings["right_rail"] = self._rail
         _save_tui_settings(self._tui_settings)
 
     # ── Settings modal ────────────────────────────────────────────────────────
@@ -3277,15 +4063,33 @@ SummaryCard {{
         view.show(transcript)
         self._show_view("agent-view")
 
+    def _header_state(self) -> str:
+        if self._startup_error:
+            return "error"
+        if self._waiting_for_input:
+            return "input"
+        return "working" if self._processing else "idle"
+
     def _update_status(self) -> None:
-        self.query_one(StatusBar).update_status(
-            cwd=Path.cwd().name,
+        if not self.ryu:
+            return
+        try:
+            bar = self.query_one(StatusBar)
+        except Exception:
+            return
+        bar.update_status(
+            cwd=str(Path.cwd()),
             tokens=self._get_token_count(),
             sys_mode=self.ryu.get_system_mode_display(),
             backend=self.ryu.api.backend_name,
             model=self.ryu.config.model,
             cost=self.ryu.session_cost,
             active_package=self.ryu.active_package or "",
+            system_path=self._system_prompt_path(),
+            max_context=self.ryu.config.max_context_token_count,
+            plan=self._plan_label(),
+            session=self._session_label(),
+            state=self._header_state(),
         )
 
     # ── per-session scrollback records ──────────────────────────────────
@@ -3443,6 +4247,7 @@ SummaryCard {{
 
     def _set_processing(self, active: bool) -> None:
         self._processing = active
+        self._update_status()
         input_widget = self.query_one("#user-input", ChatInput)
         if active:
             # Keep input WRITABLE — user can send steering messages mid-run.
@@ -3821,6 +4626,7 @@ SummaryCard {{
         input_widget.focus()
 
         self._waiting_for_input = True
+        self._update_status()
         self._input_event = asyncio.Event()
         self._input_response = ""
 
@@ -3828,6 +4634,7 @@ SummaryCard {{
 
         self._waiting_for_input = False
         self._input_event = None
+        self._update_status()
 
         # Restore processing style now that explicit input is done
         input_widget.remove_class("awaiting-input")

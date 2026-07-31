@@ -42,8 +42,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-13T21:33:52+00:00",
-      "ts_accessed": "2026-06-15T13:40:52+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-07-31T07:58:33+00:00",
+      "access_count": 3
     },
     "advisory_leader_feature_design": {
       "key": "advisory_leader_feature_design",
@@ -59,8 +59,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T08:30:15+00:00",
-      "ts_accessed": "2026-06-15T13:40:52+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 2
     },
     "advisory_leader_feature_done": {
       "key": "advisory_leader_feature_done",
@@ -76,8 +76,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T08:33:46+00:00",
-      "ts_accessed": "2026-06-15T13:40:58+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 3
     },
     "drive_unit_peer_msg_design": {
       "key": "drive_unit_peer_msg_design",
@@ -127,8 +127,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T13:51:02+00:00",
-      "ts_accessed": "2026-06-15T13:51:02+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 1
     },
     "tui_collapsible_markup_pitfall": {
       "key": "tui_collapsible_markup_pitfall",
@@ -165,8 +165,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T14:13:40+00:00",
-      "ts_accessed": "2026-06-15T14:31:46+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 2
     },
     "cache_diagnosis_v1": {
       "key": "cache_diagnosis_v1",
@@ -199,8 +199,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T20:32:03+00:00",
-      "ts_accessed": "2026-06-15T20:32:03+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-07-31T07:58:33+00:00",
+      "access_count": 2
     },
     "tui_pane_resize_reflow_fix": {
       "key": "tui_pane_resize_reflow_fix",
@@ -218,8 +218,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T02:20:05+00:00",
-      "ts_accessed": "2026-07-31T02:20:05+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 1
     },
     "cache_strategy_verified_v226": {
       "key": "cache_strategy_verified_v226",
@@ -253,8 +253,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T03:00:57+00:00",
-      "ts_accessed": "2026-07-31T03:00:57+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-07-31T07:58:29+00:00",
+      "access_count": 1
     },
     "tui_editor_textarea_pitfalls": {
       "key": "tui_editor_textarea_pitfalls",
@@ -273,6 +273,23 @@
       "pinned": false,
       "ts_created": "2026-07-31T03:00:57+00:00",
       "ts_accessed": "2026-07-31T03:00:57+00:00",
+      "access_count": 0
+    },
+    "tui_right_rail_design": {
+      "key": "tui_right_rail_design",
+      "value": "TUI right-column RAIL mode (tui.py v228). State: app._rail (bool, persisted as tui_settings[\"right_rail\"]), app._pre_rail (collapse map to restore), app._auto_rail (True only when the app railed itself due to narrow terminal \u2014 such rails are NOT persisted and ARE auto-undone; user rails are sticky). _RAIL_WIDTH=4 (outer_size; content is 2 cells + 1 border \u2192 assert on outer_size.width in tests, size.width is 2 less). API: enter_rail() / exit_rail(only=pane_id) / action_toggle_right_column (alt+r, f9). Triggers: (1) collapsing the LAST open pane auto-rails instead of leaving 3 dead headers; (2) alt+h at _RIGHT_MIN_WIDTH rails, alt+l un-rails; (3) App.on_resize rails when (total_width - right_width) < _MIN_CENTER_WIDTH(56); (4) clicking a rail label or ctrl+b exits rail with only=that pane. PaneHeader gained glyph/badge/rail: _label_text() renders vertical (glyph + UPPERCASE letters, one per row) when railed, degrading to glyph-only when the segment is shorter than the word (tracked via on_resize \u2192 _rail_rows). set_badge() shows tasks \"done/total\" and agents \"N\u25b8\"; badge hidden on rail so .busy class recolours the vertical label amber instead. Row status is CSS classes (row-complete/row-in_progress/row-pending/row-blocked/row-running/row-done/row-error/row-active/row-section/row-empty) \u2014 never inline markup, labels stay markup=False. Tests: tests/test_tui_resize.py (5 rail tests).",
+      "kind": "convention",
+      "tags": [
+        "tui",
+        "layout",
+        "rail",
+        "panes"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T08:16:17+00:00",
+      "ts_accessed": "2026-07-31T08:16:17+00:00",
       "access_count": 0
     }
   }

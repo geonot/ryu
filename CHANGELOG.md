@@ -1,4 +1,92 @@
 # Changelog
+- **[228]** (2026-07-31 01:17) Right column: rail mode, auto-minimise, and a sidebar UX pass
+
+The right column had one failure mode that dominated everything else: collapse
+all three panes and you were left with three dead header rows still eating 34
+cells of horizontal space. Panes could hide their contents but the column
+itself could never get out of the way.
+
+Rail mode:
+- When the last open pane is collapsed, the whole column minimises to a 4-cell
+  vertical rail (VS Code activity-bar style) instead of leaving header stubs.
+- Each pane's header re-renders as a vertical label in the rail: an icon
+  (≡ / ✓ / ◆) above the pane name, one glyph per row, centred in its segment.
+  When a segment is too short for the whole word it degrades to the icon alone
+  rather than showing a truncated fragment ("FIL"). Tooltips carry the name.
+- Clicking a rail label pops the column back out on *that* pane only, so the
+  rail behaves like a real activity bar rather than an all-or-nothing toggle.
+
+New hotkey:
+- alt+r (alias f9) minimises / restores the whole right column.
+- alt+h at the minimum width now tips into the rail instead of bottoming out
+  silently; alt+l from the rail restores the column at its previous width.
+- ctrl+b from the rail opens the file tree and focuses it.
+
+Responsive layout:
+- The app auto-rails when the terminal gets too narrow to leave the centre
+  column ≥56 usable cells, and un-rails when the space comes back. An
+  auto-rail is tracked separately from a user-requested one: the app only
+  reverses its own decision, never the user's, and auto-rails are not
+  persisted to settings.
+- Rail state and the chosen column width both persist across restarts.
+
+Sidebar clarity pass:
+- Pane headers now read `≡ files … ▾` — left-aligned icon + name, with a live
+  right-aligned badge: tasks show `done/total`, agents show `N▸` while workers
+  are running. The badge is hidden in the rail, so the vertical label turns
+  amber instead of losing the signal.
+- Row status is carried by CSS classes (complete / in_progress / pending /
+  blocked / running / done / error / active) rather than inline markup, so
+  labels stay markup=False — task titles containing [brackets] can't corrupt
+  the render and every row stays copy-pasteable verbatim.
+- Agent rows dropped the `[running]` suffix (~10 cells of a 34-cell column
+  restating what the glyph and colour already say) in favour of the iteration
+  count, which is the number that actually moves while you watch.
+- Section rules in the agents pane now span the pane width (`sessions ─────`)
+  instead of a fixed-width `── sessions ──` stub; both panes have styled empty
+  states instead of a blank box.
+
+Tests: 5 new rail regressions in tests/test_tui_resize.py (collapse-last-pane,
+f9 round-trip preserving width, rail click opening a single pane, narrow-past-
+minimum, and auto-rail following terminal width). Full suite: 407 passing.
+
+- **[227]** (2026-07-31 03:07) Full editor pass: tabs, save/close prompts, undo, syntax highlighting, usability
+
+Rewrote the in-TUI editor end to end. It was a multi-document stack with no
+way to see what was open, no dirty tracking, and no confirmation anywhere.
+
+Data-loss bugs fixed:
+- esc closed the document outright, discarding unsaved edits without asking.
+  esc now returns to the conversation; closing is ctrl+w, with a save prompt.
+- Nothing ever asked to save. Closing a tab and quitting now route through a
+  Save / Discard / Cancel modal.
+- ctrl+d quit the app (EOF/delete muscle memory, one key from ctrl+s). Quit
+  is ctrl+q only and honours the save prompt.
+- Saving rewrote CRLF files as LF; writes now preserve the detected newline.
+- Saves were non-atomic; they now go via a temp file + os.replace.
+- The agent and editor clobbered each other. Docs fingerprint (mtime, size):
+  clean buffers silently reload, dirty ones prompt Overwrite / Reload.
+
+Rendering bug: the document body did not draw at all in some open paths.
+ContentSwitcher.watch_current raises NoMatches when the child has not
+finished mounting -- after storing the reactive -- so the watcher never
+re-ran and the document kept display=False, rendering an empty box beneath a
+correct tab strip and status line. The panel now owns _active_id and drives
+child visibility itself. The same mount-ordering issue left current_doc None
+right after open, breaking focus, save, close and the status line.
+
+New: clickable tab strip with dirty/read-only markers; syntax highlighting
+for 15 languages via textual[syntax] (tree-sitter was never a declared
+dependency, so highlighting had been silently dead); content-hash dirty
+tracking so undo clears the marker; find (ctrl+f/f3/shift+f3) and go-to-line
+(ctrl+g); a status line that sheds fields rather than clipping; read-only
+handling for binary, non-UTF-8 and very large files; ctrl+r reload.
+
+Usability: ctrl+e/ctrl+b/ctrl+p/f1 now work while a TextArea has focus --
+TextArea binds ctrl+e to end-of-line, so "ctrl+e = editor" had been doing
+nothing whenever the chat input was focused. f1 shows the key reference.
+
+33 editor tests added in tests/test_tui_editor.py; 406 total, all green.
 - **[227]** (2026-07-31) Full editor pass: tabs, save/close semantics, undo, syntax highlighting, usability
 
 The in-TUI editor was a multi-document stack with no way to see what was
