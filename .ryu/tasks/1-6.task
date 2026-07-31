@@ -1,11 +1,14 @@
 title: Test fix and verify TUI responsiveness
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-05-07T14:56:38'
-updated_at: '2026-05-07T14:56:38'
-result: ''
+updated_at: '2026-07-31T01:38:44'
+result: 'Verified: tui.py:4308 _process_slash_command runs off the UI thread via @work
+  + asyncio.to_thread; UI updates marshalled through app.call_from_thread. TUI stays
+  responsive and streams [progress] lines during /free-refresh. tests/test_freebie.py
+  covers the ranker path.'
 description: 'Requires: Fix implemented.
 
 
