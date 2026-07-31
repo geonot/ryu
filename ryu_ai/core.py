@@ -209,28 +209,26 @@ class Ryu:
                     f"{s['messages']} msgs, ~{s['tokens']:,} tok"
                 )
             return "\n".join(lines)
-        if sub == "new":
+        if sub in ("new", "spawn"):
             sess = self.new_session(name=rest or None)
             self.sessions.switch(sess.id)
             return f"Created and switched to session '{sess.id}' ({sess.name})."
-        if sub in ("switch", "go"):
+        if sub in ("switch", "go", "sw"):
             if not self.sessions.switch(rest):
                 return f"No such session '{rest}'."
             return f"Switched to session '{rest}' ({self.sessions.active.name})."
-        if sub in ("close", "rm"):
+        if sub in ("close", "rm", "kill"):
             ok, msg = self.sessions.close(rest)
             return msg
-        if sub == "rename":
+        if sub in ("rename", "mv"):
             rn = rest.split(None, 1)
             if len(rn) < 2:
                 return "Usage: /session rename <id> <new name>"
             if not self.sessions.rename(rn[0], rn[1]):
                 return f"No such session '{rn[0]}'."
             return f"Renamed session '{rn[0]}' to '{rn[1]}'."
-        return (
-            "Usage: /session [list | new [name] | switch <id> | "
-            "close <id> | rename <id> <name>]"
-        )
+        from . import commands as cmdreg
+        return cmdreg.help_text("session")
 
     # ── cost tracking ─────────────────────────────────────────────────
     def _record_cost(self, resp: dict[str, Any]) -> None:
@@ -261,61 +259,46 @@ class Ryu:
 
     # ── slash command handling ─────────────────────────────────────────
     def handle_slash_command(self, text: str, progress_callback=None) -> str | None:
-        """Process a /command.  Returns a status string, or None if not a command.
-        
-        Args:
-            text: The slash command text
-            progress_callback: Optional callback fn(msg: str) for long-running commands
-        """
-        parts = text.strip().split(None, 1)
-        cmd = parts[0].lower()
-        arg = parts[1].strip() if len(parts) > 1 else ""
+        """Process a ``/command``. Returns a status string, or ``None`` if the
+        text is not a slash line at all.
 
-        if cmd == "/model":
-            return self._cmd_model(arg)
-        elif cmd == "/models":
-            return self._cmd_models(arg)
-        elif cmd == "/backend":
-            return self._cmd_backend(arg)
-        elif cmd == "/backends":
-            return self._cmd_backends()
-        elif cmd == "/provider":
-            return self._cmd_provider(arg)
-        elif cmd == "/geo":
-            return self._cmd_geo(arg)
-        elif cmd == "/region":
-            return self._cmd_region(arg)
-        elif cmd == "/package":
-            return self._cmd_package(arg)
-        elif cmd == "/packages":
-            return self._cmd_packages()
-        elif cmd == "/status":
-            return self._cmd_status()
-        elif cmd == "/context":
-            return self.context_mgr.get_context_report(self.messages)
-        elif cmd == "/project":
-            return self._cmd_project()
-        elif cmd == "/help":
-            return self._cmd_help()
-        elif cmd == "/free":
-            return self._cmd_free(arg, progress_callback=progress_callback)
-        elif cmd == "/freebie":
-            return self._cmd_freebie(arg)
-        elif cmd == "/reload":
-            return self._cmd_reload()
-        elif cmd == "/clear":
-            return self._cmd_clear()
-        elif cmd == "/danger":
-            return self._cmd_danger(arg)
-        elif cmd == "/memory":
-            return self._cmd_memory(arg)
-        elif cmd == "/drive":
-            return self._cmd_drive(arg, progress_callback=progress_callback)
-        elif cmd == "/advisory":
-            return self._cmd_advisory(arg)
-        elif cmd == "/session" or cmd == "/sessions":
-            return self._cmd_session(arg)
-        return None  # not a known command
+        Dispatch is table-driven from :mod:`ryu_ai.commands`: the registry
+        resolves aliases, folds plurals onto their singular namespace, applies
+        cross-namespace normalisation (``/models free`` → ``/free list``), and
+        names the handler method. An unknown command returns a "did you mean"
+        repair instead of falling through to the model as chat text.
+        """
+        from . import commands as cmdreg
+
+        if not cmdreg.is_command(text):
+            return None
+
+        res = cmdreg.resolve(text)
+        if not res.ok:
+            hint = ""
+            if res.suggestions:
+                hint = "  Did you mean: " + ", ".join(res.suggestions)
+            return (
+                f"Unknown command '/{res.token}'.\n{hint}\n"
+                "Use /help for the grouped command list."
+            ).replace("\n\n", "\n")
+
+        cmd = res.command
+        handler = getattr(self, cmd.handler, None)
+        if handler is None:
+            return (
+                f"Command /{cmd.name} is registered but its handler "
+                f"'{cmd.handler}' is missing — this is a ryu bug."
+            )
+        if cmd.wants_progress:
+            return handler(res.arg, progress_callback=progress_callback)
+        return handler(res.arg)
+
+    def slash_completions(self, prefix: str) -> list[tuple[str, str]]:
+        """Completion candidates for a partial slash line (used by the TUI)."""
+        from . import commands as cmdreg
+
+        return cmdreg.completions(prefix)
 
     def _cmd_advisory(self, arg: str) -> str:
         """Post or inspect a cross-agent advisory.
@@ -391,17 +374,66 @@ class Ryu:
         )
 
     def _cmd_model(self, arg: str) -> str:
+        """``/model`` — show, set, list, search, or rank models.
+
+        Bare invocation reports; a bare argument sets. Everything catalogue-
+        shaped is a verb subcommand so `/model list`, `/model search qwen` and
+        `/model top context` read consistently with every other namespace.
+        Free/cheap subcommands are normalised to `/free` by the registry.
+        """
+        from . import commands as cmdreg
+
+        cmd = cmdreg.get("model")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        if sub == "list":
+            return self._cmd_models(rest)
+        if sub == "search":
+            if not rest:
+                return "Usage: /model search <query>"
+            return self._cmd_models(rest)
+        if sub == "refresh":
+            return self._cmd_models("refresh")
+        if sub == "top":
+            return self._cmd_models(f"top {rest}".strip())
+        if sub == "cheap":
+            return self._cmd_free(f"cheap {rest}".strip())
+        if sub == "info":
+            if not rest:
+                return "Usage: /model info <id>"
+            return self._cmd_model_info(rest)
+
         if not arg:
-            from .backends import BedrockBackend
+            from .backends import BedrockBackend, CompatBackend
             if isinstance(self.api, BedrockBackend):
                 return (
                     f"Current model: {self.config.model}\n"
                     f"Full model ID: {self.api.build_model_id()}\n"
                     f"Provider: {self.api.provider} | Geo: {self.api.geo} | Region: {self.api.region}"
                 )
+            if isinstance(self.api, CompatBackend):
+                p = self.api.provider
+                return (
+                    f"Current model: {self.config.model}\n"
+                    f"Provider: {p.name} ({p.label})  endpoint {p.base_url}\n"
+                    f"Price hint: ${p.price_in:g}/${p.price_out:g} per Mtok"
+                )
             return f"Current model: {self.config.model} (backend: {self.api.backend_name})"
+        arg = arg.strip()
         backend_key = self.api.backend_name
         aliases = MODEL_ALIASES.get(backend_key, {})
+
+        # ── cross-namespace repair ────────────────────────────────────
+        # `claude-code`, `openrouter`, `kimi` etc. name a BACKEND or a
+        # PACKAGE, not a model. Setting config.model to one of those used to
+        # "succeed" here and then fail at API-call time with an opaque
+        # provider error. Intent is unambiguous, so act on it and say so
+        # rather than storing a value we know is wrong.
+        if arg not in aliases:
+            redirect = self._model_arg_redirect(arg)
+            if redirect is not None:
+                return redirect
+
         if arg in aliases:
             resolved = aliases[arg]
             self.config.model = resolved
@@ -499,7 +531,113 @@ class Ryu:
             lines.append(f"  {short:12s} → {full}{marker}")
         return "\n".join(lines)
 
+    def _model_arg_redirect(self, arg: str) -> str | None:
+        """Repair ``/model <backend-or-package>`` mistakes.
+
+        Backends, packages, and models are three namespaces whose members are
+        easy to confuse — ``claude-code`` is a backend *and* a package but
+        never a model; ``kimi`` is a package, a provider alias, *and* a model
+        alias depending on backend. The old handler accepted any string,
+        wrote it to ``config.model``, and let the provider produce a cryptic
+        404 several seconds later.
+
+        Returns ``None`` when ``arg`` is not a known non-model identifier, so
+        genuinely raw model IDs still pass through untouched.
+        """
+        from .providers import get_provider
+
+        key = arg.strip().lower()
+
+        # 1. A backend name → switch backend, keep the current tier.
+        backend_tokens = {
+            "openrouter": "openrouter", "or": "openrouter",
+            "google": "google", "gemini": "google",
+            "bedrock": "bedrock", "aws": "bedrock",
+            "anthropic-aws": "anthropic-aws", "anthropic_aws": "anthropic-aws",
+            "claude-code": "claude-code", "claude_code": "claude-code", "cc": "claude-code",
+            "compat": "compat", "openai-compat": "compat",
+        }
+        if key in backend_tokens:
+            target = backend_tokens[key]
+            if target == self.api.backend_name:
+                return (
+                    f"'{arg}' is the backend you are already on, not a model.\n"
+                    f"Current model: {self.config.model}\n"
+                    "Use /model <alias> (fable, opus, sonnet, haiku) or /model list."
+                )
+            result = self._cmd_backend(target)
+            return (
+                f"'{arg}' is a backend, not a model — switching backend instead.\n\n"
+                f"{result}\n\n"
+                "Set the tier separately with /model <alias>."
+            )
+
+        # 2. A package name → activate the bundle (backend + model + routing).
+        if key in self.config.packages:
+            result = self._cmd_package(key)
+            return (
+                f"'{arg}' is a package, not a model — activating it instead.\n\n{result}"
+            )
+
+        # 3. A compat provider name → tell them the two-step, do not guess.
+        provider = get_provider(key)
+        if provider is not None:
+            return (
+                f"'{arg}' is a provider ({provider.label}), not a model.\n"
+                f"  /backend compat        then  /provider {provider.name}\n"
+                f"  or, in one step:       /package {key} (if defined)\n"
+                f"Its default model is {provider.default_model}."
+            )
+
+        return None
+
+    def _cmd_model_info(self, model_id: str) -> str:
+        """Full card for one model: pricing, context, modality, tool support."""
+        from .backends import OpenRouterBackend
+
+        model_id = model_id.strip()
+        aliases = MODEL_ALIASES.get(self.api.backend_name, {})
+        resolved = aliases.get(model_id, model_id)
+        lines = [f"{resolved}"]
+        if resolved != model_id:
+            lines[0] += f"   (alias '{model_id}')"
+
+        if isinstance(self.api, OpenRouterBackend):
+            reg = self.api.registry
+            m = next((x for x in reg.models if x.id == resolved), None)
+            if m is None:
+                matches = reg.search(model_id)[:5]
+                if matches:
+                    return (
+                        f"No exact model '{resolved}'. Closest:\n  "
+                        + "\n  ".join(x.id for x in matches)
+                    )
+                return f"No model matching '{model_id}'."
+            lines.append(f"  context     {getattr(m, 'context_length', '?'):,}" if isinstance(getattr(m, "context_length", None), int) else "  context     ?")
+            price_in = getattr(m, "prompt_price", None)
+            price_out = getattr(m, "completion_price", None)
+            if price_in is not None:
+                lines.append(f"  price       ${price_in * 1e6:.3f} in / ${(price_out or 0) * 1e6:.3f} out per Mtok")
+            lines.append(f"  active      {'yes' if resolved == self.config.model else 'no'}")
+            return "\n".join(lines)
+
+        from .config import ANTHROPIC_AWS_PRICING
+        pricing = ANTHROPIC_AWS_PRICING.get(resolved)
+        if pricing:
+            lines.append(
+                f"  price       ${pricing['input']:g} in / ${pricing['output']:g} out per Mtok"
+            )
+            lines.append(
+                f"  cache       ${pricing['cache_read']:g} read / ${pricing['cache_write']:g} write per Mtok"
+            )
+        lines.append(f"  backend     {self.api.backend_name}")
+        lines.append(f"  active      {'yes' if resolved == self.config.model else 'no'}")
+        return "\n".join(lines)
+
     def _cmd_backend(self, arg: str) -> str:
+        arg = arg.strip()
+        if arg.lower() in ("list", "ls"):
+            return self._cmd_backends()
         if not arg:
             return f"Current backend: {self.api.backend_name}"
         old_backend = self.api.backend_name
@@ -533,22 +671,144 @@ class Ryu:
             f"Model: {self.config.model}"
         )
 
-    def _cmd_backends(self) -> str:
-        lines = ["Available backends:"]
+    def _cmd_backends(self, arg: str = "") -> str:
+        """Backend list annotated with auth status, so the answer to "why did
+        that fail" is visible before the call rather than after."""
+        import os
+
+        descriptions = {
+            "anthropic-aws": "Anthropic native API (workspace key)",
+            "claude-code":   "Anthropic via Claude Pro/Max subscription OAuth",
+            "bedrock":       "AWS Bedrock Converse API",
+            "google":        "Gemini via OpenAI-compatible shim",
+            "openrouter":    "OpenRouter aggregator (incl. free tier)",
+            "compat":        "Any OpenAI-compatible endpoint (see /provider list)",
+        }
+        auth = {
+            "anthropic-aws": bool(self.config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")),
+            "claude-code":   bool(self.config.claude_code_oauth_token or (Path.home() / ".claude" / ".credentials.json").exists() or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+            "bedrock":       bool(self.config.bedrock_api_key or self.config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID")),
+            "google":        bool(self.config.google_api_key or self.config.google_api_keys or os.environ.get("GOOGLE_API_KEY")),
+            "openrouter":    bool(self.config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")),
+            "compat":        bool(getattr(self.config, "compat_api_keys", None)) or any(
+                os.environ.get(v) for v in
+                ("MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ZAI_API_KEY", "GROQ_API_KEY")
+            ),
+        }
+        lines = ["Backends:", ""]
         for name in BACKEND_NAMES:
-            marker = " ← active" if name == self.api.backend_name else ""
-            lines.append(f"  {name}{marker}")
+            marker = "→" if name == self.api.backend_name else " "
+            state = "✓" if auth.get(name) else "✗"
+            lines.append(f"{marker} {state} {name:<14} {descriptions.get(name, '')}")
+        lines.append("")
+        lines.append("✓ credentials found   ✗ not configured   → active")
+        lines.append("Switch with /backend <name>; /provider list for compat endpoints.")
         return "\n".join(lines)
 
     def _cmd_provider(self, arg: str) -> str:
-        from .backends import BedrockBackend
+        """``/provider`` — Bedrock model-vendor prefix, or compat endpoint.
+
+        The two backends mean different things by "provider", and the command
+        dispatches on the live backend rather than making the user remember
+        which spelling applies where.
+        """
+        import os
+
+        from .backends import BedrockBackend, CompatBackend
+        from .providers import (
+            format_provider_detail,
+            format_provider_table,
+            get_provider,
+            provider_names,
+        )
+
+        arg = arg.strip()
+
+        if isinstance(self.api, CompatBackend) or arg.lower() in ("list", "ls") or get_provider(arg):
+            def _has_key(env: str) -> bool:
+                keys = getattr(self.config, "compat_api_keys", None) or {}
+                if isinstance(keys, dict) and any(keys.get(k) for k in (env,)):
+                    return True
+                return bool(os.environ.get(env, ""))
+
+            active = self.api.provider.name if isinstance(self.api, CompatBackend) else ""
+            if not arg or arg.lower() in ("list", "ls"):
+                return format_provider_table(active=active, key_lookup=_has_key)
+
+            p = get_provider(arg)
+            if p is None:
+                return (
+                    f"Unknown provider '{arg}'.\n"
+                    f"Available: {', '.join(provider_names())}"
+                )
+            # Naming a provider while already on compat switches to it.
+            if isinstance(self.api, CompatBackend):
+                old = self.api.provider.name
+                self.config.provider = p.name
+                self.config.model = p.default_model
+                try:
+                    self.api = create_backend(self.config)
+                    self.context_mgr = ContextManager(self.config, self.api)
+                except (ValueError, ImportError) as e:
+                    self.config.provider = old
+                    return f"Failed to switch provider: {e}"
+                return (
+                    f"Provider switched to {p.name} ({p.label}).\n"
+                    f"Model: {self.config.model}\n"
+                    f"Endpoint: {p.base_url}"
+                )
+            return (
+                format_provider_detail(p, _has_key(p.env_var))
+                + "\n\nSwitch to it with:  /backend compat  then  /provider "
+                + p.name
+            )
+
         if not isinstance(self.api, BedrockBackend):
-            return "Provider setting is only available for the Bedrock backend."
+            return (
+                "Provider applies to the Bedrock backend (model-ID vendor) and "
+                "the compat backend (endpoint selection).\n"
+                "Use /provider list to see the compat provider table."
+            )
         be = self.api
         if not arg:
             return f"Current provider: {be.provider}\nFull model ID: {be.build_model_id()}"
         be.provider = arg
         return f"Provider set to {arg}\nFull model ID: {be.build_model_id()}"
+
+    def _cmd_route(self, arg: str) -> str:
+        """``/route`` — unified geo/region/rotation control.
+
+        Previously three separate top-level commands (``/geo``, ``/region``,
+        and rotation hidden inside ``/region rotate``) that all did one thing:
+        decide where the request lands. Old spellings still work as aliases.
+        """
+        from . import commands as cmdreg
+
+        cmd = cmdreg.get("route")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        if sub == "geo":
+            return self._cmd_geo(rest)
+        if sub == "region":
+            return self._cmd_region(rest)
+        if sub == "rotate":
+            return self._cmd_region("rotate")
+
+        from .backends import BedrockBackend
+        if not isinstance(self.api, BedrockBackend):
+            return (
+                f"Routing is Bedrock-only; active backend is "
+                f"{self.api.backend_name}.\n"
+                "Use /backend bedrock to enable geo/region routing."
+            )
+        be = self.api
+        return (
+            f"Routing:\n"
+            f"  geo     {be.geo}   (options: {', '.join(BEDROCK_GEOGRAPHIES)})\n"
+            f"  region  {be.region}\n"
+            f"  full ID {be.build_model_id()}\n\n"
+            "  /route geo <g> | /route region <r> | /route region list | /route rotate"
+        )
 
     def _cmd_geo(self, arg: str) -> str:
         from .backends import BedrockBackend
@@ -668,7 +928,19 @@ class Ryu:
         return "\n".join(lines)
 
     def _cmd_package(self, arg: str) -> str:
-        """Switch to a named package, or show the active package if no arg."""
+        """Switch to a named package, list them, or show the active one."""
+        arg = arg.strip()
+        low = arg.lower()
+        if low in ("list", "ls"):
+            return self._cmd_packages()
+        if low.startswith("show"):
+            name = arg[4:].strip()
+            if not name:
+                return "Usage: /package show <name>"
+            pkg = self.config.packages.get(name)
+            if pkg is None:
+                return f"Package '{name}' not found. Available: {', '.join(self.config.packages) or '(none)'}"
+            return f"{name}: {pkg.summary()}"
         if not arg:
             if self.active_package:
                 pkg = self.config.packages.get(self.active_package)
@@ -688,7 +960,7 @@ class Ryu:
 
         return self._apply_package(pkg)
 
-    def _cmd_packages(self) -> str:
+    def _cmd_packages(self, arg: str = "") -> str:
         """List all defined packages."""
         pkgs = self.config.packages
         if not pkgs:
@@ -711,7 +983,21 @@ class Ryu:
             lines.append(f"    {pkg.summary()}")
         return "\n".join(lines)
 
-    def _cmd_project(self) -> str:
+    def _cmd_project(self, arg: str = "") -> str:
+        arg = arg.strip()
+        if arg.lower().startswith("type"):
+            new_type = arg[4:].strip()
+            from .config import PROJECT_TYPE_PRESETS
+            if not new_type:
+                return f"Project type: {self.config.project_type or '(not set)'}\nOptions: {', '.join(PROJECT_TYPE_PRESETS)}"
+            if new_type not in PROJECT_TYPE_PRESETS:
+                return f"Unknown type '{new_type}'. Options: {', '.join(PROJECT_TYPE_PRESETS)}"
+            self.config.project_type = new_type
+            cmds = self.config.get_effective_commands()
+            return (
+                f"Project type set to '{new_type}'.\n"
+                f"  build {cmds['build']}\n  test  {cmds['test']}\n  run   {cmds['run']}"
+            )
         cfg = self.config
         cmds = cfg.get_effective_commands()
         lines = ["Project config (.ryu/config.yml):"]
@@ -738,7 +1024,7 @@ class Ryu:
         lines.append("  build_command, run_command, test_command")
         return "\n".join(lines)
 
-    def _cmd_status(self) -> str:
+    def _cmd_status(self, arg: str = "") -> str:
         ctx = self.api.count_tokens_estimate(self.messages)
         avail = self.config.max_context_token_count - self.config.max_response_token_count
         pct = (ctx / avail * 100) if avail > 0 else 0
@@ -780,38 +1066,160 @@ class Ryu:
     # ── freebie commands ──────────────────────────────────────────────
 
     def _cmd_free(self, arg: str, progress_callback=None) -> str:
-        """List the current ranked free model table, or refresh.
+        """``/free`` — the single namespace for zero/near-zero-cost access.
 
-        Usage:
-            /free              Show top 30 ranked models
-            /free 50           Show top 50 ranked models
-            /free refresh      Fetch + benchmark all free OpenRouter models
-            /free refresh force  Clear blacklist and re-probe all models
+        Absorbs what used to be three overlapping surfaces: ``/free`` (ranked
+        table), ``/freebie`` (session/blacklist status) and ``/models
+        free|cheap`` (catalogue filters). One namespace, verb subcommands.
         """
+        from . import commands as cmdreg
+
+        cmd = cmdreg.get("free")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        if sub == "refresh":
+            return self._cmd_free_refresh(rest, progress_callback=progress_callback)
+        if sub == "status":
+            return self._cmd_freebie("")
+        if sub == "reset":
+            return self._cmd_freebie("reset")
+        if sub == "use":
+            return self._cmd_free_use(rest)
+        if sub == "cheap":
+            return self._cmd_free_cheap(rest)
+        if sub == "auto":
+            return self._cmd_free_auto(rest)
+
+        # Default: the ranked table. A bare integer is a limit, not a model.
         try:
             from .freebie import FreeModelStore
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
 
-        # Handle refresh subcommands
-        arg_stripped = arg.strip()
-        arg_lower = arg_stripped.lower()
-        if arg_lower == "refresh" or arg_lower.startswith("refresh "):
-            # Extract sub-arg after "refresh"
-            sub = arg_stripped[len("refresh"):].strip().lower()
-            return self._cmd_free_refresh(sub, progress_callback=progress_callback)
-
+        arg_stripped = (rest or arg).strip()
         store = FreeModelStore()
         store.load()
-
         if store.is_empty():
             return (
                 "No free model rankings found.\n"
-                "Run /free refresh to fetch and benchmark free models."
+                "Run /free refresh to fetch and benchmark free models.\n"
+                "(/free cheap works without a refresh — it reads live catalogue pricing.)"
             )
         active = getattr(self.config, "model", "")
         limit = int(arg_stripped) if arg_stripped.isdigit() else 30
-        return store.format_table(limit=limit, active_model=active)
+        table = store.format_table(limit=limit, active_model=active)
+        return table + "\n\n  /free use <rank|id>   switch to one    /free auto on   enable failover"
+
+    def _cmd_free_use(self, arg: str) -> str:
+        """Switch to a ranked free model by rank number or exact id."""
+        try:
+            from .freebie import FreeModelStore
+        except ImportError as exc:
+            return f"freebie package unavailable: {exc}"
+
+        arg = arg.strip()
+        if not arg:
+            return "Usage: /free use <rank|model-id>   (see /free for the table)"
+        store = FreeModelStore()
+        store.load()
+        ranked = store.get_ranked()
+        if not ranked:
+            return "No ranked free models. Run /free refresh first."
+
+        target = None
+        if arg.isdigit():
+            idx = int(arg) - 1
+            if not 0 <= idx < len(ranked):
+                return f"Rank {arg} out of range (1..{len(ranked)})."
+            target = ranked[idx]
+        else:
+            target = next((m for m in ranked if m.id == arg), None)
+            if target is None:
+                partial = [m for m in ranked if arg.lower() in m.id.lower()]
+                if len(partial) == 1:
+                    target = partial[0]
+                elif partial:
+                    return "Ambiguous — matches:\n  " + "\n  ".join(m.id for m in partial[:8])
+                else:
+                    return f"No ranked free model matching '{arg}'."
+
+        if self.api.backend_name != "openrouter":
+            return (
+                f"Free models are served via OpenRouter, but the active backend is "
+                f"{self.api.backend_name}.\nRun /backend openrouter first."
+            )
+        self.config.model = target.id
+        return (
+            f"Model set to {target.id}\n"
+            f"  composite {target.composite_score:.1f}  "
+            f"(quality {target.quality_score:.1f} / throughput {target.throughput_score:.1f} / "
+            f"availability {target.availability_score:.1f})\n"
+            f"  cost: $0.00 per Mtok"
+        )
+
+    def _cmd_free_cheap(self, arg: str) -> str:
+        """Near-free *paid* models, ranked by input price.
+
+        The honest framing free-tier tables miss: a model at $0.03/Mtok with
+        real availability beats a $0 model that 429s every third call. This
+        lists that band so the tradeoff is visible in one place.
+        """
+        from .backends import OpenRouterBackend
+
+        if not isinstance(self.api, OpenRouterBackend):
+            from .providers import PROVIDERS, provider_names
+            rows = ["Cheapest configured providers ($/Mtok in/out):", ""]
+            ranked = sorted(
+                (PROVIDERS[n] for n in provider_names()),
+                key=lambda p: (p.price_in, p.price_out),
+            )
+            for p in ranked:
+                price = "free/local" if p.price_in == 0 and p.price_out == 0 else f"{p.price_in:g}/{p.price_out:g}"
+                rows.append(f"  {p.name:<12} {price:<14} {p.default_model}")
+            rows.append("")
+            rows.append("Switch with:  /backend compat  then  /provider <name>")
+            rows.append("For the OpenRouter catalogue, run /backend openrouter first.")
+            return "\n".join(rows)
+
+        limit = int(arg.strip()) if arg.strip().isdigit() else 30
+        reg = self.api.registry
+        cheap = reg.by_price(limit)
+        if not cheap:
+            return "No paid models found in the catalogue. Try /model refresh."
+        lines = [f"Cheapest {len(cheap)} models by input price ($/Mtok):"]
+        for m in cheap:
+            lines.append("  " + reg.format_model_line(m.id, m.id == self.config.model))
+        lines.append("")
+        lines.append("  /free list   truly-free ranked models    /free auto on   failover")
+        return "\n".join(lines)
+
+    def _cmd_free_auto(self, arg: str) -> str:
+        """Toggle FreebieClient failover across the ranked free models.
+
+        With failover on, a 429 / 5xx / empty completion walks down the
+        ranking instead of failing the turn. That is the difference between a
+        free-tier overnight drive finishing and dying at 3am.
+        """
+        arg = arg.strip().lower()
+        current = bool(getattr(self.config, "free_auto_failover", False))
+        if not arg:
+            state = "on" if current else "off"
+            return (
+                f"Free-model auto-failover: {state}\n"
+                "  on  — 429/5xx/empty responses walk down the /free ranking\n"
+                "  off — errors surface immediately\n"
+                "Set with /free auto on|off"
+            )
+        if arg in ("on", "true", "yes", "enable"):
+            self.config.free_auto_failover = True
+            return (
+                "Free-model auto-failover enabled. Failed models are "
+                "session-blacklisted; /free reset clears the blacklist."
+            )
+        if arg in ("off", "false", "no", "disable"):
+            self.config.free_auto_failover = False
+            return "Free-model auto-failover disabled."
+        return "Usage: /free auto [on|off]"
 
     def _cmd_free_refresh(self, arg: str, progress_callback=None) -> str:
         """Fetch + benchmark + rank all free OpenRouter models.
@@ -905,55 +1313,488 @@ class Ryu:
         return "\n".join(lines)
 
     @staticmethod
-    def _cmd_help() -> str:
+    def _cmd_help(arg: str = "") -> str:
+        """``/help`` — grouped overview; ``/help <command>`` for full detail.
+
+        Rendered from the command registry, so it can no longer drift out of
+        sync with what actually dispatches (the previous hand-written string
+        documented ``/free-refresh``, which was never routed).
+        """
+        from . import commands as cmdreg
+
+        return cmdreg.help_text(arg)
+
+    # ── context ────────────────────────────────────────────────────────
+
+    def _cmd_context(self, arg: str) -> str:
+        """``/context`` — one namespace for everything that shapes the window.
+
+        Previously ``/context`` reported, ``/clear`` wiped, and compaction /
+        eviction were reachable only as *tools* the model could call but the
+        user could not. Same operations, one surface, both callers.
+        """
+        from . import commands as cmdreg
+
+        cmd = cmdreg.get("context")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        if sub == "clear":
+            return self._cmd_clear()
+        if sub == "budget":
+            return self._cmd_context_budget()
+        if sub == "evict":
+            strategy = (rest or "auto").strip().lower()
+            valid = ("auto", "aggressive", "ultra")
+            if strategy not in valid:
+                return f"Unknown strategy '{strategy}'. Valid: {', '.join(valid)}"
+            targets = {"auto": 0.55, "aggressive": 0.40, "ultra": 0.30}
+            before = self.api.count_tokens_estimate(self.messages)
+            self.messages, freed = self.context_mgr.evict_auto_target(
+                self.messages, target_pct=targets[strategy]
+            )
+            after = self.api.count_tokens_estimate(self.messages)
+            return (
+                f"Evicted with strategy '{strategy}': "
+                f"{before:,} → {after:,} tokens (freed ~{freed:,})."
+            )
+        if sub == "compact":
+            return (
+                "Compaction is model-driven — it needs a summary only the model "
+                "can write.\nAsk the agent to compact, or let auto-compaction "
+                "fire at the configured threshold.\nUse /context evict for an "
+                "immediate, deterministic reduction instead."
+            )
+        return self.context_mgr.get_context_report(self.messages)
+
+    def _cmd_context_budget(self) -> str:
+        """Token budget and cache posture — the numbers that decide cost."""
+        cfg = self.config
+        used = self.api.count_tokens_estimate(self.messages)
+        avail = cfg.max_context_token_count - cfg.max_response_token_count
+        pct = (used / avail * 100) if avail > 0 else 0.0
+        bar_width = 32
+        filled = int(bar_width * min(pct, 100) / 100)
+        bar = "█" * filled + "░" * (bar_width - filled)
+        lines = [
+            "Context budget",
+            f"  [{bar}] {pct:.1f}%",
+            f"  used              {used:,}",
+            f"  usable window     {avail:,}",
+            f"  reserved output   {cfg.max_response_token_count:,}",
+            f"  hard limit        {cfg.max_context_token_count:,}",
+            f"  compaction budget {cfg.max_compaction_token_count:,}",
+            "",
+            "Injection budgets",
+            f"  memory            {cfg.memory_inject_token_budget:,} tok / "
+            f"{cfg.memory_inject_max_entries} entries max",
+            "",
+            "Prompt cache",
+            f"  enabled           {'yes' if cfg.prompt_cache else 'no'}",
+        ]
+        if cfg.prompt_cache:
+            lines.append("  breakpoints       system prefix, tool schema, moving tail")
+            lines.append("  effect            repeat prefixes bill at ~10% of input rate")
+        else:
+            lines.append("  warning           caching off — every turn rebills the full prefix")
+        headroom = avail - used
+        if headroom > 0:
+            lines.append("")
+            lines.append(f"Headroom: ~{headroom:,} tokens before auto-eviction pressure.")
+        else:
+            lines.append("")
+            lines.append("OVER BUDGET — run /context evict aggressive.")
+        return "\n".join(lines)
+
+    # ── reasoning ──────────────────────────────────────────────────────
+
+    def _cmd_think(self, arg: str) -> str:
+        """``/think`` — reasoning effort, normalised across providers.
+
+        Every vendor spells this differently (Anthropic extended-thinking
+        ``budget_tokens``, OpenAI-style ``reasoning_effort`` enums, Google
+        thinking budgets). Exposing five vendor knobs to the user would be a
+        leak; one ordinal scale with a documented mapping is not.
+        """
+        from .config import THINK_BUDGETS, THINK_LEVELS
+
+        arg = arg.strip().lower()
+        current = self.config.reasoning_effort or "(provider default)"
+
+        if not arg:
+            lines = [
+                f"Reasoning effort: {current}",
+                "",
+                "Levels (approx. thinking-token budget):",
+            ]
+            for lvl in THINK_LEVELS:
+                mark = "→" if lvl == self.config.reasoning_effort else " "
+                budget = THINK_BUDGETS[lvl]
+                desc = "disabled" if budget == 0 else f"~{budget:,} tokens"
+                lines.append(f" {mark} {lvl:<8} {desc}")
+            lines.append("")
+            lines.append(f"Mapping for backend '{self.api.backend_name}':")
+            if self.api.backend_name in ("anthropic-aws", "claude-code"):
+                lines.append("  → extended thinking `budget_tokens`")
+            elif self.api.backend_name in ("openrouter", "compat"):
+                lines.append("  → `reasoning_effort` enum")
+            elif self.api.backend_name == "google":
+                lines.append("  → thinking budget")
+            else:
+                lines.append("  → not supported; setting is recorded but inert")
+            lines.append("")
+            lines.append("Set with /think <level>, or /think <n> for an explicit budget.")
+            return "\n".join(lines)
+
+        if arg.isdigit():
+            budget = int(arg)
+            # Coerce to the nearest level for enum-only providers, but keep
+            # the exact number for providers that accept one.
+            level = min(THINK_LEVELS, key=lambda lv: abs(THINK_BUDGETS[lv] - budget))
+            self.config.reasoning_effort = level
+            self.config.thinking_budget_tokens = budget
+            return (
+                f"Thinking budget set to {budget:,} tokens "
+                f"(nearest level '{level}' for enum-only providers)."
+            )
+
+        if arg not in THINK_LEVELS:
+            return f"Unknown level '{arg}'. Valid: {', '.join(THINK_LEVELS)}, or a token count."
+        self.config.reasoning_effort = arg
+        self.config.thinking_budget_tokens = THINK_BUDGETS[arg]
+        if arg == "off":
+            return "Reasoning disabled — responses will not use extended thinking."
         return (
-            "Slash commands:\n"
-            "  /package [name]      Activate a named config package (or show active)\n"
-            "  /packages            List all defined packages\n"
-            "  /model [name]        Show or set the model (alias or raw name)\n"
-            "  /models              List model aliases for the current backend\n"
-            "  /models <query>      Search models by name\n"
-            "  /models free         List free models\n"
-            "  /models refresh      Refresh model list from API\n"
-            "  /backend [name]      Show or switch the API backend\n"
-            "  /backends            List available backends\n"
-            "  /provider [name]     Show or set Bedrock provider (e.g., anthropic)\n"
-            "  /geo [name]          Show or set Bedrock geography (none|us|global)\n"
-            "  /region [name]       Show or set Bedrock region (e.g., us-east-2)\n"
-            "  /region list         List all configured Bedrock regions\n"
-            "  /region rotate       Force rotate to next Bedrock geo/region\n"
-            "  /project             Show project type, name, and command config\n"
-            "  /context             Show context turn breakdown with priorities\n"
-            "  /status              Show current config + session tool stats\n"
-            "  /clear               Wipe conversation history (keeps config)\n"
-            "  /danger              Show dangerous command mode + patterns\n"
-            "  /danger allow|warn|block  Change dangerous command policy\n"
-            "  /free [N]            Show ranked free model list (top N, default 30)\n"
-            "  /free refresh        Fetch + benchmark all free OpenRouter models\n"
-            "  /free refresh force  Clear blacklist and re-probe all models\n"
-            "  /freebie             Show FreebieClient session status\n"
-            "  /freebie reset       Clear the session model blacklist\n"
-            "  /reload              Reinstall ryu (pip install -e .) and restart\n"
-            "  /memory              List all memory entries\n"
-            "  /memory set k=v      Set memory key (k) to value (v)\n"
-            "  /drive <goal>        Auto-driver: a Driver agent directs a Worker to a goal (blocking)\n"
-            "  /drive --rounds N <goal>  Tune max rounds\n"
-            "  (the agent can also run supervised drive units in the background via\n"
-            "   the drive_start / drive_status / drive_close tools)\n"
-            "  /advisory <text>     Post a steering advisory to all active agents\n"
-            "  /advisory            Show the advisory board   (/advisory clear to reset)\n"
-            "  /session             List interactive top-level sessions\n"
-            "  /session new [name]  Spawn a new session and switch to it (TUI: Ctrl+N)\n"
-            "  /session switch <id> Switch focus to a session (TUI: Ctrl+Tab cycles)\n"
-            "  /session close [id]  Close a session (cannot close main)\n"
-            "  /session rename <id> <name>  Rename a session\n"
-            "  /help                Show this help\n"
-            "\ncontext_evict strategies: auto (~55%) | aggressive (~40%) | ultra (~30%) | manual"
+            f"Reasoning effort set to '{arg}' "
+            f"(~{THINK_BUDGETS[arg]:,} thinking tokens).\n"
+            "Higher effort costs output tokens and latency; it is rarely worth "
+            "it for mechanical edits, usually worth it for planning turns."
         )
+
+    # ── cost ───────────────────────────────────────────────────────────
+
+    def _cmd_cost(self, arg: str) -> str:
+        """``/cost`` — spend accounting, burn rate, and the cheaper alternative.
+
+        ``/status`` showed one aggregate dollar figure with no denominator.
+        This breaks it into per-turn burn and names what switching would save,
+        because "is this worth Opus" is the question people actually have.
+        """
+        arg = arg.strip().lower()
+
+        if arg == "reset":
+            old = self.session_cost
+            self.session_cost = 0.0
+            return f"Cost counter reset (was ${old:.4f})."
+
+        turns = sum(1 for m in self.messages if m.get("role") == "assistant")
+        tokens = self.api.count_tokens_estimate(self.messages)
+
+        if arg == "rate":
+            return self._cmd_cost_rate(tokens)
+
+        lines = [
+            "Session cost",
+            f"  total          ${self.session_cost:.4f}",
+            f"  assistant turns {turns}",
+        ]
+        if turns:
+            lines.append(f"  per turn       ${self.session_cost / turns:.4f}")
+        lines.append(f"  context now    {tokens:,} tokens")
+        lines.append(f"  model          {self.config.model} ({self.api.backend_name})")
+        lines.append("")
+        lines.append(self._cmd_cost_rate(tokens))
+        return "\n".join(lines)
+
+    def _cmd_cost_rate(self, tokens: int) -> str:
+        """Marginal cost of the current model vs. cheaper tool-capable options."""
+        from .config import ANTHROPIC_AWS_PRICING
+        from .providers import PROVIDERS
+
+        pricing = ANTHROPIC_AWS_PRICING.get(self.config.model)
+        lines = ["Rate comparison (input $/Mtok, tool-capable only):"]
+        if pricing:
+            cur_in = pricing["input"]
+            lines.append(f"  current  {self.config.model:<24} {cur_in:>8.2f}")
+            cheaper = sorted(
+                ((p.name, p.price_in, p.default_model) for p in PROVIDERS.values()
+                 if p.tools and p.price_in < cur_in),
+                key=lambda t: t[1],
+            )[:4]
+            for name, price, model in cheaper:
+                label = "free" if price == 0 else f"{price:.2f}"
+                saving = "∞" if price == 0 else f"{cur_in / price:.0f}x"
+                lines.append(f"  {name:<8} {model:<24} {label:>8}   {saving} cheaper")
+            if cheaper:
+                lines.append("")
+                lines.append(
+                    "  A cheaper model is not a free lunch: weaker models emit more "
+                    "malformed tool calls, which costs retries. Measure with "
+                    "/status (tool error rate) before committing."
+                )
+        else:
+            lines.append(f"  No pricing table for {self.config.model}.")
+            lines.append("  /free cheap ranks the live catalogue by price.")
+        return "\n".join(lines)
+
+    # ── trace ──────────────────────────────────────────────────────────
+
+    def _cmd_trace(self, arg: str) -> str:
+        """``/trace`` — see exactly what went over the wire.
+
+        A self-modifying harness that edits its own prompt assembly needs a
+        way to prove what changed on the wire, or every regression becomes a
+        vibes argument. This records request envelopes into a bounded ring
+        buffer: model, system-prompt hash, cache-breakpoint positions, tool
+        schema size, token usage, and latency.
+        """
+        parts = arg.strip().split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        buf = getattr(self, "_trace_buffer", None)
+        if buf is None:
+            from collections import deque
+            buf = self._trace_buffer = deque(maxlen=64)
+        enabled = bool(getattr(self, "_trace_enabled", False))
+
+        if sub in ("on", "enable"):
+            self._trace_enabled = True
+            self._install_trace_hook()
+            return (
+                "Tracing enabled — recording the last 64 backend calls.\n"
+                "  /trace last [n]     print recent envelopes\n"
+                "  /trace dump <path>  write JSONL for offline diffing\n"
+                "  /trace off          stop recording"
+            )
+        if sub in ("off", "disable"):
+            self._trace_enabled = False
+            return f"Tracing disabled ({len(buf)} record(s) retained; /trace last to read)."
+        if sub == "dump":
+            if not rest:
+                return "Usage: /trace dump <path>"
+            path = Path(rest).expanduser()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("w") as fh:
+                    for rec in buf:
+                        fh.write(json.dumps(rec) + "\n")
+            except OSError as e:
+                return f"Failed to write {path}: {e}"
+            return f"Wrote {len(buf)} trace record(s) to {path}"
+        if sub in ("last", "show", ""):
+            if not buf:
+                state = "enabled" if enabled else "disabled"
+                return (
+                    f"No trace records (tracing is {state}).\n"
+                    "Run /trace on, then take a turn."
+                )
+            n = int(rest) if rest.isdigit() else 3
+            recs = list(buf)[-n:]
+            lines = [f"Last {len(recs)} of {len(buf)} traced call(s):", ""]
+            for rec in recs:
+                lines.append(f"  {rec.get('ts', '?')}  {rec.get('model', '?')}")
+                lines.append(f"    latency      {rec.get('latency_ms', '?')} ms")
+                lines.append(f"    tokens       in {rec.get('input_tokens', '?')} / out {rec.get('output_tokens', '?')}")
+                lines.append(f"    cache        read {rec.get('cache_read', 0)} / write {rec.get('cache_write', 0)}")
+                lines.append(f"    system hash  {rec.get('system_hash', '?')}")
+                lines.append(f"    tools sent   {rec.get('tool_count', '?')}")
+                lines.append("")
+            return "\n".join(lines).rstrip()
+        return "Usage: /trace [on | off | last [n] | dump <path>]"
+
+    def _install_trace_hook(self) -> None:
+        """Wrap ``api.send_message`` once to record call envelopes.
+
+        Deliberately a wrapper rather than instrumentation inside every
+        backend: backends are the thing most likely to be edited by the agent
+        itself, and a hook that lives outside them keeps observability from
+        being a casualty of self-modification. Idempotent, and it re-wraps
+        automatically when the backend object is swapped by /backend.
+        """
+        import hashlib
+        import time as _time
+
+        api = self.api
+        if getattr(api, "_ryu_traced", False):
+            return
+        original = api.send_message
+        ryu = self
+
+        def traced(messages, system=None, tools_override=None):
+            started = _time.perf_counter()
+            error = None
+            resp = None
+            try:
+                resp = original(messages, system=system, tools_override=tools_override)
+                return resp
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+                raise
+            finally:
+                if getattr(ryu, "_trace_enabled", False):
+                    usage = (resp or {}).get("usage", {}) if isinstance(resp, dict) else {}
+                    sys_text = system if isinstance(system, str) else json.dumps(system, default=str)
+                    tools = tools_override if tools_override is not None else (ryu.config.tools or [])
+                    ryu._trace_buffer.append({
+                        "ts": datetime.now().strftime("%H:%M:%S"),
+                        "model": ryu.config.model,
+                        "backend": api.backend_name,
+                        "latency_ms": int((_time.perf_counter() - started) * 1000),
+                        "input_tokens": usage.get("input_tokens"),
+                        "output_tokens": usage.get("output_tokens"),
+                        "cache_read": usage.get("cache_read_input_tokens", 0),
+                        "cache_write": usage.get("cache_creation_input_tokens", 0),
+                        "system_hash": hashlib.sha256((sys_text or "").encode()).hexdigest()[:12],
+                        "system_chars": len(sys_text or ""),
+                        "tool_count": len(tools),
+                        "message_count": len(messages),
+                        "error": error,
+                    })
+
+        api.send_message = traced
+        api._ryu_traced = True
+
+    # ── agents ─────────────────────────────────────────────────────────
+
+    def _cmd_agents(self, arg: str) -> str:
+        """``/agents`` — observability for subagents and drive units.
+
+        Agents were creatable by the model but invisible to the human, which
+        is the wrong asymmetry for anything running unattended.
+        """
+        from . import commands as cmdreg
+
+        cmd = cmdreg.get("agents")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+        orch = getattr(self, "orchestrator", None)
+        if orch is None:
+            return "Agent orchestrator unavailable."
+
+        if sub == "show":
+            if not rest:
+                return "Usage: /agents show <id>"
+            try:
+                return orch.get_transcript(rest)
+            except Exception as e:
+                return f"Could not read agent '{rest}': {e}"
+
+        if sub == "drives":
+            return orch._t_drive_status({})
+
+        try:
+            agents = orch.snapshot()
+        except Exception as e:
+            return f"Could not list agents: {e}"
+        if not agents:
+            return (
+                "No subagents. The model creates them with agent_create and "
+                "runs them with agent_dispatch."
+            )
+        lines = [
+            "Subagents:", "",
+            f"  {'id':<10} {'tier':<8} {'status':<10} {'depth':<6} {'iters':<6} name",
+        ]
+        for a in agents:
+            tier = "leader" if a.get("leader") else "worker"
+            lines.append(
+                f"  {str(a.get('id', '?')):<10} {tier:<8} "
+                f"{str(a.get('status', '?')):<10} {str(a.get('depth', 0)):<6} "
+                f"{str(a.get('iterations', 0)):<6} {a.get('name', '')}"
+            )
+        lines.append("")
+        lines.append("  /agents show <id>   full transcript    /agents drives   background units")
+        return "\n".join(lines)
+
+    # ── ensemble ───────────────────────────────────────────────────────
+
+    def _cmd_ensemble(self, arg: str, progress_callback=None) -> str:
+        """``/ensemble`` — fan one prompt across N models, compare answers.
+
+        The cheap epistemics play: three independent cheap models agreeing is
+        usually stronger evidence than one expensive model asserting, and the
+        disagreements are exactly where you should look. Runs tool-free, so it
+        is side-effect free by construction.
+        """
+        import concurrent.futures as cf
+
+        arg = arg.strip()
+        models: list[str] = []
+        if arg.startswith("--models"):
+            rest = arg[len("--models"):].strip()
+            spec, _, arg = rest.partition(" ")
+            models = [m.strip() for m in spec.split(",") if m.strip()]
+            arg = arg.strip()
+
+        if not arg:
+            return (
+                "Usage: /ensemble [--models a,b,c] <prompt>\n"
+                "Defaults to the `ensemble:` config key, else the top 3 ranked free models."
+            )
+
+        if not models:
+            models = list(getattr(self.config, "ensemble", []) or [])
+        if not models:
+            try:
+                from .freebie import FreeModelStore
+                store = FreeModelStore()
+                store.load()
+                models = [m.id for m in store.get_ranked()[:3]]
+            except Exception:
+                models = []
+        if not models:
+            return (
+                "No ensemble models configured and no free rankings available.\n"
+                "Set `ensemble: [a, b, c]` in ~/.ryu/config.yml, pass --models, "
+                "or run /free refresh."
+            )
+
+        messages = [{"role": "user", "content": [{"type": "text", "text": arg}]}]
+
+        def _ask(model: str) -> tuple[str, str]:
+            import copy
+            try:
+                cfg = copy.copy(self.config)
+                cfg.model = model
+                backend = create_backend(cfg)
+                # tools_override=[] keeps this strictly generative.
+                resp = backend.send_message(messages, system=None, tools_override=[])
+                text = "".join(
+                    b.get("text", "") for b in resp.get("content", [])
+                    if b.get("type") == "text"
+                ).strip()
+                return model, text or "(empty response)"
+            except Exception as e:
+                return model, f"(failed: {type(e).__name__}: {e})"
+
+        if progress_callback:
+            progress_callback(f"Querying {len(models)} models in parallel…")
+
+        results: list[tuple[str, str]] = []
+        with cf.ThreadPoolExecutor(max_workers=min(len(models), 6)) as pool:
+            for model, text in pool.map(_ask, models):
+                results.append((model, text))
+                if progress_callback:
+                    progress_callback(f"  {model} responded ({len(text)} chars)")
+
+        lines = [f"Ensemble over {len(results)} model(s):", ""]
+        for model, text in results:
+            lines.append(f"── {model} " + "─" * max(0, 60 - len(model)))
+            lines.append(text[:2000] + ("…" if len(text) > 2000 else ""))
+            lines.append("")
+        ok = [t for _, t in results if not t.startswith("(fail")]
+        if len(ok) > 1:
+            lengths = [len(t) for t in ok]
+            spread = max(lengths) - min(lengths)
+            lines.append(
+                f"Signal: {len(ok)}/{len(results)} answered; response-length spread "
+                f"{spread} chars. Wide spread usually means the question was "
+                f"underspecified, not that one model is wrong."
+            )
+        return "\n".join(lines).rstrip()
 
     # ── clear / danger ─────────────────────────────────────────────────
 
-    def _cmd_clear(self) -> str:
+    def _cmd_clear(self, arg: str = "") -> str:
         """Wipe conversation history while keeping config/backend intact."""
         count = len(self.messages)
         self.messages = []
@@ -1007,13 +1848,23 @@ class Ryu:
         sub = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
 
-        if sub in ("", "list"):
+        if sub in ("", "list", "ls"):
             return self.memory.list_all()
         if sub == "get":
             if not rest:
                 return "Usage: /memory get <key>"
             return self.memory.get(rest)
-        if sub == "delete":
+        if sub in ("search", "find"):
+            if not rest:
+                return "Usage: /memory search <query>"
+            return self.memory.search(rest)
+        if sub in ("pin", "unpin"):
+            if not rest:
+                return f"Usage: /memory {sub} <key>"
+            result = self.memory.pin(rest, pinned=(sub == "pin"))
+            self._build_system_prompt()
+            return result
+        if sub in ("delete", "rm", "del"):
             if not rest:
                 return "Usage: /memory delete <key>"
             result = self.memory.delete(rest)
@@ -1039,7 +1890,7 @@ class Ryu:
         # Unknown sub-command: fall through to set-style shorthand
         return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, delete, clear"
 
-    def _cmd_reload(self) -> str:
+    def _cmd_reload(self, arg: str = "") -> str:
         """Reinstall ryu from source then exec-replace the current process."""
         repo_dir = Path(__file__).parent.parent.resolve()
         pip = subprocess.run(

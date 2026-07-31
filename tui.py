@@ -1855,8 +1855,74 @@ class ChatInput(TextArea):
 
     def __init__(self, **kwargs) -> None:
         super().__init__(show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
+        self._completion_cycle: list[str] = []
+        self._completion_index: int = 0
+        self._completion_stem: str = ""
+
+    # ── slash completion ──────────────────────────────────────────────
+    def _try_complete(self) -> bool:
+        """Tab-complete a slash command or subcommand.
+
+        Single match completes in place. Multiple matches complete to the
+        longest common prefix first (the shell contract people already have
+        muscle memory for); pressing tab again cycles through candidates.
+        """
+        from ryu_ai import commands as _cmdreg
+
+        text = self.text
+        if not text.startswith("/") or "\n" in text:
+            return False
+
+        # Already cycling through a settled candidate list.
+        if self._completion_cycle and text == self._completion_cycle[self._completion_index]:
+            self._completion_index = (self._completion_index + 1) % len(self._completion_cycle)
+            self._replace_line(self._completion_cycle[self._completion_index])
+            return True
+
+        cands = _cmdreg.completions(text)
+        if not cands:
+            self._completion_cycle = []
+            return False
+
+        insertions = [c for c, _ in cands]
+        if len(insertions) == 1:
+            self._completion_cycle = []
+            self._replace_line(insertions[0])
+            return True
+
+        common = os.path.commonprefix(insertions)
+        if len(common) > len(text):
+            self._replace_line(common)
+            self._completion_cycle = []
+            return True
+
+        # No further common prefix — offer the list, then cycle.
+        self._completion_cycle = insertions
+        self._completion_index = 0
+        self._replace_line(insertions[0])
+        try:
+            self.app.notify(
+                "  ".join(c.strip() for c in insertions[:8]),
+                title="completions",
+                timeout=3.0,
+            )
+        except Exception:
+            pass
+        return True
+
+    def _replace_line(self, new_text: str) -> None:
+        self.text = new_text
+        self.move_cursor(self.document.end)
 
     async def _on_key(self, event) -> None:
+        # Tab completes slash commands; everywhere else it is left alone.
+        if event.key == "tab" and self.text.startswith("/"):
+            if self._try_complete():
+                event.prevent_default()
+                event.stop()
+                return
+        if event.key not in ("tab", "shift+tab"):
+            self._completion_cycle = []
         # shift+enter → insert a literal newline (multi-line input)
         if event.key == "enter" and event.character == "\n" and getattr(event, "is_printable", False):
             await super()._on_key(event)
@@ -4290,10 +4356,11 @@ SummaryCard {{
             # /session is front-end owned: switching focus + swapping the
             # conversation scrollback must happen on the UI thread, not in the
             # headless core handler.
-            cmd = text.split(None, 1)[0].lower()
-            if cmd in ("/session", "/sessions"):
+            from ryu_ai import commands as _cmdreg
+            _res = _cmdreg.resolve(text)
+            if _res.ok and _res.command.name == "session":
                 self._add_message(text, "user")
-                self._handle_session_command(text)
+                self._handle_session_command("/session " + _res.arg)
                 return
             self._add_message(text, "user")
             self._process_slash_command(text)
@@ -4341,19 +4408,19 @@ SummaryCard {{
         sub = parts[1].lower() if len(parts) > 1 else "list"
         rest = parts[2].strip() if len(parts) > 2 else ""
         mgr = self.ryu.sessions
-        if sub in ("list", "ls"):
+        if sub in ("list", "ls", ""):
             self._add_message(self.ryu._cmd_session("list"), "assistant")
             return
-        if sub == "new":
+        if sub in ("new", "spawn"):
             self._spawn_session(name=rest or None)
             return
-        if sub in ("switch", "go"):
+        if sub in ("switch", "go", "sw"):
             if not mgr.exists(rest):
                 self._add_message(f"No such session '{rest}'.", "assistant")
                 return
             self._switch_session(rest)
             return
-        if sub in ("close", "rm"):
+        if sub in ("close", "rm", "kill"):
             target = rest or mgr.active_id
             switch_away = target == mgr.active_id
             ok, msg = mgr.close(target)
@@ -4364,14 +4431,12 @@ SummaryCard {{
                 self._update_status()
             self._refresh_panels()
             return
-        if sub == "rename":
+        if sub in ("rename", "mv"):
             self._add_message(self.ryu._cmd_session(f"rename {rest}"), "assistant")
             self._refresh_panels()
             return
-        self._add_message(
-            "Usage: /session [list | new [name] | switch <id> | close [id] | rename <id> <name>]",
-            "assistant",
-        )
+        from ryu_ai import commands as _cmdreg
+        self._add_message(_cmdreg.help_text("session"), "assistant")
 
     def action_new_session(self) -> None:
         """Ctrl+N — spawn a fresh interactive session and focus it."""

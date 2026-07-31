@@ -208,15 +208,89 @@ the backend reports the reset time rather than retrying — switch with
 > terms and is done at the account owner's risk. The `anthropic-aws` and
 > `bedrock` backends remain the metered alternative.
 
+## Slash commands
+
+Every command is declared once in `ryu_ai/commands.py`; dispatch, help, and
+tab-completion are all derived from that table, so help cannot drift from
+what actually routes. Run `/help` for the grouped list, `/help <command>`
+for detail, and press <kbd>Tab</kbd> to complete commands and subcommands.
+
+Three conventions hold everywhere:
+
+1. **Bare command shows state, argument sets it.** `/model` reports;
+   `/model opus` switches.
+2. **Plurals are aliases, not separate commands.** `/models` → `/model list`,
+   `/backends` → `/backend list`.
+3. **Verb subcommands within one namespace.** `/free refresh`,
+   `/session new`, `/context evict`.
+
+| Namespace | Purpose |
+| --- | --- |
+| `/session` | Interactive sessions — `new`, `go`, `close`, `rename` (aliases `/s`, `/sessions`) |
+| `/context` | Window inspection and shaping — `report`, `evict`, `budget`, `clear` (absorbs `/clear`) |
+| `/model` | Show/set model, plus `search`, `top`, `info` (aliases `/m`, `/models`) |
+| `/backend` | Switch backend; lists auth status per backend |
+| `/provider` | Upstream endpoint for `compat`, or vendor prefix for Bedrock |
+| `/route` | Geo/region routing and rotation (absorbs `/geo`, `/region`) |
+| `/package` | Named backend+model+routing bundles |
+| `/think` | Reasoning effort — `off`/`low`/`medium`/`high`/`max` or a token budget |
+| `/free` | **All** zero/near-zero-cost access: `list`, `refresh`, `use`, `cheap`, `auto`, `status`, `reset` (absorbs `/freebie` and `/models free\|cheap`) |
+| `/drive` | Foreground auto-driver toward a goal |
+| `/agents` | Subagent and drive-unit status; `/agents show <id>` for transcripts |
+| `/advisory` | Cross-agent steering blackboard |
+| `/ensemble` | Fan one prompt across N models and compare |
+| `/project` | Project identity and build/run/test commands |
+| `/memory` | Persistent knowledge store — `set`, `get`, `search`, `pin` |
+| `/cost` | Spend breakdown, burn rate, cheaper-alternative comparison |
+| `/status` | One-screen health |
+| `/trace` | Record and inspect raw request envelopes |
+| `/danger` | Dangerous-shell-command policy |
+| `/reload` | Reinstall from source and restart in place |
+
 ## Supported providers
 
 `ryu` ships these backends (in `ryu_ai/backends.py`):
 
-- `OpenRouterBackend` — OpenRouter
-- `GoogleBackend` — Google Gemini
-- `BedrockBackend` — AWS Bedrock
 - `AnthropicAWSBackend` — Anthropic on AWS
 - `ClaudeCodeBackend` — Anthropic via a Claude Pro/Max subscription
+- `BedrockBackend` — AWS Bedrock
+- `GoogleBackend` — Google Gemini
+- `OpenRouterBackend` — OpenRouter (including its free tier)
+- `CompatBackend` — any OpenAI-compatible endpoint, selected with `/provider`
+
+### Model tiers
+
+Anthropic tier aliases resolve per backend, so `/model fable` works the same
+whether you are on `anthropic-aws`, `claude-code`, or `openrouter`:
+
+| Alias | Model | Notes |
+| --- | --- | --- |
+| `fable` | Claude Fable 5 | Mythos-class, 1M context. Top-ranked on agentic coding arenas; ~2× Opus pricing. Opt in per task — it is deliberately **not** any backend's default. |
+| `opus` | Claude Opus | The default workhorse |
+| `sonnet` | Claude Sonnet | Cheaper, still tool-reliable |
+| `haiku` | Claude Haiku | Cheap inner calls |
+
+### Free and cheap access patterns
+
+`CompatBackend` collapses a dozen would-be vendor classes into one, because
+the only real differences are base URL, key env var, and alias table — all
+declared in `ryu_ai/providers.py`. Run `/provider list` for the live table
+with per-provider key status.
+
+| Provider | `/package` | Why it's here |
+| --- | --- | --- |
+| `moonshot` (Kimi) | `kimi` | 256K context agentic coding at ~1/25 of Opus; context caching cuts repeat-prefix cost ~10×, which matters when every turn resends a large system prompt |
+| `zai` (GLM) | `glm` | Cheapest competent tool-caller; the GLM Coding Plan is effectively flat-rate for a single-developer harness |
+| `deepseek` | `deepseek` | Off-peak discount window (UTC 16:30–00:30) makes overnight drives very cheap |
+| `groq` | `fast` | Free tier, sub-second first token — right for ryu's cheap inner calls (`task_expand`, memory consolidation) |
+| `cerebras` | — | Free daily allowance, ~2000 tok/s output |
+| `nvidia` (NIM) | — | Free signup credits; Nemotron variants also appear on OpenRouter's free tier at up to 1M context |
+| `ollama` / `lmstudio` / `vllm` | `local` | Zero marginal cost, zero egress. Realistic floor for ryu's full tool loop is a 14–32B coder model; below ~14B multi-tool turns degrade into malformed tool JSON |
+| OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx |
+
+> `/free auto` is off by default. Silent model substitution is a correctness
+> hazard, so it is something you opt into for unattended runs rather than
+> something that happens to you.
 
 ## Development
 

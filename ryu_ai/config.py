@@ -131,13 +131,26 @@ DANGEROUS_COMMAND_PATTERNS: list[str] = [
 # ── Backend registry: model short-name → technical name per backend ──
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
-    "opus": "anthropic/claude-opus-4.8",
-    "sonnet": "anthropic/claude-sonnet-4.8",
-    "haiku": "anthropic/claude-4.8-haiku",
+    # Anthropic tiers. `fable` is the Mythos-class Claude Fable 5 — it sits
+    # ABOVE opus on both capability and price, so it is deliberately not the
+    # default for any backend.
+    "fable": "anthropic/claude-fable-5",
+    "opus": "anthropic/claude-opus-5",
+    "sonnet": "anthropic/claude-sonnet-5",
+    "haiku": "anthropic/claude-haiku-4.5",
+    "opus-fast": "anthropic/claude-opus-5-fast",
+    # Cheap/frontier open-ish models worth routing to by name.
+    "kimi": "moonshotai/kimi-k2-thinking",
+    "k2": "moonshotai/kimi-k2-thinking",
+    "glm": "z-ai/glm-4.6",
     "gpt4o": "openai/gpt-4o",
-    "deepseek": "deepseek/deepseek-chat-v3-0324",
+    "deepseek": "deepseek/deepseek-v3.2",
     "r1": "deepseek/deepseek-r1",
-    "qwen": "qwen/qwen3.6-plus:free",
+    "qwen": "qwen/qwen3-coder-plus",
+    "minimax": "minimax/minimax-m2",
+    "grok": "x-ai/grok-4.5",
+    "nemotron": "nvidia/nemotron-3-super-120b-a12b:free",
+    "gptoss": "openai/gpt-oss-20b:free",
     "elephant": "openrouter/elephant-alpha",
 }
 
@@ -154,6 +167,7 @@ _GOOGLE_ALIASES: dict[str, str] = {
 }
 
 _ANTHROPIC_AWS_ALIASES: dict[str, str] = {
+    "fable": "claude-fable-5",
     "opus": "claude-opus-4-8",
     "sonnet": "claude-sonnet-4-8",
     "haiku": "claude-3-5-haiku-20241022",
@@ -164,6 +178,7 @@ _ANTHROPIC_AWS_ALIASES: dict[str, str] = {
 # Max unlocks Opus — so an unavailable model surfaces as an API error rather
 # than being filtered here.
 _CLAUDE_CODE_ALIASES: dict[str, str] = {
+    "fable": "claude-fable-5",
     "opus": "claude-opus-5",
     "sonnet": "claude-sonnet-5",
     "haiku": "claude-haiku-4-5",
@@ -171,9 +186,23 @@ _CLAUDE_CODE_ALIASES: dict[str, str] = {
     "sonnet-4-6": "claude-sonnet-4-6",
 }
 
+# Generic OpenAI-compatible backend: aliases are provider-scoped and live in
+# providers.py, so only the cross-provider tier names are registered here.
+_COMPAT_ALIASES: dict[str, str] = {
+    "kimi": "kimi-k2-thinking",
+    "k2": "kimi-k2-thinking",
+    "glm": "glm-4.6",
+    "deepseek": "deepseek-chat",
+    "reasoner": "deepseek-reasoner",
+}
+
 # Pricing in USD per 1M tokens for the Anthropic AWS (workspace) backend.
 # Mirrors Anthropic's direct API pricing — verify at https://www.anthropic.com/pricing
 ANTHROPIC_AWS_PRICING: dict[str, dict[str, float]] = {
+    # Mythos-class: ~2x Opus on both legs.
+    "claude-fable-5": {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_write": 12.5},
+    "claude-opus-5": {"input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_write": 6.25},
+    "claude-sonnet-5": {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5},
     "claude-opus-4-8": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
     "claude-opus-4-6": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
@@ -201,9 +230,25 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     "google": dict(_GOOGLE_ALIASES),
     "anthropic-aws": dict(_ANTHROPIC_AWS_ALIASES),
     "claude-code": dict(_CLAUDE_CODE_ALIASES),
+    "compat": dict(_COMPAT_ALIASES),
 }
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
+
+# Reasoning-effort levels accepted by /think, ordered ascending. Backends map
+# these onto whatever knob they expose (Anthropic budget_tokens, OpenAI-style
+# reasoning_effort, Google thinking budget).
+THINK_LEVELS: list[str] = ["off", "low", "medium", "high", "max"]
+
+# Approximate thinking-token budget per level, used for backends that want a
+# number rather than an enum.
+THINK_BUDGETS: dict[str, int] = {
+    "off": 0,
+    "low": 2_000,
+    "medium": 8_000,
+    "high": 24_000,
+    "max": 64_000,
+}
 
 # ── Built-in packages ─────────────────────────────────────────────────────────
 # Representative, ready-to-use config bundles that ship with ryu. They are
@@ -211,6 +256,14 @@ BACKEND_NAMES = list(MODEL_ALIASES.keys())
 # having to author any YAML; user/project ``packages:`` entries override them
 # (same name wins) and arbitrary new packages can still be added.
 DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
+    # ── Anthropic tiers ───────────────────────────────────────────────
+    # Mythos-class. Highest capability on long-horizon agentic work and
+    # priced accordingly — opt in per task, do not leave it as the default.
+    "fable": {
+        "backend": "anthropic-aws",
+        "model": "claude-fable-5",
+        "provider": "anthropic",
+    },
     # The flagship default — matches Config's backend/model defaults.
     "opus": {
         "backend": "anthropic-aws",
@@ -223,6 +276,43 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "backend": "claude-code",
         "model": "claude-opus-5",
         "provider": "anthropic",
+    },
+    # ── cheap / free access patterns ──────────────────────────────────
+    # ~25x cheaper than Opus with 256K context and solid tool-calling;
+    # the default choice for long unattended drives.
+    "kimi": {
+        "backend": "compat",
+        "model": "kimi-k2-thinking",
+        "provider": "moonshot",
+    },
+    # Cheapest competent tool-caller; the GLM Coding Plan makes it
+    # effectively flat-rate for a single-developer harness.
+    "glm": {
+        "backend": "compat",
+        "model": "glm-4.6",
+        "provider": "zai",
+    },
+    "deepseek": {
+        "backend": "compat",
+        "model": "deepseek-chat",
+        "provider": "deepseek",
+    },
+    # Sub-second first token — right for ryu's cheap inner calls.
+    "fast": {
+        "backend": "compat",
+        "model": "llama-3.3-70b-versatile",
+        "provider": "groq",
+    },
+    # Zero marginal cost, zero egress.
+    "local": {
+        "backend": "compat",
+        "model": "qwen2.5-coder:14b",
+        "provider": "ollama",
+    },
+    # Ranked free OpenRouter models with automatic failover.
+    "free": {
+        "backend": "openrouter",
+        "model": "nvidia/nemotron-3-super-120b-a12b:free",
     },
 }
 
@@ -257,6 +347,22 @@ class Config:
     aws_region: str = ""
     bedrock_endpoint_url: str = ""
     bedrock_regions: list[str] = field(default_factory=list)
+    # ── OpenAI-compatible providers (compat backend) ──────────────────
+    # Map of provider name (or env-var name) → API key, so several vendors
+    # can be configured at once and `/provider <name>` switches between them
+    # without editing config.
+    compat_api_keys: dict[str, str] = field(default_factory=dict)
+    # ── reasoning ─────────────────────────────────────────────────────
+    # off | low | medium | high | max. Empty means "leave the provider
+    # default alone", which is not the same as "off".
+    reasoning_effort: str = ""
+    thinking_budget_tokens: int = 0
+    # When True, a failed free-model call walks down the /free ranking instead
+    # of surfacing the error. Off by default: silent model substitution is a
+    # correctness hazard you should opt into deliberately.
+    free_auto_failover: bool = False
+    # Models used by /ensemble when no --models flag is given.
+    ensemble: list[str] = field(default_factory=list)
     provider: str = "anthropic"
     geo: str = "global"
     bedrock_provider: str = ""

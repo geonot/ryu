@@ -508,6 +508,152 @@ class GoogleBackend(Backend):
 
 
 
+class CompatBackend(Backend):
+    """Generic OpenAI-compatible backend, pointed by ``config.provider``.
+
+    Covers Moonshot/Kimi, DeepSeek, Z.ai GLM, Groq, Cerebras, NVIDIA NIM,
+    Together, xAI, Mistral, Chutes, OpenAI, and any local Ollama / LM Studio
+    / vLLM server. One class instead of a dozen, because the only things that
+    vary are base URL, key env var, and alias table — all declared in
+    :mod:`ryu_ai.providers`.
+
+    Rationale: the marginal value of a bespoke backend class per vendor is
+    near zero while the marginal maintenance cost is not. Vendors that need
+    genuinely different wire semantics (Anthropic native, Bedrock Converse)
+    keep their own classes.
+    """
+
+    MAX_RETRIES = 3
+    RETRY_BACKOFF = [2, 5, 15]
+
+    def __init__(self, config: Config):
+        from .providers import get_provider, resolve_model
+
+        self.config = config
+        try:
+            import openai as _openai
+            self._openai = _openai
+        except ImportError:
+            raise ImportError(
+                "The 'openai' package is required for the compat backend.\n"
+                "Install it with: pip install openai"
+            )
+
+        provider_name = (config.provider or "moonshot").strip().lower()
+        provider = get_provider(provider_name)
+        if provider is None:
+            from .providers import provider_names
+            raise ValueError(
+                f"Unknown compat provider '{provider_name}'. "
+                f"Available: {', '.join(provider_names())}"
+            )
+        self.provider = provider
+
+        api_key = self._find_key(provider)
+        if provider.needs_key and not api_key:
+            raise ValueError(
+                f"No API key for provider '{provider.name}'.\n"
+                f"Set ${provider.env_var}, or 'compat_api_keys: {{{provider.name}: ...}}' "
+                f"in ~/.ryu/config.yml."
+            )
+
+        # Local servers accept any non-empty token; sending "local" keeps the
+        # OpenAI SDK happy without pretending a credential exists.
+        self.client = _openai.OpenAI(
+            base_url=provider.base_url,
+            api_key=api_key or "local",
+            timeout=httpx.Timeout(
+                connect=config.api_connect_timeout,
+                read=config.api_read_timeout,
+                write=config.api_write_timeout,
+                pool=30.0,
+            ),
+        )
+        # Expand provider-local aliases once, at construction.
+        self.config.model = resolve_model(provider, config.model)
+        MODEL_ALIASES.setdefault("compat", {}).update(provider.aliases)
+
+    def _find_key(self, provider) -> str:
+        """Key lookup order: per-provider config map → generic field → env."""
+        keys = getattr(self.config, "compat_api_keys", None) or {}
+        if isinstance(keys, dict):
+            for candidate in (provider.name, provider.env_var):
+                val = keys.get(candidate)
+                if val:
+                    return str(val)
+        if provider.env_var:
+            env = os.environ.get(provider.env_var, "")
+            if env:
+                return env
+        return ""
+
+    @property
+    def backend_name(self) -> str:
+        return "compat"
+
+    def build_model_id(self) -> str:
+        return f"{self.provider.name}:{self.config.model}"
+
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        oai_messages = _openai_format_messages(messages, system)
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
+        oai_tools = _openai_format_tools(tools_cfg) if self.provider.tools else []
+        kwargs: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": oai_messages,
+            "max_tokens": self.config.max_tokens,
+        }
+        if oai_tools:
+            kwargs["tools"] = oai_tools
+        effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
+        if effort and effort != "off":
+            # OpenRouter-style nested form is the most widely accepted; vendors
+            # that reject it error loudly rather than silently ignoring, which
+            # is what we want.
+            kwargs["reasoning_effort"] = effort
+
+        last_err: Exception | None = None
+        for attempt in range(self.MAX_RETRIES):
+            try:
+                resp = self.client.chat.completions.create(**kwargs)
+                return _openai_format_response(resp)
+            except self._openai.RateLimitError as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning(
+                    "%s 429 rate limited, retrying in %ds (attempt %d/%d)",
+                    self.provider.name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                )
+                time.sleep(sleep_time)
+            except self._openai.APIStatusError as e:
+                if e.status_code in (500, 502, 503, 529):
+                    last_err = e
+                    sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                    log.warning(
+                        "%s %d, retrying in %ds (attempt %d/%d)",
+                        self.provider.name, e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    )
+                    time.sleep(sleep_time)
+                else:
+                    raise
+            except (self._openai.APIConnectionError, self._openai.APITimeoutError) as e:
+                last_err = e
+                sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
+                log.warning(
+                    "%s connection error, retrying in %ds (attempt %d/%d)",
+                    self.provider.name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                )
+                time.sleep(sleep_time)
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError(f"{self.provider.name} request failed after {self.MAX_RETRIES} retries")
+
+
 class BedrockBackend(Backend):
     """Talks to AWS Bedrock via the boto3 SDK using the Converse API.
 
@@ -557,6 +703,22 @@ class BedrockBackend(Backend):
             self._session_base["aws_secret_access_key"] = secret_key
         if session_token:
             self._session_base["aws_session_token"] = session_token
+
+        # boto3 defers credential resolution to the first API call, which
+        # surfaces as an opaque "Unable to locate credentials" mid-chat.
+        # Probe the default chain now so a missing credential fails at
+        # construction with instructions, like every other backend.
+        if not bearer_token and "aws_access_key_id" not in self._session_base:
+            if boto3.Session().get_credentials() is None:
+                raise ValueError(
+                    "No AWS credentials found for the bedrock backend.\n"
+                    "Set 'bedrock_api_key' in ~/.ryu/config.yml (or export "
+                    "BEDROCK_API_KEY / AWS_BEARER_TOKEN_BEDROCK),\n"
+                    "or 'aws_access_key_id' + 'aws_secret_access_key' (or the "
+                    "AWS_* env vars / ~/.aws/credentials via `aws configure`).\n"
+                    "Alternatively switch backends, e.g. `backend: claude-code` "
+                    "to use a Claude Pro/Max login."
+                )
 
         self._provider: str = config.bedrock_provider or config.provider or BEDROCK_DEFAULT_PROVIDER
         self._geo: str = config.bedrock_geo or config.geo or BEDROCK_DEFAULT_GEO
@@ -1552,6 +1714,8 @@ def create_backend(config: Config) -> Backend:
         return AnthropicAWSBackend(config)
     elif name in ("claude-code", "claude_code", "claude", "cc"):
         return ClaudeCodeBackend(config)
+    elif name in ("compat", "openai-compat", "oai"):
+        return CompatBackend(config)
     else:
         from .config import BACKEND_NAMES
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")

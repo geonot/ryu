@@ -1,4 +1,6 @@
 # Changelog
+- (2026-07-31 13:27) BedrockBackend: fail fast at construction when no AWS credentials are resolvable (bearer token, explicit keys, or boto3 default chain) instead of surfacing boto3's opaque "Unable to locate credentials" mid-chat; error names every credential option and the backend-switch escape hatch
+- **[236]** (2026-07-31 08:44) Task list audit: prune 38->22 open tasks, close verified-shipped work, consolidate duplicates, add dependency ordering
 - **[228]** (2026-07-31 08:17) TUI: right-column rail mode (alt+r/f9), auto-minimise on last-pane-collapse and narrow terminals, sidebar UX pass
 - **[228]** (2026-07-31 01:17) Right column: rail mode, auto-minimise, and a sidebar UX pass
 
