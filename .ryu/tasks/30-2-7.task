@@ -1,11 +1,16 @@
 title: Automatic Bedrock region rotation on 429 throttle (use existing _rotate_on_throttle)
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-30T13:47:21'
-updated_at: '2026-06-30T13:47:21'
-result: ''
+updated_at: '2026-07-31T01:39:55'
+result: Already implemented and verified. backends.py:663-690 — AnthropicAWSBackend.send_message
+  wraps _send_message_impl in a retry loop that catches ThrottlingException / 429
+  / quota errors, calls _rotate_on_throttle() (advances geo first, then region on
+  wrap), logs the new region/geo/model, sleeps RETRY_THROTTLE_SLEEP, and raises only
+  after MAX_THROTTLE_ROTATIONS attempts across all geo/region combinations. Connection
+  errors get a separate backoff path.
 description: 'Add automatic Bedrock region rotation on 429 throttling responses. Currently
   `BedrockBackend` retries with backoff but stays on the same region. The infrastructure
   for manual rotation exists (`_rotate_on_throttle`) but isn''t called automatically.
