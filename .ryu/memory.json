@@ -237,6 +237,43 @@
       "ts_created": "2026-07-31T02:20:05+00:00",
       "ts_accessed": "2026-07-31T02:20:05+00:00",
       "access_count": 0
+    },
+    "tui_editor_contentswitcher_pitfall": {
+      "key": "tui_editor_contentswitcher_pitfall",
+      "value": "PITFALL+FIX [tui.py v227]: ContentSwitcher is unsafe as a source of truth for \"which doc is active\". Two distinct failures: (1) add_content(set_current=True) applies `current` only AFTER the child mounts, so reading switcher.current straight after load() returns None -> current_doc None -> focus/save/close/status all no-op. (2) Assigning `current` for a not-yet-mounted child makes watch_current raise NoMatches AFTER storing the reactive, so the watcher never re-runs and the child keeps display=False: editor renders as an EMPTY BOX with a correct tab strip + status line above it. FIX: FileEditorPanel owns self._active_id; _set_active() sets it, calls _apply_visibility() (which uses set_reactive to avoid the watcher and then sets child.display = (child.id == active) manually), and re-applies via call_after_refresh for the fresh-mount case. Also: focus must happen after _show_view + call_after_refresh (a widget in a hidden switcher slot cannot take focus).",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "contentswitcher",
+        "editor",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T03:00:57+00:00",
+      "ts_accessed": "2026-07-31T03:00:57+00:00",
+      "access_count": 0
+    },
+    "tui_editor_textarea_pitfalls": {
+      "key": "tui_editor_textarea_pitfalls",
+      "value": "PITFALL [tui.py v227 editor]: (1) TextArea NORMALISES stray control bytes on load (\\x1e -> \\n), so baselining the dirty-hash off the string you passed in marks untouched files dirty the instant they open -> spurious save prompts. Always baseline off area.text AFTER construction/load_text. (2) Dirty tracking must be content-hash based, not a flag, or undoing back to the original still claims modified. (3) TextArea binds ctrl+e to end-of-line, so an app-level \"ctrl+e\" binding silently does nothing while any TextArea has focus -> route app-global chords through RyuTUI._GLOBAL_ACTIONS/resolve_hotkey. (4) Backward search must anchor on min(selection.start, selection.end), not cursor_location (== selection END), or find_prev re-selects the match it is already on. (5) Preserve newlines: open with newline=\"\" and write area.text verbatim; TextArea keeps document.newline (CRLF) so LF-normalising on save corrupts CRLF files.",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "textarea",
+        "editor",
+        "dirty",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T03:00:57+00:00",
+      "ts_accessed": "2026-07-31T03:00:57+00:00",
+      "access_count": 0
     }
   }
 }

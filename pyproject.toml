@@ -11,7 +11,10 @@ dependencies = [
     "httpx>=0.24.0",
     "openai>=1.0.0",
     "PyYAML>=6.0",
-    "textual>=0.40.0",
+    # [syntax] pulls in tree-sitter + the grammar wheels. Without it the
+    # editor silently falls back to plain text — highlighting is not optional
+    # for a tool whose main job is reading code.
+    "textual[syntax]>=0.40.0",
     "pyperclip>=1.8.0",
 ]
 

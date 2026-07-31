@@ -32,6 +32,9 @@ in which one model directs another toward a goal.
 - **Multiple LLM backends** — OpenRouter, Google (Gemini), AWS Bedrock,
   Anthropic-on-AWS, and Claude Code (Claude Pro/Max subscription).
 - **Two front-ends** — a Textual TUI (`ryu` / `ryu-ai`) and a CLI (`ryu-cli`).
+- **Built-in editor** — tabbed, syntax-highlighted file editing inside the TUI:
+  undo/redo, find, go-to-line, atomic saves that preserve CRLF, unsaved-changes
+  prompts on close/quit, and automatic reload when the agent edits an open file.
 - **Task system** — hierarchical tasks stored as YAML files under `.ryu/tasks/`.
 - **Multi-agent orchestration** — a leader agent can create and dispatch
   sub-agents (in parallel) and they can recursively delegate further.
@@ -65,6 +68,33 @@ Launch the interactive TUI:
 ```bash
 ryu
 ```
+
+### TUI keys
+
+Press <kbd>F1</kbd> in the app for this list at any time.
+
+| Key | Action |
+| --- | --- |
+| `ctrl+q` | Quit (prompts to save open edits) |
+| `ctrl+p` | Go to file (fuzzy finder) |
+| `ctrl+b` | Toggle the file tree |
+| `ctrl+e` | Toggle editor / conversation |
+| `ctrl+n` / `ctrl+tab` | New session / next session |
+| `ctrl+,` | Settings |
+| `alt+h` / `alt+l` | Narrower / wider right panel (aliases `f5` / `f6`) |
+| `alt+j` / `alt+k` | Previous / next open file (aliases `f7` / `f8`) |
+
+In the editor:
+
+| Key | Action |
+| --- | --- |
+| `ctrl+s` | Save |
+| `ctrl+w` | Close tab (prompts if unsaved) |
+| `ctrl+f` / `f3` / `shift+f3` | Find / find next / find previous |
+| `ctrl+g` | Go to line |
+| `ctrl+r` | Reload from disk |
+| `ctrl+z` / `ctrl+y` | Undo / redo |
+| `esc` | Back to the conversation (the file stays open) |
 
 Use the CLI:
 

@@ -6,12 +6,12 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.containers import Horizontal, HorizontalScroll, ScrollableContainer, Vertical
 from textual.content import Content
 from textual.message import Message
 from textual.screen import ModalScreen
@@ -61,6 +61,30 @@ def _save_tui_settings(data: dict) -> None:
         _SETTINGS_PATH.write_text(_json.dumps(data, indent=2))
     except Exception:
         pass
+
+
+_KEY_HELP = """\
+global
+  ctrl+q      quit (prompts to save open edits)
+  ctrl+p      go to file (fuzzy finder)
+  ctrl+b      file tree
+  ctrl+e      toggle editor / conversation
+  ctrl+n      new session      ctrl+tab  next session
+  ctrl+,      settings         f1        this help
+  alt+h/alt+l narrower / wider right panel   (aliases f5 / f6)
+  alt+j/alt+k previous / next open file      (aliases f7 / f8)
+
+editor
+  ctrl+s      save             ctrl+w    close tab (prompts if unsaved)
+  ctrl+f      find             f3        find next    shift+f3  find previous
+  ctrl+g      go to line       ctrl+r    reload from disk
+  ctrl+z      undo             ctrl+y    redo         ctrl+shift+z  redo
+  ctrl+x/c/v  cut / copy / paste
+  esc         back to the conversation (the file stays open)
+
+conversation
+  enter       send             shift+enter  newline
+  ctrl+c      copy selection (click a block first)"""
 
 
 def _copy_to_system_clipboard(text: str) -> None:
@@ -456,36 +480,348 @@ class PaneHeader(Horizontal):
             pass
 
 
+# ── syntax highlighting ───────────────────────────────────────────────────────
+# Textual ships tree-sitter grammars for a fixed set of languages (see
+# `TextArea.available_languages`). Anything not in that set must fall back to
+# plain text *without* raising — hence the guarded assignment in `_make_area`.
+_EDITOR_LANG_MAP: dict[str, str] = {
+    ".py": "python", ".pyi": "python", ".pyw": "python",
+    ".md": "markdown", ".markdown": "markdown",
+    ".json": "json", ".jsonc": "json", ".ipynb": "json",
+    ".yml": "yaml", ".yaml": "yaml",
+    ".toml": "toml",
+    ".sh": "bash", ".bash": "bash", ".zsh": "bash", ".ksh": "bash",
+    ".rs": "rust",
+    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "javascript", ".tsx": "javascript",  # no ts grammar; js is close
+    ".html": "html", ".htm": "html",
+    ".css": "css", ".scss": "css", ".less": "css",
+    ".sql": "sql",
+    ".go": "go",
+    ".java": "java",
+    ".xml": "xml", ".svg": "xml", ".xsd": "xml", ".plist": "xml",
+    ".regex": "regex",
+}
+
+# Filenames (no useful suffix) that still have a known grammar.
+_EDITOR_NAME_MAP: dict[str, str] = {
+    "Dockerfile": "bash", "Makefile": "bash", ".bashrc": "bash",
+    ".bash_profile": "bash", ".zshrc": "bash", ".profile": "bash",
+    ".gitignore": "bash", "CMakeLists.txt": "bash",
+}
+
+
+def _detect_language(path: Path) -> str | None:
+    """Best-effort tree-sitter language name for *path* (None → plain text)."""
+    name = path.name
+    if name in _EDITOR_NAME_MAP:
+        return _EDITOR_NAME_MAP[name]
+    return _EDITOR_LANG_MAP.get(path.suffix.lower())
+
+
+def _ryu_editor_theme():
+    """A TextAreaTheme matching the app's palette.
+
+    Built lazily and defensively: rich/textual theme internals move between
+    versions, and a broken theme must never stop a file from opening.
+    """
+    try:
+        from rich.style import Style
+        from textual.widgets.text_area import TextAreaTheme
+    except Exception:
+        return None
+    try:
+        return TextAreaTheme(
+            name="ryu",
+            base_style=Style(color="#c8c8d4", bgcolor="#0e0e18"),
+            gutter_style=Style(color="#3a3a55", bgcolor="#0e0e18"),
+            cursor_style=Style(color="#0a0a12", bgcolor="#00ff88"),
+            cursor_line_style=Style(bgcolor="#141422"),
+            cursor_line_gutter_style=Style(color="#66aa88", bgcolor="#141422"),
+            bracket_matching_style=Style(bgcolor="#254840", bold=True),
+            selection_style=Style(bgcolor="#1a3328"),
+            syntax_styles={
+                "comment": Style(color="#55556a", italic=True),
+                "string": Style(color="#00cc88"),
+                "string.documentation": Style(color="#448866", italic=True),
+                "number": Style(color="#dd8866"),
+                "float": Style(color="#dd8866"),
+                "boolean": Style(color="#dd8866"),
+                "constant.builtin": Style(color="#dd8866"),
+                "keyword": Style(color="#66aaff"),
+                "keyword.function": Style(color="#66aaff"),
+                "keyword.return": Style(color="#66aaff"),
+                "keyword.operator": Style(color="#66aaff"),
+                "conditional": Style(color="#66aaff"),
+                "repeat": Style(color="#66aaff"),
+                "include": Style(color="#66aaff"),
+                "exception": Style(color="#ff6688"),
+                "operator": Style(color="#8899bb"),
+                "function": Style(color="#00ff88"),
+                "function.call": Style(color="#00ddaa"),
+                "method": Style(color="#00ff88"),
+                "method.call": Style(color="#00ddaa"),
+                "constructor": Style(color="#00ffcc"),
+                "class": Style(color="#ffcc66", bold=True),
+                "type": Style(color="#ffcc66"),
+                "type.builtin": Style(color="#ffcc66"),
+                "type.class": Style(color="#ffcc66", bold=True),
+                "tag": Style(color="#66aaff"),
+                "yaml.field": Style(color="#00ff88"),
+                "json.label": Style(color="#00ff88"),
+                "toml.type": Style(color="#ffcc66"),
+                "heading": Style(color="#00ff88", bold=True),
+                "heading.marker": Style(color="#448866"),
+                "bold": Style(bold=True),
+                "italic": Style(italic=True),
+                "strikethrough": Style(strike=True),
+                "link.uri": Style(color="#5599bb", underline=True),
+                "link.label": Style(color="#00ddaa"),
+                "list.marker": Style(color="#448866"),
+                "inline_code": Style(color="#00cc88"),
+                "punctuation.bracket": Style(color="#8899bb"),
+                "punctuation.delimiter": Style(color="#8899bb"),
+                "punctuation.special": Style(color="#dd8866"),
+            },
+        )
+    except Exception:
+        return None
+
+
+# Files above this size open read-only; the TextArea re-wraps the whole
+# document on every edit, so multi-MB buffers make typing unusable.
+_EDITOR_MAX_EDITABLE_BYTES = 2 * 1024 * 1024
+_EDITOR_MAX_OPEN_BYTES = 16 * 1024 * 1024
+
+
+class ConfirmScreen(ModalScreen):
+    """Generic modal question with 2-3 answers.
+
+    ``dismiss`` returns the id of the chosen action (e.g. "save", "discard",
+    "cancel"), or "cancel" when the user presses escape. Used for the
+    unsaved-changes prompts, which must never be dismissible into an
+    ambiguous state — escape always means "do nothing".
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", priority=True),
+    ]
+
+    def __init__(self, title: str, message: str, choices: list[tuple[str, str]], **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._title = title
+        self._message = message
+        self._choices = choices  # [(action_id, label), ...] — first is default
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            yield Static(self._title, id="confirm-title", markup=False)
+            yield Static(self._message, id="confirm-message", markup=False)
+            with Horizontal(id="confirm-btn-row"):
+                for action_id, label in self._choices:
+                    yield Button(label, id=f"confirm-{action_id}")
+
+    def on_mount(self) -> None:
+        if self._choices:
+            try:
+                self.query_one(f"#confirm-{self._choices[0][0]}", Button).focus()
+            except Exception:
+                pass
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id or ""
+        if btn_id.startswith("confirm-"):
+            self.dismiss(btn_id[len("confirm-"):])
+
+    def action_cancel(self) -> None:
+        self.dismiss("cancel")
+
+
+class EditorTab(Static):
+    """One clickable tab in the editor tab strip.
+
+    Clicking the label activates the document; clicking the trailing ``✕``
+    closes it (with the usual unsaved-changes prompt).
+    """
+
+    def __init__(self, doc_id: str, label: str, **kwargs) -> None:
+        super().__init__(label, markup=False, **kwargs)
+        self.doc_id = doc_id
+
+    def on_click(self, event) -> None:  # type: ignore[override]
+        event.stop()
+        panel = self.app.query_one("#editor", FileEditorPanel)
+        # The last two cells are the ✕ hit-box.
+        try:
+            close_zone = event.x >= self.size.width - 2
+        except Exception:
+            close_zone = False
+        if close_zone:
+            panel.request_close(self.doc_id)
+        else:
+            panel.activate(self.doc_id)
+
+
+class EditorPrompt(Input):
+    """The one-line find / go-to-line prompt docked under the editor."""
+
+    BINDINGS = [
+        Binding("escape", "close_prompt", "Close", priority=True),
+    ]
+
+    def action_close_prompt(self) -> None:
+        self.app.query_one("#editor", FileEditorPanel).close_prompt()
+
+
+class EditorDoc:
+    """Per-document state: identity, on-disk fingerprint, dirty tracking."""
+
+    __slots__ = ("eid", "mtime", "note", "path", "read_only", "saved_hash", "size")
+
+    def __init__(self, eid: str, path: Path, text: str, read_only: bool = False, note: str = "") -> None:
+        self.eid = eid
+        self.path = path
+        self.saved_hash = hash(text)
+        self.read_only = read_only
+        self.note = note
+        self.mtime, self.size = self._stat()
+
+    def _stat(self) -> tuple[float, int]:
+        try:
+            st = self.path.stat()
+            return st.st_mtime, st.st_size
+        except Exception:
+            return 0.0, 0
+
+    def mark_saved(self, text: str) -> None:
+        self.saved_hash = hash(text)
+        self.mtime, self.size = self._stat()
+
+    def changed_on_disk(self) -> bool:
+        """True when the file was modified behind our back (agent or editor)."""
+        mtime, size = self._stat()
+        if self.mtime == 0.0:
+            return False
+        return (mtime, size) != (self.mtime, self.size)
+
+
 class EditorArea(TextArea):
     """Editable code area for one open document.
 
-    Key handling:
-      ^S            save this document
-      esc           close this document (and reveal the next, or the chat)
-      alt+j (or f7)   page to the previous open document
-      alt+k (or f8)   page to the next open document
-      alt+h (or f5)   narrow the right panel
-      alt+l (or f6)   widen the right panel
-    These are dispatched by RyuTUI.dispatch_hotkey before the editor can
-    consume the key, so they work even while typing in this area.
+    Editor keys (handled in ``_on_key`` so they beat the terminal's habit of
+    inserting the literal character before a priority binding can fire):
+
+      ^S           save this document
+      ^W           close this document (prompts when unsaved)
+      ^R           reload from disk (prompts when unsaved)
+      ^F / f3      find in file / repeat last search
+      ^G           go to line
+      ^Z / ^Y      undo / redo  (also ^⇧Z for redo)
+      esc          leave the editor for the conversation (file stays open)
+      alt+j/alt+k  page to the previous / next open document
+      alt+h/alt+l  narrow / widen the right panel
+
+    esc deliberately does NOT close the document any more: making the most
+    reflexive key in the UI destructive was the single worst editing bug here.
     """
 
     BINDINGS = [
         Binding("ctrl+s", "save_file", "Save", priority=True),
+        Binding("ctrl+w", "close_file", "Close", priority=True),
+        Binding("ctrl+f", "find", "Find", priority=True),
+        Binding("f3", "find_next", "Find next", priority=True),
+        Binding("shift+f3", "find_prev", "Find prev", priority=True),
+        Binding("ctrl+g", "goto_line", "Go to line", priority=True),
+        Binding("ctrl+r", "reload_file", "Reload", priority=True),
+        Binding("ctrl+shift+z", "redo", "Redo", priority=True, show=False),
     ]
+
+    # Keys we intercept before TextArea's own handling. Mapped to panel methods.
+    _EDITOR_KEYS: ClassVar[dict[str, str]] = {
+        "ctrl+s": "save",
+        "ctrl+w": "request_close",
+        "ctrl+f": "open_find",
+        "f3": "find_next",
+        "shift+f3": "find_prev",
+        "ctrl+g": "open_goto",
+        "ctrl+r": "request_reload",
+    }
 
     def __init__(self, *args, doc_path: Path | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.doc_path: Path | None = doc_path
+        theme = _ryu_editor_theme()
+        if theme is not None:
+            try:
+                self.register_theme(theme)
+                self.theme = "ryu"
+            except Exception:
+                pass
+
+    # ── action aliases so the BINDINGS above also work ──────────────
+    def _panel(self) -> FileEditorPanel | None:
+        try:
+            return self.app.query_one("#editor", FileEditorPanel)
+        except Exception:
+            return None
 
     def action_save_file(self) -> None:
-        self.app.query_one("#editor", FileEditorPanel).save()
+        panel = self._panel()
+        if panel:
+            panel.save()
+
+    def action_close_file(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.request_close()
+
+    def action_reload_file(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.request_reload()
+
+    def action_find(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.open_find()
+
+    def action_find_next(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.find_next()
+
+    def action_find_prev(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.find_prev()
+
+    def action_goto_line(self) -> None:
+        panel = self._panel()
+        if panel:
+            panel.open_goto()
 
     async def _on_key(self, event) -> None:  # type: ignore[override]
         if event.key == "escape":
+            # Non-destructive: hand focus back to the conversation, keep the
+            # document open. (Closing lives on ^W, with a save prompt.)
             event.prevent_default()
             event.stop()
-            self.app.query_one("#editor", FileEditorPanel).close_current()
+            self.app.action_show_conversation()
+            return
+        if event.key == "ctrl+shift+z":
+            event.prevent_default()
+            event.stop()
+            self.redo()
+            return
+        method = self._EDITOR_KEYS.get(event.key)
+        if method is not None:
+            event.prevent_default()
+            event.stop()
+            panel = self._panel()
+            if panel is not None:
+                getattr(panel, method)()
             return
         # Panel-resize / document-paging hotkeys must win over the editor, which
         # would otherwise insert the literal punctuation char (VTE behaviour).
@@ -494,168 +830,655 @@ class EditorArea(TextArea):
         await super()._on_key(event)
 
 
-_EDITOR_LANG_MAP = {
-    ".py": "python", ".md": "markdown", ".json": "json", ".yml": "yaml",
-    ".yaml": "yaml", ".toml": "toml", ".sh": "bash", ".rs": "rust",
-    ".js": "javascript", ".ts": "typescript", ".html": "html",
-    ".css": "css", ".sql": "sql",
-}
-
-
 class FileEditorPanel(Vertical):
     """In-TUI multi-document editor.
 
-    Each opened file gets its own ``EditorArea`` stacked into an inner
-    ``ContentSwitcher`` so documents open "on top of each other". Paging
-    (alt+j / alt+k) flips between them; esc closes the visible one
-    and reveals the next (or the conversation when none remain).
+    Layout (top → bottom):
+      #editor-tabs     clickable tab strip, one tab per open document
+      #editor-switcher the visible document (a stack of EditorAreas)
+      #editor-prompt   find / go-to-line input (hidden unless in use)
+      #editor-status   path · language · Ln,Col · newline · state · key hints
+
+    Documents are never closed implicitly. ``request_close`` and the app-level
+    quit both route through an unsaved-changes prompt, so edits cannot be lost
+    by a stray keypress.
     """
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
-        # Ordered list of open documents: (editor_id, Path).
-        self._docs: list[tuple[str, Path]] = []
+        self._docs: list[EditorDoc] = []
         self._doc_seq = 0
+        # WE own "which document is active", not the ContentSwitcher.
+        # ``add_content(set_current=True)`` only applies once the new child has
+        # finished mounting, so reading ``switcher.current`` straight after an
+        # open returns None — which silently broke focus, the status line and
+        # every save/close that resolved "the current document".
+        self._active_id: str | None = None
+        self._last_query: str = ""
+        self._prompt_mode: str = ""   # "" | "find" | "goto"
+        self._suppress_prompt_change = False
 
     def compose(self) -> ComposeResult:
-        yield Static("(no file)", id="editor-path", markup=False)
+        yield HorizontalScroll(id="editor-tabs")
         yield ContentSwitcher(id="editor-switcher")
+        yield EditorPrompt(id="editor-prompt")
+        yield Static("(no file open)", id="editor-status", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#editor-prompt", EditorPrompt).display = False
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        # The status line trims itself to the pane width, so it has to be
+        # rebuilt whenever the centre column changes size (right-pane
+        # collapse/resize, terminal resize).
+        self._sync_status()
+        self._scroll_active_tab_into_view()
 
     # ── document model ──────────────────────────────────────────────
     @property
     def path(self) -> Path | None:
-        """Path of the currently-visible document (None when empty)."""
-        cur = self._current_id()
-        for eid, p in self._docs:
-            if eid == cur:
-                return p
-        return None
+        doc = self.current_doc
+        return doc.path if doc else None
 
     @property
     def open_count(self) -> int:
         return len(self._docs)
 
-    def _current_id(self) -> str | None:
-        try:
-            return self.query_one("#editor-switcher", ContentSwitcher).current
-        except Exception:
-            return None
+    @property
+    def current_doc(self) -> EditorDoc | None:
+        cur = self._current_id()
+        for doc in self._docs:
+            if doc.eid == cur:
+                return doc
+        return None
 
-    def _index_of(self, editor_id: str | None) -> int:
-        for i, (eid, _p) in enumerate(self._docs):
-            if eid == editor_id:
+    def _current_id(self) -> str | None:
+        return self._active_id
+
+    def _set_active(self, doc_id: str | None) -> None:
+        """Make *doc_id* the active document and show it.
+
+        We drive ``display`` ourselves instead of trusting the ``current``
+        reactive. Assigning ``current`` for a child that has not finished
+        mounting makes ContentSwitcher's watcher raise NoMatches *after* the
+        reactive has already been stored — so the watcher never runs again,
+        the new document keeps ``display = False``, and the editor renders as
+        an empty box with a correct tab strip and status line above it.
+        """
+        self._active_id = doc_id
+        self._apply_visibility()
+        # Re-apply once the mount settles, for the freshly-opened case.
+        self.call_after_refresh(self._apply_visibility)
+
+    def _apply_visibility(self) -> None:
+        try:
+            switcher = self.query_one("#editor-switcher", ContentSwitcher)
+        except Exception:
+            return
+        try:
+            switcher.set_reactive(ContentSwitcher.current, self._active_id)
+        except Exception:
+            pass
+        for child in switcher.children:
+            child.display = child.id == self._active_id
+
+    def _doc_by_id(self, doc_id: str | None) -> EditorDoc | None:
+        for doc in self._docs:
+            if doc.eid == doc_id:
+                return doc
+        return None
+
+    def _index_of(self, doc_id: str | None) -> int:
+        for i, doc in enumerate(self._docs):
+            if doc.eid == doc_id:
                 return i
         return -1
 
+    def _area(self, doc: EditorDoc | None) -> EditorArea | None:
+        if doc is None:
+            return None
+        try:
+            return self.query_one(f"#{doc.eid}", EditorArea)
+        except Exception:
+            return None
+
+    def is_dirty(self, doc: EditorDoc) -> bool:
+        """True when the buffer differs from what we last read/wrote.
+
+        Hash-compared rather than flag-based, so undoing back to the original
+        text correctly clears the modified marker.
+        """
+        area = self._area(doc)
+        if area is None:
+            return False
+        return hash(area.text) != doc.saved_hash
+
+    def dirty_docs(self) -> list[EditorDoc]:
+        return [d for d in self._docs if self.is_dirty(d)]
+
+    # ── opening ─────────────────────────────────────────────────────
     def load(self, path: Path) -> None:
-        """Open ``path`` in a new editor on top, or focus it if already open."""
-        path = Path(path)
-        switcher = self.query_one("#editor-switcher", ContentSwitcher)
-        # Already open? Just bring it to the front.
-        for eid, p in self._docs:
-            if p == path:
-                switcher.current = eid
-                self._sync_header()
-                self._focus_current()
+        """Open *path* in a new tab, or focus it if it is already open."""
+        try:
+            path = Path(path).resolve()
+        except Exception:
+            path = Path(path)
+        for doc in self._docs:
+            if doc.path == path:
+                self.activate(doc.eid)
                 return
+
+        text, read_only, note = self._read_file(path)
         self._doc_seq += 1
         eid = f"editor-doc-{self._doc_seq}"
-        try:
-            text = path.read_text()
-        except Exception as e:
-            text = f"(could not read {path}: {e})"
-        try:
-            language = _EDITOR_LANG_MAP.get(path.suffix.lower())
-        except Exception:
-            language = None
-        area = EditorArea(
-            text,
-            id=eid,
-            doc_path=path,
-            show_line_numbers=True,
-            soft_wrap=False,
-            tab_behavior="indent",
-        )
-        switcher.add_content(area, set_current=True)
-        try:
-            area.language = language
-        except Exception:
-            area.language = None  # tree-sitter grammar unavailable — plain text
-        self._docs.append((eid, path))
-        self._sync_header()
-        self._focus_current()
+        area = self._make_area(eid, path, text, read_only)
+        # Baseline the dirty-hash off the TEXTAREA's text, not the string we
+        # handed it: TextArea normalises stray control characters (\x1e -> \n),
+        # so hashing the pre-load text marks such files dirty the instant they
+        # open, and the close prompt then fires on a file nobody edited.
+        doc = EditorDoc(eid, path, area.text, read_only=read_only, note=note)
+        self.query_one("#editor-switcher", ContentSwitcher).add_content(area)
+        self._docs.append(doc)
+        self._set_active(eid)
+        self._rebuild_tabs()
+        self._sync_status()
+        # Reveal the editor BEFORE focusing: a widget inside a hidden
+        # ContentSwitcher slot cannot take focus, and the mount itself only
+        # completes on the next refresh — so do the focus after one.
+        self.app._show_view("editor")
 
-    def close_current(self) -> None:
-        """Close the visible document; reveal the next or fall back to chat."""
-        cur = self._current_id()
-        idx = self._index_of(cur)
-        if idx < 0:
-            self.app._show_view("conversation")
-            return
-        switcher = self.query_one("#editor-switcher", ContentSwitcher)
-        eid, _p = self._docs.pop(idx)
+        def _settle() -> None:
+            # TextArea applies the `language` reactive on mount, so the status
+            # line would otherwise report "text" for the first frame.
+            self._focus_current()
+            self._sync_status()
+
+        self.call_after_refresh(_settle)
+        if note:
+            self.app.notify(note, timeout=3.0)
+
+    def _read_file(self, path: Path) -> tuple[str, bool, str]:
+        """Return (text, read_only, note) for *path*, never raising."""
         try:
-            switcher.get_child_by_id(eid).remove()
+            size = path.stat().st_size
+        except Exception as e:
+            return (f"(could not stat {path}: {e})", True, f"Cannot open {path.name}")
+        if size > _EDITOR_MAX_OPEN_BYTES:
+            return (
+                f"({path.name} is {size / 1048576:.1f} MB — too large to open)",
+                True,
+                f"{path.name} is too large to open ({size / 1048576:.1f} MB)",
+            )
+        try:
+            raw = path.read_bytes()
+        except Exception as e:
+            return (f"(could not read {path}: {e})", True, f"Cannot read {path.name}: {e}")
+        if self._looks_binary(raw):
+            return (
+                f"({path.name} looks like a binary file — opened read-only)",
+                True,
+                f"{path.name} is binary — opened read-only",
+            )
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return (
+                f"({path.name} is not valid UTF-8 — opened read-only)",
+                True,
+                f"{path.name} is not valid UTF-8 — opened read-only",
+            )
+        if size > _EDITOR_MAX_EDITABLE_BYTES:
+            return (text, True, f"{path.name} is {size / 1048576:.1f} MB — opened read-only")
+        return (text, False, "")
+
+    @staticmethod
+    def _looks_binary(raw: bytes) -> bool:
+        """Heuristic binary sniff over the first block.
+
+        A NUL byte is decisive. Beyond that we count control characters that
+        never appear in real source (everything below 0x20 except tab, LF, CR,
+        and form feed): more than 1% of the sample means it is not text. A
+        pure null-byte test is not enough — random binary often has none, and
+        such a file would otherwise open as a wall of replacement characters.
+        """
+        sample = raw[:8192]
+        if not sample:
+            return False
+        if b"\x00" in sample:
+            return True
+        allowed = {0x09, 0x0A, 0x0C, 0x0D, 0x1B}
+        ctrl = sum(1 for b in sample if b < 0x20 and b not in allowed)
+        return ctrl / len(sample) > 0.01
+
+    def _make_area(self, eid: str, path: Path, text: str, read_only: bool) -> EditorArea:
+        language = _detect_language(path)
+        kwargs: dict[str, Any] = {
+            "id": eid,
+            "doc_path": path,
+            "show_line_numbers": True,
+            "soft_wrap": False,
+            "tab_behavior": "indent",
+            "read_only": read_only,
+        }
+        try:
+            return EditorArea(text, language=language, **kwargs)  # type: ignore[arg-type]
         except Exception:
-            pass
-        if not self._docs:
-            switcher.current = None
-            self._sync_header()
-            self.app._show_view("conversation")
+            # tree-sitter grammar unavailable for this language → plain text.
+            return EditorArea(text, **kwargs)  # type: ignore[arg-type]
+
+    # ── navigation ──────────────────────────────────────────────────
+    def activate(self, doc_id: str) -> None:
+        if self._doc_by_id(doc_id) is None:
             return
-        # Reveal the neighbour that took this slot (or the new last one).
-        new_idx = min(idx, len(self._docs) - 1)
-        switcher.current = self._docs[new_idx][0]
-        self._sync_header()
-        self._focus_current()
+        self._set_active(doc_id)
+        self.close_prompt()
+        self._rebuild_tabs()
+        self._sync_status()
+        self.app._show_view("editor")
+        self.call_after_refresh(self._focus_current)
 
     def page(self, delta: int) -> None:
         """Flip to the next (+1) / previous (-1) open document, wrapping."""
         if len(self._docs) <= 1:
             return
-        cur = self._current_id()
-        idx = self._index_of(cur)
-        if idx < 0:
-            idx = 0
-        new_idx = (idx + delta) % len(self._docs)
-        self.query_one("#editor-switcher", ContentSwitcher).current = self._docs[new_idx][0]
-        self._sync_header()
-        self._focus_current()
+        idx = max(self._index_of(self._current_id()), 0)
+        self.activate(self._docs[(idx + delta) % len(self._docs)].eid)
 
     def _focus_current(self) -> None:
-        cur = self._current_id()
-        if cur is None:
+        area = self._area(self.current_doc)
+        if area is not None:
+            try:
+                area.focus()
+            except Exception:
+                pass
+
+    # ── closing ─────────────────────────────────────────────────────
+    def request_close(self, doc_id: str | None = None) -> None:
+        """Close a document, prompting first when it has unsaved edits."""
+        doc = self._doc_by_id(doc_id) if doc_id else self.current_doc
+        if doc is None:
+            self.app._show_view("conversation")
+            return
+        if not self.is_dirty(doc):
+            self._close_doc(doc)
+            return
+
+        def _answered(choice: str | None) -> None:
+            if choice == "save":
+                if self.save(doc, prompt_on_conflict=False):
+                    self._close_doc(doc)
+            elif choice == "discard":
+                self._close_doc(doc)
+            # "cancel" / None → keep the document open
+
+        self.app.push_screen(
+            ConfirmScreen(
+                "Unsaved changes",
+                f"{doc.path.name} has unsaved changes.\nSave before closing?",
+                [("save", "Save"), ("discard", "Discard"), ("cancel", "Cancel")],
+            ),
+            _answered,
+        )
+
+    def close_all(self) -> None:
+        for doc in list(self._docs):
+            self._close_doc(doc)
+
+    def _close_doc(self, doc: EditorDoc) -> None:
+        idx = self._index_of(doc.eid)
+        if idx < 0:
+            return
+        was_current = self._current_id() == doc.eid
+        self._docs.pop(idx)
+        if was_current:
+            # Point the switcher somewhere valid *before* removing the child,
+            # otherwise ContentSwitcher renders an empty slot with a stale id.
+            self._set_active(self._docs[min(idx, len(self._docs) - 1)].eid if self._docs else None)
+        try:
+            self.query_one("#editor-switcher", ContentSwitcher).get_child_by_id(doc.eid).remove()
+        except Exception:
+            pass
+        self.close_prompt()
+        self._rebuild_tabs()
+        self._sync_status()
+        if not self._docs:
+            self.app._show_view("conversation")
+        elif was_current:
+            self._focus_current()
+
+    # ── saving ──────────────────────────────────────────────────────
+    def save(self, doc: EditorDoc | None = None, *, prompt_on_conflict: bool = True) -> bool:
+        """Write the buffer to disk. Returns True on success.
+
+        Writes atomically (temp file + replace) so a crash mid-write cannot
+        truncate the user's source, and preserves the file's original line
+        endings because TextArea keeps the document newline it detected.
+        """
+        doc = doc or self.current_doc
+        if doc is None:
+            self.app.notify("No file open to save.", timeout=1.5)
+            return False
+        area = self._area(doc)
+        if area is None:
+            return False
+        if doc.read_only:
+            self.app.notify(f"{doc.path.name} is read-only.", severity="warning", timeout=2.0)
+            return False
+        if not self.is_dirty(doc) and not doc.changed_on_disk():
+            self.app.notify(f"{doc.path.name} — no changes.", timeout=1.0)
+            return True
+        if prompt_on_conflict and doc.changed_on_disk():
+            def _answered(choice: str | None) -> None:
+                if choice == "overwrite":
+                    self.save(doc, prompt_on_conflict=False)
+                elif choice == "reload":
+                    self.reload(doc)
+
+            self.app.push_screen(
+                ConfirmScreen(
+                    "File changed on disk",
+                    f"{doc.path.name} was modified outside the editor\n"
+                    f"(most likely by the agent).\nOverwrite it with your version?",
+                    [("overwrite", "Overwrite"), ("reload", "Reload"), ("cancel", "Cancel")],
+                ),
+                _answered,
+            )
+            return False
+        return self._write(doc, area.text)
+
+    def _write(self, doc: EditorDoc, text: str) -> bool:
+        tmp = doc.path.with_name(doc.path.name + ".ryu-tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+            os.replace(tmp, doc.path)
+        except Exception as e:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self.app.notify(f"Save failed: {e}", severity="error", timeout=4.0)
+            return False
+        doc.mark_saved(text)
+        self._rebuild_tabs()
+        self._sync_status()
+        self.app.notify(f"Saved {doc.path.name}", timeout=1.5)
+        return True
+
+    def save_all(self) -> int:
+        saved = 0
+        for doc in list(self._docs):
+            if self.is_dirty(doc) and not doc.read_only and self.save(doc, prompt_on_conflict=False):
+                saved += 1
+        self.app.notify(f"Saved {saved} file(s)." if saved else "Nothing to save.", timeout=1.5)
+        return saved
+
+    # ── reloading ───────────────────────────────────────────────────
+    def request_reload(self, doc: EditorDoc | None = None) -> None:
+        doc = doc or self.current_doc
+        if doc is None:
+            return
+        if not self.is_dirty(doc):
+            self.reload(doc)
+            return
+
+        def _answered(choice: str | None) -> None:
+            if choice == "discard":
+                self.reload(doc)
+
+        self.app.push_screen(
+            ConfirmScreen(
+                "Discard changes?",
+                f"Reloading {doc.path.name} from disk will discard your unsaved edits.",
+                [("cancel", "Cancel"), ("discard", "Discard & reload")],
+            ),
+            _answered,
+        )
+
+    def reload(self, doc: EditorDoc | None = None, *, quiet: bool = False) -> None:
+        doc = doc or self.current_doc
+        area = self._area(doc)
+        if doc is None or area is None:
+            return
+        text, read_only, note = self._read_file(doc.path)
+        cursor = area.cursor_location
+        scroll = area.scroll_y
+        area.read_only = read_only
+        area.load_text(text)
+        doc.read_only = read_only
+        doc.note = note
+        # Baseline off area.text (post-normalisation) — see load().
+        doc.mark_saved(area.text)
+        try:
+            line = min(cursor[0], max(0, area.document.line_count - 1))
+            area.cursor_location = (line, 0)
+            area.scroll_y = scroll
+        except Exception:
+            pass
+        self._rebuild_tabs()
+        self._sync_status()
+        if not quiet:
+            self.app.notify(f"Reloaded {doc.path.name}", timeout=1.5)
+
+    def reload_if_unmodified(self, path: Path) -> None:
+        """Pick up an out-of-band write (agent edit) when the tab is clean.
+
+        Silent by design: this fires from a background poll, and a toast every
+        time the agent touches an open file would be pure noise.
+        """
+        try:
+            path = Path(path).resolve()
+        except Exception:
+            return
+        for doc in self._docs:
+            if doc.path == path and doc.changed_on_disk() and not self.is_dirty(doc):
+                self.reload(doc, quiet=True)
+                return
+
+    # ── find / go-to-line ───────────────────────────────────────────
+    def open_find(self) -> None:
+        self._open_prompt("find", "Find: ", self._last_query)
+
+    def open_goto(self) -> None:
+        self._open_prompt("goto", "Go to line: ", "")
+
+    def _open_prompt(self, mode: str, placeholder: str, value: str) -> None:
+        if self.current_doc is None:
+            return
+        prompt = self.query_one("#editor-prompt", EditorPrompt)
+        self._prompt_mode = mode
+        self._suppress_prompt_change = True
+        prompt.placeholder = placeholder
+        prompt.value = value
+        self._suppress_prompt_change = False
+        prompt.display = True
+        prompt.focus()
+        if value:
+            prompt.action_end()
+
+    def close_prompt(self) -> None:
+        self._prompt_mode = ""
+        try:
+            prompt = self.query_one("#editor-prompt", EditorPrompt)
+        except Exception:
+            return
+        if prompt.display:
+            prompt.display = False
+            self._focus_current()
+
+    @on(Input.Submitted, "#editor-prompt")
+    def _prompt_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        value = event.value.strip()
+        mode = self._prompt_mode
+        self.close_prompt()
+        if mode == "find" and value:
+            self._last_query = value
+            self.find_next()
+        elif mode == "goto" and value:
+            self.goto_line(value)
+
+    def goto_line(self, spec: str) -> None:
+        area = self._area(self.current_doc)
+        if area is None:
             return
         try:
-            self.query_one(f"#{cur}", EditorArea).focus()
+            line = int(spec)
+        except ValueError:
+            self.app.notify(f"Not a line number: {spec}", severity="warning", timeout=2.0)
+            return
+        last = max(0, area.document.line_count - 1)
+        target = min(max(0, line - 1), last)
+        area.cursor_location = (target, 0)
+        try:
+            area.scroll_cursor_visible(center=True)
+        except Exception:
+            pass
+        self._sync_status()
+
+    def find_next(self) -> None:
+        self._find(1)
+
+    def find_prev(self) -> None:
+        self._find(-1)
+
+    def _find(self, direction: int) -> None:
+        area = self._area(self.current_doc)
+        if area is None:
+            return
+        query = self._last_query
+        if not query:
+            self.open_find()
+            return
+        try:
+            from textual.widgets.text_area import Selection
+        except Exception:
+            return
+        lines = area.document.lines
+        needle = query.lower()
+        n = len(lines)
+        if n == 0:
+            return
+        # Anchor on the START of the current selection in BOTH directions.
+        # Anchoring forward-search on the cursor (== selection end) and
+        # backward-search on that same cursor made find_prev re-select the
+        # match it was already sitting on, so f3/shift+f3 never went back.
+        sel = area.selection
+        row, col = min(sel.start, sel.end)
+        # Walk every line once from the anchor, then wrap onto the anchor line
+        # again (step == n) so matches before the cursor are still reachable.
+        for step in range(n + 1):
+            if direction > 0:
+                r = (row + step) % n
+                # First match strictly after the current one on the anchor line.
+                begin = col + 1 if step == 0 else 0
+                idx = lines[r].lower().find(needle, min(begin, len(lines[r])))
+            else:
+                r = (row - step) % n
+                # Last match strictly BEFORE the current one on the anchor line.
+                hay = lines[r].lower()
+                limit = col if step == 0 else len(hay)
+                idx = hay.rfind(needle, 0, max(0, limit + len(needle) - 1))
+            if idx >= 0:
+                area.selection = Selection((r, idx), (r, idx + len(query)))
+                try:
+                    area.scroll_cursor_visible(center=True)
+                except Exception:
+                    pass
+                self._sync_status()
+                return
+        self.app.notify(f"Not found: {query}", severity="warning", timeout=2.0)
+
+    # ── chrome ──────────────────────────────────────────────────────
+    def _rebuild_tabs(self) -> None:
+        """Re-render the tab strip. Cheap: at most a handful of open docs."""
+        try:
+            strip = self.query_one("#editor-tabs", HorizontalScroll)
+        except Exception:
+            return
+        try:
+            strip.remove_children()
+        except Exception:
+            return
+        cur = self._current_id()
+        strip.display = bool(self._docs)
+        tabs = []
+        for doc in self._docs:
+            marker = "●" if self.is_dirty(doc) else ("◈" if doc.read_only else "")
+            label = f" {marker}{' ' if marker else ''}{doc.path.name} ✕ "
+            tab = EditorTab(doc.eid, label, classes="editor-tab")
+            tab.set_class(doc.eid == cur, "active")
+            tab.set_class(self.is_dirty(doc), "dirty")
+            tabs.append(tab)
+        if tabs:
+            strip.mount_all(tabs)
+            # Keep the active tab on screen when many files are open.
+            self.call_after_refresh(self._scroll_active_tab_into_view)
+
+    def _scroll_active_tab_into_view(self) -> None:
+        try:
+            strip = self.query_one("#editor-tabs", HorizontalScroll)
+            for tab in strip.query(EditorTab):
+                if tab.doc_id == self._active_id:
+                    strip.scroll_to_widget(tab, animate=False)
+                    return
         except Exception:
             pass
 
-    def _sync_header(self) -> None:
-        path = self.path
-        header = self.query_one("#editor-path", Static)
-        if path is None:
-            header.update("(no file)")
-            return
-        idx = self._index_of(self._current_id())
-        pager = f"[{idx + 1}/{len(self._docs)}]" if len(self._docs) > 1 else ""
-        hint = "^S save · esc close · alt+j/alt+k page" if len(self._docs) > 1 else "^S save · esc close"
-        header.update(f"{pager} {path}  —  {hint}".strip())
-
-    def save(self) -> None:
-        path = self.path
-        cur = self._current_id()
-        if not path or cur is None:
-            return
+    def _sync_status(self) -> None:
         try:
-            area = self.query_one(f"#{cur}", EditorArea)
+            status = self.query_one("#editor-status", Static)
         except Exception:
             return
+        doc = self.current_doc
+        if doc is None:
+            status.update("(no file open)  —  ctrl+p go to file · ctrl+b file tree")
+            return
+        area = self._area(doc)
+        row, col = (area.cursor_location if area else (0, 0))
+        lang = (getattr(area, "language", None) or "text") if area else "text"
+        newline = "CRLF" if (area and getattr(area.document, "newline", "\n") == "\r\n") else "LF"
+        state = []
+        if doc.read_only:
+            state.append("read-only")
+        if self.is_dirty(doc):
+            state.append("modified")
         try:
-            path.write_text(area.text)
-            self.app.notify(f"Saved {path.name}", timeout=1.5)
-        except Exception as e:
-            self.app.notify(f"Save failed: {e}", severity="error", timeout=3.0)
+            shown = doc.path.relative_to(Path.cwd())
+        except Exception:
+            shown = doc.path
+        bits = [str(shown), lang, f"Ln {row + 1}, Col {col + 1}", newline]
+        if state:
+            bits.append(" · ".join(state))
+        if len(self._docs) > 1:
+            bits.append(f"{self._index_of(doc.eid) + 1}/{len(self._docs)}")
+        # Degrade gracefully instead of letting the pane clip mid-word: shed
+        # the key hints, then the lower-value fields, until it fits.
+        # Trust the live width once layout has run; 80 is only the pre-layout
+        # guess. Do NOT floor this at a "reasonable" minimum — the centre
+        # column really can be a handful of cells wide when the right panel is
+        # dragged out, and flooring it puts the overflow back.
+        width = status.size.width or 80
+        hints = "^S save · ^W close · ^F find · ^G line · ^Z undo · esc chat"
+        full = "  │  ".join(bits) + "   —   " + hints
+        if len(full) > width:
+            full = "  │  ".join(bits)
+        while len(full) > width and len(bits) > 1:
+            # Drop from the middle out; the path and the cursor matter most.
+            bits.pop(1 if len(bits) > 2 else -1)
+            full = "  │  ".join(bits)
+        status.update(_ellipsize(full, width))
+
+    @on(TextArea.Changed)
+    def _doc_changed(self, event: TextArea.Changed) -> None:
+        if isinstance(event.text_area, EditorArea):
+            self._rebuild_tabs()
+            self._sync_status()
+
+    @on(TextArea.SelectionChanged)
+    def _doc_selection_changed(self, event: TextArea.SelectionChanged) -> None:
+        if isinstance(event.text_area, EditorArea):
+            self._sync_status()
 
 
 class FileTreePanel(Vertical):
@@ -1409,11 +2232,54 @@ class RyuTUI(App):
         height: 1fr;
     }
 
-    #editor-path {
+    /* ── editor: tab strip / document / prompt / status ─────── */
+    #editor-tabs {
         height: 1;
+        background: #12121e;
+        scrollbar-size: 0 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+
+    .editor-tab {
+        width: auto;
+        height: 1;
+        background: #12121e;
+        color: #666688;
+        border-right: vkey #252535;
+    }
+
+    .editor-tab:hover {
+        background: #1a1a2e;
+        color: #c8c8d4;
+    }
+
+    .editor-tab.dirty {
+        color: #cc8800;
+    }
+
+    .editor-tab.active {
+        background: #1a3328;
         color: #00ff88;
+        text-style: bold;
+    }
+
+    .editor-tab.active.dirty {
+        color: #ffaa00;
+    }
+
+    #editor-status {
+        height: 1;
+        color: #66aa88;
         background: #12121e;
         padding: 0 1;
+    }
+
+    #editor-prompt {
+        height: 3;
+        border: solid #00ff88;
+        background: #12121e;
+        color: #c8c8d4;
     }
 
     #editor-switcher {
@@ -1422,12 +2288,66 @@ class RyuTUI(App):
 
     EditorArea {
         height: 1fr;
-        border: solid #252535;
+        border: none;
         background: #0e0e18;
+        scrollbar-size: 1 1;
     }
 
     EditorArea:focus {
+        border: none;
+    }
+
+    /* ── confirm modal (unsaved changes, disk conflicts) ────── */
+    ConfirmScreen {
+        align: center middle;
+        background: #0a0a12cc;
+    }
+
+    #confirm-box {
+        width: 62;
+        height: auto;
         border: solid #00ff88;
+        background: #0e0e18;
+        padding: 1 2;
+    }
+
+    #confirm-title {
+        width: 100%;
+        height: 1;
+        color: #00ff88;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #confirm-message {
+        width: 100%;
+        height: auto;
+        color: #c8c8d4;
+        margin-bottom: 1;
+    }
+
+    #confirm-btn-row {
+        height: 3;
+        align-horizontal: right;
+    }
+
+    #confirm-btn-row Button {
+        min-width: 12;
+        margin-left: 1;
+        background: #1a1a2e;
+        color: #888899;
+        border: solid #333355;
+    }
+
+    #confirm-btn-row Button:focus {
+        background: #1a3328;
+        color: #00ff88;
+        border: solid #00ff88;
+    }
+
+    #confirm-btn-row Button:hover {
+        background: #252535;
+        color: #c8c8d4;
     }
 
     AgentTranscript {
@@ -1715,11 +2635,15 @@ class RyuTUI(App):
     """
 
     BINDINGS = [
-        Binding("ctrl+d", "quit", "Quit"),
-        Binding("ctrl+q", "quit", "Quit"),
+        # ctrl+d used to quit — but it is also "delete char / EOF" muscle
+        # memory and sits one key from ctrl+s, so a slip killed the app (and
+        # any unsaved editor buffers) instantly. Quit is ctrl+q only, and it
+        # now routes through the unsaved-changes prompt.
+        Binding("ctrl+q", "request_quit", "Quit", priority=True),
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
+        Binding("f1", "show_help", "Keys"),
         # ── Right-panel resize & file paging — ONE robust scheme ────────────
         # We standardise on **alt+<letter>** as the primary chord and the
         # **function keys** as aliases. Rationale, learned the hard way:
@@ -1919,6 +2843,14 @@ class RyuTUI(App):
             tree = self.query_one("#nav-tree", NavTree)
         except Exception:
             return
+        # The agent writes files out-of-band; pick those edits up in any tab
+        # the user hasn't touched, so the editor never shows a stale buffer.
+        try:
+            editor = self.query_one("#editor", FileEditorPanel)
+            for doc in list(editor._docs):
+                editor.reload_if_unmodified(doc.path)
+        except Exception:
+            pass
         # Don't disturb the user mid-navigation.
         if tree.has_focus:
             return
@@ -2025,10 +2957,57 @@ class RyuTUI(App):
         switcher = self.query_one("#center", ContentSwitcher)
         if switcher.current == "editor":
             self._show_view("conversation")
-        elif self.query_one("#editor", FileEditorPanel).path is not None:
+        elif self.query_one("#editor", FileEditorPanel).open_count:
             self._show_view("editor")
         else:
-            self.notify("No file open — pick one from the file tree (ctrl+b)", timeout=2.0)
+            self.notify("No file open — ctrl+p to find one, ctrl+b for the tree", timeout=2.0)
+
+    # ── quitting: never lose unsaved editor buffers ────────────────────
+    def action_request_quit(self) -> None:
+        """Ctrl+Q — quit, prompting if any editor buffer is dirty."""
+        try:
+            editor = self.query_one("#editor", FileEditorPanel)
+            dirty = editor.dirty_docs()
+        except Exception:
+            dirty = []
+        if not dirty:
+            self.exit()
+            return
+        names = ", ".join(d.path.name for d in dirty[:5])
+        if len(dirty) > 5:
+            names += f", +{len(dirty) - 5} more"
+
+        def _answered(choice: str | None) -> None:
+            if choice == "save":
+                editor.save_all()
+                if not editor.dirty_docs():
+                    self.exit()
+                else:
+                    self.notify("Some files could not be saved — not quitting.", severity="error")
+            elif choice == "discard":
+                self.exit()
+
+        self.push_screen(
+            ConfirmScreen(
+                "Unsaved changes",
+                f"{len(dirty)} file(s) have unsaved changes:\n{names}\n\nSave before quitting?",
+                [("save", "Save & quit"), ("discard", "Quit anyway"), ("cancel", "Cancel")],
+            ),
+            _answered,
+        )
+
+    def action_save_file(self) -> None:
+        """Ctrl+S from anywhere — save the visible document if the editor is up."""
+        try:
+            editor = self.query_one("#editor", FileEditorPanel)
+        except Exception:
+            return
+        if editor.open_count:
+            editor.save()
+
+    def action_show_help(self) -> None:
+        """F1 — the keyboard reference, as a conversation card (always current)."""
+        self._add_summary_card(_KEY_HELP, title="keys")
 
     def action_find_file(self) -> None:
         """Ctrl+P — pop the fuzzy file finder; open the chosen file."""
@@ -2038,10 +3017,12 @@ class RyuTUI(App):
         self.push_screen(FileFinderScreen(Path.cwd()), _opened)
 
     def _open_file_path(self, path: Path) -> None:
-        """Open a file in the (multi-document) editor and reveal it."""
-        editor = self.query_one("#editor", FileEditorPanel)
-        editor.load(path)
-        self._show_view("editor")
+        """Open a file in the (multi-document) editor and reveal it.
+
+        ``load`` reveals the editor and takes focus itself (it has to — focus
+        can only land once the new EditorArea has actually mounted).
+        """
+        self.query_one("#editor", FileEditorPanel).load(path)
 
     def _apply_right_width(self, *, announce: bool = False) -> None:
         """Push ``self._right_width`` onto the right column and force a relayout."""
@@ -2096,6 +3077,19 @@ class RyuTUI(App):
         "f8": "page_editor_next",
     }
 
+    # App-global chords that a focused TextArea would otherwise eat.
+    # TextArea binds ctrl+e to "end of line" (emacs habit), which meant the
+    # advertised "ctrl+e = editor" simply did nothing while the chat input had
+    # focus — i.e. almost always. These are dispatched ahead of the widget so
+    # the documented key does the documented thing everywhere. Line-end is
+    # still reachable with the End key.
+    _GLOBAL_ACTIONS: ClassVar[dict[str, str]] = {
+        "ctrl+e": "toggle_editor",
+        "ctrl+b": "toggle_files",
+        "ctrl+p": "find_file",
+        "f1": "show_help",
+    }
+
     # alt+<letter> as it may surface on terminals that report the raw char
     # plus the meta flag rather than the canonical "alt+x" key name.
     _ALT_CHAR_ACTIONS: dict[str, str] = {
@@ -2113,6 +3107,9 @@ class RyuTUI(App):
              alt-chords as ESC-prefixed characters without a named combo.
         """
         action = cls._PANEL_PAGE_ACTIONS.get(event.key)
+        if action is not None:
+            return action
+        action = cls._GLOBAL_ACTIONS.get(event.key)
         if action is not None:
             return action
         key = getattr(event, "key", "") or ""

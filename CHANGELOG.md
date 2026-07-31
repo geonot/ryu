@@ -1,4 +1,102 @@
 # Changelog
+- **[227]** (2026-07-31) Full editor pass: tabs, save/close semantics, undo, syntax highlighting, usability
+
+The in-TUI editor was a multi-document stack with no way to see what was
+open, no dirty tracking, and no confirmation anywhere. Rewritten end to end.
+
+Data-loss bugs fixed (each of these silently destroyed work):
+
+1. `esc` closed the document outright. The most reflexive key in the UI was
+   destructive and discarded unsaved edits without asking. `esc` now just
+   returns to the conversation; closing is `ctrl+w`, with a save prompt.
+2. Nothing ever asked to save. Closing a tab, and quitting the app, now
+   route through a Save / Discard / Cancel modal (`ConfirmScreen`).
+3. `ctrl+d` quit the app. It is EOF/delete muscle memory and sits one key
+   from `ctrl+s`. Quit is `ctrl+q` only, and it honours the save prompt.
+4. Saving rewrote CRLF files as LF. Writes now open with `newline=""` and
+   emit the buffer verbatim, preserving the detected line ending.
+5. Saves were non-atomic — a failure mid-write truncated the source. Writes
+   go to a temp file and `os.replace()` onto the target.
+6. The agent and the editor clobbered each other. Each doc fingerprints
+   (mtime, size); a clean buffer silently reloads when the agent rewrites
+   the file, and a save onto a changed file prompts Overwrite / Reload.
+
+Rendering bug: the document body did not draw at all in some open paths.
+`ContentSwitcher.watch_current` raises `NoMatches` when the child has not
+finished mounting — *after* storing the reactive — so the watcher never
+re-ran and the document kept `display = False`. The editor rendered as an
+empty box beneath a perfectly correct tab strip and status line. The panel
+now owns `_active_id` and drives child visibility itself. The same
+mount-ordering issue left `current_doc` as `None` immediately after open,
+which broke focus, save, close and the status line.
+
+New in the editor:
+
+- Tab strip: one clickable tab per open file, `●` dirty marker, `◈`
+  read-only marker, click the label to switch or the `✕` to close.
+- Syntax highlighting for 15 languages via `textual[syntax]`, with a theme
+  matching the app palette. `tree-sitter` was never a declared dependency,
+  so highlighting had been silently dead; it is now required.
+- Dirty tracking is content-hash based, so undoing back to the original
+  text correctly clears the modified marker.
+- Find (`ctrl+f`, `f3`, `shift+f3`), case-insensitive and wrapping, and
+  go-to-line (`ctrl+g`). Backward search anchors on the selection start —
+  anchoring on the cursor (the selection *end*) made `find_prev` re-select
+  the match it was already sitting on.
+- Status line: path, language, `Ln/Col`, LF/CRLF, read-only + modified
+  state, tab position, and the key hints.
+- Binary and non-UTF-8 files open read-only instead of as mojibake; files
+  over 2 MB open read-only, over 16 MB are refused.
+- `ctrl+r` reloads from disk (prompting when dirty).
+
+Usability:
+
+- `ctrl+e` / `ctrl+b` / `ctrl+p` / `f1` now work while a `TextArea` has
+  focus. `TextArea` binds `ctrl+e` to end-of-line, so the documented
+  "ctrl+e = editor" had been doing nothing whenever the chat input was
+  focused — i.e. almost always.
+- `f1` shows the keyboard reference; README documents all bindings.
+
+31 editor tests added in `tests/test_tui_editor.py` (403 total, all green).
+
+- **[226]** (2026-07-31 02:20) Fix right-pane content not reflowing on resize; verify prompt-cache strategy
+
+TUI resize bug (alt+h/alt+l, f5/f6 changed pane geometry but not its text).
+Three independent root causes, all fixed:
+
+1. Hard-coded truncation — task titles cut at [:26], agent names [:16],
+   session names [:18], independent of pane width, so widening never
+   revealed more text. Replaced with _ellipsize(text, width) driven by
+   _pane_content_width(), which reads the widget's live size and falls
+   back to app._right_width before first layout.
+
+2. Stale change-detection cache — refresh_tasks/refresh_agents early-return
+   when the task/agent signature is unchanged. Width was not part of the
+   signature, so a resize never triggered a rebuild. Width is now the first
+   element of both signatures.
+
+3. No resize propagation — _apply_right_width set styles and called
+   refresh(layout=True), but Textual only fires Resize on widgets whose
+   size actually changed, and the panes cache their rows. Added
+   call_after_refresh(_relayout_right_panes) -> panel.relayout_content().
+
+Also: task-detail MessageBlock now re-wraps explicitly after load_text
+(it otherwise kept stale line breaks); AgentPanel caches its last snapshot
+so a resize can re-render without waiting for the poll tick; ListView
+highlight is preserved across task rebuilds; right-column width persists
+to ~/.ryu/tui_settings.json.
+
+Tests: new tests/test_tui_resize.py (5 tests) covering row reflow, detail
+re-wrap, agent reflow, keybinding path, clamping and persistence. Uses
+asyncio.run wrappers — pytest-asyncio is not a dependency. 373 pass.
+
+Cache review: verified empirically rather than by inspection. The stable
+system prefix is byte-identical across turns (2412 chars) with only a 50-char
+volatile tail (2.0%); live token count and advisories correctly sit in the
+uncached tail, date is injected as a date not a timestamp. Breakpoints stay
+within budget (identity+system / tools / moving message tail) and eviction
+evicts a single oldest contiguous prefix span so the surviving suffix stays
+byte-identical. No cache changes needed.
 - **[225]** (2026-07-30) Add `claude-code` backend: run ryu on a Claude Pro/Max subscription
 
 New backend that authenticates with the OAuth token the Claude Code CLI stores,
