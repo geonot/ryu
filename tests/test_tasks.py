@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 
 from ryu_ai.tasks import TaskManager
 
@@ -158,3 +159,57 @@ def test_parse_corrupt_yaml_falls_back_to_defaults(tm, caplog):
     assert task["id"] == "5"
     assert task["status"] == "pending"
     assert task["title"] == "Untitled"
+
+
+def test_parse_recovers_unquoted_colon_in_title(tm):
+    path = tm.get_tasks_dir() / "6.task"
+    path.write_text(
+        "title: Redesign select: multi-channel wait, close\n"
+        "status: complete\n"
+        "atomic: true\n"
+        "priority: high\n"
+        "blocked_by: ['5']\n"
+        "description: 'Body with a colon: still intact.'\n"
+    )
+    task = tm.parse_task_file(path)
+    assert task["title"] == "Redesign select: multi-channel wait, close"
+    assert task["status"] == "complete"
+    assert task["atomic"] is True
+    assert task["priority"] == "high"
+    assert task["blocked_by"] == ["5"]
+    assert task["description"] == "Body with a colon: still intact."
+
+
+def test_parse_rewrites_malformed_file_as_valid_yaml(tm):
+    path = tm.get_tasks_dir() / "7.task"
+    path.write_text("title: a: b\nstatus: pending\ndescription: ''\n")
+    tm.parse_task_file(path)
+    reread = tm.parse_task_file(path)
+    assert reread["title"] == "a: b"
+    assert yaml.safe_load(path.read_text())["title"] == "a: b"
+
+
+def test_parse_recovers_multiline_folded_description(tm):
+    path = tm.get_tasks_dir() / "8.task"
+    path.write_text(
+        "title: bad: title\n"
+        "description: 'first line\n"
+        "  second line'\n"
+    )
+    task = tm.parse_task_file(path)
+    assert task["description"] == "first line second line"
+
+
+def test_parse_coerces_wrong_typed_fields(tm):
+    path = tm.get_tasks_dir() / "9.task"
+    path.write_text("title: x: y\nblocked_by: not-a-list: nope\n")
+    task = tm.parse_task_file(path)
+    assert task["blocked_by"] == []
+
+
+def test_parse_non_mapping_document_falls_back(tm):
+    path = tm.get_tasks_dir() / "10.task"
+    path.write_text("- just\n- a\n- list\n")
+    task = tm.parse_task_file(path)
+    assert task["title"] == "Untitled"
+    assert task["status"] == "pending"

@@ -13,6 +13,44 @@ import yaml
 log = logging.getLogger("ryu")
 
 
+TASK_FIELDS: dict[str, type] = {
+    "title": str, "status": str, "atomic": bool, "priority": str,
+    "blocked_by": list, "created_at": str, "updated_at": str,
+    "result": str, "description": str, "notes": list,
+}
+TASK_KEYS = tuple(TASK_FIELDS)
+
+_KEY_LINE = _re.compile(r'^(' + "|".join(TASK_KEYS) + r'):(?:[ \t](.*))?$')
+
+
+def recover_task_yaml(content: str) -> dict[str, Any]:
+    """Parse a task file whose YAML is malformed, one top-level key at a time.
+
+    Hand-authored task files often carry unquoted scalars containing ``: ``
+    which poison the whole document. Splitting on known top-level keys and
+    parsing each value independently confines the damage to one field.
+    """
+    blocks: list[tuple[str, list[str]]] = []
+    for line in content.splitlines():
+        m = _KEY_LINE.match(line)
+        if m:
+            blocks.append((m.group(1), [m.group(2) or ""]))
+        elif blocks and (not line.strip() or line[:1] in " \t"):
+            blocks[-1][1].append(line)
+    task: dict[str, Any] = {}
+    for key, lines in blocks:
+        raw = "\n".join(lines).strip("\n")
+        try:
+            value = yaml.safe_load(raw)
+        except yaml.YAMLError:
+            value = None
+        expected = TASK_FIELDS[key]
+        if not isinstance(value, expected) and raw.strip():
+            value = " ".join(raw.split()) if expected is str else expected()
+        task[key] = value
+    return task
+
+
 class TaskManager:
     """Manages hierarchical task files in ``.ryu/tasks/``."""
 
@@ -31,9 +69,21 @@ class TaskManager:
         content = path.read_text()
         try:
             task = yaml.safe_load(content) or {}
+            if not isinstance(task, dict):
+                raise yaml.YAMLError(f"expected a mapping, got {type(task).__name__}")
         except yaml.YAMLError as e:
-            log.warning("Failed to parse task file %s: %s", path, e)
-            task = {}
+            task = recover_task_yaml(content)
+            if task:
+                log.warning("Repaired malformed task file %s (%s)", path, str(e).splitlines()[0])
+                try:
+                    path.write_text(yaml.dump(
+                        {k: task[k] for k in TASK_KEYS if k in task},
+                        default_flow_style=False, sort_keys=False, allow_unicode=True,
+                    ))
+                except OSError:
+                    pass
+            else:
+                log.warning("Failed to parse task file %s: %s", path, e)
         task["id"] = path.stem
         task.setdefault("title", "Untitled")
         task.setdefault("status", "pending")
