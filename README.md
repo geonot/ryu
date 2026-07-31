@@ -29,8 +29,8 @@ in which one model directs another toward a goal.
   - Multi-agent orchestration: `agent_create`, `agent_dispatch`, `agent_send`,
     `agent_list`, `agent_get`
   - Misc: `sequence`, `update_metadata`, `set_system`, `get_user_input`, `finish`, `upgrade`
-- **Multiple LLM backends** — OpenRouter, Google (Gemini), AWS Bedrock, and
-  Anthropic-on-AWS.
+- **Multiple LLM backends** — OpenRouter, Google (Gemini), AWS Bedrock,
+  Anthropic-on-AWS, and Claude Code (Claude Pro/Max subscription).
 - **Two front-ends** — a Textual TUI (`ryu` / `ryu-ai`) and a CLI (`ryu-cli`).
 - **Task system** — hierarchical tasks stored as YAML files under `.ryu/tasks/`.
 - **Multi-agent orchestration** — a leader agent can create and dispatch
@@ -143,6 +143,40 @@ The environment variables read per backend are:
   (or `anthropic_api_key` / `anthropic_workspace_id` in config)
 - **AWS Bedrock:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
   `AWS_DEFAULT_REGION` / `AWS_REGION`, and `BEDROCK_API_KEY` / `AWS_BEARER_TOKEN_BEDROCK`
+- **Claude Code:** nothing to set — see below
+
+### Claude Code (Pro/Max subscription)
+
+The `claude-code` backend runs `ryu` on a Claude Pro/Max subscription instead of
+metered API credit, reusing the OAuth token the Claude Code CLI already holds:
+
+```yaml
+backend: claude-code
+model: opus          # opus → claude-opus-5, sonnet → claude-sonnet-5, haiku → claude-haiku-4-5
+max_tokens: 16000
+```
+
+Credentials are discovered automatically, in this order:
+
+1. `CLAUDE_CODE_OAUTH_TOKEN` — a long-lived token from `claude setup-token`
+2. `~/.claude/.credentials.json` — written by `claude` after `/login`
+3. the macOS Keychain (`Claude Code-credentials` service)
+
+Expiring tokens are refreshed transparently and written back to the credential
+store, so the CLI and `ryu` stay in sync. When the plan's usage window is spent,
+the backend reports the reset time rather than retrying — switch with
+`/backend anthropic-aws` to carry on against metered credit.
+
+| Config key                      | Default | Meaning                                       |
+|---------------------------------|---------|-----------------------------------------------|
+| `claude_code_oauth_token`       | `""`    | Explicit token; overrides discovery           |
+| `claude_code_credentials_path`  | `""`    | Non-standard credential file location         |
+| `claude_code_write_credentials` | `true`  | Persist refreshed tokens back to the store    |
+
+> Subscription credentials are issued for Anthropic's own clients, so driving
+> them from a third-party agent sits in a grey area under the Claude consumer
+> terms and is done at the account owner's risk. The `anthropic-aws` and
+> `bedrock` backends remain the metered alternative.
 
 ## Supported providers
 
@@ -152,6 +186,7 @@ The environment variables read per backend are:
 - `GoogleBackend` — Google Gemini
 - `BedrockBackend` — AWS Bedrock
 - `AnthropicAWSBackend` — Anthropic on AWS
+- `ClaudeCodeBackend` — Anthropic via a Claude Pro/Max subscription
 
 ## Development
 

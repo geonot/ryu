@@ -201,6 +201,42 @@
       "ts_created": "2026-06-15T20:32:03+00:00",
       "ts_accessed": "2026-06-15T20:32:03+00:00",
       "access_count": 0
+    },
+    "tui_pane_resize_reflow_fix": {
+      "key": "tui_pane_resize_reflow_fix",
+      "value": "PITFALL+FIX [tui.py v226]: Widening/narrowing the right column (alt+l/f6) changed geometry but NOT text. Three independent causes, all needed fixing: (1) row labels truncated at hard-coded constants \u2014 task title [:26], agent name [:16], session name [:18] \u2014 so width never affected them; replaced with _ellipsize(text, width) + _pane_content_width(widget) which reads widget.size.width and falls back to app._right_width, minus 3 for padding+scrollbar. (2) refresh_tasks/refresh_agents early-return when the change-detection signature matches; width was NOT in the signature so a resize never rebuilt rows \u2014 width is now the first element of both sigs. (3) _apply_right_width set styles + refresh(layout=True) but Textual only fires Resize on widgets whose size actually changed and the panes cache rows, so added call_after_refresh(_relayout_right_panes) which calls panel.relayout_content() (invalidates sig + re-renders). Also: MessageBlock#task-detail needed explicit _force_wrap + _rewrap_and_refresh_virtual_size after load_text or it keeps stale line breaks. AgentPanel now caches _last_snapshot/_last_sessions so resize can re-render without waiting for the poll tick. Width now persisted to ~/.ryu/tui_settings.json key \"right_width\". Tests: tests/test_tui_resize.py (5 tests, uses asyncio.run wrappers since pytest-asyncio is NOT installed).",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "resize",
+        "panes",
+        "truncation",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T02:20:05+00:00",
+      "ts_accessed": "2026-07-31T02:20:05+00:00",
+      "access_count": 0
+    },
+    "cache_strategy_verified_v226": {
+      "key": "cache_strategy_verified_v226",
+      "value": "VERIFIED (empirically, not just by reading): prompt caching is correct end-to-end as of v226. Probe: built Ryu(), called _build_system_parts() across turns \u2014 stable prefix is BYTE-IDENTICAL across turns (2412 chars) and volatile tail is only 50 chars = 2.0% of the system prompt. Live token count correctly lives in the volatile tail (moves 1197\u21922395\u21923593 per turn) and NOT in the cached body; date is injected as %Y-%m-%d (not a timestamp) so it stays stable within a session. Four-breakpoint budget respected: identity+stable-system / tools (last tool marked) / moving message-tail marker. _with_message_cache_breakpoint marks the last content block of the LAST message so the whole prior conversation is a prefix hit. Eviction is cache-aware: AUTO_EVICT_TRIGGER=0.78, TARGET=0.55, MIN_FREE=8000, and _select_oldest_contiguous evicts a single oldest PREFIX span so the surviving suffix stays byte-identical (breakpoint just advances) rather than fragmenting the prefix. count_tokens memoised on adler32 of message JSON. Conclusion: no cache fixes needed; do not \"optimise\" this without re-running the probe.",
+      "kind": "fact",
+      "tags": [
+        "cache",
+        "context",
+        "eviction",
+        "verified"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T02:20:05+00:00",
+      "ts_accessed": "2026-07-31T02:20:05+00:00",
+      "access_count": 0
     }
   }
 }

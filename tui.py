@@ -72,6 +72,42 @@ def _copy_to_system_clipboard(text: str) -> None:
         pass
 
 
+def _ellipsize(text: str, width: int) -> str:
+    """Trim *text* to *width* cells, appending '…' only when it actually cut.
+
+    Right-column list rows used to truncate at hard-coded constants ([:26],
+    [:16]), so widening the pane never revealed more of the label.  Callers now
+    pass the pane's live content width instead.
+    """
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    if width == 1:
+        return "…"
+    return text[: width - 1] + "…"
+
+
+def _pane_content_width(widget, fallback: int = 34) -> int:
+    """Usable text width inside a right-column pane, in cells.
+
+    Prefers the widget's live size (accurate after first layout); falls back to
+    the app's tracked right-column width before layout has run.  Subtracts the
+    ListItem padding (0 1 → 2 cells) and the scrollbar gutter (1).
+    """
+    width = 0
+    try:
+        width = int(widget.size.width)
+    except Exception:
+        width = 0
+    if width <= 1:
+        try:
+            width = int(getattr(widget.app, "_right_width", fallback))
+        except Exception:
+            width = fallback
+    return max(8, width - 3)
+
+
 def _force_wrap(area: TextArea, width: int) -> None:
     """Force the TextArea's wrapped document to re-wrap at *width*.
 
@@ -641,6 +677,20 @@ class TaskPanel(Vertical):
         self._tasks: dict[str, dict] = {}
         # Track which task's detail is currently open so a second click closes it.
         self._open_task_id: str | None = None
+        # Last width the rows were rendered at; a change forces a rebuild so
+        # labels re-truncate to the new pane width.
+        self._rendered_width: int = 0
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        """Re-render rows + detail text when the pane is resized."""
+        self.relayout_content()
+
+    def relayout_content(self) -> None:
+        """Force a width-aware rebuild of the list rows and the open detail."""
+        self._signature = None  # invalidate the change-detection cache
+        self.refresh_tasks()
+        if self._open_task_id is not None:
+            self.show_detail(self._open_task_id)
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("tasks", "task-panel", classes="pane-header")
@@ -656,20 +706,29 @@ class TaskPanel(Vertical):
             tasks = TaskManager().get_all_tasks()
         except Exception:
             tasks = []
-        sig = tuple((t["id"], t.get("status"), t.get("title")) for t in tasks)
+        # Width participates in the signature so a resize re-renders the rows
+        # at the new truncation width instead of early-returning unchanged.
+        avail = _pane_content_width(self)
+        sig = (avail, tuple((t["id"], t.get("status"), t.get("title")) for t in tasks))
         if sig == self._signature:
             return
         self._signature = sig
+        self._rendered_width = avail
         self._tasks = {t["id"]: t for t in tasks}
         lv = self.query_one("#task-list", ListView)
+        prev_index = lv.index
         lv.clear()
         for t in tasks:
             depth = t["id"].count("-")
             glyph = self._STATUS_GLYPHS.get(t.get("status", "pending"), "○")
-            label = Label(f"{'  ' * depth}{glyph} {t['id']} {t.get('title', '')[:26]}", markup=False)
+            prefix = f"{'  ' * depth}{glyph} {t['id']} "
+            title = _ellipsize(t.get("title", ""), max(4, avail - len(prefix)))
+            label = Label(f"{prefix}{title}", markup=False)
             item = ListItem(label)
             item.task_id = t["id"]
             lv.append(item)
+        if prev_index is not None and 0 <= prev_index < len(lv):
+            lv.index = prev_index
 
     def toggle_detail(self, task_id: str) -> None:
         """Open the detail pane for ``task_id``; selecting the open task closes it."""
@@ -709,6 +768,12 @@ class TaskPanel(Vertical):
         detail = self.query_one("#task-detail", MessageBlock)
         detail.load_text("\n".join(lines))
         detail.display = True
+        # Re-wrap against the pane's *current* width: load_text alone leaves the
+        # wrapped document at whatever width it was last laid out for, so after
+        # a resize the detail text kept its old line breaks.
+        _force_wrap(detail, detail.size.width or _pane_content_width(self))
+        detail._rewrap_and_refresh_virtual_size()
+        detail.refresh(layout=True)
         self._open_task_id = task_id
 
 
@@ -731,14 +796,32 @@ class AgentPanel(Vertical):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._signature: tuple | None = None
+        # Cache the last snapshot so a resize can re-render without waiting
+        # for the next poll tick.
+        self._last_snapshot: list[dict] = []
+        self._last_sessions: list[dict] = []
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("agents", "agent-panel", classes="pane-header")
         yield ListView(id="agent-list")
 
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        """Re-render rows at the new width instead of keeping stale truncation."""
+        self.relayout_content()
+
+    def relayout_content(self) -> None:
+        """Force a width-aware rebuild from the last known snapshot."""
+        self._signature = None
+        self.refresh_agents(self._last_snapshot, self._last_sessions)
+
     def refresh_agents(self, snapshot: list[dict], sessions: list[dict] | None = None) -> None:
         sessions = sessions or []
+        self._last_snapshot = snapshot
+        self._last_sessions = sessions
+        # Width participates in the signature so resizing re-truncates labels.
+        avail = _pane_content_width(self)
         sig = (
+            avail,
             tuple((s["id"], s["name"], s["active"], s["messages"]) for s in sessions),
             tuple((a["id"], a["status"], a["iterations"], a.get("leader", False)) for a in snapshot),
         )
@@ -761,8 +844,11 @@ class AgentPanel(Vertical):
             for s in sessions:
                 dot = "●" if s["active"] else "○"
                 tag = " (main)" if s["main"] else ""
+                suffix = f"{tag}  ({s['messages']})"
+                prefix = f"{dot} {s['id']}: "
+                name = _ellipsize(s["name"], max(4, avail - len(prefix) - len(suffix)))
                 label = Label(
-                    f"{dot} {s['id']}: {s['name'][:18]}{tag}  ({s['messages']})",
+                    f"{prefix}{name}{suffix}",
                     markup=False,
                 )
                 item = ListItem(label)
@@ -783,8 +869,11 @@ class AgentPanel(Vertical):
             # Leader-tier coordinators get a crown so they're distinguishable
             # from ordinary depth-N workers at a glance.
             tier = "♦ " if a.get("leader") else ""
+            prefix = f"{indent}{glyph} {tier}{a['id']} "
+            suffix = f" [{a['status']}]"
+            name = _ellipsize(a["name"], max(4, avail - len(prefix) - len(suffix)))
             label = Label(
-                f"{indent}{glyph} {tier}{a['id']} {a['name'][:16]} [{a['status']}]",
+                f"{prefix}{name}{suffix}",
                 markup=False,
             )
             item = ListItem(label)
@@ -1688,11 +1777,15 @@ class RyuTUI(App):
             "task-panel": False,
             "agent-panel": False,
         }
-        # Current right-column width in cells.
-        self._right_width = 34
-        # TUI settings (font family pref + UI scale).
+        # TUI settings (font family pref + UI scale + right-column width).
         self._tui_settings: dict = _load_tui_settings()
         self._font_size: str = self._tui_settings.get("font_size", "m")
+        # Current right-column width in cells (persisted across sessions).
+        try:
+            saved_width = int(self._tui_settings.get("right_width", 34))
+        except (TypeError, ValueError):
+            saved_width = 34
+        self._right_width = max(self._RIGHT_MIN_WIDTH, min(self._RIGHT_MAX_WIDTH, saved_width))
 
     def _get_version(self) -> str:
         try:
@@ -1962,8 +2055,24 @@ class RyuTUI(App):
         panel.styles.min_width = self._right_width
         panel.styles.max_width = self._right_width
         self.refresh(layout=True)
+        # Textual only fires Resize on widgets whose size actually changed, and
+        # the panes cache their rendered rows -- so explicitly invalidate them
+        # here.  Without this the labels keep their old truncation width and
+        # widening the pane appears to do nothing to the text.
+        self.call_after_refresh(self._relayout_right_panes)
         if announce:
             self.notify(f"Right panel width: {self._right_width}", timeout=1.0)
+
+    def _relayout_right_panes(self) -> None:
+        """Ask each right-column pane to re-render its content at the new width."""
+        for selector, kind in (("#task-panel", TaskPanel), ("#agent-panel", AgentPanel)):
+            try:
+                self.query_one(selector, kind).relayout_content()
+            except Exception:
+                pass
+        # The file tree re-flows on its own, but nudge a layout pass so the
+        # column's children settle at the new width.
+        self.refresh(layout=True)
 
     # ── Definitive key dispatch ────────────────────────────────────────────
     # The binding system loses to focused TextAreas in some Textual/terminal
@@ -2034,10 +2143,17 @@ class RyuTUI(App):
     def action_widen_right(self) -> None:
         self._right_width = min(self._RIGHT_MAX_WIDTH, self._right_width + self._RIGHT_STEP)
         self._apply_right_width(announce=True)
+        self._persist_right_width()
 
     def action_narrow_right(self) -> None:
         self._right_width = max(self._RIGHT_MIN_WIDTH, self._right_width - self._RIGHT_STEP)
         self._apply_right_width(announce=True)
+        self._persist_right_width()
+
+    def _persist_right_width(self) -> None:
+        """Remember the pane width so it survives a restart."""
+        self._tui_settings["right_width"] = self._right_width
+        _save_tui_settings(self._tui_settings)
 
     # ── Settings modal ────────────────────────────────────────────────────────
 

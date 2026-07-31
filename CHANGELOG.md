@@ -1,4 +1,45 @@
 # Changelog
+- **[225]** (2026-07-30) Add `claude-code` backend: run ryu on a Claude Pro/Max subscription
+
+New backend that authenticates with the OAuth token the Claude Code CLI stores,
+so inference is billed against the subscription's usage allowance instead of
+per-token API credit.
+
+- claude_code_auth.py (new): credential discovery from `$CLAUDE_CODE_OAUTH_TOKEN`,
+  `~/.claude/.credentials.json`, or the macOS Keychain; transparent refresh
+  against the OAuth token endpoint; atomic 0600 write-back that preserves keys
+  we did not author (Anthropic rotates the refresh token, so not persisting it
+  would invalidate the CLI's own copy). `ensure_fresh()` re-reads the store
+  before refreshing, so a token the CLI rotated in the background is picked up
+  for free.
+- backends.py: extracted `_AnthropicNativeBackend` — the alias resolution, cache
+  breakpoints, retry loop, token counting and response conversion previously
+  private to `AnthropicAWSBackend` — and added `ClaudeCodeBackend` on top of it.
+  It sends `Authorization: Bearer` + the `oauth-2025-04-20` beta header (never
+  `x-api-key`, and explicitly passing `auth_token` stops the SDK picking up a
+  stray `ANTHROPIC_API_KEY`), prepends the mandatory Claude Code identity system
+  block ahead of ryu's own prompt, refreshes on a 401 and retries once, and
+  fails fast on a spent usage window with the reset time instead of burning
+  three backoffs. Usage is reported with `total_cost: 0.0` plus cache
+  read/write counts, since those drive how fast the plan window is consumed.
+  The request kwargs are now rebuilt per attempt so a mid-flight credential
+  refresh is picked up on the retry.
+- config.py: `claude-code` model aliases (opus → claude-opus-5, sonnet →
+  claude-sonnet-5, haiku → claude-haiku-4-5), `claude_code_oauth_token` /
+  `claude_code_credentials_path` / `claude_code_write_credentials` settings,
+  and a built-in `claude-code` package.
+- client.py: `Settings.claude_code_oauth_token`; left empty the backend falls
+  back to CLI-stored credentials, so `RyuClient(backend="claude-code")` works
+  with no configuration.
+- Tests: new test_claude_code_auth.py (21 cases covering discovery, expiry
+  semantics, refresh/rotation, write-back permissions and preservation) plus
+  ClaudeCode request-shaping, subscription-cost and rate-limit cases in
+  test_backends.py.
+
+Note: subscription credentials are issued for Anthropic's own clients; using
+them from a third-party agent is a grey area under the Claude consumer terms.
+The `anthropic-aws` and `bedrock` backends remain the metered alternative.
+
 - **[223]** (2026-06-17 20:22) Add Settings modal (Ctrl+,) with font family preference and UI scale/density controls
 - **[222]** (2026-06-17 19:59) UI improvements: task detail soft-wrap on resize, tighter padding throughout
 - **[221]** (2026-06-15 20:32) Fix prompt caching + cache-aware eviction; fix TUI agents panel and unify resize/paging keybindings

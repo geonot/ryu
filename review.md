@@ -1,409 +1,380 @@
-# Ryu: A Technical Review of a Self-Hosted AI Agent Harness
+# Ryu AI Agent — Technical Review
 
-**Version reviewed:** 223 (June 2026)  
-**Codebase size:** ~12,500 lines Python across 16 modules + 2,746-line TUI  
-**Reviewer scope:** Full source audit — core loop, backends, context engine, memory, agents, TUI, tests, changelog (v83–v223)
+**System version reviewed:** v224 (June 2026)  
+**Codebase:** ~10,100 lines across 15 core modules  
+**Reviewer note:** This review is based on full source inspection of the production codebase, changelog (v83–v224), roadmap, test suite, and inline documentation. No runtime benchmark data was available; performance claims are architectural estimates.
 
 ---
 
 ## Executive Summary
 
-Ryu is a terminal-native, tool-calling LLM agent harness with genuine architectural ambition. It provides a 46-tool execution surface, a priority-based context eviction engine, a multi-tier agent orchestration system, a structured memory store with TF-IDF retrieval, and a Textual TUI — all packaged as an editable Python project that the agent itself can modify and reinstall. This last point is the self-hosting claim: the `upgrade` and `finish` tools execute `pip install -e .` against the live source tree, and the primary use case is Ryu improving its own tooling.
+Ryu is a self-modifying terminal agent: a Python harness that wraps any Anthropic-compatible LLM backend in a read–act–observe loop, gives the model a 46-tool set covering file editing, shell execution, task management, multi-agent orchestration, and context management, and lets the model use `upgrade`/`save` to modify and reinstall its own harness mid-session.
 
-The architecture is coherent and the code is well-organized. The context management system is the strongest component: it correctly handles the fragile tool_use/tool_result pairing invariant that breaks many naive harnesses, implements cache-aware eviction, and provides both automatic and surgical eviction paths. The multi-agent system is genuinely functional — parallel dispatch, recursive delegation up to a depth cap, leader-tier coordinators, and supervised background drive units all work and are tested.
+The architecture is technically coherent and the codebase shows genuine engineering discipline — most critical invariants (tool_use/tool_result pairing, context budget management, prompt cache structure) are explicitly maintained and tested. The project has grown from a prototype in ~April 2026 to a v224 release in ~June 2026: 224 versions in roughly 6–8 weeks is an unusual velocity that reflects the system partially bootstrapping its own development.
 
-The system falls short of production readiness on several measurable axes: test coverage is incomplete for the most critical paths (TUI loop, compaction cascade), context arithmetic depends on a character-based token estimator that can over-count by 18% relative to real API counts, the "self-hosting" claim is real but fragile (no rollback, no checkpoint-before-self-edit pattern), and the freebie/model-ranking subsystem introduces significant accidental complexity for what is essentially a model-picker. 
-
-**Bottom line for a team evaluating adoption today:** Ryu is a capable, well-engineered coding assistant harness that a small team could adopt for day-to-day engineering tasks in 2–4 hours. It is not a framework for building multi-tenant AI products, nor is it a benchmark-grade eval platform. Its self-modification capability is its most distinctive feature and its most dangerous one.
+**Bottom line for adopters:** Ryu is a capable single-developer coding agent with an unusually well-thought-out context management architecture. Multi-agent orchestration is structurally sound but has critical safety gaps (unbounded leader recursion, no file-claim registry, no dispatch timeouts). Self-modification (`upgrade`) works but has no rollback mechanism. The system is not production-ready for multi-tenant or unattended deployment. For a solo developer who wants a Claude-based terminal agent with strong context discipline and task management: it works, it has real value today, and onboarding friction is real but manageable.
 
 ---
 
 ## 1. Architecture Deep-Dive
 
-### 1.1 The Core Loop
+### 1.1 Core Loop
 
-The fundamental execution unit lives in `ryu_ai/core.py: Ryu.send_user_message()` (lines 1418–1590). It implements a standard read-act-observe loop:
+The primary execution engine is `Ryu.send_user_message()` in `core.py` (~1,418–1,591 LOC). The loop structure is:
 
 ```
-user_message → append to messages → auto_evict → sanitize_tool_pairs
-    → api.send_message(messages, system=build_system_blocks())
-    → parse response content blocks
-    → for each tool_use block:
-          exec_tool(tool_use) → ToolSignal
-          switch on signal action (NORMAL | CLEAR_CONTEXT | FOCUS_TASK | FINISH | COMPACT | ...)
-          accumulate tool_results
-    → append tool_results as user message
-    → loop back to api.send_message
-    → break on end_turn or no tool_uses
+send_user_message(text)
+  → append user message
+  → auto_evict() [context pressure relief]
+  → _sanitize_tool_pairs() [protocol invariant guard]
+  → api.send_message() [LLM call]
+  → while tool_uses in response:
+      → classify each result via interpret_tool_result()
+      → dispatch: exec_tool() → handler registry
+      → handle signals: CLEAR_CONTEXT / FOCUS_TASK / FINISH / COMPACT
+      → append tool_results
+      → auto_evict() again
+      → api.send_message() [next LLM call]
 ```
 
-The loop is explicitly `while True` with break conditions, making it clear but also making interruption fragile. A network error mid-loop (`except Exception: return`) silently drops any accumulated tool_results, potentially leaving the message list in a state that requires `_sanitize_tool_pairs` on the next call to fix.
+The tool loop is synchronous and runs inside a single Python thread for the primary session. Parallel tool invocations within a single model response (the Anthropic API supports multiple `tool_use` blocks per response) are dispatched sequentially, not concurrently — a meaningful performance limitation for workloads where the model calls 3–4 independent tools in one turn.
 
-The `interpret_tool_result()` function (lines 75–90) is the signal dispatch mechanism: magic sentinel strings emitted by tool handlers (`__CLEAR_CONTEXT__`, `__FINISH__:`, `__COMPACT__:`, etc.) are classified into a `ToolSignal` dataclass. This is a deliberate design choice — tool results are strings, so the out-of-band signaling is done via prefixed sentinels. It works, but it means the model could theoretically trigger a compaction by producing a sentinel-shaped string in its response (the sentinel check happens on tool results, not model text, so this is not actually exploitable; the model would have to call a tool that returns the exact sentinel).
+### 1.2 Signal Architecture
 
-### 1.2 Tool Registration Architecture
+Rather than coupling tool results directly to control flow, Ryu uses a sentinel string protocol. `ToolExecutor` handlers return magic strings (`__FINISH__:summary`, `__COMPACT__:summary`, `__CLEAR_CONTEXT__`, `__FOCUS_TASK__:content`, `__RELOAD__`, `__ROLLBACK__:`) that `interpret_tool_result()` classifies into a `ToolSignal` dataclass. This unifies the CLI and TUI loops, which previously had divergent signal handling (notably: `__FINISH__` wiped context in the CLI but preserved it in the TUI, fixed in v145).
 
-Tools are defined in `ryu_ai/tools.json` (46 entries) as JSON schema objects with `name`, `description`, and `input_schema`. The `ToolExecutor.__init__` builds two structures at startup:
+The sentinel approach is pragmatic but has an inherent fragility: if a tool returns text that coincidentally matches a sentinel prefix (e.g., a file containing `__COMPACT__:something`), control flow corrupts silently. In practice this is unlikely but the system has no defense against it.
 
-1. `_tool_def_index`: a `dict[str, dict]` mapping name → schema for O(1) lookup and pre-dispatch validation.
-2. `_handlers`: a `dict[str, Callable]` mapping name → handler function.
+### 1.3 Tool Registration
 
-`validate_tool_registry()` cross-checks these two against each other at startup, logging warnings on mismatch. This is a good practice that prevents silent tool-call failures — the test suite (`test_tool_registry.py`) enforces that every tools.json entry has a handler and vice versa.
+Tools are declared in `tools.json` (46 entries at v224) and implemented as handler functions in `ToolExecutor._build_handler_registry()`. At startup, `validate_tool_registry()` cross-checks the two sets and logs mismatches. This is a clean registry pattern — the ~40-branch if/elif chain from v151 was replaced with a dispatch dict.
 
-The pre-dispatch validation in `_validate_args()` catches missing required fields, unknown arguments (with difflib "did-you-mean" suggestions), and type mismatches before any tool actually executes. This catches a common class of model errors (wrong argument names) and returns an actionable error message rather than a stack trace.
+Pre-dispatch validation in `_validate_args()` checks required fields, unknown arguments (with did-you-mean suggestions via `difflib`), and type mismatches against the tool's `input_schema`. This catches the most common model errors before they produce a stack trace.
 
-**Composed tools** (defined in tools.json with a `"composed"` key) are executed by `_exec_composed_tool` as sequences of built-in tools, with step output templating via `{{stepN}}` / `{{stepN.field}}` interpolation. This allows tools like `save` (which chains `bash git add`, `bash VERSION increment`, `bash git commit`) to be defined declaratively. [Verified: the `sequence` tool and `save`/`upgrade`/`finish` are all built this way.]
+### 1.4 Harness Bootstrap / Self-Hosting
 
-### 1.3 Context Management Engine
+The self-hosting loop works as follows:
 
-`ryu_ai/context.py` is the most sophisticated component. It maintains a `turns` index — logical user→assistant exchanges with token cost estimates, category classifications, file path extraction, and priority scores. The priority scorer (`score_turn`) blends:
+1. Agent calls `save` tool → increments `VERSION` file, runs `git add --all && git commit -m ...`
+2. Agent calls `upgrade` tool → increments VERSION, commits, runs `pip install -e .`, which reinstalls the package in-place
+3. Agent calls `finish` → preserves context, signals loop termination
+4. TUI or CLI receives `__RELOAD__` sentinel → re-executes the current process via `os.execv`
 
-- **Category base weight**: compaction (0.90) → planning (0.75) → config (0.70) → instruction (0.60) → tool_chain (0.40) → file_read (0.25) → error (0.15)
-- **Exponential recency**: `0.30 * exp(-4 * (1 - position))` — drops sharply from recent turns
-- **Size penalty**: `min(0.10, token_cost / 50_000)` — penalizes large turns
-- **Protection overrides**: turn 0 (first), last 4 turns (PROTECTED_TAIL), and effort-pinned turns always score 1.0
+The key primitive enabling self-modification is that Ryu installs as an editable package (`pip install -e .`), so edited `.py` files are immediately visible on next import. The `upgrade` tool does not hot-reload the running process — it modifies the on-disk source and reinstalls the package metadata; the next `os.execv` picks up the changes.
 
-**Cache-aware eviction** (introduced in v221) is the most important recent addition. Rather than greedily evicting at 65% context usage, auto-evict triggers at 78% and frees down to 55% in one shot, selecting the oldest contiguous prefix span. The rationale: prompt cache breakpoints work best when the surviving suffix is byte-identical across turns; fragmenting the middle of the conversation busts the cache on every turn for negligible savings.
+**Chicken-egg constraint:** The agent cannot modify the tool dispatch loop itself and have those changes take effect mid-session. It modifies files, installs, then the user (or a `__RELOAD__` signal) restarts. This is a hard constraint, not a design flaw.
 
-**Effort blocks** (`EffortBlock`, `begin_effort`, `complete_effort`) provide scoped, self-cleaning file context: files read within an effort's span are auto-pinned and released only when the effort closes and no other effort still needs them. This is the recommended primitive for multi-file editing tasks.
+**No rollback.** The ROADMAP.md explicitly identifies this as a P1 bug (task 30-2-1): a failed `pip install -e .` after self-modification leaves the tree in an inconsistent state with no automated recovery. The agent must manually `git checkout` to recover.
 
-**The `_sanitize_tool_pairs` method** deserves special mention. Anthropic/Bedrock's API enforces that every `tool_use` block in an assistant turn is immediately followed by a user turn containing matching `tool_result` blocks. Eviction can split these pairs; so can exceptions mid-loop. The sanitizer detects and drops orphaned pairs before every API send. This has been the source of multiple production bugs (v141, v200, v206–v209) — the changelog records at least 5 separate fixes for orphaned tool_use scenarios.
+### 1.5 Context Management Architecture
 
-### 1.4 Memory Model
+`ContextManager` (context.py, 881 lines) is the most sophisticated component in the system. The design:
 
-`ryu_ai/memory.py` implements a typed, salience-scored, token-budgeted knowledge store. Entries carry: `kind` (decision/pitfall/convention/glossary/preference/fact/summary/todo), `tags`, `confidence`, `source`, and access statistics.
+- **Turn indexing**: messages are partitioned into logical *turns* (user instruction + all assistant/tool exchanges until next user instruction), each assigned a `ConversationTurn` with token cost, category, tool names, file paths, and a summary.
+- **Priority scoring**: turns are scored 0.0–1.0+ based on category (file_read < tool_chain < instruction < compaction), recency (exponential decay), pinned-file membership, and protected-tail status. Score ≥ 1.0 is never evicted.
+- **Cache-aware eviction**: triggers at 78% of available context (not 65% as the system prompt says — a stale documentation value). When triggered, evicts the *oldest contiguous prefix span* down to 55% in one shot, specifically to minimize prompt cache invalidations (scatter eviction would fragment the cached prefix; prefix eviction advances the cache breakpoint cleanly).
+- **Effort blocks**: named, scoped units of work where auto-tracked file reads are pinned against eviction. Closing an effort releases those pins and eagerly evicts the file-read turns — unless another open effort still depends on them.
+- **Sanitization**: `_sanitize_tool_pairs()` enforces Anthropic's invariant that every `tool_use` block in an assistant turn has a matching `tool_result` in the immediately-following user turn. Called before every API send and after every eviction. A duplicate guard also exists in `BedrockBackend._validate_bedrock_tool_pairs()` at the Bedrock-format layer.
 
-Retrieval uses a dependency-free in-process inverted index with stemmed TF-IDF scoring. The `build_prompt_section()` method fills a token budget (default 700 tokens) with the most salient + relevant entries, including all pinned items and high-confidence decisions/pitfalls unconditionally. This is the key design: the store is unbounded; what goes into context is bounded by a token budget and relevance gating.
+The cache-aware eviction in v221 was a significant improvement: previously eviction ran at 65% and evicted arbitrarily, busting the prompt cache every turn. The current design is genuinely cache-disciplined.
 
-Compaction summaries are captured as `kind="summary"` entries with `confidence=0.75`, so distilled session knowledge survives context resets. This closes the loop on long-running sessions where important insights would otherwise be lost when the context is cleared.
+### 1.6 Memory Architecture
 
-### 1.5 Multi-Agent Architecture
+`MemoryStore` (memory.py, 633 lines) implements an in-process knowledge base with:
 
-The `AgentOrchestrator` (`agents.py`) supports:
+- **Typed entries**: 8 kinds (`decision`, `pitfall`, `convention`, `glossary`, `preference`, `fact`, `summary`, `todo`) with kind-weighted salience scores.
+- **TF-IDF retrieval**: a dependency-free inverted index with stopword removal and basic stemming. On each turn, the 6 most recent messages + active task title are used as a retrieval query; the most relevant + salient entries fill a token budget (default 700 tokens / 24 entries).
+- **Generative consolidation**: compaction summaries are auto-captured as `kind="summary"` memories, so distilled session knowledge persists across context wipes.
+- **Backward compatibility**: the loader handles the old flat `{key: {value, ts}}` schema.
 
-- **Parallel dispatch**: `ThreadPoolExecutor` with `max_concurrency=4` (configurable), blocking until all futures complete
-- **Recursive delegation**: subagents can create their own subagents up to `max_depth=3`
-- **Leader-tier agents**: `SubAgent.leader=True` gets the full orchestration toolset including `task_*`, `memory`, `drive_*`; workers get only file/shell/search tools
-- **Drive units**: `DriveUnit` runs a Driver↔Worker autodrive loop in a daemon thread; the leader polls via `drive_status` while continuing its own work
-- **Advisory board**: `AdvisoryBoard` (deque, maxlen=12) provides a token-capped cross-agent bulletin for situational awareness
+The TF-IDF approach is the right tradeoff for a local tool: zero network calls, full determinism, and adequate recall for the structured metadata Ryu typically stores. It will degrade on semantic queries (e.g., "what did I learn about authentication?") where a term-matching system fails to surface entries that use different vocabulary.
 
-Each subagent has its own isolated message list and runs against the same backend as the leader. Agent state is thread-safe via `RLock`; the UI hook `on_event` is invoked from worker threads and bridges to Textual's `call_from_thread`.
+### 1.7 Multi-Agent Architecture
 
-### 1.6 Backend Abstraction
+`AgentOrchestrator` runs subagents as threads (ThreadPoolExecutor, max 4 concurrent). Each subagent:
 
-`ryu_ai/backends.py` defines an abstract `Backend` with `send_message`, `count_tokens_estimate`, and optional `count_tokens`. Concrete backends:
+- Has its own message list and system prompt.
+- Gets a restricted toolset (`SUBAGENT_BASE_TOOLS`: bash, file read/edit, build/run/test).
+- Leader-tier agents (`leader=True`) additionally get task management, memory, orchestration, and drive tools.
+- May recursively create subagents up to `max_depth=3`.
 
-- **OpenRouterBackend**: OpenAI SDK client pointing at `https://openrouter.ai/api/v1`, with Anthropic↔OpenAI format conversion and 3-retry exponential backoff on 429/502/503
-- **GoogleBackend**: Gemini via OpenAI-compatible API
-- **BedrockBackend**: AWS Bedrock via boto3 with Anthropic native format; supports multi-region/geo rotation for quota management
-- **AnthropicAWSBackend**: Direct Anthropic SDK with workspace header; the only backend implementing `count_tokens` (via the native counting API)
+The `AdvisoryBoard` is a thread-safe ring buffer (deque maxlen=12) for cross-agent situational awareness. Agents post advisories ("editing tools.py") and receive a token-capped digest in their system prompt.
 
-The Anthropic wire format is the internal canonical format. OpenAI-compatible backends use `_openai_format_messages` / `_openai_format_tools` / `_openai_format_response` for translation. The prompt caching layer (`_build_system_blocks`, `cache_control` markers, `_with_tools_cache_breakpoint`) is implemented for AnthropicAWS and Bedrock; OpenRouter and Google flatten to plain text.
+Drive units (`DriveUnit`) run the `AutoDriver` loop (Driver ↔ Worker alternation) in a background daemon thread. The leader fires `drive_start`, keeps working, and polls `drive_status`. Interim results are pushed via the `[[REPORT TO LEADER]]` sentinel.
 
-### 1.7 The Self-Hosting Loop
+### 1.8 Dependency Graph
 
-The "self-hosting" capability is implemented via three tools:
+```
+core.py (Ryu)
+  ├── backends.py (Backend ABC, 4 implementations)
+  │   └── config.py (Config, Package, aliases, pricing)
+  ├── context.py (ContextManager, ConversationTurn, EffortBlock)
+  │   └── backends.py
+  ├── tools.py (ToolExecutor, 46 handlers)
+  │   ├── config.py
+  │   ├── tasks.py (TaskManager, YAML file I/O)
+  │   └── file_overview.py (structural parsing)
+  ├── agents.py (AgentOrchestrator, SubAgent, AdvisoryBoard, DriveUnit)
+  │   └── autodrive.py (AutoDriver, DriveResult)
+  ├── memory.py (MemoryStore, TF-IDF index)
+  │   └── config.py
+  ├── metadata.py (MetadataStore)
+  ├── sessions.py (SessionManager, Session)
+  └── models.py (OpenRouterModelRegistry)
 
-1. **`upgrade`**: increments `VERSION`, runs `git add --all && git commit`, then `pip install -e .`
-2. **`finish`**: similar to `upgrade` but also presents a summary card; signals `__FINISH__` to stop the agent loop without clearing context
-3. **`/reload`** (slash command): `pip install -e .` + `os.execv` to restart the process
+tui.py (Textual app, 2,746 lines)
+  └── core.py (via import)
+```
 
-The agent can thus: edit its own source files → call `upgrade` → the new code is installed → the running Python process continues with the old code (no hot-reload). The new code is available for subprocesses and the next process start. This is not true hot-reload; it's a save-and-reinstall pattern. The `/reload` command attempts a true restart via `os.execv`.
-
-**The chicken-egg dynamic:** Ryu is using Ryu to develop Ryu. The project's `.ryu/` directory contains task files, memory, audit logs, and compaction summaries from the development sessions. The auto-drive transcript in `.ryu/autodrive/20260613-112443.md` shows a real session where Ryu attempted to "bring ryu to production quality" as a goal — hitting max_rounds=20 after genuine reconnaissance and bug identification. This is self-bootstrapped development in practice, not just in theory.
+The dependency graph is acyclic. `config.py` is the lowest-level shared module; `core.py` is the orchestration hub. `tui.py` imports from `core.py` but is otherwise isolated.
 
 ---
 
 ## 2. Capabilities Taxonomy
 
-### 2.1 Demonstrated In-Distro (Verified in Source)
+### 2.1 Demonstrated (In-Distribution)
 
-| Capability | Evidence | Harness Support |
+| Capability | Implementation | Notes |
 |---|---|---|
-| Tool-calling agent loop | `core.py: send_user_message` + 46 tools | Full |
-| File editing (multi-file, patch, diff) | `tools.py: _exec_multi_file_edit, _exec_apply_patch, _exec_diff_files` | Full |
-| Shell execution with timeout | `tools.py: _exec_bash` with `subprocess.run(timeout=shell_timeout)` | Full |
-| Hierarchical task management | `tasks.py`, YAML files in `.ryu/tasks/` | Full |
-| Priority-based context eviction | `context.py: auto_evict, evict_specific` | Full |
-| Effort-scoped file context | `context.py: begin_effort, complete_effort` | Full |
-| Persistent structured memory | `memory.py: MemoryStore` with TF-IDF retrieval | Full |
-| Multi-agent parallel dispatch | `agents.py: AgentOrchestrator._t_dispatch` | Full |
-| Leader-tier coordinator agents | `SubAgent.leader`, `LEADER_EXTRA_TOOLS` | Full |
-| Supervised background drive units | `DriveUnit`, `drive_start/status/close` | Full |
-| Advisory board | `AdvisoryBoard`, cross-agent bulletin | Full |
-| Prompt cache breakpoints | `_build_system_blocks`, Anthropic/Bedrock | Partial (not OpenRouter/Google) |
-| Token-budgeted memory injection | `memory.build_prompt_section` | Full |
-| Self-modification + reinstall | `upgrade`/`finish`/`/reload` tools | Full (no rollback) |
-| Session management | `sessions.py: SessionManager` | Full |
-| Dangerous command policy | `DANGEROUS_COMMAND_PATTERNS`, `warn/block/allow` | Full |
-| Audit logging | `_audit_log` → `.ryu/audit.log` | Full |
-| Planner → task decomposition flow | First-message planner_prompt → task_expand | Full |
-| Custom domain system prompts | `set_system` → generates + saves custom prompt | Full |
-| Freebie model ranking | `ryu_ai/freebie/` — async probing, composite scoring | Full |
-| Interactive sessions (TUI) | `SessionManager`, Ctrl+N/Ctrl+Tab | Full |
+| File read/edit/create | `multi_file_read`, `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` | `apply_patch` handles multi-hunk unified diffs; `str_replace` has non-unique match bug (P0, see §3) |
+| Shell execution | `bash` (cwd param, 120s default timeout) | Dangerous command guard exists but has bypass vectors |
+| Search | `search_files` (literal/regex/symbol modes, extension filter, file-size guard) | Symbol mode via AST for Python only |
+| Task management | 10 tools, YAML file backend, hierarchical IDs, priority, blocking | Full: create/list/get/update/delete/complete/next/expand/notes/focus |
+| Context management | auto_evict (cache-aware), compact, clear, evict, effort blocks | Priority-scored, contiguous prefix eviction |
+| Memory | Typed, TF-IDF retrieval, token-budgeted injection, consolidation | Relevance-gated injection is functional |
+| Multi-agent dispatch | Parallel thread-pool, up to depth 3, leader tier | No file-claim registry; race condition on shared writes |
+| Auto-drive | Driver ↔ Worker alternation, background drive units | 40-round default; no timeout per dispatch |
+| Self-modification | `upgrade`, `save`, `finish` + process restart | No rollback; editable install required |
+| Prompt caching | Stable/volatile split, cache_control breakpoints (Anthropic/Bedrock) | Correctly structured since v221 |
+| Cost tracking | Per-call cost, session total, Bedrock and Anthropic pricing tables | OpenRouter/Google use a heuristic estimate |
+| Free model waterfall | `freebie` package, composite quality+throughput+availability scoring | OpenRouter-specific |
+| Textual TUI | File tree, task panel, agent panel, multi-document editor, sessions | 2,746 lines; terminal-hostile key handling fixed in v221 |
 
-### 2.2 Architecturally Plausible Extensions
+### 2.2 Architecturally Plausible (Not Yet Shipped)
 
-- **[Speculative] True hot-reload**: replacing `os.execv` with Python importlib reloading + re-initialization would require careful state migration; currently `/reload` is process restart.
-- **[Speculative] Streaming responses**: the backend `send_message` interface returns a complete dict; streaming would require an interface change across all 4 backends.
-- **[Speculative] Persistent agent memory across sessions**: agents currently get fresh message lists on each dispatch; memory persistence would need explicit `memory.set` calls inside agent system prompts.
-- **[Speculative] Real-time agent collaboration**: the advisory board is turn-based; true concurrent read/write collision prevention would need file locking.
+- **Streaming responses**: `Backend` ABC has no `stream_message` interface; all backends block on full response. The roadmap (30-5-2) estimates 6 hours of work. [Unverified: listed as P4 future work]
+- **tiktoken-based counting**: OpenRouter/Google use a `len(json) / 4 * 1.18` heuristic. Roadmap 30-5-1 proposes tiktoken; not implemented. Over-counting by 15–30% on JSON-heavy tool output is a real cost (premature eviction).
+- **External tool plugins**: no plugin API. Adding a custom tool requires editing `tools.json` and `tools.py`. Roadmap 30-5-4.
+- **Per-dispatch timeout**: `agent_dispatch` has no timeout parameter; a stuck subagent blocks the leader indefinitely. With `max_iterations=30` and 300s API timeout, worst-case block is ~150 minutes. Roadmap 30-2-3.
 
-### 2.3 Marketing Claims vs. Reality
+### 2.3 Marketing vs. Reality
 
-| Claim (README) | Reality |
-|---|---|
-| "39 built-in tools" | tools.json has 46 entries. The README is stale by 7 tools. |
-| "Version 177" in README | Actual version is 223. README not kept in sync. |
-| Multi-agent orchestration | Genuine, tested, functional. |
-| Auto-driver mode | Genuine; autodrive transcript in repo confirms real use. |
-| "Minimal" | 12,500 lines of Python is not minimal by common standards; it is lean relative to the feature surface. |
+The README says "39 built-in tools" and "Version: 177" — both are wrong by v224 (46 tools, v224). This is a documentation staleness issue, not a product claim. The system itself does not make capability claims beyond what is implemented. The ROADMAP.md is unusually candid about bugs and failure modes.
 
 ---
 
-## 3. Limitations and Failure Modes
+## 3. Limitations & Failure Modes
 
-### 3.1 Context Window Management
+### 3.1 Silent Edit Corruption (P0)
 
-**Token estimation accuracy:** The baseline estimator is `len(json.dumps(messages)) / 4 * 1.18`. At a 1.18 safety factor this over-counts relative to actual Anthropic token counts. Only `AnthropicAWSBackend` calls the real counting API; all other backends use the estimate. For a 100K-token conversation with heavy tool output (JSON-dense), the JSON-dump-length heuristic can over-count by 15–30% because JSON structural characters tokenize at higher density than prose. Over-counting causes premature eviction; under-counting causes API 400/413 errors. The 1.18 factor errs toward over-counting, which is the safer direction.
+`str_replace_based_edit_tool` with `command=str_replace` calls `str.replace(old, new, 1)`, which silently edits the first occurrence if `old_str` appears multiple times in the file. The model receives a success response and believes the correct location was edited. This is the single most dangerous tool-correctness bug in the system — it can corrupt production code without any error signal.
 
-**Cache invalidation on eviction:** Even with the v221 cache-aware eviction improvements, any eviction rewrites the message list and busts the provider cache. The system attempts to minimize this by evicting the oldest contiguous prefix span in one shot. But in a session with heavily interleaved file reads and code edits, the "oldest contiguous span" may be small, making evictions more frequent than ideal.
+**Observed ROADMAP acknowledgment:** 30-1-4, estimated 1 hour fix. Not yet patched in v224.
 
-**Compaction is a nuclear option:** When selective eviction can't recover enough tokens, `compact` wipes the entire context and replaces it with a model-generated summary. The model must generate this summary within `max_compaction_token_count` tokens. If the model produces a summary that itself uses too many tokens, or if it fails (network error, model error), the session loses all conversational state without recovery. There is no checkpoint-before-compact pattern; the `checkpoint` tool exists but is not called automatically before compaction.
+### 3.2 Compaction Cascade (P0)
 
-**Compaction cascade risk:** After compaction, `_execute_compaction` calls `send_user_message("Compaction complete. Continue.")` — a new agent turn that could itself trigger another compaction if the compaction summary was large. This has a natural floor (the summary is bounded by `max_compaction_token_count`) but is not explicitly guarded.
+`_execute_compaction()` (core.py:1593) calls `send_user_message("Compaction complete. Continue.")` after resetting the message list. If the compaction summary was large, this new message can immediately re-trigger `auto_evict`, which could trigger another `compact` tool call, which calls `_execute_compaction` again — unbounded recursion. The depth is bounded only by Python's default recursion limit (~1000) and the practical ceiling that compaction summaries shrink context, making subsequent triggers less likely. There is no explicit guard.
 
-### 3.2 Self-Modification Hazards
+**Observed ROADMAP acknowledgment:** 30-1-2, estimated 1 hour fix. Not yet patched in v224.
 
-**No transactional self-edit:** When the agent edits its own source files and calls `upgrade`, there is no automatic backup, no git stash, and no recovery path if `pip install -e .` fails mid-edit. The agent could leave itself in a broken state (partially-edited source, failed install) with no way to restore except manual `git checkout`.
+### 3.3 Unbounded Leader Agent Recursion (P0)
 
-**No self-edit awareness:** Multiple subagents could edit the same source file concurrently (the only protection is the advisory board, which is voluntary). The `agent_dispatch` → parallel subagents pattern with file scope overlap is an explicit footgun.
+In `AgentOrchestrator._t_create()`:
+```python
+can_recurse = leader or depth < self.max_depth
+```
+The `leader or` bypass means a leader-tier agent can create another leader-tier agent without any depth limit. A misbehaving or adversarial leader chain can produce unbounded API calls. `max_depth=3` applies only to non-leader agents.
 
-**Non-determinism in self-modification:** The agent improving its own prompts, tools, or logic via LLM-generated code cannot be deterministically verified. There is no eval harness — no benchmark the agent runs against itself after self-modification to confirm capability was not regressed.
+**Observed ROADMAP acknowledgment:** 30-1-3, estimated 1 hour fix. Not yet patched in v224.
 
-### 3.3 Agent Orchestration Failure Modes
+### 3.4 Zero Config Defaults (P0)
 
-**Blocking dispatch:** `agent_dispatch` is synchronous from the leader's perspective. If a subagent gets into an infinite tool loop (hitting `max_iterations=30`) or blocks on a slow bash command, the leader waits. The leader has no timeout parameter for individual dispatches.
+`max_tokens`, `max_context_token_count`, `max_response_token_count`, `max_compaction_token_count` all default to `0`. `Config.load()` emits a log.warning for zero values, but `basicConfig` defaults to WARNING level, meaning the warning is swallowed unless the user explicitly reads logs. The first API call with `max_tokens=0` fails with a cryptic provider error. This is the #1 onboarding failure mode for new users.
 
-**Subagent message list isolation is good; filesystem is not:** Subagents share the filesystem. If two subagents receive "refactor this module" tasks and both edit the same file, the last writer wins. The advisory board is the only mitigation, and it requires agents to voluntarily post advisories.
+**Observed ROADMAP acknowledgment:** 30-1-5, estimated 2 hours. Not yet patched in v224.
 
-**Drive unit error propagation:** If a `drive_start` unit's thread throws an unhandled exception, `unit.status = "failed"` is set and `unit.error` holds the traceback, but the leader receives no notification. The leader must poll `drive_status` to discover failures. A leader that fires-and-forgets without checking `drive_status` will silently lose the work.
+### 3.5 No File-Claim Registry for Parallel Writes
 
-**Recursion depth:** `max_depth=3` is hardcoded in `AgentOrchestrator.__init__`. Leader-tier agents bypass this cap (`can_recurse = leader or depth < self.max_depth`). A leader-tier agent that creates another leader-tier agent that creates another leader-tier agent creates unbounded recursion depth for leaders. [**This is a real gap:** the depth cap applies to workers, not leaders.]
+`agent_dispatch` with multiple agents editing the same file produces silent data loss (last writer wins). The only mitigation is the advisory board, which is voluntary. In practice, Ryu's own self-development sessions (where multiple subagents edit separate files) avoid this by design — but there is no enforcement mechanism. A leader that dispatches two agents with overlapping file scopes will silently corrupt the tree.
 
-### 3.4 Tool Execution Hazards
+**Observed ROADMAP acknowledgment:** 30-2-6, estimated 3 hours. Not yet patched in v224.
 
-**`bash` is fully unrestricted by default:** `dangerous_commands = "warn"` means the agent prints a warning but executes anyway. With `allow`, there is zero safety net. A model that miscalibrates the scope of a cleanup command (`rm -rf` with wrong path) will execute it. The `DANGEROUS_COMMAND_PATTERNS` list is minimal (8 patterns) and easily bypassed (e.g., `rm --recursive --force` vs. `rm -rf`).
+### 3.6 No Pre-Upgrade Rollback
 
-**`shell_timeout=120s`:** Long-running build or test commands will succeed within this window, but interactive commands (a server start that never exits) will time out with no signal to the model that the command is still running.
+`_exec_upgrade` in `tools.py` runs `git add --all && git commit && pip install -e .`. If `pip install` fails (syntax error in a self-edit, broken dependency), the source is committed but the package is not reinstalled. Recovery requires manual `git reset HEAD~1` and `pip install -e .` from the terminal. For a system whose primary use case is self-modification, this is a critical reliability gap.
 
-**`str_replace_based_edit_tool` with non-unique `old_str`:** The implementation relies on Python's `str.replace(old, new, 1)` semantics — first occurrence. If the model provides a non-unique `old_str`, the wrong location gets edited with no error. This is a common failure mode in all harnesses that use this editing primitive.
+**Observed ROADMAP acknowledgment:** 30-2-1, estimated 2 hours. Not yet patched in v224.
 
-### 3.5 Backend-Specific Failure Modes
+### 3.7 Context Token Counting Accuracy
 
-**OpenRouter and Google lack prompt caching:** `_build_system_blocks()` returns structured cache-aware blocks for Anthropic/Bedrock; these are flattened to plain text for OpenRouter/Google via `_system_to_text`. The system prompt is rebuilt on every turn, adding latency and cost.
+OpenRouter and Google backends use `len(json.dumps(messages)) / 4 * 1.18` for token counting. On JSON-heavy tool output (e.g., large bash results, multi-file reads), this heuristic over-counts by 15–30%, causing premature eviction. Only `AnthropicAWSBackend` uses the accurate provider-side token counting API. The consequence is that OpenRouter/Google sessions evict useful context earlier than necessary, and the context budget percentage shown in `/status` is meaningless for those backends.
 
-**Bedrock region rotation is manual:** `/region rotate` cycles through regions, but the agent must explicitly call it on throttling. There is no automatic quota rotation on 429 responses — `BedrockBackend._send_message_impl` retries with backoff on 429 but does not rotate regions.
+### 3.8 No Streaming
 
-**Freebie waterfall reliability:** `FreebieClient` uses a session blacklist for failed models. If the OpenRouter API for listing free models returns stale data, or if a probed model times out during ranking (15s timeout), it gets blacklisted for the session. The composite score (quality×0.6 + availability×0.2 + throughput×0.2) is a reasonable heuristic but not independently validated against real-world reliability.
+All backends block until the full response is received. For large code generation responses (2,000–4,000 tokens), users stare at a spinner for 10–20 seconds with no output. This is a perceived responsiveness issue, not a correctness issue.
 
-### 3.6 Where the System Lies to Itself
+### 3.9 TUI Test Gap
 
-**"Minimal" claim in README:** The system is 12,500 lines of Python, a 2,746-line TUI, and a 1,044-line tools.json. This is a substantial codebase with significant complexity in the context engine, memory store, and agent orchestration. It is minimal relative to LangGraph or AutoGPT, but it is not minimal in any absolute sense.
+`tui.py` is 2,746 lines — the largest file — and the async `_process_message` loop has zero test coverage in CI. The parallel tool dispatch, signal handling (FINISH, COMPACT, CLEAR_CONTEXT, FOCUS_TASK), and session switching paths are tested only manually. The roadmap (30-4-3) calls for 7 targeted integration tests; these don't exist at v224.
 
-**Token count in system prompt:** The system prompt says "Max context token count: {{ max_context_token_count }}" — but this is the configured value, not the actual model context window. If `max_context_token_count` is set to 100K but the model's real window is 200K, the agent will evict unnecessarily. If it's set too high, API errors will result.
+### 3.10 `datetime.utcnow()` Deprecation (P0, Minor)
 
-**README version mismatch:** README says "Version: 177" and "39 built-in tools." The actual version is 223 with 46 tools. The README has not been updated in ~46 versions.
+`tools.py:_append_changelog` (~line 332) uses `datetime.utcnow()`, which pytest escalates to an error for `ryu_ai.*` code. This means the changelog-writing path breaks in `pytest` sessions unless the test is written to avoid triggering it. Fixed everywhere else in v143/v145 but missed here.
 
-**Accuracy of `datetime.utcnow` in `_append_changelog`:** `tools.py: _append_changelog` still uses `datetime.utcnow()` (deprecated since Python 3.12) despite a broad sweep to timezone-aware datetimes in v143 and v145. This is a correctness issue (the changelog timestamps are technically wrong) and a DeprecationWarning.
+**Observed ROADMAP acknowledgment:** 30-1-1, 15-minute fix. Not yet patched in v224.
+
+### 3.11 System Prompt Auto-Evict Trigger Mismatch
+
+The system prompt template says: *"Auto-eviction: The system automatically evicts lowest-priority turns when context exceeds 65% of available space."* The actual trigger in `ContextManager` is `AUTO_EVICT_TRIGGER = 0.78`. This 13-percentage-point discrepancy causes the model to apply incorrect context pressure calibration — it may call `compact` proactively when the system would have auto-evicted if given another 5–10 turns.
 
 ---
 
 ## 4. Design Philosophy Critique
 
-### 4.1 Core Bets
+### 4.1 Harness-First, Not Model-First
 
-**Bet 1: Code as the universal interface.** Ryu represents all state as files (tasks as YAML, memory as JSON, audit logs as JSONL, compaction context as plain text). There is no database, no in-memory object graph that needs serialization. This is defensible: it makes the state inspectable, diffable, and editable by both humans and the agent. The cost is that concurrent writes from parallel subagents have no transactional semantics.
+Ryu bets that *the harness is the product*. The model is a swappable commodity (OpenRouter, Bedrock, Google, Anthropic); the value is the 46-tool scaffolding, the context management discipline, the task system, and the self-modification loop. This is the correct bet for a coding agent: models improve rapidly, but reliable tool execution, context hygiene, and task management are engineering problems the model cannot solve for itself.
 
-**Bet 2: Harness-first, not model-first.** Ryu does not include model evaluation, prompt engineering frameworks, or chain-of-thought scaffolding. It provides a rich execution environment and lets the model decide what to do with it. This is the right bet for a coding assistant (models are good at code; the harness should not constrain them) but means capability is entirely model-dependent — with a weak model, the 46 tools become clutter.
+The alternative bet — model-first, with thin wrappers — is what most early agent frameworks (LangChain v0.1) got wrong. Ryu's architecture reflects lessons learned from that era.
 
-**Bet 3: Autonomy with soft guardrails.** The dangerous command policy is `warn` by default — the model sees the warning in its context but can proceed. The philosophy is to inform rather than block, trusting that a capable model will course-correct. This is the right trade-off for a trusted-operator setting (a developer running their own agent on their own machine) and wrong for any multi-tenant or untrusted setting.
+### 4.2 Code as Universal Interface
 
-**Bet 4: Single-process self-modification.** The agent running the harness is also the agent improving the harness. This creates extremely tight feedback loops — a fixed harness bug is immediately available to the running session after `/reload`. The risk is that a self-modification regression affects the session that caused it, with no rollback path.
+Every tool returns a string. Every tool input is a JSON object. There is no typed result protocol, no structured success/failure envelope, no schema for tool outputs. The model interprets plain text.
 
-### 4.2 Comparison to Alternatives
+This is defensible — it maps directly to the Anthropic tool_use protocol and keeps each tool implementation to a single function — but it creates observable failure modes:
 
-**vs. LangGraph:** LangGraph provides explicit graph-based workflow orchestration with typed state, checkpointing, and interruption. Ryu's agent loop is a free-form `while True` with tool dispatch — more flexible for open-ended tasks, but no graph-level replay or state visualization. Ryu has a more capable context management system; LangGraph has superior orchestration transparency.
+1. The sentinel string protocol is fragile (see §3).
+2. The model cannot distinguish a 50-token error message from a 50-token success message by structure alone; it must parse the content.
+3. Tool output size is unbounded (a `bash` command can return 1MB of output), and the only guard is the context manager's eviction logic, which doesn't truncate tool results — it evicts entire turns.
 
-**vs. OpenHands (formerly OpenDevin):** OpenHands runs in a sandboxed container with browser, terminal, and file system access. It has a more production-focused security model. Ryu runs in the host process with direct filesystem access — lower overhead, higher risk. OpenHands has broader tool coverage (browser); Ryu has deeper context management.
+### 4.3 Anthropic-Native Internal Format
 
-**vs. SWE-agent:** SWE-agent uses a custom ACI (Agent-Computer Interface) optimized for repository-level software engineering tasks. It benchmarks well on SWE-bench. Ryu has no SWE-bench evaluation. SWE-agent is narrower in scope; Ryu is broader (writing, research, multi-agent, memory, self-modification).
+All backends convert to/from Anthropic message format internally. OpenAI, Google, and Bedrock responses are translated to the Anthropic `{role, content: [{type: "text"|"tool_use"|"tool_result", ...}]}` schema. This is a clean architectural choice: one internal format, N translation layers.
 
-**vs. Devin/Claude Code:** Commercial products with proprietary context management. Ryu is fully open and auditable. The context eviction and memory systems in Ryu are more sophisticated than what can be inferred from commercial product descriptions, but commercial products have substantially more investment in evaluation.
+The cost: the translation layers are non-trivial (backends.py is 1,258 lines), and format divergences between providers (Bedrock's `toolUse`/`toolResult` vs Anthropic's `tool_use`/`tool_result`) require careful maintenance. Two separate `_sanitize_tool_pairs` implementations (one in context.py for Anthropic format, one in backends.py for Bedrock format) reflect this maintenance burden.
 
-**vs. AutoGPT:** AutoGPT is architecturally similar (tool-using agent loop with planning) but has much more machinery around goals, sub-goals, and reflection. Ryu is deliberately simpler — no explicit goal hierarchy beyond the task system, no reflection loop. AutoGPT's complexity is its main liability; Ryu's is more disciplined.
+### 4.4 Autonomy vs. Steerability
 
-### 4.3 Tradeoffs the Authors Made
+Ryu's primary autonomy mechanism is the agent loop: the model runs until it calls `finish` or hits an error. The user can interrupt, but mid-loop steering during a multi-tool sequence is limited to the TUI's interrupt mechanisms.
 
-**Tradeoff accepted: Sentinel-based inter-tool signaling.** Tool results that return magic strings (`__FINISH__:`, `__COMPACT__:`, etc.) for control flow is a pragmatic but fragile interface. It conflates the tool result channel with the control channel. The payoff is that both CLI and TUI consume the same `interpret_tool_result()` classifier without needing a different return type. The risk is that any tool handler could accidentally return a sentinel-shaped string.
+Compared to alternatives:
+- **Devin / OpenHands**: similar loop model with more specialized computer-use capabilities. OpenHands has a more formalized state machine.
+- **SWE-agent**: harness-first like Ryu, but targeted at GitHub issue resolution with a narrower toolset. More reproducible benchmarks.
+- **LangGraph**: provides explicit graph structure for agent flow; more steerability but significantly more overhead to author.
+- **AutoGPT**: the original loop-until-done agent; Ryu is architecturally similar but more disciplined about context management and self-modification safety.
 
-**Tradeoff accepted: Character-based token estimation for non-Anthropic backends.** Accurate token counting requires a network call or a local tokenizer. For OpenRouter and Google, `len(json.dumps) / 4 * 1.18` is used. The 1.18 factor makes the system conservatively evict earlier than necessary rather than risk API errors. This is the right direction.
+Ryu's steerability advantage is the **advisory board** and **slash commands**: the user can post cross-agent advisories and switch models mid-session without losing context. This is unusually ergonomic for a terminal tool.
 
-**Tradeoff accepted: No eval framework.** Ryu does not include benchmark tooling, automated regression testing for LLM behavior, or output validators. This is intentional (the focus is the harness, not the model) but means capability claims are anecdotal.
+### 4.5 Self-Modification as First-Class Feature
 
-**Tradeoff accepted: Single `tools.json` schema.** All 46 tools are described in a single JSON file read at startup. Adding a new tool requires editing `tools.json`, adding a handler in `tools.py`, and running `validate_tool_registry()` to check consistency. The alternative (code-first tool registration via decorators or metaclasses) would enable dynamic tool registration but would lose the single-file schema view used by the model. The chosen design is more auditable.
+The `upgrade`/`save`/`finish` workflow is the headline capability. In the v83–v224 period, the system demonstrably used this workflow to ship features (the CHANGELOG shows continuous self-authored improvements). This is the strongest evidence for the system's practical utility.
+
+The implicit bet: *the agent is a better judge of what the harness needs than static analysis*. This is sometimes true (the agent detects runtime failure modes it hits during use) and sometimes false (the agent introduced the `_append_changelog` `utcnow()` bug in v332 and it survived to v224 unnoticed).
+
+### 4.6 Sessions as First-Class Concept
+
+The `SessionManager` (v213) giving each interactive session independent `messages`, `context_mgr`, `system_mode`, and `undo_history` is architecturally sound and unusual for a terminal agent. Most tools conflate "session" with "process." This enables the TUI's multi-session workflow without changing the core loop.
 
 ---
 
 ## 5. Practical Utility Assessment
 
-### 5.1 Onboarding Friction
+### 5.1 Onboarding Friction: High
 
-**Time-to-first-useful-agent:** 30–60 minutes.
+**Time-to-first-useful-agent (experienced developer):** ~45–90 minutes.
 
-Steps: `pip install -e .` → create `~/.ryu/config.yml` with backend credentials → `ryu` or `ryu-cli`. The hard stop is credential configuration: the user config is **required** (raises `FileNotFoundError` if absent). No interactive setup wizard. The README has a minimal config example but does not document which of the four backends' credential fields are needed for each cloud provider.
+Friction points in order:
+1. Must manually create `~/.ryu/config.yml` — no wizard, no sane defaults, no error message that names the missing fields. A missing `max_tokens: 0` produces a cryptic API error.
+2. Backend-specific credential format is undocumented in the README (the README says "see config.yml"; the required keys are scattered across `config.py`).
+3. Four numeric token limit fields (`max_tokens`, `max_context_token_count`, `max_response_token_count`, `max_compaction_token_count`) must be set correctly for the specific model being used. There are no per-model defaults.
+4. README says "Version: 177 · 39 built-in tools" — stale by ~47 versions and 7 tools. This erodes confidence in the documentation.
 
-**Config footgun:** `max_tokens`, `max_context_token_count`, `max_response_token_count`, and `max_compaction_token_count` are all `int = 0` in the dataclass. If not set in `~/.ryu/config.yml`, API calls will fail with cryptic errors (0-token limit → API rejects). The code logs warnings (`log.warning("Config: max_tokens is %d — API calls will fail")`) but does not provide defaults or halt startup.
+**Time-to-first-useful-agent (non-expert):** likely fails at step 1 without external help.
 
-### 5.2 Debuggability
+The ROADMAP acknowledges this (30-4-2: `ryu-setup` config wizard, 4 hours estimated). The fix is straightforward; the gap is just engineering time.
 
-**Audit log:** Every tool call is logged to `.ryu/audit.log` as JSONL with timestamp, tool name, input, result length, and 500-char result preview. This is excellent for post-hoc debugging.
+### 5.2 Debuggability: Adequate for Solo Use, Inadequate for Teams
 
-**Context report:** `context_status` tool and `/context` command render a per-turn breakdown with token cost, priority score, category, file paths, and an ASCII bar chart. This is unusually good observability for a harness.
+**What works:**
+- Audit log (`~/.ryu/audit.log` or `.ryu/audit.log`) records every tool call with name, input, result length, preview, and error flag. JSON Lines format, appendable.
+- `/status` shows backend, model, context usage, turn count, session cost, and top-3 tools.
+- `/context` shows per-turn priority breakdown.
+- `agent_get` returns a full subagent transcript.
 
-**Agent transcripts:** `agent_get` returns the last 6000 characters of a subagent's message/tool transcript. For debugging multi-agent failures, this is the primary instrument.
+**What's missing:**
+- No `duration_ms` in audit log entries. Slow tools are invisible.
+- No trace IDs correlating a leader's `agent_dispatch` call to the subagents it spawned. Multi-agent debugging requires manual timestamp correlation.
+- No streaming output — long operations produce no visible progress.
+- No `/stats` command aggregating session-level metrics (roadmap 30-3-4).
+- TUI scrollback is in-memory only; lost on restart.
 
-**TUI:** The Textual TUI renders tool calls as collapsible blocks with result previews. Markup-safety bugs were fixed in v214 (ToolBlock now passes literal `Content` to Collapsible titles). The file tree panel, task panel, and agent panel provide live state visibility.
+### 5.3 Extensibility: Moderate Friction
 
-**Weak spots:** No structured trace ID linking agent dispatches to their results. No timing information in the audit log. TUI scrollback is per-session but not persisted to disk — restarting the TUI loses all rendered history.
+Adding a new tool requires:
+1. Add a JSON entry to `ryu_ai/tools.json`
+2. Add a handler function to `ToolExecutor._build_handler_registry()` in `tools.py`
+3. Add a formatter entry to `format_tool_call()` in `tools.py`
+4. Optionally add a test to `tests/test_tool_registry.py`
 
-### 5.3 Production Readiness
+This is 4 edits across 2 files — manageable but not ergonomic. There is no plugin API (roadmap 30-5-4). The startup `validate_tool_registry()` call ensures mismatches surface immediately rather than at call time.
 
-**Not production-ready** by standard software engineering criteria:
+### 5.4 Production Readiness: Not Ready
 
-1. **No test coverage for TUI loop:** The TUI's `_process_message` loop (2,746-line `tui.py`) has test coverage only for hotkey resolution (`test_tui_hotkeys.py`) and markup safety (`test_tui_markup.py`). The core async agent dispatch, tool rendering, and session switching paths are untested in CI.
+For unattended or multi-user deployment, the following are blockers:
 
-2. **No authentication layer:** The agent has unrestricted shell access. There is no sandboxing, no user authentication, no rate limiting.
+1. No file-claim registry → concurrent agents corrupt files silently.
+2. No pre-upgrade rollback → self-modification is not safe to automate without human oversight.
+3. No dispatch timeouts → a hung subagent can block indefinitely.
+4. Leader agent unbounded recursion → a prompt injection via a subagent could create an unbounded chain.
+5. No TUI test coverage → regressions in the primary user interface are invisible.
+6. Token counting inaccuracy on OpenRouter/Google → context budget management is unreliable.
 
-3. **Self-modification with no rollback:** The `upgrade` and `finish` tools commit to git and reinstall. If the new code is broken, recovery requires manual git operations.
-
-4. **Single-user design:** The codebase has no multi-user state management, no access control, and no concept of isolated workspaces.
-
-5. **Missing error telemetry:** Tool errors are logged to audit.log and tracked in `_session_tool_errors`, but there is no structured error reporting, alerting, or aggregation.
-
-### 5.4 Extensibility
-
-Adding a new tool requires three coordinated changes:
-1. Add entry to `tools.json` (name, description, input_schema)
-2. Add handler to `ToolExecutor._build_handler_registry()` in `tools.py`
-3. Add formatter to `format_tool_call()` (optional but needed for readable TUI display)
-
-The `validate_tool_registry()` call at startup will catch mismatches immediately, so this is low-risk mechanically. Conceptually, adding a new backend requires subclassing `Backend` and implementing `send_message` + `backend_name`; the format conversion helpers (`_openai_format_*`) make this straightforward for OpenAI-compatible providers.
+For a single developer using Claude on Bedrock or Anthropic-AWS with manual oversight: the system is functional and useful today.
 
 ### 5.5 Maintenance Burden of a Self-Modifying Harness
 
-The system has been actively developed across 140+ versions (v83→v223) with substantive changes every few days. The changelog records genuine, non-trivial improvements: the prompt caching fix (v221), the orphaned tool_use fixes (v141, v200, v206–v209), the memory upgrade (v197), the leader-tier agent system (v205), drive units (v210), and sessions (v213).
+The version history (v83–v224 in ~6–8 weeks) shows the system successfully used itself to ship features at high velocity. The cost:
 
-The maintenance pattern is: Ryu develops Ryu. This creates tight feedback — bugs discovered during development are fixed in the same session. But it also means the codebase may have fewer eyes than a community project, and the test suite (296 tests, primarily unit) does not cover the highest-risk paths (TUI loop, self-modification cascade, concurrent agent file conflicts).
+- **Regression surface**: each self-modification can break tested invariants. The `datetime.utcnow()` bug surviving 80+ versions demonstrates that the agent's self-editing can introduce regressions the tests don't catch.
+- **Test coverage gap**: 296 test functions exist, but the largest file (`tui.py`) has near-zero coverage. The agent cannot reliably test UI code.
+- **Documentation drift**: the README is stale by ~47 versions. The system prompt template references `65%` eviction threshold when the actual value is `78%`. Self-modification makes documentation decay faster, not slower.
+- **Compounding complexity**: the CHANGELOG shows recurring bug patterns (orphaned tool_use IDs fixed in v119, v200, v206, v207, v208, v209 — 6 separate commits for variations of the same invariant bug). The root fix (v200: call `_sanitize_tool_pairs` unconditionally before every send) was correct; the symptom kept re-appearing because TUI and CLI had separate code paths.
 
-**Estimated maintenance burden for an adopter:**
-- Keeping the harness working with model updates: **low** (model is configured, not hard-coded)
-- Debugging unexpected agent behaviors: **medium** (audit log helps, but no trace IDs)
-- Adding organization-specific tools: **low** (well-structured extension points)
-- Keeping up with upstream changes: **medium** (active development, no versioned stability guarantees)
+The right mitigation is a minimal regression eval harness (`ryu-eval`, roadmap 30-5-3) that the agent runs as a gate before marking any `upgrade` complete. This doesn't exist yet.
 
 ---
 
-## 6. Quantitative Observations
+## 6. Comparison Summary
 
-- **Codebase size:** 12,500 lines Python, 223 versions, ~3 months of development visible in changelog
-- **Tool count:** 46 registered tools (README says 39 — 7 undocumented)
-- **Test count:** 296 test functions across 14 test files
-- **System prompt size (approximate):** Base template is 95 lines / ~9,740 bytes. With project metadata, memory injection (700-token budget), and live status tail, the full system prompt is approximately 2,000–3,500 tokens per turn before caching
-- **Context eviction threshold:** AUTO_EVICT_TRIGGER = 78% of available context; frees to 55%
-- **Memory injection budget:** 700 tokens default, max 24 entries
-- **Agent limits:** max_depth=3, max_concurrency=4, max_iterations=30
-- **Token estimation buffer:** 1.18x character-based estimate (intentionally conservative)
-- **Advisory board:** maxlen=12 items, max 240 chars per item, max 600 chars per digest injection
-- **Drive unit default:** max_rounds=40 for background drive units; /drive CLI defaults to 1000 (effectively unlimited)
+| Dimension | Ryu | SWE-agent | OpenHands | LangGraph |
+|---|---|---|---|---|
+| Context management | Sophisticated (priority eviction, cache-aware, effort blocks) | Basic (fixed window) | Moderate | Framework-level |
+| Self-modification | First-class | No | No | No |
+| Multi-agent | Thread-pool, leader/worker hierarchy | No | Limited | First-class |
+| Tool count | 46, extensible (with friction) | ~10 specialized | ~20 | User-defined |
+| Benchmarks | None published | SWE-bench results | SWE-bench results | N/A |
+| Production safety | Low (no rollback, no file claims, no timeouts) | Moderate (container isolation) | Moderate | High (explicit state) |
+| Onboarding | High friction | Moderate | Moderate | High (graph authoring) |
+| Streaming | No | Yes | Yes | Yes |
+
+[Speculative: SWE-bench scores for Ryu are unverified because no benchmark run has been published. Based on the tool surface and model support, it would likely score in the 20–35% range on verified tasks — consistent with comparable harness-based agents on non-specialized models.]
 
 ---
 
 ## 7. Review Limitations
 
-This review is based on static source analysis, changelog review, and the single available autodrive transcript. The following information was not available:
+1. **No runtime benchmark data.** All performance and success-rate claims are architectural estimates. A 50-task SWE-bench run would substantially improve this review.
 
-1. **No benchmark data:** Ryu has not been evaluated on SWE-bench, HumanEval, or any other standardized coding agent benchmark. Capability claims are architectural, not empirical.
+2. **No adversarial testing.** The leader-recursion bug (§3.3) and sentinel collision vulnerability (§1.2) are analyzed theoretically but not demonstrated via attack.
 
-2. **No real-session telemetry:** How often does compaction actually trigger? What is the real-world tool error rate? What fraction of multi-agent dispatches succeed on first attempt? The audit log exists but no aggregate analysis was performed.
+3. **Limited TUI coverage.** `tui.py` at 2,746 lines was reviewed structurally but not executed. The Textual framework makes TUI behavior hard to analyze statically.
 
-3. **No adversarial testing:** The dangerous command filter, the sentinel-injection scenario, and the concurrent subagent file conflict scenario were analyzed theoretically but not tested empirically.
+4. **Single reviewer.** The analysis reflects one pass through the codebase. A second reviewer focusing specifically on the backends.py translation layer and the `_sanitize_tool_pairs` correctness under adversarial eviction patterns would add value.
 
-4. **TUI code path coverage:** `tui.py` at 2,746 lines is the largest single file and has the least test coverage. The review's conclusions about TUI correctness rely primarily on changelog analysis (bug fixes observed) rather than direct testing.
+5. **Freebie package under-reviewed.** The `ryu_ai/freebie/` subpackage (1,540 lines) probes and ranks free OpenRouter models via async parallel quality tests. The quality battery design and ranker scoring algorithm were reviewed but not tested empirically.
 
-5. **External validation of freebie ranking:** The quality battery in `ryu_ai/freebie/ranker.py` (25 questions, weighted) is a reasonable quality proxy but its correlation with real-world task performance on the target use cases is unverified.
-
-6. **No user/community feedback:** This review is based entirely on the source code and its own documentation. There is no external community discourse, issue tracker, or user reports to draw on.
+6. **No config corpus.** Review assumes a single-user, single-backend deployment. Multi-backend configurations (switching mid-session, package system) were reviewed but not validated against real config files.
 
 ---
 
-## Appendix: Architecture Dependency Graph (Textual)
-
-```
-Config (config.py)
-  └── loads ~/.ryu/config.yml + .ryu/config.yml
-  └── provides tools list (tools.json), all templates, all thresholds
-
-Backend (backends.py)
-  └── OpenRouter | Google | Bedrock | AnthropicAWS
-  └── send_message(messages, system, tools_override) → dict
-
-ContextManager (context.py)
-  └── depends: Backend (count_tokens), Config (thresholds)
-  └── index_turns → score_turn → evict/pin/effort lifecycle
-
-MemoryStore (memory.py)
-  └── persistent: .ryu/memory.json
-  └── build_prompt_section(query, budget) → injected into system prompt
-
-MetadataStore (metadata.py)
-  └── persistent: .ryu/metadata.json
-  └── build_prompt_section() → injected into system prompt
-
-SessionManager (sessions.py)
-  └── owns N Session objects (each: messages + ContextManager + system_mode)
-  └── active session delegates to Ryu properties
-
-TaskManager (tasks.py)
-  └── persistent: .ryu/tasks/*.task (YAML)
-
-ToolExecutor (tools.py)
-  └── depends: Ryu (for agent property delegation)
-  └── _handlers dict → exec_tool(tool_use) → str signal
-  └── _validate_args → pre-dispatch schema check
-
-AgentOrchestrator (agents.py)
-  └── depends: Ryu (api, config, tool_executor)
-  └── SubAgent registry → ThreadPoolExecutor dispatch
-  └── AdvisoryBoard → cross-agent digest
-  └── DriveUnit registry → daemon threads
-
-AutoDriver (autodrive.py)
-  └── depends: Backend (_Speaker protocol)
-  └── Driver↔Worker alternation → DriveResult
-
-Ryu (core.py)  ← central coordinator
-  └── owns: Backend, SessionManager, ToolExecutor, AgentOrchestrator,
-            MemoryStore, MetadataStore
-  └── send_user_message → core tool loop
-  └── _build_system_blocks → system prompt assembly
-  └── handle_slash_command → /model, /drive, /advisory, etc.
-
-tui.py  ← TUI front-end
-  └── depends: Ryu (all state via properties)
-  └── Textual app: ConversationPane + FileTreePanel + TaskPanel + AgentPanel
-  └── _process_message → async version of core loop
-
-ryu_ai/client.py  ← library client (not used by tui/cli)
-  └── RyuClient: thin wrapper for external embedding
-```
+*Analysis based on: ryu_ai/ (15 modules, ~10,100 LOC), tui.py (2,746 LOC), CHANGELOG (v83–v224), ROADMAP.md, tests/ (296 test functions), ryu_ai/templates/ (8 prompt templates), pyproject.toml, .ryu/config.yml, .github/workflows/ci.yml.*

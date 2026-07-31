@@ -10,9 +10,12 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from ryu_ai.backends import (
     AnthropicAWSBackend,
     BedrockBackend,
+    ClaudeCodeBackend,
     _openai_format_messages,
     _openai_format_response,
     _openai_format_tools,
@@ -329,3 +332,121 @@ def test_message_cache_breakpoint_normalises_string_content():
     assert block["type"] == "text"
     assert block["text"] == "plain string turn"
     assert block["cache_control"] == {"type": "ephemeral"}
+
+
+# ── ClaudeCode (Pro/Max subscription) backend ─────────────────────────────
+def _claude_code_stub(subscription_type="max"):
+    """A ClaudeCodeBackend with no SDK/network/credentials behind it.
+
+    Only the pure request-shaping and response-conversion logic is exercised,
+    so the optional ``anthropic`` package is never imported.
+    """
+    be = object.__new__(ClaudeCodeBackend)
+    be._creds = SimpleNamespace(subscription_type=subscription_type)
+    be.config = SimpleNamespace(model="opus", tools=[], prompt_cache=True)
+    return be
+
+
+def test_claude_code_resolves_aliases_from_its_own_table():
+    be = _claude_code_stub()
+    assert be._resolve_model() == "claude-opus-5"
+    be.config.model = "claude-sonnet-4-6"  # raw ids pass through untouched
+    assert be._resolve_model() == "claude-sonnet-4-6"
+
+
+def test_claude_code_prepends_identity_block():
+    """OAuth tokens are rejected unless the first system block is the Claude
+    Code identity line, so it must lead regardless of what core supplies."""
+    be = _claude_code_stub()
+    blocks = be._system_param(
+        [{"type": "text", "text": "RYU PROMPT", "cache_control": {"type": "ephemeral"}}],
+        cache_on=True,
+    )
+    assert blocks[0] == {"type": "text", "text": ClaudeCodeBackend.IDENTITY}
+    # identity carries no breakpoint of its own — the following stable block's
+    # breakpoint already covers it, keeping us inside the 4-breakpoint budget
+    assert "cache_control" not in blocks[0]
+    assert blocks[1]["text"] == "RYU PROMPT"
+    assert blocks[1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_claude_code_identity_present_even_without_a_system_prompt():
+    be = _claude_code_stub()
+    assert be._system_param(None, cache_on=True) == [
+        {"type": "text", "text": ClaudeCodeBackend.IDENTITY}
+    ]
+
+
+def test_claude_code_strips_cache_markers_when_caching_disabled():
+    be = _claude_code_stub()
+    blocks = be._system_param(
+        [{"type": "text", "text": "RYU", "cache_control": {"type": "ephemeral"}}],
+        cache_on=False,
+    )
+    assert blocks == [
+        {"type": "text", "text": ClaudeCodeBackend.IDENTITY},
+        {"type": "text", "text": "RYU"},
+    ]
+
+
+def test_claude_code_accepts_a_plain_string_system_prompt():
+    be = _claude_code_stub()
+    blocks = be._system_param("be terse", cache_on=True)
+    assert [b["text"] for b in blocks] == [ClaudeCodeBackend.IDENTITY, "be terse"]
+
+
+def test_claude_code_reports_usage_at_zero_cost():
+    """Subscription usage is flat-rate: tokens are reported, cost is not."""
+    be = _claude_code_stub()
+    usage = SimpleNamespace(
+        input_tokens=100, output_tokens=20,
+        cache_read_input_tokens=900, cache_creation_input_tokens=5,
+    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
+    out = be._to_ryu_response(resp, "claude-opus-5")
+    assert out["usage"] == {"input_tokens": 100, "output_tokens": 20}
+    assert out["cost"]["total_cost"] == 0.0
+    assert out["cost"]["billing"] == "claude-max"
+    # cache counts still surface — they drive how fast the plan window burns
+    assert out["cost"]["cache_read"] == 900
+    assert out["cost"]["cache_write"] == 5
+
+
+def _rate_limit_error(headers):
+    """A stand-in for anthropic.RateLimitError — a real exception so that
+    ``raise ... from exc`` behaves as it does against the live SDK."""
+    exc = Exception("429")
+    exc.response = SimpleNamespace(headers=headers)
+    return exc
+
+
+def test_claude_code_rate_limit_wait_reads_retry_after():
+    assert ClaudeCodeBackend._rate_limit_wait(_rate_limit_error({"retry-after": "45"})) == 45.0
+
+
+def test_claude_code_rate_limit_wait_reads_unified_reset():
+    import time as _t
+    exc = _rate_limit_error({"anthropic-ratelimit-unified-reset": str(int(_t.time()) + 300)})
+    wait = ClaudeCodeBackend._rate_limit_wait(exc)
+    assert 250 < wait <= 300
+
+
+def test_claude_code_rate_limit_wait_none_without_headers():
+    assert ClaudeCodeBackend._rate_limit_wait(SimpleNamespace(response=None)) is None
+    assert ClaudeCodeBackend._rate_limit_wait(_rate_limit_error({})) is None
+
+
+def test_claude_code_retries_a_short_rate_limit():
+    be = _claude_code_stub()
+    assert be._should_retry_rate_limit(_rate_limit_error({"retry-after": "5"}), 0) is True
+    # unknown reset -> assume transient and retry
+    assert be._should_retry_rate_limit(_rate_limit_error({}), 0) is True
+
+
+def test_claude_code_fails_fast_on_a_spent_usage_window():
+    """Waiting out a five-hour plan window with 15s backoff is pointless —
+    surface the reset time and the metered fallback instead."""
+    be = _claude_code_stub()
+    exc = _rate_limit_error({"retry-after": "3600"})
+    with pytest.raises(RuntimeError, match="usage limit reached"):
+        be._should_retry_rate_limit(exc, 0)

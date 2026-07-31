@@ -159,6 +159,18 @@ _ANTHROPIC_AWS_ALIASES: dict[str, str] = {
     "haiku": "claude-3-5-haiku-20241022",
 }
 
+# Models reachable with a Claude Pro/Max subscription token. Which of these a
+# given account may actually call depends on its plan — Pro is Sonnet-centric,
+# Max unlocks Opus — so an unavailable model surfaces as an API error rather
+# than being filtered here.
+_CLAUDE_CODE_ALIASES: dict[str, str] = {
+    "opus": "claude-opus-5",
+    "sonnet": "claude-sonnet-5",
+    "haiku": "claude-haiku-4-5",
+    "opus-4-8": "claude-opus-4-8",
+    "sonnet-4-6": "claude-sonnet-4-6",
+}
+
 # Pricing in USD per 1M tokens for the Anthropic AWS (workspace) backend.
 # Mirrors Anthropic's direct API pricing — verify at https://www.anthropic.com/pricing
 ANTHROPIC_AWS_PRICING: dict[str, dict[str, float]] = {
@@ -188,6 +200,7 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     "bedrock": dict(_MODEL_BEDROCK_ALIASES),
     "google": dict(_GOOGLE_ALIASES),
     "anthropic-aws": dict(_ANTHROPIC_AWS_ALIASES),
+    "claude-code": dict(_CLAUDE_CODE_ALIASES),
 }
 
 BACKEND_NAMES = list(MODEL_ALIASES.keys())
@@ -204,6 +217,13 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "model": "claude-opus-4-8",
         "provider": "anthropic",
     },
+    # Run on a Claude Pro/Max subscription instead of metered API credit,
+    # reusing the OAuth token the Claude Code CLI already holds.
+    "claude-code": {
+        "backend": "claude-code",
+        "model": "claude-opus-5",
+        "provider": "anthropic",
+    },
 }
 
 
@@ -215,6 +235,17 @@ class Config:
     # ── Anthropic AWS (workspace) ─────────────────────────────────────
     anthropic_api_key: str = ""
     anthropic_workspace_id: str = ""
+    # ── Claude Code (Pro/Max subscription OAuth) ──────────────────────
+    # Normally all three are left empty: credentials are discovered from
+    # ~/.claude/.credentials.json (or the macOS Keychain) written by the
+    # Claude Code CLI, or from $CLAUDE_CODE_OAUTH_TOKEN.
+    claude_code_oauth_token: str = ""
+    claude_code_credentials_path: str = ""
+    # Persist refreshed tokens back to the credential store. Keep this on:
+    # Anthropic rotates the refresh token on every exchange, so a refresh we
+    # do not write back invalidates the copy the Claude Code CLI holds and
+    # forces an interactive re-login.
+    claude_code_write_credentials: bool = True
     # ── Google / Gemini ───────────────────────────────────────────────
     google_api_key: str = ""
     google_api_keys: list[str] = field(default_factory=list)

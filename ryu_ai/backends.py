@@ -1,4 +1,10 @@
-"""Backend ABC and concrete implementations (OpenRouter, Google, Bedrock)."""
+"""Backend ABC and concrete implementations.
+
+OpenRouter and Google speak OpenAI chat format; Bedrock speaks the Converse
+API; ``anthropic-aws`` (API key) and ``claude-code`` (Pro/Max subscription
+OAuth) share :class:`_AnthropicNativeBackend` and speak Anthropic's native
+Messages API.
+"""
 
 from __future__ import annotations
 
@@ -960,77 +966,70 @@ class BedrockBackend(Backend):
         return result
 
 
-class AnthropicAWSBackend(Backend):
-    """Talks to Anthropic's API directly, routed through an AWS-linked workspace.
+class _AnthropicNativeBackend(Backend):
+    """Shared machinery for backends that speak Anthropic's native Messages API.
 
-    Uses the official ``anthropic`` Python SDK.  The workspace is identified via
-    the ``anthropic-workspace-id`` request header, which is injected as a
-    default header on the client.  This backend requires:
+    Subclasses supply an authenticated ``anthropic`` SDK client on ``self.client``
+    and a ``backend_name``; everything downstream of that — model-alias
+    resolution, prompt-cache breakpoint placement, retry policy, token counting
+    and response conversion — is identical whether the call is authenticated by
+    an API key (:class:`AnthropicAWSBackend`) or a subscription OAuth token
+    (:class:`ClaudeCodeBackend`).
 
-    * ``ANTHROPIC_API_KEY``  (or ``anthropic_api_key`` in config) — standard
-      Anthropic API key associated with the AWS-linked workspace.
-    * ``ANTHROPIC_WORKSPACE_ID`` (or ``anthropic_workspace_id`` in config) —
-      the workspace UUID obtained from console.anthropic.com.
-
-    The request/response format is native Anthropic — no OpenAI-format
-    conversion is required.
+    Three hooks let a subclass adapt the request without reimplementing the
+    loop: :meth:`_prepare_request` (run before every attempt),
+    :meth:`_system_param` (shape the ``system`` argument) and
+    :meth:`_should_retry_rate_limit` / :meth:`_recover_auth_error` (decide
+    whether a 429 / 401 is worth another attempt).
     """
 
     MAX_RETRIES = 3
     RETRY_BACKOFF = [2, 5, 15]
 
-    def __init__(self, config: Config):
-        self.config = config
+    # Populated by subclass __init__.
+    config: Config
+    client: Any
+    _anthropic: Any
+
+    @staticmethod
+    def _import_anthropic(backend_label: str) -> Any:
         try:
             import anthropic as _anthropic
-            self._anthropic = _anthropic
         except ImportError:
             raise ImportError(
-                "The 'anthropic' package is required for the anthropic-aws backend.\n"
+                f"The 'anthropic' package is required for the {backend_label} backend.\n"
                 "Install it with: pip install anthropic"
             )
-
-        api_key = (
-            config.anthropic_api_key
-            or os.environ.get("ANTHROPIC_API_KEY", "")
-        )
-        if not api_key:
-            raise ValueError(
-                "Anthropic API key not configured for anthropic-aws backend.\n"
-                "Set 'anthropic_api_key' in ~/.ryu/config.yml or export ANTHROPIC_API_KEY."
-            )
-
-        workspace_id = (
-            config.anthropic_workspace_id
-            or os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
-        )
-        if not workspace_id:
-            raise ValueError(
-                "Anthropic workspace ID not configured for anthropic-aws backend.\n"
-                "Set 'anthropic_workspace_id' in ~/.ryu/config.yml or export ANTHROPIC_WORKSPACE_ID."
-            )
-
-        self._workspace_id = workspace_id
-        self.client = _anthropic.Anthropic(
-            api_key=api_key,
-            default_headers={"anthropic-workspace-id": workspace_id},
-            timeout=httpx.Timeout(
-                connect=config.api_connect_timeout,
-                read=config.api_read_timeout,
-                write=config.api_write_timeout,
-                pool=30.0,
-            ),
-        )
-
-    @property
-    def backend_name(self) -> str:
-        return "anthropic-aws"
+        return _anthropic
 
     def _resolve_model(self) -> str:
         """Resolve model short-aliases (opus/sonnet/haiku) to full model IDs."""
         model = self.config.model
-        aliases = MODEL_ALIASES.get("anthropic-aws", {})
+        aliases = MODEL_ALIASES.get(self.backend_name, {})
         return aliases.get(model, model)
+
+    # ── request-shaping hooks ─────────────────────────────────────────
+    def _prepare_request(self) -> None:
+        """Run before each send attempt (credential refresh, etc.). No-op here."""
+
+    def _system_param(self, system: Any, cache_on: bool) -> Any:
+        """Return the value to pass as the request's ``system`` argument.
+
+        ``system`` arrives from core as cache-aware structured blocks; pass them
+        through so the ephemeral breakpoint on the stable block is honoured, or
+        flatten to text when caching is off.
+        """
+        if not system:
+            return None
+        return system if cache_on else self._system_to_text(system)
+
+    def _should_retry_rate_limit(self, exc: Any, attempt: int) -> bool:
+        """Whether a 429 is worth retrying. Subclasses may raise instead."""
+        return True
+
+    def _recover_auth_error(self, exc: Any) -> bool:
+        """Attempt to recover from a 401. Return True to retry the request."""
+        return False
 
     def count_tokens(
         self,
@@ -1051,16 +1050,18 @@ class AnthropicAWSBackend(Backend):
                 "model": self._resolve_model(),
                 "messages": messages,
             }
-            sys_text = self._system_to_text(system)
-            if sys_text:
-                kwargs["system"] = sys_text
+            # cache_on=False: the counting endpoint has no use for breakpoints,
+            # but the subclass still gets to inject any mandatory system blocks.
+            sys_param = self._system_param(system, False)
+            if sys_param:
+                kwargs["system"] = sys_param
             tools_cfg = tools if tools is not None else (getattr(self.config, "tools", []) or [])
             if tools_cfg:
                 kwargs["tools"] = tools_cfg
             resp = self.client.messages.count_tokens(**kwargs)
             return int(getattr(resp, "input_tokens", 0)) or None
         except Exception as e:  # noqa: BLE001 — advisory only, never fatal
-            log.debug("AnthropicAWS count_tokens unavailable, falling back: %s", e)
+            log.debug("%s count_tokens unavailable, falling back: %s", self.backend_name, e)
             return None
 
     @staticmethod
@@ -1110,40 +1111,56 @@ class AnthropicAWSBackend(Backend):
             out[-1] = last
         return out
 
+    def _build_request(
+        self,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools_override: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """Assemble the ``messages.create`` kwargs for one attempt."""
+        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
+        cache_on = self._cache_enabled()
+        kwargs: dict[str, Any] = {
+            "model": self._resolve_model(),
+            "messages": self._with_message_cache_breakpoint(messages) if cache_on else messages,
+            "max_tokens": self.config.max_tokens,
+        }
+        system_param = self._system_param(system, cache_on)
+        if system_param:
+            kwargs["system"] = system_param
+        if tools_cfg:
+            kwargs["tools"] = self._with_tools_cache_breakpoint(tools_cfg) if cache_on else tools_cfg
+        return kwargs
+
     def send_message(
         self,
         messages: list[dict[str, Any]],
         system: str | None = None,
         tools_override: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        model = self._resolve_model()
-        tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
-
-        cache_on = self._cache_enabled()
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": self._with_message_cache_breakpoint(messages) if cache_on else messages,
-            "max_tokens": self.config.max_tokens,
-        }
-        if system:
-            # ``system`` arrives as cache-aware structured blocks from core;
-            # pass them through so the ephemeral breakpoint on the stable block
-            # is honoured. Strip markers if caching is disabled.
-            kwargs["system"] = system if cache_on else self._system_to_text(system)
-        if tools_cfg:
-            kwargs["tools"] = self._with_tools_cache_breakpoint(tools_cfg) if cache_on else tools_cfg
-
+        name = self.backend_name
         last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
             try:
+                # Rebuilt per attempt so a credential refresh in _prepare_request
+                # (which may swap self.client) is picked up on the retry.
+                self._prepare_request()
+                kwargs = self._build_request(messages, system, tools_override)
                 resp = self.client.messages.create(**kwargs)
-                return self._to_ryu_response(resp, model)
+                return self._to_ryu_response(resp, kwargs["model"])
+            except self._anthropic.AuthenticationError as e:
+                if attempt < self.MAX_RETRIES - 1 and self._recover_auth_error(e):
+                    log.warning("%s 401, re-authenticated and retrying", name)
+                    continue
+                raise
             except self._anthropic.RateLimitError as e:
+                if not self._should_retry_rate_limit(e, attempt):
+                    raise
                 last_err = e
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
-                    "AnthropicAWS 429 rate limited, retrying in %ds (attempt %d/%d)",
-                    sleep_time, attempt + 1, self.MAX_RETRIES,
+                    "%s 429 rate limited, retrying in %ds (attempt %d/%d)",
+                    name, sleep_time, attempt + 1, self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
             except self._anthropic.APIStatusError as e:
@@ -1151,8 +1168,8 @@ class AnthropicAWSBackend(Backend):
                     last_err = e
                     sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                     log.warning(
-                        "AnthropicAWS %d, retrying in %ds (attempt %d/%d)",
-                        e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
+                        "%s %d, retrying in %ds (attempt %d/%d)",
+                        name, e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
                     )
                     time.sleep(sleep_time)
                 else:
@@ -1161,13 +1178,13 @@ class AnthropicAWSBackend(Backend):
                 last_err = e
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
-                    "AnthropicAWS connection error, retrying in %ds (attempt %d/%d)",
-                    sleep_time, attempt + 1, self.MAX_RETRIES,
+                    "%s connection error, retrying in %ds (attempt %d/%d)",
+                    name, sleep_time, attempt + 1, self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
         if last_err is not None:
             raise last_err
-        raise RuntimeError(f"Anthropic (AWS) request failed after {self.MAX_RETRIES} retries")
+        raise RuntimeError(f"{name} request failed after {self.MAX_RETRIES} retries")
 
     def _to_ryu_response(self, resp: Any, model: str) -> dict[str, Any]:
         """Convert a native Anthropic SDK response object to Ryu's internal dict format."""
@@ -1243,6 +1260,286 @@ class AnthropicAWSBackend(Backend):
         return result
 
 
+class AnthropicAWSBackend(_AnthropicNativeBackend):
+    """Talks to Anthropic's API directly, routed through an AWS-linked workspace.
+
+    Uses the official ``anthropic`` Python SDK.  The workspace is identified via
+    the ``anthropic-workspace-id`` request header, which is injected as a
+    default header on the client.  This backend requires:
+
+    * ``ANTHROPIC_API_KEY``  (or ``anthropic_api_key`` in config) — standard
+      Anthropic API key associated with the AWS-linked workspace.
+    * ``ANTHROPIC_WORKSPACE_ID`` (or ``anthropic_workspace_id`` in config) —
+      the workspace UUID obtained from console.anthropic.com.
+
+    The request/response format is native Anthropic — no OpenAI-format
+    conversion is required.
+    """
+
+    def __init__(self, config: Config):
+        self.config = config
+        self._anthropic = self._import_anthropic("anthropic-aws")
+
+        api_key = (
+            config.anthropic_api_key
+            or os.environ.get("ANTHROPIC_API_KEY", "")
+        )
+        if not api_key:
+            raise ValueError(
+                "Anthropic API key not configured for anthropic-aws backend.\n"
+                "Set 'anthropic_api_key' in ~/.ryu/config.yml or export ANTHROPIC_API_KEY."
+            )
+
+        workspace_id = (
+            config.anthropic_workspace_id
+            or os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
+        )
+        if not workspace_id:
+            raise ValueError(
+                "Anthropic workspace ID not configured for anthropic-aws backend.\n"
+                "Set 'anthropic_workspace_id' in ~/.ryu/config.yml or export ANTHROPIC_WORKSPACE_ID."
+            )
+
+        self._workspace_id = workspace_id
+        self.client = self._anthropic.Anthropic(
+            api_key=api_key,
+            default_headers={"anthropic-workspace-id": workspace_id},
+            timeout=httpx.Timeout(
+                connect=config.api_connect_timeout,
+                read=config.api_read_timeout,
+                write=config.api_write_timeout,
+                pool=30.0,
+            ),
+        )
+
+    @property
+    def backend_name(self) -> str:
+        return "anthropic-aws"
+
+
+class ClaudeCodeBackend(_AnthropicNativeBackend):
+    """Talks to Anthropic's API using a Claude Pro/Max subscription.
+
+    Instead of an API key this backend presents the OAuth access token the
+    Claude Code CLI stores after ``claude login`` (or the long-lived token
+    minted by ``claude setup-token``), so inference is billed against the
+    subscription's usage allowance rather than per-token API credit.  Three
+    things distinguish it from :class:`AnthropicAWSBackend`:
+
+    * auth is ``Authorization: Bearer <oauth token>`` plus the
+      ``oauth-2025-04-20`` beta header, never ``x-api-key``;
+    * the first system block must identify the caller as Claude Code — the API
+      rejects subscription tokens otherwise, so it is prepended to whatever
+      system prompt core supplies;
+    * expiring tokens are refreshed transparently (see
+      :mod:`ryu_ai.claude_code_auth`), and a 401 triggers one re-auth + retry.
+
+    Subscription usage is flat-rate, so responses report token counts with a
+    zero cost rather than a per-token charge.
+
+    Note: subscription credentials are issued for Anthropic's own clients.
+    Using them from a third-party agent is a grey area under the Claude
+    consumer terms and is done at the account owner's risk; the
+    ``anthropic-aws`` / ``bedrock`` backends remain the metered alternative.
+    """
+
+    #: Required first system block — the API rejects OAuth tokens without it.
+    IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
+    OAUTH_BETA = "oauth-2025-04-20"
+    #: A 429 whose reset is further out than this is a spent usage window, not
+    #: a transient burst — fail fast with the reset time instead of retrying.
+    MAX_RATE_LIMIT_WAIT = 120
+
+    def __init__(self, config: Config):
+        self.config = config
+        self._anthropic = self._import_anthropic("claude-code")
+
+        from .claude_code_auth import ClaudeCodeAuthError, load_credentials
+
+        self._write_back = bool(getattr(config, "claude_code_write_credentials", True))
+        raw_path = getattr(config, "claude_code_credentials_path", "") or ""
+        self._creds_path = Path(raw_path).expanduser() if raw_path else None
+        self._auth_retried = False
+
+        try:
+            self._creds = load_credentials(
+                token_override=getattr(config, "claude_code_oauth_token", "") or "",
+                path=self._creds_path,
+            )
+        except ClaudeCodeAuthError as e:
+            raise ValueError(str(e)) from e
+
+        if self._creds.scopes and "user:inference" not in self._creds.scopes:
+            raise ValueError(
+                "The Claude Code credentials found do not carry the 'user:inference' scope "
+                f"(scopes: {', '.join(self._creds.scopes)}).\n"
+                "Re-authenticate with `claude` to obtain inference access."
+            )
+
+        log.info("claude-code backend authenticated (%s)", self._creds.describe())
+        self._build_client()
+
+    def _build_client(self) -> None:
+        """(Re)construct the SDK client around the current access token.
+
+        Passing ``auth_token`` explicitly also stops the SDK consulting
+        ``ANTHROPIC_API_KEY`` — sending both an API key and a bearer token is
+        rejected by the API.
+        """
+        self.client = self._anthropic.Anthropic(
+            auth_token=self._creds.access_token,
+            default_headers={"anthropic-beta": self.OAUTH_BETA},
+            timeout=httpx.Timeout(
+                connect=self.config.api_connect_timeout,
+                read=self.config.api_read_timeout,
+                write=self.config.api_write_timeout,
+                pool=30.0,
+            ),
+        )
+
+    @property
+    def backend_name(self) -> str:
+        return "claude-code"
+
+    @property
+    def subscription_type(self) -> str:
+        """The plan backing this credential (``pro``/``max``/…), if known."""
+        return self._creds.subscription_type
+
+    # ── credential lifecycle ──────────────────────────────────────────
+    def _prepare_request(self) -> None:
+        """Refresh the access token when it is expired or close to it."""
+        if not self._creds.stale:
+            return
+        from .claude_code_auth import ClaudeCodeAuthError, ensure_fresh
+
+        try:
+            self._creds = ensure_fresh(
+                self._creds, write_back=self._write_back, path=self._creds_path
+            )
+        except ClaudeCodeAuthError as e:
+            raise RuntimeError(str(e)) from e
+        self._build_client()
+
+    def _recover_auth_error(self, exc: Any) -> bool:
+        """On a 401, re-read then refresh the credential once per request."""
+        if self._auth_retried:
+            return False
+        self._auth_retried = True
+
+        from .claude_code_auth import (
+            ClaudeCodeAuthError,
+            read_credentials_file,
+            read_keychain_credentials,
+            refresh_credentials,
+        )
+
+        # The CLI may have rotated the token underneath us; a re-read is free
+        # and avoids burning a refresh-token rotation.
+        latest = None
+        if self._creds.source == "file":
+            latest = read_credentials_file(self._creds_path or self._creds.path)
+        elif self._creds.source == "keychain":
+            latest = read_keychain_credentials()
+
+        try:
+            if latest and latest.access_token != self._creds.access_token:
+                self._creds = latest
+            else:
+                self._creds = refresh_credentials(self._creds, write_back=self._write_back)
+        except ClaudeCodeAuthError as e:
+            log.warning("claude-code re-authentication failed: %s", e)
+            return False
+
+        self._build_client()
+        return True
+
+    # ── request shaping ───────────────────────────────────────────────
+    def _system_param(self, system: Any, cache_on: bool) -> Any:
+        """Prepend the mandatory Claude Code identity block to the system prompt.
+
+        The identity block deliberately carries no ``cache_control`` marker: it
+        sits ahead of core's stable system block, so the breakpoint already on
+        that block covers it, and we stay inside the four-breakpoint budget
+        (identity+system / tools / message tail).
+        """
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": self.IDENTITY}]
+        if isinstance(system, str) and system:
+            blocks.append({"type": "text", "text": system})
+        elif isinstance(system, list):
+            for block in system:
+                if not isinstance(block, dict) or block.get("type") != "text":
+                    continue
+                if not block.get("text"):
+                    continue
+                blocks.append(block if cache_on else {"type": "text", "text": block["text"]})
+        return blocks
+
+    # ── rate limits ───────────────────────────────────────────────────
+    @staticmethod
+    def _rate_limit_wait(exc: Any) -> float | None:
+        """Seconds until the limit resets, from the response headers, or None."""
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        if not headers:
+            return None
+        retry_after = headers.get("retry-after")
+        if retry_after:
+            try:
+                return float(retry_after)
+            except (TypeError, ValueError):
+                pass
+        reset = headers.get("anthropic-ratelimit-unified-reset")
+        if reset:
+            try:
+                return max(0.0, float(reset) - time.time())
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _should_retry_rate_limit(self, exc: Any, attempt: int) -> bool:
+        wait = self._rate_limit_wait(exc)
+        if wait is not None and wait > self.MAX_RATE_LIMIT_WAIT:
+            resets_at = time.strftime("%H:%M", time.localtime(time.time() + wait))
+            plan = self._creds.subscription_type or "subscription"
+            raise RuntimeError(
+                f"Claude {plan} usage limit reached — resets at {resets_at} "
+                f"(~{int(wait // 60)} min). Switch backend with '/backend anthropic-aws' "
+                "to continue on metered API credit, or wait for the window to roll over."
+            ) from exc
+        return True
+
+    # ── response ──────────────────────────────────────────────────────
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        self._auth_retried = False
+        return super().send_message(messages, system, tools_override)
+
+    def _to_ryu_response(self, resp: Any, model: str) -> dict[str, Any]:
+        """Report token usage but no per-token charge — usage is subscription-billed.
+
+        Cache hit/write counts are surfaced even though nothing is priced: they
+        are what determines how fast the plan's usage window is consumed.
+        """
+        result = super()._to_ryu_response(resp, model)
+        usage = result.get("usage")
+        if usage:
+            raw = getattr(resp, "usage", None)
+            result["cost"] = {
+                "model": model,
+                "input_tokens": usage.get("input_tokens", 0),
+                "output_tokens": usage.get("output_tokens", 0),
+                "cache_read": getattr(raw, "cache_read_input_tokens", 0) or 0,
+                "cache_write": getattr(raw, "cache_creation_input_tokens", 0) or 0,
+                "total_cost": 0.0,
+                "billing": f"claude-{self._creds.subscription_type or 'subscription'}",
+            }
+        return result
+
+
 def create_backend(config: Config) -> Backend:
     name = config.backend.lower().strip()
     if name in ("openrouter", "or"):
@@ -1253,6 +1550,8 @@ def create_backend(config: Config) -> Backend:
         return BedrockBackend(config)
     elif name in ("anthropic-aws", "anthropic_aws"):
         return AnthropicAWSBackend(config)
+    elif name in ("claude-code", "claude_code", "claude", "cc"):
+        return ClaudeCodeBackend(config)
     else:
         from .config import BACKEND_NAMES
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")

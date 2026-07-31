@@ -37,7 +37,8 @@ class Settings:
 
     Fields
     ------
-    backend           : "bedrock" | "openrouter" | "google" — which LLM backend to use.
+    backend           : "bedrock" | "openrouter" | "google" | "anthropic-aws" |
+                        "claude-code" — which LLM backend to use.
     model             : Model name or short alias (e.g. "sonnet", "haiku").
     system            : Default system prompt injected for every request.
     max_tokens        : Maximum output tokens requested from the model.
@@ -46,6 +47,10 @@ class Settings:
                         no backend-specific key is set).
     openrouter_api_key: OpenRouter-specific API key.
     google_api_key    : Google / Gemini API key.
+    claude_code_oauth_token
+                      : Claude Pro/Max OAuth token. Usually left empty — the
+                        claude-code backend discovers the token the Claude Code
+                        CLI already stores (or $CLAUDE_CODE_OAUTH_TOKEN).
     aws_region        : AWS region used by the Bedrock backend.
     aws_profile       : AWS named profile (passed to boto3.Session).
     timeout_connect   : HTTP connect timeout in seconds.
@@ -61,6 +66,7 @@ class Settings:
     api_key: str = ""
     openrouter_api_key: str = ""
     google_api_key: str = ""
+    claude_code_oauth_token: str = ""
     # ── AWS / Bedrock ─────────────────────────────────────────────────────────
     aws_region: str = ""
     aws_profile: str = ""
@@ -131,6 +137,11 @@ class Settings:
         )
         cfg.google_api_key = self.google_api_key or (
             self.api_key if self.backend in ("google", "gemini") else ""
+        )
+        # Left empty, the claude-code backend falls back to the credentials the
+        # Claude Code CLI stores, so no explicit token is normally needed.
+        cfg.claude_code_oauth_token = self.claude_code_oauth_token or (
+            self.api_key if self.backend in ("claude-code", "claude_code") else ""
         )
         if self.aws_region:
             cfg.aws_region = self.aws_region

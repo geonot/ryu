@@ -1,8 +1,10 @@
 """ryu-ai package — minimal Quinn-derived AI agent."""
 
 from .backends import (
+    AnthropicAWSBackend,
     Backend,
     BedrockBackend,
+    ClaudeCodeBackend,
     GoogleBackend,
     OpenRouterBackend,
     create_backend,
@@ -17,7 +19,8 @@ from .tasks import TaskManager
 from .tools import ToolExecutor
 
 __all__ = [
-    "Backend", "BedrockBackend", "GoogleBackend", "OpenRouterBackend", "create_backend",
+    "AnthropicAWSBackend", "Backend", "BedrockBackend", "ClaudeCodeBackend",
+    "GoogleBackend", "OpenRouterBackend", "create_backend",
     "ChatResponse", "RyuClient", "Settings",
     "BACKEND_NAMES", "Config", "MODEL_ALIASES",
     "ContextManager", "ConversationTurn", "EffortBlock",
