@@ -1,11 +1,13 @@
 title: Identify root cause of the hang
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-05-07T14:56:38'
-updated_at: '2026-05-07T14:56:38'
-result: ''
+updated_at: '2026-07-31T01:33:42'
+result: 'Root cause (documented in FREEBIE_FIX.md): 60s timeout x 50+ models at concurrency
+  4 = 10+ min worst case, run synchronously from the TUI event handler with no progress
+  feedback, plus nested-event-loop blocking in _run_probe_sync when called under asyncio.to_thread.'
 description: 'Requires: Timeout analysis and code flow completed.
 
 
