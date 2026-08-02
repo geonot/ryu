@@ -307,6 +307,24 @@
       "ts_created": "2026-07-31T08:44:35+00:00",
       "ts_accessed": "2026-07-31T08:44:35+00:00",
       "access_count": 0
+    },
+    "slash_command_registry_v237": {
+      "key": "slash_command_registry_v237",
+      "value": "v237: Slash commands are DECLARATIVE. ryu_ai/commands.py holds one `COMMANDS: list[Command]` table; dispatch, /help, tab-completion, and did-you-mean are ALL derived from it. To add a command: append a Command(name, group, summary, handler, usage, aliases, subs, detail, wants_progress, frontier) and write `Ryu._cmd_<x>(self, arg: str)`. Do NOT add if/elif branches to handle_slash_command \u2014 it is now a 20-line table lookup.\n\nINVARIANTS enforced by tests/test_commands.py: (1) every Command.handler must exist on Ryu; (2) every handler must accept a positional arg string (uniform contract handler(arg)); (3) wants_progress=True handlers must have a progress_callback kwarg; (4) no duplicate names/aliases; (5) every command in a declared GROUPS group; (6) ALIAS_EXPANSIONS/NORMALISERS must point at real commands.\n\nCONSOLIDATIONS: /free absorbed /freebie + /models free|cheap (subs: list refresh status reset use cheap auto). /context absorbed /clear (subs: report evict compact clear budget). /route absorbed /geo + /region. Plurals are ALIAS_EXPANSIONS (/models -> \"model list\"). Cross-namespace redirects live in NORMALISERS ((\"model\",\"list\",\"free\") -> \"free list\").\n\nNEW: ryu_ai/providers.py = Provider table for CompatBackend (one OpenAI-compatible class instead of per-vendor classes): moonshot/kimi, deepseek, zai/glm, groq, cerebras, nvidia, together, xai, mistral, chutes, openai, ollama, lmstudio, vllm. `fable` = anthropic/claude-fable-5 (Mythos-class, 1M ctx, $10/$50 per Mtok \u2014 ABOVE opus; test guards it from becoming a default). New cmds: /think /cost /trace /agents /ensemble.\n\nPITFALL: /model used to accept ANY string incl. backend/package names (\"claude-code\") and fail opaquely at API time. Ryu._model_arg_redirect() now repairs backend/package/provider names. Keep that helper in sync when adding backends.",
+      "kind": "convention",
+      "tags": [
+        "commands",
+        "slash",
+        "registry",
+        "providers",
+        "fable"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-07-31T20:28:57+00:00",
+      "ts_accessed": "2026-07-31T20:28:57+00:00",
+      "access_count": 0
     }
   }
 }

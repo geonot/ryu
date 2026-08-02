@@ -1,4 +1,38 @@
 # Changelog
+- **[237]** (2026-07-31 20:28) Consolidate slash commands into a declarative registry; add Fable, compat backend, and frontier commands
+
+Command surface:
+- New ryu_ai/commands.py: single Command table drives dispatch, help,
+  tab-completion, and "did you mean". Replaces a 40-branch if/elif chain
+  plus a hand-written help string that had drifted (it documented
+  /free-refresh, which never routed).
+- Conventions enforced: bare command shows state, plurals are aliases
+  (/models -> /model list), verb subcommands everywhere.
+- Consolidations: /free absorbs /freebie and /models free|cheap;
+  /context absorbs /clear and exposes evict/budget; /route absorbs
+  /geo and /region. All legacy spellings survive as aliases.
+- Uniform handler contract handler(arg), enforced by test.
+- Tab-completion in the TUI input (common-prefix then cycle).
+
+Models/providers:
+- Claude Fable 5 (Mythos-class, 1M ctx) as `fable` tier alias on every
+  Anthropic backend, priced above Opus, with a test guarding it from
+  becoming a silent default.
+- New CompatBackend: one class for all OpenAI-compatible endpoints,
+  with providers.py declaring Moonshot/Kimi, DeepSeek, Z.ai GLM, Groq,
+  Cerebras, NVIDIA NIM, Together, xAI, Mistral, Chutes, Ollama,
+  LM Studio, vLLM — including free/cheap access notes per provider.
+- Packages: fable, kimi, glm, deepseek, fast, local, free.
+- /model now repairs backend/package/provider names instead of writing
+  them into config.model and failing opaquely at call time.
+
+New commands: /think (reasoning effort, normalised across providers),
+/cost (burn rate + cheaper-alternative comparison), /trace (real
+request-envelope recording via an idempotent hook outside the backends),
+/agents (subagent + drive observability), /ensemble (parallel multi-model
+sampling), /free auto (opt-in failover, off by default).
+
+113 new tests (526 total, all passing); README documents the surface.
 - (2026-07-31 13:27) BedrockBackend: fail fast at construction when no AWS credentials are resolvable (bearer token, explicit keys, or boto3 default chain) instead of surfacing boto3's opaque "Unable to locate credentials" mid-chat; error names every credential option and the backend-switch escape hatch
 - **[236]** (2026-07-31 08:44) Task list audit: prune 38->22 open tasks, close verified-shipped work, consolidate duplicates, add dependency ordering
 - **[228]** (2026-07-31 08:17) TUI: right-column rail mode (alt+r/f9), auto-minimise on last-pane-collapse and narrow terminals, sidebar UX pass

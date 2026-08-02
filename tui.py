@@ -15,6 +15,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, ScrollableContainer, Vertical
 from textual.content import Content
+from textual.events import Click
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -2097,11 +2098,46 @@ class FileFinderScreen(ModalScreen):
         self.dismiss(path)
 
 
+# ── Curated monospace font catalogue ─────────────────────────────────────────
+# Each entry: (display_name, fc_name, tag_line)
+# fc_name is what fc-list reports and what users paste into their terminal.
+# Installed by ryu into ~/.local/share/fonts/ryu-mono/ on first run.
+_MONO_FONTS: list[tuple[str, str, str]] = [
+    ("JetBrains Mono",   "JetBrains Mono",  "⭑ Ligatures · large x-height · top pick for coding"),
+    ("Fira Code",        "Fira Code",        "⭑ Iconic ligatures · excellent symbol coverage"),
+    ("Cascadia Code",    "Cascadia Code",    "Microsoft · cursive italics · PowerShell-tuned"),
+    ("Cascadia Mono",    "Cascadia Mono",    "Microsoft · no ligatures · clean terminal variant"),
+    ("Hack",             "Hack",             "Highly legible · optimised for source code"),
+    ("IBM Plex Mono",    "IBM Plex Mono",    "Corporate polish · wide glyph set · humanist touch"),
+    ("Source Code Pro",  "Source Code Pro",  "Adobe · timeless clarity · excellent for long sessions"),
+    ("Inconsolata",      "Inconsolata",      "Narrow · elegant · low visual noise"),
+    ("Roboto Mono",      "Roboto Mono",      "Google · consistent weight · familiar feel"),
+    ("Space Mono",       "Space Mono",       "Quirky retro vibe · high contrast · distinctive"),
+]
+
+_FONT_INSTALL_DIR = Path.home() / ".local" / "share" / "fonts" / "ryu-mono"
+
+
+def _check_font_installed(fc_name: str) -> bool:
+    """Return True if *fc_name* is visible to fontconfig."""
+    import subprocess
+    try:
+        result = subprocess.run(
+            ["fc-list", f":family={fc_name}"],
+            capture_output=True, text=True, timeout=2,
+        )
+        return bool(result.stdout.strip())
+    except Exception:
+        return False
+
+
 class SettingsScreen(ModalScreen):
     """Ctrl+, — UI settings: font family preference and UI scale.
 
     Font family is stored as a preference string (the user must apply it in
     their terminal emulator; we can't change terminal fonts from inside a TUI).
+    Ryu ships curated monospace fonts in ~/.local/share/fonts/ryu-mono/ and
+    displays a picker so you can see what's available and copy the name.
     UI scale adjusts padding / min-heights across key widgets to create a
     density effect analogous to font-size zoom.
 
@@ -2118,23 +2154,52 @@ class SettingsScreen(ModalScreen):
         self._initial = current_settings.copy()
         self._font_family = current_settings.get("font_family", "")
         self._font_size = current_settings.get("font_size", "m")
+        # Track which catalogue entry is highlighted (index into _MONO_FONTS)
+        self._font_pick: int | None = None
+        for i, (_, fc_name, _) in enumerate(_MONO_FONTS):
+            if fc_name == self._font_family:
+                self._font_pick = i
+                break
 
     def compose(self) -> ComposeResult:
         with Vertical(id="settings-box"):
             yield Static("⚙  Settings", id="settings-title")
 
-            yield Static("Font Family", classes="settings-section-label")
+            # ── Font picker ───────────────────────────────────────────────
+            yield Static("Monospace Font", classes="settings-section-label")
             yield Static(
-                "Your preferred terminal font — set this in your terminal emulator.",
+                "Fonts are installed to ~/.local/share/fonts/ryu-mono/  ·  "
+                "Apply the chosen name in your terminal emulator settings.",
                 classes="settings-hint",
             )
-            yield Input(
-                value=self._font_family,
-                placeholder="e.g. JetBrains Mono, Fira Code, Cascadia Code …",
-                id="font-family-input",
-            )
-            yield Button("⎘ Copy", id="font-copy-btn")
+            with Vertical(id="font-catalogue"):
+                for i, (display, fc_name, tagline) in enumerate(_MONO_FONTS):
+                    installed = _check_font_installed(fc_name)
+                    dot = "●" if installed else "○"
+                    dot_cls = "font-dot-on" if installed else "font-dot-off"
+                    selected = (i == self._font_pick)
+                    row_cls = "font-row font-row-selected" if selected else "font-row"
+                    with Horizontal(classes=row_cls, id=f"frow-{i}"):
+                        yield Static(dot, classes=dot_cls, id=f"fdot-{i}")
+                        with Vertical(classes="font-row-text"):
+                            yield Static(display, classes="font-name", id=f"fname-{i}")
+                            yield Static(tagline, classes="font-tag")
 
+            # Custom / override input
+            yield Static("Custom font name", classes="settings-section-label")
+            yield Static(
+                "Type any font name to override the selection above.",
+                classes="settings-hint",
+            )
+            with Horizontal(classes="font-custom-row"):
+                yield Input(
+                    value=self._font_family if self._font_pick is None else "",
+                    placeholder="e.g. Iosevka, Monaspace Neon, Berkeley Mono …",
+                    id="font-family-input",
+                )
+                yield Button("⎘ Copy", id="font-copy-btn")
+
+            # ── UI scale ──────────────────────────────────────────────────
             yield Static("UI Scale / Density", classes="settings-section-label")
             yield Static(
                 "Adjusts padding and spacing across the interface.",
@@ -2156,16 +2221,77 @@ class SettingsScreen(ModalScreen):
                 yield Button("Save", id="settings-save-btn")
 
     def on_mount(self) -> None:
-        self.query_one("#font-family-input", Input).focus()
+        # Scroll selected font into view if any
+        if self._font_pick is not None:
+            try:
+                self.query_one(f"#frow-{self._font_pick}").scroll_visible()
+            except Exception:
+                pass
+        else:
+            self.query_one("#font-family-input", Input).focus()
 
-    # ── interactions ─────────────────────────────────────────────────────────
+    # ── Font row click ────────────────────────────────────────────────────────
+
+    @on(Click)
+    def _row_click(self, event: Click) -> None:
+        """Select a font catalogue row when the user clicks anywhere on it."""
+        node = event.widget
+        # Walk up to find a #frow-N ancestor
+        for _ in range(4):
+            if node is None:
+                break
+            widget_id: str = getattr(node, "id", "") or ""
+            if widget_id.startswith("frow-") or widget_id.startswith("fname-") or widget_id.startswith("fdot-"):
+                # Extract index
+                idx_str = widget_id.split("-", 1)[1] if "-" in widget_id else ""
+                if idx_str.isdigit():
+                    self._select_font_row(int(idx_str))
+                    return
+            node = getattr(node, "parent", None)  # type: ignore[assignment]
+
+    def _select_font_row(self, idx: int) -> None:
+        """Highlight row *idx* and populate the custom input."""
+        # De-select old
+        if self._font_pick is not None:
+            try:
+                old = self.query_one(f"#frow-{self._font_pick}")
+                old.remove_class("font-row-selected")
+            except Exception:
+                pass
+        self._font_pick = idx
+        try:
+            new = self.query_one(f"#frow-{idx}")
+            new.add_class("font-row-selected")
+        except Exception:
+            pass
+        fc_name = _MONO_FONTS[idx][1]
+        self.query_one("#font-family-input", Input).value = ""
+        status = self.query_one("#settings-status", Static)
+        status.update(f"Selected: {fc_name}")
+
+    # ── Copy button ───────────────────────────────────────────────────────────
 
     @on(Button.Pressed, "#font-copy-btn")
     def _copy_font(self) -> None:
-        text = self.query_one("#font-family-input", Input).value.strip()
-        if text:
-            _copy_to_system_clipboard(text)
-            self.query_one("#settings-status", Static).update("✓ Copied to clipboard")
+        name = self._resolved_font_name()
+        if name:
+            _copy_to_system_clipboard(name)
+            self.query_one("#settings-status", Static).update(f"✓ Copied  '{name}'  — paste into your terminal emulator")
+
+    # ── Custom input change ───────────────────────────────────────────────────
+
+    @on(Input.Changed, "#font-family-input")
+    def _custom_changed(self, event: Input.Changed) -> None:
+        if event.value.strip():
+            # Typing a custom name deselects catalogue
+            if self._font_pick is not None:
+                try:
+                    self.query_one(f"#frow-{self._font_pick}").remove_class("font-row-selected")
+                except Exception:
+                    pass
+                self._font_pick = None
+
+    # ── Scale picker ──────────────────────────────────────────────────────────
 
     @on(RadioSet.Changed, "#font-size-radio")
     def _size_changed(self, event: RadioSet.Changed) -> None:
@@ -2173,11 +2299,21 @@ class SettingsScreen(ModalScreen):
         if btn_id.startswith("size-"):
             self._font_size = btn_id[5:]
 
+    # ── Save / cancel ─────────────────────────────────────────────────────────
+
+    def _resolved_font_name(self) -> str:
+        """Return the effective font name from catalogue pick or custom field."""
+        custom = self.query_one("#font-family-input", Input).value.strip()
+        if custom:
+            return custom
+        if self._font_pick is not None:
+            return _MONO_FONTS[self._font_pick][1]
+        return ""
+
     @on(Button.Pressed, "#settings-save-btn")
     def action_save_settings(self) -> None:
-        font_family = self.query_one("#font-family-input", Input).value.strip()
         result = {
-            "font_family": font_family,
+            "font_family": self._resolved_font_name(),
             "font_size": self._font_size,
         }
         self.dismiss(result)
@@ -3226,12 +3362,13 @@ class RyuTUI(App):
     }
 
     #settings-box {
-        width: 64;
+        width: 80;
         height: auto;
-        max-height: 80%;
+        max-height: 90%;
         border: solid #00ff88;
         background: #0e0e18;
         padding: 1 2;
+        overflow-y: auto;
     }
 
     #settings-title {
@@ -3252,6 +3389,72 @@ class RyuTUI(App):
         margin-bottom: 1;
     }
 
+    /* ── font catalogue ───────────────────────────────────────────────── */
+    #font-catalogue {
+        height: auto;
+        max-height: 22;
+        border: solid #252535;
+        background: #0c0c18;
+        margin-bottom: 1;
+        overflow-y: auto;
+        scrollbar-size: 1 1;
+        scrollbar-background: #0c0c18;
+        scrollbar-color: #2a2a40;
+    }
+
+    .font-row {
+        height: auto;
+        padding: 0 1;
+        background: #0c0c18;
+        border-bottom: solid #18182a;
+    }
+
+    .font-row:hover {
+        background: #14142a;
+    }
+
+    .font-row-selected {
+        background: #0e2218 !important;
+        border-left: thick #00ff88;
+    }
+
+    .font-dot-on {
+        width: 2;
+        color: #00ff88;
+        margin-top: 0;
+    }
+
+    .font-dot-off {
+        width: 2;
+        color: #333348;
+        margin-top: 0;
+    }
+
+    .font-row-text {
+        height: auto;
+        padding: 0;
+    }
+
+    .font-name {
+        color: #d0d0e0;
+        text-style: bold;
+    }
+
+    .font-row-selected .font-name {
+        color: #00ff88;
+    }
+
+    .font-tag {
+        color: #50506a;
+        text-style: italic;
+    }
+
+    /* ── custom font input row ────────────────────────────────────────── */
+    .font-custom-row {
+        height: 3;
+        margin-bottom: 1;
+    }
+
     #font-family-input {
         height: 3;
         border: solid #252535;
@@ -3267,12 +3470,13 @@ class RyuTUI(App):
     #font-copy-btn {
         width: auto;
         min-width: 10;
-        height: 1;
+        height: 3;
         background: #1a3328;
         color: #00ff88;
         border: none;
         margin-top: 0;
-        margin-bottom: 1;
+        margin-left: 1;
+        margin-bottom: 0;
     }
 
     #font-copy-btn:hover {
