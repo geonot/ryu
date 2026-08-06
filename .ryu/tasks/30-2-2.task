@@ -1,11 +1,12 @@
 title: Auto-checkpoint message history before compaction (recovery path)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:46:20'
-updated_at: '2026-07-31T01:42:17'
-result: ''
+updated_at: '2026-08-06T10:54:05'
+result: _execute_compaction_inner snapshots full pre-compaction message history to
+  .ryu/context/precompact_TS.json before wiping messages.
 description: '_execute_compaction (core.py:1593) replaces self.messages with a summary.
   That is a lossy, irreversible operation with no recovery path — if the summary is
   bad, the session''s history is gone. The checkpoint tool already exists (save/restore
