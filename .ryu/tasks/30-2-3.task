@@ -1,11 +1,13 @@
 title: Add per-dispatch timeout to agent_dispatch (prevent indefinite leader blocking)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:46:31'
-updated_at: '2026-07-31T01:42:30'
-result: ''
+updated_at: '2026-08-06T10:54:09'
+result: agent_dispatch now enforces config.agent_dispatch_timeout (default 900s) per
+  batch via future timeouts; on timeout the leader gets partial results + per-agent
+  guidance, threads finish in background and stay inspectable.
 description: 'agents.py:416 — agent_dispatch runs dispatches in a ThreadPoolExecutor
   and blocks until all complete. There is no per-dispatch timeout, so a single subagent
   stuck in a long tool call (or a backend that never returns) blocks the leader indefinitely
