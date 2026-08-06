@@ -305,8 +305,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-08-06T18:28:23+00:00",
-      "access_count": 7
+      "ts_accessed": "2026-08-06T17:38:39+00:00",
+      "access_count": 1
     },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
@@ -344,19 +344,23 @@
       "ts_accessed": "2026-08-06T17:54:37+00:00",
       "access_count": 0
     },
-    "eval_probe": {
-      "key": "eval_probe",
-      "value": "the capital of eval-land is regression",
-      "kind": "fact",
+    "ryu_eval_harness_v258": {
+      "key": "ryu_eval_harness_v258",
+      "value": "v258: ryu-eval regression harness = guardrail for self-modification. tests/eval/test_loop_evals.py: 7 scenarios replaying scripted tool_use through REAL Ryu.send_user_message with FakeBackend (helpers in tests/eval/conftest.py: make_eval_ryu, tool_use, assert_protocol_valid). Entry point ryu-eval -> ryu_ai/evalcli.py:run_evals (skips if no tests/eval or pytest; rc from pytest). Wired into ToolExecutor._run_eval_guard, called by _exec_upgrade and _exec_finish (after ruff+smoke, before git save). Verified a deliberate _exec_bash break fails it. Runs <0.5s offline.",
+      "kind": "decision",
       "tags": [
-        "eval"
+        "eval",
+        "self-modification",
+        "finish",
+        "upgrade",
+        "tests"
       ],
       "confidence": 0.9,
       "source": "agent",
       "pinned": false,
-      "ts_created": "2026-08-06T18:27:15+00:00",
-      "ts_accessed": "2026-08-06T18:28:23+00:00",
-      "access_count": 12
+      "ts_created": "2026-08-06T18:29:09+00:00",
+      "ts_accessed": "2026-08-06T18:29:09+00:00",
+      "access_count": 0
     }
   }
 }
