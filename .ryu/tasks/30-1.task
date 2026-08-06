@@ -1,11 +1,11 @@
 title: 'P0: Correctness Bugs & Silent Failures'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:44:38'
-updated_at: '2026-06-30T13:44:38'
-result: ''
+updated_at: '2026-08-06T10:53:46'
+result: All subtasks complete
 description: 'P0 correctness bugs: silent failures, data-loss scenarios, and broken
   invariants identified in the review. These must be fixed before any other work.
   Includes the deprecated datetime call, compaction cascade risk, leader recursion

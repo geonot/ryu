@@ -1,12 +1,14 @@
 title: Provide safe defaults for critical numeric config fields (max_tokens, max_context_token_count,
   etc.)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:56'
-updated_at: '2026-07-31T01:42:03'
-result: ''
+updated_at: '2026-08-06T10:53:46'
+result: Config now ships safe defaults (max_tokens 16k, max_context 180k, max_response
+  16k, max_compaction 8k) and Config.load clamps invalid/non-positive values back
+  to floors with a loud warning instead of warn-and-crash.
 description: 'config.py:264-265 declares max_tokens and max_context_token_count with
   default 0. config.py:406-409 detects the bad values but only log.warning()s and
   proceeds — so a user with an incomplete ~/.ryu/config.yml gets a confusing API-level
