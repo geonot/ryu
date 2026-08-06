@@ -1,11 +1,12 @@
 title: Add pre-upgrade git tag and rollback path to upgrade/finish tools
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:46:10'
-updated_at: '2026-06-30T13:46:10'
-result: ''
+updated_at: '2026-08-06T10:54:01'
+result: upgrade/finish now git-tag HEAD as pre-upgrade-TS before self-modifying commits
+  (keeps last 10 tags), and pip-install failures print the exact rollback command.
 description: 'Add automatic git-stash-based rollback to `upgrade` and `finish` tools.
   Before editing source files and calling `pip install -e .`, the agent should be
   able to recover from a broken self-modification.
