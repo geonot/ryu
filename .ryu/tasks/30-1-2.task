@@ -1,11 +1,13 @@
 title: 'Guard compaction cascade: prevent _execute_compaction from re-triggering itself'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:23'
-updated_at: '2026-07-31T01:42:17'
-result: ''
+updated_at: '2026-08-06T10:53:37'
+result: Added _compaction_active re-entrancy guard in Ryu._execute_compaction; nested
+  compaction requests are logged and ignored. Also snapshots pre-compaction history
+  to .ryu/context/precompact_TS.json (covers 30-2-2 recovery path).
 description: 'core.py:1571-1573 — when compaction_triggered fires, _execute_compaction(summary)
   runs and the loop returns. _execute_compaction (core.py:1593) writes the summary,
   consolidates memory and rebuilds self.messages. Nothing prevents the rebuilt message
