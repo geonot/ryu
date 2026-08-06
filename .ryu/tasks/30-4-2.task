@@ -1,12 +1,19 @@
 title: Add ryu-setup interactive config wizard for first-time onboarding
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by:
 - 30-1-5
 created_at: '2026-06-30T13:48:33'
-updated_at: '2026-07-31T01:43:13'
-result: ''
+updated_at: '2026-08-06T11:38:41'
+result: 'ryu-setup shipped: ryu_ai/setup_wizard.py with pure helpers (BACKEND_CATALOG
+  for 6 backends incl. claude-code zero-config default, build_config with token limits
+  from Config dataclass defaults, write_config with 0600 mode + overwrite guard, verify_config
+  making a 1-turn test call) and run_wizard interactive flow (backend pick, credential
+  prompts w/ required-field reprompt, model alias resolution, write, verify with clear
+  ✓/✗ feedback). Entry point in pyproject.toml. Config.load FileNotFoundError now
+  points at ryu-setup. 12 non-interactive tests in tests/test_setup_wizard.py — anthropic-aws
+  and openrouter end-to-end flows verified. Suite green.'
 description: 'Add a `ryu-setup` or `ryu init` command that interactively creates `~/.ryu/config.yml`
   with correct values for a chosen backend.
 

@@ -464,7 +464,8 @@ class Config:
         if not user_config.exists():
             raise FileNotFoundError(
                 f"Required config file not found: {user_config}\n"
-                "Please create ~/.ryu/config.yml with your configuration."
+                "Run `ryu-setup` to create it interactively, or write "
+                "~/.ryu/config.yml by hand."
             )
 
         user_data = yaml.safe_load(user_config.read_text()) or {}

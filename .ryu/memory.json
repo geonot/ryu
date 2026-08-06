@@ -305,8 +305,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-08-06T18:35:03+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-08-06T18:37:56+00:00",
+      "access_count": 3
     },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
@@ -359,8 +359,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-06T18:29:09+00:00",
-      "ts_accessed": "2026-08-06T18:35:03+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-08-06T18:37:56+00:00",
+      "access_count": 2
     },
     "eval_probe": {
       "key": "eval_probe",
@@ -373,8 +373,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-06T18:35:03+00:00",
-      "ts_accessed": "2026-08-06T18:35:03+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-08-06T18:37:56+00:00",
+      "access_count": 4
     }
   }
 }

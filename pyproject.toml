@@ -23,6 +23,7 @@ ryu = "tui:main"
 ryu-ai = "tui:main"
 ryu-cli = "ryu_ai.core:main"
 ryu-eval = "ryu_ai.evalcli:main"
+ryu-setup = "ryu_ai.setup_wizard:main"
 
 [tool.setuptools]
 packages = ["ryu_ai", "ryu_ai.freebie"]
