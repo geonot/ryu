@@ -1,11 +1,13 @@
 title: Enforce max depth cap on leader-tier agents (currently unbounded)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:45:33'
-updated_at: '2026-07-31T01:41:48'
-result: ''
+updated_at: '2026-08-06T10:53:42'
+result: 'Leaders no longer bypass max_depth: _t_create recursion note and _tools_for
+  now gate AGENT_TOOL_NAMES on depth < max_depth for leaders too. Leader tier = toolset
+  grant, not depth exemption.'
 description: 'agents.py enforces max_depth for workers but exempts leaders in three
   places, and the exemption is unbounded:
 
