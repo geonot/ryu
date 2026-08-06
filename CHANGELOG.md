@@ -1,4 +1,5 @@
 # Changelog
+- **[252]** (2026-08-06 18:00) Structured JSONL session tracer (.ryu/trace) with /stats and /trace events; defensive emit path
 - **[249]** (2026-08-06 17:54) Harness overhaul: templated agents (+/dispatch, /templates), fable default on claude-code backend, P0/P1 hardening — depth-capped leaders, dispatch timeout, compaction guard+snapshot, pre-upgrade rollback tags, file-claim registry, drive-completion advisories, hardened dangerous-command detection, safe config defaults
 - **[238]** (2026-08-02 21:55) font: add curated monospace font catalogue to settings, download 9 font families
 

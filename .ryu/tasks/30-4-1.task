@@ -1,11 +1,14 @@
 title: Update README to match the shipped system (tool count, features, keys, config)
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-30T13:48:21'
-updated_at: '2026-07-31T01:44:23'
-result: ''
+updated_at: '2026-08-06T11:14:13'
+result: 'README rewritten by doc agent, verified against source: 48-tool grouped table,
+  24 slash commands, claude-code/fable default, 10 packages, templated-agents section,
+  observability section, corrected config defaults and CLI flags, keybindings verified
+  against tui.py BINDINGS.'
 description: 'README drifted from the code. Verified drift: it advertises "39 built-in
   tools" but ryu_ai/tools.json defines 46; the version references are stale (current
   v228); the TUI keys section predates the editor pass (v227: ctrl+w close tab, ctrl+f/f3

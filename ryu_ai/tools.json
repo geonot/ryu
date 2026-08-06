@@ -1050,7 +1050,7 @@
         },
         "wait": {
           "type": "number",
-          "description": "Optional seconds to block waiting for completion (capped at 300). Omit for an instant snapshot."
+          "description": "Optional seconds to block waiting for completion (capped at 60). Omit for an instant snapshot."
         }
       },
       "required": []

@@ -377,10 +377,11 @@ class Config:
     reasoning_effort: str = ""
     thinking_budget_tokens: int = 0
     # ── multi-agent orchestration ─────────────────────────────────────
-    # Wall-clock ceiling (seconds) for a single agent_dispatch batch. On
-    # timeout the leader gets partial results plus a clear per-agent status
-    # instead of blocking indefinitely. 0 disables the ceiling.
-    agent_dispatch_timeout: float = 900.0
+    # Wall-clock ceiling (seconds) for a single agent_dispatch batch. Short
+    # by design: on timeout the dispatch goes async — the leader gets any
+    # finished results plus per-agent guidance, stragglers keep running in
+    # the background (collect via agent_get/agent_send). 0 disables.
+    agent_dispatch_timeout: float = 60.0
     # When True, a failed free-model call walks down the /free ranking instead
     # of surfacing the error. Off by default: silent model substitution is a
     # correctness hazard you should opt into deliberately.

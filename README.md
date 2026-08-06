@@ -5,41 +5,52 @@ agentic loop that lets a large language model read and edit files, run shell
 commands, search a codebase, manage tasks, and orchestrate sub-agents — all
 from your terminal, either through a Textual TUI or a plain CLI.
 
-> Package name: `ryu-ai` · Version: 177 · Python ≥ 3.10
+> Package name: `ryu-ai` · Version: 252 · Python ≥ 3.10
 
 ## What it is
 
 `ryu` is a tool-using agent: the model is given a set of tools (file editing,
 shell, search, task management, etc.) and drives a read–act–observe loop until
 the work is done. It supports multiple LLM providers, a persistent task and
-memory system, multi-agent orchestration, and an autonomous "auto-driver" mode
-in which one model directs another toward a goal.
+memory system, templated multi-agent orchestration, structured session
+tracing, and an autonomous "auto-driver" mode in which one model directs
+another toward a goal.
 
 ## Features
 
 - **Tool-use agent loop** — the model calls structured tools and observes their
-  results. 39 built-in tools, including:
-  - File editing: `multi_file_read`, `multi_file_edit`, `str_replace_based_edit_tool`, `file_overview`, `diff_files`
-  - Shell & project commands: `bash`, `build`, `run`, `test`
-  - Code search: `search_files`
-  - Task management: `task_create`, `task_list`, `task_get`, `task_update`,
-    `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes`
-  - Context & memory: `context_status`, `context_evict`, `evict_file`, `compact`,
-    `clear_context`, `memory`, `checkpoint`, `save`
-  - Multi-agent orchestration: `agent_create`, `agent_dispatch`, `agent_send`,
-    `agent_list`, `agent_get`
-  - Misc: `sequence`, `update_metadata`, `set_system`, `get_user_input`, `finish`, `upgrade`
-- **Multiple LLM backends** — OpenRouter, Google (Gemini), AWS Bedrock,
-  Anthropic-on-AWS, and Claude Code (Claude Pro/Max subscription).
+  results. 48 built-in tools:
+
+  | Group | Tools |
+  | --- | --- |
+  | Files & editing | `multi_file_read`, `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch`, `file_overview`, `diff_files` |
+  | Search | `search_files` |
+  | Shell & project | `bash`, `build`, `run`, `test` |
+  | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
+  | Memory & checkpoints | `memory`, `checkpoint` |
+  | Context management | `context_status`, `context_evict`, `evict_file`, `compact`, `clear_context`, `effort` |
+  | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
+  | Background drive units | `drive_start`, `drive_status`, `drive_close` |
+  | Self-modification | `save`, `upgrade`, `finish` |
+  | Harness | `sequence`, `set_system`, `update_metadata`, `get_user_input`, `tool_help` |
+
+- **Multiple LLM backends** — Claude Code (Claude Pro/Max subscription, the
+  default), Anthropic-on-AWS, AWS Bedrock, OpenRouter, Google (Gemini), and a
+  generic OpenAI-compatible `compat` backend covering a dozen-plus providers.
 - **Two front-ends** — a Textual TUI (`ryu` / `ryu-ai`) and a CLI (`ryu-cli`).
 - **Built-in editor** — tabbed, syntax-highlighted file editing inside the TUI:
   undo/redo, find, go-to-line, atomic saves that preserve CRLF, unsaved-changes
   prompts on close/quit, and automatic reload when the agent edits an open file.
 - **Task system** — hierarchical tasks stored as YAML files under `.ryu/tasks/`.
-- **Multi-agent orchestration** — a leader agent can create and dispatch
-  sub-agents (in parallel) and they can recursively delegate further.
+- **Templated multi-agent orchestration** — a leader agent can create and
+  dispatch sub-agents (in parallel) from named specialist templates, and they
+  can recursively delegate further.
 - **Auto-driver mode** — treat your prompt as a *goal*; a Driver agent directs a
-  Worker agent across multiple rounds until the goal is met.
+  Worker agent across multiple rounds until the goal is met. Foreground via
+  `/drive` or `ryu-cli --auto`, or as concurrent background units via the
+  `drive_start` / `drive_status` / `drive_close` tools.
+- **Observability** — structured JSONL session traces, `/stats` aggregates,
+  `/trace` wire-level envelope debugging, and a per-project tool audit log.
 
 ## Install
 
@@ -51,7 +62,7 @@ pip install -e .
 pip install -e ".[dev]"
 ```
 
-Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual`, `pyperclip`.
+Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual[syntax]`, `pyperclip`.
 
 This installs three console entry points:
 
@@ -83,6 +94,7 @@ Press <kbd>F1</kbd> in the app for this list at any time.
 | `ctrl+,` | Settings |
 | `alt+h` / `alt+l` | Narrower / wider right panel (aliases `f5` / `f6`) |
 | `alt+j` / `alt+k` | Previous / next open file (aliases `f7` / `f8`) |
+| `alt+r` | Minimise / restore the right column (alias `f9`) |
 
 In the editor:
 
@@ -93,7 +105,7 @@ In the editor:
 | `ctrl+f` / `f3` / `shift+f3` | Find / find next / find previous |
 | `ctrl+g` | Go to line |
 | `ctrl+r` | Reload from disk |
-| `ctrl+z` / `ctrl+y` | Undo / redo |
+| `ctrl+z` / `ctrl+y` | Undo / redo (`ctrl+shift+z` also redoes) |
 | `esc` | Back to the conversation (the file stays open) |
 
 Use the CLI:
@@ -111,15 +123,12 @@ ryu-cli --auto "add a CONTRIBUTING.md describing the dev workflow"
 
 # Cap the number of Driver<->Worker rounds (default 20)
 ryu-cli --auto "refactor the config loader" --rounds 10
-
-# Run the auto-driver Worker as plain conversation (no tool execution)
-ryu-cli --auto "draft a release plan" --no-tools
 ```
 
 Full CLI surface (`ryu-cli --help`):
 
 ```
-usage: ryu-cli [-h] [-x ...] [--auto ...] [--rounds ROUNDS] [--no-tools]
+usage: ryu-cli [-h] [-x ...] [--auto ...] [--rounds ROUNDS]
 
 Ryu AI agent
 
@@ -129,8 +138,6 @@ options:
   --auto, --drive ...  Auto-driver mode: treat the prompt as a GOAL; a Driver
                        agent directs a Worker agent until the goal is met
   --rounds ROUNDS      Max Driver<->Worker rounds in auto-driver mode (default 20)
-  --no-tools           In auto-driver mode, run the Worker as plain
-                       conversation (no tool execution)
 ```
 
 ## Configuration
@@ -140,26 +147,30 @@ optional **per-project config** from `./.ryu/config.yml`. Keys present in the
 project config override the user config; everything else (backend, model,
 credentials) is inherited from the user config.
 
-Common config keys:
+Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 
-| Key            | Meaning                                                        |
-|----------------|----------------------------------------------------------------|
-| `backend`      | Which LLM backend to use (default: `bedrock`)                  |
-| `model`        | Model name/alias (default: `anthropic.claude-sonnet-4-6`)      |
-| `max_tokens`   | Max output tokens per request (must be set for API calls)      |
-| `project_name` | Name of the current project                                    |
-| `project_type` | Project type preset, e.g. `python`, `rust`, `node`, `go`, …    |
-| `test_command` | Command used by the `test` tool                                |
+| Key                       | Default         | Meaning                                                   |
+|---------------------------|-----------------|-----------------------------------------------------------|
+| `backend`                 | `claude-code`   | Which LLM backend to use                                  |
+| `model`                   | `claude-fable-5`| Model name/alias (Fable on a Claude Pro/Max subscription) |
+| `max_tokens`              | `16000`         | Max output tokens per request                             |
+| `max_context_token_count` | `180000`        | Context-window budget before compaction/eviction kicks in |
+| `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
+| `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
+| `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
+| `project_name`            | —               | Name of the current project                               |
+| `project_type`            | —               | Project type preset, e.g. `python`, `rust`, `node`, `go`, … |
+| `build_command` / `run_command` / `test_command` | — | Commands used by the `build` / `run` / `test` tools |
 
-Per-project agent state (tasks, context, memory, audit log) is stored under
-the project's `.ryu/` directory.
+Per-project agent state (tasks, context, memory, traces, audit log) is stored
+under the project's `.ryu/` directory.
 
 Example `~/.ryu/config.yml`:
 
 ```yaml
-backend: bedrock
-model: anthropic.claude-sonnet-4-6
-max_tokens: 8192
+backend: claude-code
+model: claude-fable-5
+max_tokens: 16000
 ```
 
 ### API keys / environment variables
@@ -173,16 +184,21 @@ The environment variables read per backend are:
   (or `anthropic_api_key` / `anthropic_workspace_id` in config)
 - **AWS Bedrock:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
   `AWS_DEFAULT_REGION` / `AWS_REGION`, and `BEDROCK_API_KEY` / `AWS_BEARER_TOKEN_BEDROCK`
+- **`compat` providers:** each provider's own env var (e.g. `MOONSHOT_API_KEY`,
+  `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, …) — `/provider list` shows the full table
+  with per-provider key status
 - **Claude Code:** nothing to set — see below
 
-### Claude Code (Pro/Max subscription)
+### Claude Code (Pro/Max subscription) — the default
 
 The `claude-code` backend runs `ryu` on a Claude Pro/Max subscription instead of
-metered API credit, reusing the OAuth token the Claude Code CLI already holds:
+metered API credit, reusing the OAuth token the Claude Code CLI already holds.
+It is the **default backend**, with `claude-fable-5` as the default model:
 
 ```yaml
 backend: claude-code
-model: opus          # opus → claude-opus-5, sonnet → claude-sonnet-5, haiku → claude-haiku-4-5
+model: fable         # fable → claude-fable-5, opus → claude-opus-5,
+                     # sonnet → claude-sonnet-5, haiku → claude-haiku-4-5
 max_tokens: 16000
 ```
 
@@ -195,7 +211,8 @@ Credentials are discovered automatically, in this order:
 Expiring tokens are refreshed transparently and written back to the credential
 store, so the CLI and `ryu` stay in sync. When the plan's usage window is spent,
 the backend reports the reset time rather than retrying — switch with
-`/backend anthropic-aws` to carry on against metered credit.
+`/package fable-api` (or `/backend anthropic-aws`) to carry on against metered
+credit.
 
 | Config key                      | Default | Meaning                                       |
 |---------------------------------|---------|-----------------------------------------------|
@@ -207,6 +224,27 @@ the backend reports the reset time rather than retrying — switch with
 > them from a third-party agent sits in a grey area under the Claude consumer
 > terms and is done at the account owner's risk. The `anthropic-aws` and
 > `bedrock` backends remain the metered alternative.
+
+### Packages
+
+Packages are named backend+model+routing bundles — the sane way to switch
+everything at once with `/package <name>`. Built-ins:
+
+| Package | Backend | Model | Why |
+| --- | --- | --- | --- |
+| `fable` | `claude-code` | `claude-fable-5` | The default: Mythos-class Fable on Pro/Max subscription OAuth |
+| `fable-api` | `anthropic-aws` | `claude-fable-5` | Fable on metered API credit (workspace key) |
+| `opus` | `anthropic-aws` | `claude-opus-4-8` | The metered workhorse |
+| `claude-code` | `claude-code` | `claude-opus-5` | Subscription access on the cheaper Opus tier |
+| `kimi` | `compat` | `kimi-k2-thinking` | Cheap 256K-context agentic coding (Moonshot) |
+| `glm` | `compat` | `glm-4.6` | Cheapest competent tool-caller (Z.ai) |
+| `deepseek` | `compat` | `deepseek-chat` | Cheap long context, off-peak discounts |
+| `fast` | `compat` | `llama-3.3-70b-versatile` | Groq: sub-second first token for cheap inner calls |
+| `local` | `compat` | `qwen2.5-coder:14b` | Ollama at 127.0.0.1:11434, zero cost |
+| `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover |
+
+Define your own under `packages:` in `~/.ryu/config.yml` (same-name entries
+override the built-ins).
 
 ## Slash commands
 
@@ -224,49 +262,96 @@ Three conventions hold everywhere:
 3. **Verb subcommands within one namespace.** `/free refresh`,
    `/session new`, `/context evict`.
 
-| Namespace | Purpose |
-| --- | --- |
-| `/session` | Interactive sessions — `new`, `go`, `close`, `rename` (aliases `/s`, `/sessions`) |
-| `/context` | Window inspection and shaping — `report`, `evict`, `budget`, `clear` (absorbs `/clear`) |
-| `/model` | Show/set model, plus `search`, `top`, `info` (aliases `/m`, `/models`) |
-| `/backend` | Switch backend; lists auth status per backend |
-| `/provider` | Upstream endpoint for `compat`, or vendor prefix for Bedrock |
-| `/route` | Geo/region routing and rotation (absorbs `/geo`, `/region`) |
-| `/package` | Named backend+model+routing bundles |
-| `/think` | Reasoning effort — `off`/`low`/`medium`/`high`/`max` or a token budget |
-| `/free` | **All** zero/near-zero-cost access: `list`, `refresh`, `use`, `cheap`, `auto`, `status`, `reset` (absorbs `/freebie` and `/models free\|cheap`) |
-| `/drive` | Foreground auto-driver toward a goal |
-| `/agents` | Subagent and drive-unit status; `/agents show <id>` for transcripts |
-| `/advisory` | Cross-agent steering blackboard |
-| `/ensemble` | Fan one prompt across N models and compare |
-| `/project` | Project identity and build/run/test commands |
-| `/memory` | Persistent knowledge store — `set`, `get`, `search`, `pin` |
-| `/cost` | Spend breakdown, burn rate, cheaper-alternative comparison |
-| `/status` | One-screen health |
-| `/trace` | Record and inspect raw request envelopes |
-| `/danger` | Dangerous-shell-command policy |
-| `/reload` | Reinstall from source and restart in place |
+| Command | Group | Purpose |
+| --- | --- | --- |
+| `/session` | session | Interactive sessions — `new`, `go`, `close`, `rename` (aliases `/s`, `/sessions`) |
+| `/context` | context | Window inspection and shaping — `report`, `evict`, `compact`, `clear`, `budget` |
+| `/model` | model | Show/set model, plus `search`, `top`, `cheap`, `info` (aliases `/m`, `/models`) |
+| `/backend` | model | Switch backend; lists auth status per backend |
+| `/provider` | model | Upstream endpoint for `compat`, or vendor prefix for Bedrock |
+| `/route` | model | Geo/region routing and rotation (aliases `/geo`, `/region`) |
+| `/package` | model | Activate a named backend+model+routing bundle |
+| `/think` | model | Reasoning effort — `off`/`low`/`medium`/`high`/`max` or a token budget |
+| `/free` | free | **All** zero/near-zero-cost access: `list`, `refresh`, `use`, `cheap`, `auto`, `status`, `reset` |
+| `/drive` | agent | Foreground auto-driver toward a goal |
+| `/agents` | agent | Subagent and drive-unit status; `/agents show <id>` for transcripts |
+| `/templates` | agent | List templated agents (built-in + user + project) (alias `/tpl`) |
+| `/dispatch` | agent | Run a templated agent on a task and print its report |
+| `/advisory` | agent | Cross-agent steering blackboard (alias `/adv`) |
+| `/ensemble` | agent | Fan one prompt across N models and compare |
+| `/project` | project | Project identity and build/run/test commands |
+| `/memory` | project | Persistent knowledge store — `set`, `get`, `search`, `pin` |
+| `/cost` | project | Spend breakdown, burn rate, cheaper-alternative comparison |
+| `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix |
+| `/status` | system | One-screen health: backend, context, cost, tool error rate |
+| `/trace` | system | Record and inspect raw request/response envelopes |
+| `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
+| `/reload` | system | Reinstall from source and restart in place |
+| `/help` | system | Grouped command help; `/help <topic>` for detail |
+
+## Templated agents
+
+Templated agents are named, reusable specialist definitions that the model
+(or you) can instantiate on demand. Ten ship built-in
+(`ryu_ai/agent_templates.py`):
+
+| Template | Tier | Role |
+| --- | --- | --- |
+| `code-reviewer` | worker | Rigorous diff/code review: correctness, edge cases, style |
+| `test-writer` | worker | Writes focused, deterministic tests for existing code |
+| `bug-hunter` | worker | Reproduce, isolate, and fix a reported bug |
+| `refactorer` | worker | Behavior-preserving restructuring with test verification |
+| `doc-writer` | worker | Accurate developer docs/README synced to real code |
+| `security-auditor` | worker | Audit for injection, secrets, unsafe deserialization, path traversal |
+| `perf-optimizer` | worker | Measure-first performance work: profile, fix, re-measure |
+| `researcher` | worker | Codebase reconnaissance: map structure, trace flows, answer questions |
+| `migrator` | worker | Dependency/API migrations applied mechanically and verified |
+| `coordinator` | leader | Plans, delegates to workers, synthesizes results |
+
+Add your own as `~/.ryu/agent_templates/<name>.yml` (user overlay) or
+`.ryu/agent_templates/<name>.yml` (project overlay) with `description`,
+`leader`, and `system_prompt` keys; same-name templates override built-ins.
+
+Four entry points:
+
+- `/templates` — list everything available
+- `/dispatch <template> <task>` — one-shot run from the prompt line
+- `agent_create` with a `template` argument — the model instantiates a template
+- `agent_run_template` — instantiate + dispatch in one tool call; the agent
+  persists afterwards for follow-ups via `agent_send`
+
+## Observability
+
+| Surface | Where | What |
+| --- | --- | --- |
+| Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`, `context_evict`) |
+| `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool |
+| `/trace` | in-app | Wire-level envelope debugging: `trace on` records every backend call (model, system-prompt hash, cache breakpoints, exact tool schema); `trace last` / `trace dump <path>` to inspect |
+| Audit log | `.ryu/audit.log` | Every tool execution with its input and result |
 
 ## Supported providers
 
 `ryu` ships these backends (in `ryu_ai/backends.py`):
 
+- `ClaudeCodeBackend` — Anthropic via a Claude Pro/Max subscription (default)
 - `AnthropicAWSBackend` — Anthropic on AWS
-- `ClaudeCodeBackend` — Anthropic via a Claude Pro/Max subscription
 - `BedrockBackend` — AWS Bedrock
-- `GoogleBackend` — Google Gemini
 - `OpenRouterBackend` — OpenRouter (including its free tier)
-- `CompatBackend` — any OpenAI-compatible endpoint, selected with `/provider`
+- `GoogleBackend` — Google Gemini
+- `CompatBackend` — any OpenAI-compatible endpoint, selected with `/provider`:
+  `moonshot` (and `moonshot-cn`), `deepseek`, `zai`, `groq`, `cerebras`,
+  `nvidia`, `chutes`, `together`, `xai`, `mistral`, `openai`, `ollama`,
+  `lmstudio`, `vllm`
 
 ### Model tiers
 
 Anthropic tier aliases resolve per backend, so `/model fable` works the same
-whether you are on `anthropic-aws`, `claude-code`, or `openrouter`:
+whether you are on `claude-code`, `anthropic-aws`, or `openrouter`:
 
 | Alias | Model | Notes |
 | --- | --- | --- |
-| `fable` | Claude Fable 5 | Mythos-class, 1M context. Top-ranked on agentic coding arenas; ~2× Opus pricing. Opt in per task — it is deliberately **not** any backend's default. |
-| `opus` | Claude Opus | The default workhorse |
+| `fable` | Claude Fable 5 | Mythos-class, 1M context. Top-ranked on agentic coding arenas. **The default** on the subscription-backed `claude-code` backend; on metered API credit, prefer `opus` and opt into Fable per task via `/package fable-api`. |
+| `opus` | Claude Opus | The metered workhorse |
 | `sonnet` | Claude Sonnet | Cheaper, still tool-reliable |
 | `haiku` | Claude Haiku | Cheap inner calls |
 

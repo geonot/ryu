@@ -18,6 +18,8 @@ from ryu_ai.agents import (
     SUBAGENT_BASE_TOOLS,
     AgentOrchestrator,
     AgentStatus,
+    FileClaimRegistry,
+    _write_paths_of,
     format_transcript,
 )
 from tests.conftest import FakeBackend
@@ -260,6 +262,65 @@ def test_persistence_written(chdir_tmp):
     assert (chdir_tmp / ".ryu" / "agents" / "a1.yaml").exists()
 
 
+# ── template integration (agent_create {template: ...}) ────────────────
+
+def test_create_from_template_seeds_name_and_prompt(orch):
+    out = orch.handle_tool("agent_create", {"template": "code-reviewer"})
+    assert "a1" in out and "code-reviewer" in out
+    sub = orch.agents["a1"]
+    assert sub.name == "code-reviewer"
+    assert "senior code reviewer" in sub.system_prompt
+    assert sub.leader is False
+
+
+def test_create_from_template_explicit_fields_override(orch):
+    orch.handle_tool(
+        "agent_create",
+        {"template": "code-reviewer", "name": "picky", "system_prompt": "be picky"},
+    )
+    sub = orch.agents["a1"]
+    assert sub.name == "picky"
+    assert sub.system_prompt == "be picky"
+
+
+def test_create_from_coordinator_template_is_leader_tier(orch):
+    out = orch.handle_tool("agent_create", {"template": "coordinator"})
+    assert "leader-tier coordinator" in out
+    assert orch.agents["a1"].leader is True
+
+
+def test_create_unknown_template_errors_and_lists_available(orch):
+    out = orch.handle_tool("agent_create", {"template": "no-such-thing"})
+    assert out.startswith("Error: unknown template 'no-such-thing'")
+    # The error embeds the template table so the model can self-correct.
+    for name in ("code-reviewer", "coordinator", "test-writer"):
+        assert name in out
+    assert not orch.agents, "no agent registered on template failure"
+
+
+# ── leader depth cap on delegation tools ────────────────────────────────
+
+def test_leader_below_cap_gets_agent_create(orch):
+    orch.handle_tool("agent_create", {"name": "L", "system_prompt": "x", "leader": True})
+    coord = orch.agents["a1"]
+    assert coord.depth < orch.max_depth
+    names = {t["name"] for t in orch._tools_for(coord)}
+    assert "agent_create" in names and "agent_dispatch" in names
+
+
+def test_leader_at_depth_cap_loses_agent_create(orch):
+    """Leader tier is a toolset grant, not an exemption from the recursion
+    bound: at depth == max_depth even a coordinator gets no delegation."""
+    orch.handle_tool("agent_create", {"name": "L", "system_prompt": "x", "leader": True})
+    coord = orch.agents["a1"]
+    coord.depth = orch.max_depth
+    names = {t["name"] for t in orch._tools_for(coord)}
+    assert "agent_create" not in names
+    assert "agent_dispatch" not in names
+    # ...but keeps the leader planning/observability extras and the base set.
+    assert "task_create" in names and "bash" in names
+
+
 def test_format_transcript_renders_blocks():
     msgs = [
         {"role": "user", "content": [{"type": "text", "text": "hi"}]},
@@ -271,3 +332,78 @@ def test_format_transcript_renders_blocks():
     ]
     out = format_transcript(msgs)
     assert "[user] hi" in out and "bash(command=ls)" in out and "← files" in out
+
+
+# ── FileClaimRegistry / _write_paths_of ────────────────────────────────
+
+def test_claim_overlap_reports_conflict(chdir_tmp):
+    reg = FileClaimRegistry()
+    assert reg.claim("a1:alpha", ["src/x.py"]) == []
+    conflicts = reg.claim("a2:beta", ["src/x.py", "src/y.py"])
+    assert len(conflicts) == 1
+    assert "src/x.py" in conflicts[0]
+    assert "a1:alpha" in conflicts[0]
+    # y.py was unclaimed — no conflict reported for it.
+    assert not any("y.py" in c for c in conflicts)
+
+
+def test_claim_same_owner_is_not_a_conflict(chdir_tmp):
+    reg = FileClaimRegistry()
+    reg.claim("a1:alpha", ["src/x.py"])
+    assert reg.claim("a1:alpha", ["src/x.py"]) == []
+
+
+def test_claims_normalize_paths(chdir_tmp):
+    """Different spellings of the same file collide (resolve()-based keys)."""
+    reg = FileClaimRegistry()
+    reg.claim("a1:alpha", ["src/x.py"])
+    conflicts = reg.claim("a2:beta", ["./src/../src/x.py"])
+    assert len(conflicts) == 1 and "a1:alpha" in conflicts[0]
+
+
+def test_release_clears_only_that_owners_claims(chdir_tmp):
+    reg = FileClaimRegistry()
+    reg.claim("a1:alpha", ["src/x.py"])
+    reg.claim("a2:beta", ["src/z.py"])
+    reg.release("a1:alpha")
+    # a1's claim is gone: a2 can now claim x.py conflict-free...
+    assert reg.claim("a2:beta", ["src/x.py"]) == []
+    # ...while a2's own claim on z.py still stands against a third party.
+    assert any("a2:beta" in c for c in reg.claim("a3:gamma", ["src/z.py"]))
+
+
+def test_write_paths_of_editor_tool():
+    assert _write_paths_of(
+        "str_replace_based_edit_tool", {"command": "str_replace", "path": "a.py"}
+    ) == ["a.py"]
+    assert _write_paths_of(
+        "str_replace_based_edit_tool", {"command": "create", "path": "new.py"}
+    ) == ["new.py"]
+    # view is a read — never claimed.
+    assert _write_paths_of(
+        "str_replace_based_edit_tool", {"command": "view", "path": "a.py"}
+    ) == []
+    # No path -> nothing to claim (and no crash).
+    assert _write_paths_of("str_replace_based_edit_tool", {"command": "create"}) == []
+
+
+def test_write_paths_of_multi_file_edit_dedupes_and_sorts():
+    inp = {"edits": [{"path": "b.py"}, {"path": "a.py"}, {"path": "b.py"}, {"old_str": "x"}]}
+    assert _write_paths_of("multi_file_edit", inp) == ["a.py", "b.py"]
+
+
+def test_write_paths_of_apply_patch():
+    patch = (
+        "--- a/pkg/mod.py\n"
+        "+++ b/pkg/mod.py\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+    )
+    assert _write_paths_of("apply_patch", {"patch": patch}) == ["pkg/mod.py"]
+
+
+def test_write_paths_of_read_only_tools_return_nothing():
+    assert _write_paths_of("bash", {"command": "rm -rf /tmp/x"}) == []
+    assert _write_paths_of("multi_file_read", {"files": [{"path": "a.py"}]}) == []
+    assert _write_paths_of("search_files", {"query": "x"}) == []

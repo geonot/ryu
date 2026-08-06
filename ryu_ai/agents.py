@@ -244,8 +244,16 @@ def _write_paths_of(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
         elif tool_name == "apply_patch":
             import re as _re
             patch = tool_input.get("patch") or ""
-            files = _re.findall(r"^\+\+\+ [ab/]*(.+)$", patch, _re.MULTILINE)
-            return sorted({f.split("\t")[0] for f in files if f and f != "/dev/null"})
+            # Capture the raw target first so deletion hunks (+++ /dev/null)
+            # can be filtered before prefix-stripping eats the leading slash.
+            raw = _re.findall(r"^\+\+\+ (\S+)", patch, _re.MULTILINE)
+            out = set()
+            for f in raw:
+                f = f.split("\t")[0]
+                if f == "/dev/null":
+                    continue
+                out.add(_re.sub(r"^[ab]/", "", f))
+            return sorted(out)
     except Exception:
         pass
     return []
@@ -495,11 +503,11 @@ class AgentOrchestrator:
                 return "Error: an agent cannot dispatch to itself"
             jobs.append((sub, task))
 
-        # Per-batch wall-clock ceiling so a hung backend call can never block
-        # the leader indefinitely. On timeout, completed agents report their
-        # results and stragglers are marked; their threads finish in the
-        # background and remain inspectable via agent_get.
-        timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 900.0) or 0) or None
+        # Per-batch wall-clock ceiling — deliberately short (default 60s) so
+        # a dispatch never holds the leader's turn hostage. On timeout the
+        # batch goes async: finished agents report, stragglers keep running
+        # in background threads and are collected via agent_get/agent_send.
+        timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 60.0) or 0) or None
         if len(jobs) == 1 or not parallel:
             results = [self._run(sub, task) for sub, task in jobs]
         else:
@@ -516,9 +524,10 @@ class AgentOrchestrator:
                     results.append(fut.result(timeout=remaining))
                 except FuturesTimeoutError:
                     results.append(
-                        f"[timeout] agent {sub.id} exceeded the dispatch ceiling "
-                        f"({timeout:.0f}s). It continues in the background — check "
-                        f"agent_get {{agent_id: \"{sub.id}\"}} or agent_send later."
+                        f"[async] agent {sub.id} still running at the {timeout:.0f}s "
+                        "dispatch ceiling — it continues in the background. Poll "
+                        f"agent_list / agent_get {{agent_id: \"{sub.id}\"}}, or "
+                        "agent_send once it is idle to collect its report."
                     )
             pool.shutdown(wait=False, cancel_futures=False)
 
@@ -750,7 +759,7 @@ class AgentOrchestrator:
             with self._lock:
                 t = self._drive_threads.get(drive_id)
             if t is not None:
-                t.join(timeout=max(0.0, min(timeout, 300.0)))
+                t.join(timeout=max(0.0, min(timeout, 60.0)))
 
         done = unit.status not in ("running",)
         reports = "\n".join(f"  • {r}" for r in unit.outbox) or "  (none yet)"
