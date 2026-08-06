@@ -1,13 +1,17 @@
 title: Add tests for compaction and crashover paths in core.py
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by:
 - 30-1-2
 - 30-2-2
 created_at: '2026-06-30T13:48:58'
-updated_at: '2026-06-30T13:48:58'
-result: ''
+updated_at: '2026-08-06T11:17:04'
+result: 'tests/test_compaction.py (4 tests: reset+dual-file write, re-entrancy guard,
+  memory capture, capture-failure resilience) and tests/test_crashover.py (11 tests:
+  context builder incl. 200k cap and tool-block skipping; request_crashover file write,
+  message sanitization, empty/whitespace summary guards, API-error resilience). Suite
+  at 577 passing.'
 description: 'Add integration tests for the compaction and crashover paths in `core.py`.
   These are high-risk paths (data loss on failure) with no dedicated test coverage.
 
