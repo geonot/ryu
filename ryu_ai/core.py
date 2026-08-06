@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import time
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from .memory import MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
 from .tools import ToolExecutor
+from .trace import SessionTracer
 
 log = logging.getLogger("ryu")
 
@@ -117,6 +119,14 @@ class Ryu:
         # rather than at tool-call time.
         self.tool_executor.validate_tool_registry()
         self.config.ensure_dirs()
+        # Structured JSONL session tracer (.ryu/trace/session_*.jsonl)
+        self.tracer = SessionTracer(self.config.data_root / "trace")
+        self.tracer.emit(
+            "session_start",
+            backend=self.api.backend_name,
+            model=self.config.model,
+            max_context=self.config.max_context_token_count,
+        )
         # Persistent memory store (key/value scratchpad)
         self.memory = MemoryStore(self.config.data_root)
         # Structured project metadata store (typed, provenance-aware)
@@ -231,6 +241,30 @@ class Ryu:
         return cmdreg.help_text("session")
 
     # ── cost tracking ─────────────────────────────────────────────────
+    def _emit_trace(self, kind: str, **fields: Any) -> None:
+        """Defensive trace emit — tolerates partially constructed instances
+        (tests, crashover) where the tracer is not yet attached."""
+        tracer = getattr(self, "tracer", None)
+        if tracer is not None:
+            tracer.emit(kind, **fields)
+
+    def _trace_api(self, resp: dict[str, Any], duration_s: float) -> None:
+        """Emit one api_call trace event from a backend response."""
+        try:
+            usage = resp.get("usage", {}) or {}
+            self._emit_trace(
+                "api_call",
+                duration_s=round(duration_s, 2),
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                cache_read_tokens=usage.get("cache_read_input_tokens", 0),
+                cache_write_tokens=usage.get("cache_creation_input_tokens", 0),
+                stop_reason=resp.get("stop_reason", ""),
+                cost=round((resp.get("cost", {}) or {}).get("total_cost", 0.0), 6),
+            )
+        except Exception:
+            log.debug("trace api emit failed", exc_info=True)
+
     def _record_cost(self, resp: dict[str, Any]) -> None:
         cost = resp.get("cost", {})
         if cost:
@@ -1581,6 +1615,14 @@ class Ryu:
             except OSError as e:
                 return f"Failed to write {path}: {e}"
             return f"Wrote {len(buf)} trace record(s) to {path}"
+        if sub == "events":
+            # Structured session-trace tail (every API + tool call with
+            # timings), from the persistent JSONL tracer.
+            n = int(rest) if rest.isdigit() else 30
+            tracer = getattr(self, "tracer", None)
+            if tracer is None:
+                return "Session tracer unavailable."
+            return tracer.format_trace(limit=max(1, min(n, 500)))
         if sub in ("last", "show", ""):
             if not buf:
                 state = "enabled" if enabled else "disabled"
@@ -1600,7 +1642,7 @@ class Ryu:
                 lines.append(f"    tools sent   {rec.get('tool_count', '?')}")
                 lines.append("")
             return "\n".join(lines).rstrip()
-        return "Usage: /trace [on | off | last [n] | dump <path>]"
+        return "Usage: /trace [on | off | last [n] | events [n] | dump <path>]"
 
     def _install_trace_hook(self) -> None:
         """Wrap ``api.send_message`` once to record call envelopes.
@@ -1704,6 +1746,13 @@ class Ryu:
         lines.append("")
         lines.append("  /agents show <id>   full transcript    /agents drives   background units")
         return "\n".join(lines)
+
+    def _cmd_stats(self, arg: str) -> str:
+        """``/stats`` — session aggregates from the JSONL trace."""
+        tracer = getattr(self, "tracer", None)
+        if tracer is None:
+            return "Session tracer unavailable."
+        return tracer.format_stats()
 
     def _cmd_templates(self, arg: str) -> str:
         """``/templates`` — list templated agents."""
@@ -2308,7 +2357,9 @@ class Ryu:
         self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
         try:
             augmented_system = self._build_system_blocks()
+            _t0 = time.monotonic()
             resp = self.api.send_message(self.messages, system=augmented_system)
+            self._trace_api(resp, time.monotonic() - _t0)
             self._record_cost(resp)
         except Exception as e:
             log.error("API error: %s", e)
@@ -2387,7 +2438,15 @@ class Ryu:
                 log.info("Tool: %s", tool_desc)
                 print(f"[tool] {tool_desc}")
 
+                _tt0 = time.monotonic()
                 result = te.exec_tool(tool_use)
+                self._emit_trace(
+                    "tool_call",
+                    name=tool_name,
+                    duration_s=round(time.monotonic() - _tt0, 2),
+                    result_len=len(result or ""),
+                    error=bool(result and result.startswith("Error")),
+                )
                 sig = interpret_tool_result(result)
 
                 if sig.action is ToolAction.CLEAR_CONTEXT:
@@ -2462,7 +2521,9 @@ class Ryu:
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             try:
                 augmented_system = self._build_system_blocks()
+                _t0 = time.monotonic()
                 resp = self.api.send_message(self.messages, system=augmented_system)
+                self._trace_api(resp, time.monotonic() - _t0)
                 self._record_cost(resp)
             except Exception as e:
                 log.error("API error after tool results: %s", e)
@@ -2485,6 +2546,7 @@ class Ryu:
             self._compaction_active = False
 
     def _execute_compaction_inner(self, summary: str) -> None:
+        self._emit_trace("compaction", note=f"summary {len(summary)} chars")
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
         path.write_text(summary)

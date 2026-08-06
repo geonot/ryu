@@ -1,11 +1,14 @@
 title: 'Structured JSONL session traces: trace/span IDs, timings, lifecycle events'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-06-30T13:47:35'
-updated_at: '2026-07-31T01:40:23'
-result: ''
+updated_at: '2026-08-06T11:00:22'
+result: 'Added ryu_ai/trace.py SessionTracer: append-only JSONL per session in .ryu/trace/,
+  thread-safe, no-throw. Core loop emits session_start, api_call (duration, tokens,
+  cache read/write, stop, cost), tool_call (duration, result size, error), compaction.
+  Defensive _emit_trace tolerates partially constructed instances.'
 description: 'Consolidates former top-level task 8 with 30-3-1 (per-tool duration_ms)
   and 30-3-2 (dispatch<->subagent correlation). Today observability is python logging
   plus a flat .ryu/audit.log whose entries carry no timing and no correlation ID (tools.py:313
