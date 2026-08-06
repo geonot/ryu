@@ -1705,6 +1705,35 @@ class Ryu:
         lines.append("  /agents show <id>   full transcript    /agents drives   background units")
         return "\n".join(lines)
 
+    def _cmd_templates(self, arg: str) -> str:
+        """``/templates`` — list templated agents."""
+        from .agent_templates import format_template_table
+
+        return format_template_table()
+
+    def _cmd_dispatch(self, arg: str, progress_callback=None) -> str:
+        """``/dispatch <template> <task>`` — one-shot templated agent run."""
+        from .agent_templates import format_template_table, get_template
+
+        arg = arg.strip()
+        if not arg:
+            return "Usage: /dispatch <template> <task>\n\n" + format_template_table()
+        parts = arg.split(None, 1)
+        template = parts[0]
+        task = parts[1].strip() if len(parts) > 1 else ""
+        if get_template(template) is None:
+            return f"Unknown template '{template}'.\n\n" + format_template_table()
+        if not task:
+            return f"Usage: /dispatch {template} <task>"
+        orch = getattr(self, "orchestrator", None)
+        if orch is None:
+            return "Agent orchestrator unavailable."
+        if progress_callback:
+            progress_callback(f"dispatching templated agent '{template}'…")
+        return orch.handle_tool(
+            "agent_run_template", {"template": template, "task": task}, caller_id=None
+        )
+
     # ── ensemble ───────────────────────────────────────────────────────
 
     def _cmd_ensemble(self, arg: str, progress_callback=None) -> str:
@@ -2442,10 +2471,33 @@ class Ryu:
 
     # ── compaction / crashover ────────────────────────────────────────
     def _execute_compaction(self, summary: str) -> None:
+        # Re-entrancy guard: _execute_compaction ends by calling
+        # send_user_message, whose tool loop can itself trigger compaction.
+        # A model stuck in a "compact → continue → compact" loop would
+        # otherwise recurse until the stack (or the wallet) gives out.
+        if getattr(self, "_compaction_active", False):
+            log.warning("Compaction requested while one is already in progress — ignored")
+            return
+        self._compaction_active = True
+        try:
+            self._execute_compaction_inner(summary)
+        finally:
+            self._compaction_active = False
+
+    def _execute_compaction_inner(self, summary: str) -> None:
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
         path.write_text(summary)
         log.info("Compaction context saved to %s", path)
+
+        # Recovery path: snapshot the full pre-compaction message history so
+        # a bad summary is never a one-way door. Restore via /checkpoint.
+        try:
+            raw_path = self.config.get_context_dir() / f"precompact_{ts}.json"
+            raw_path.write_text(json.dumps(self.messages, default=str))
+            log.info("Pre-compaction history saved to %s", raw_path)
+        except Exception:
+            log.debug("Failed to snapshot pre-compaction history", exc_info=True)
 
         # Generative consolidation: a compaction summary is already a
         # high-value, LLM-distilled snapshot of the session — capture it as a
@@ -2536,7 +2588,7 @@ class Ryu:
             log.warning("Crashover: model returned no summary")
             return
 
-        ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"crashover_{ts}.txt"
         path.write_text(summary_text)
         log.info("Crashover summary saved to %s", path)

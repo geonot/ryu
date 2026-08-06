@@ -1,8 +1,23 @@
 # Ryu AI Agent — Technical Review
 
-**System version reviewed:** v224 (June 2026)  
-**Codebase:** ~10,100 lines across 15 core modules  
-**Reviewer note:** This review is based on full source inspection of the production codebase, changelog (v83–v224), roadmap, test suite, and inline documentation. No runtime benchmark data was available; performance claims are architectural estimates.
+**System version reviewed:** v238 (August 2026)  
+**Codebase:** ~20,314 lines (14,235 in `ryu_ai/` package + 4,935 in `tui.py + 1,144 in tests/examples)  
+**Reviewer note:** This review is based on full source inspection of the production codebase, changelog (v83–v238), roadmap, test suite (529 passing tests), and inline documentation. No runtime benchmark data was available; performance claims are architectural estimates.
+
+---
+
+## What Changed Since v224
+
+The v224 review described a system in the middle of a self-directed remediation sprint. At v238, two roadmap items have been shipped (though the ROADMAP.md checklist has not been updated to reflect them):
+
+| Roadmap item | Status at v224 | Status at v238 | Evidence |
+|---|---|---|---|
+| 30-1-4: Non-unique `old_str` detection | **Not patched** | **Shipped** (v234) | `tools.py:1092, 1209` — `count > 1` guard with error message |
+| 30-2-7: Auto Bedrock region rotation | **Not patched** | **Shipped** (v235) | `backends.py:831–843` — `_rotate_on_throttle()` called automatically in retry loop |
+
+The remaining 22 roadmap items (P0–P4) are still open. The most critical gaps — compaction cascade guard (30-1-2), leader depth cap (30-1-3), safe numeric defaults (30-1-5), pre-upgrade rollback (30-2-1), file-claim registry (30-2-6), and per-dispatch timeout (30-2-3) — remain unaddressed.
+
+A new, previously-unidentified defect was found during this review: **the TUI bypasses prompt caching** by calling `_build_system_prompt()` (flat string) instead of `_build_system_blocks()` (cache-aware structured blocks). This is a cost-correctness regression affecting all TUI users, discussed in §3.12.
 
 ---
 
@@ -10,9 +25,9 @@
 
 Ryu is a self-modifying terminal agent: a Python harness that wraps any Anthropic-compatible LLM backend in a read–act–observe loop, gives the model a 46-tool set covering file editing, shell execution, task management, multi-agent orchestration, and context management, and lets the model use `upgrade`/`save` to modify and reinstall its own harness mid-session.
 
-The architecture is technically coherent and the codebase shows genuine engineering discipline — most critical invariants (tool_use/tool_result pairing, context budget management, prompt cache structure) are explicitly maintained and tested. The project has grown from a prototype in ~April 2026 to a v224 release in ~June 2026: 224 versions in roughly 6–8 weeks is an unusual velocity that reflects the system partially bootstrapping its own development.
+The architecture is technically coherent and the codebase shows genuine engineering discipline — most critical invariants (tool_use/tool_result pairing, context budget management, prompt cache structure) are explicitly maintained and tested. The project has grown from a prototype in ~April 2026 to a v238 release in ~August 2026: 238 versions in roughly 8–10 weeks is an unusual velocity that reflects the system partially bootstrapping its own development.
 
-**Bottom line for adopters:** Ryu is a capable single-developer coding agent with an unusually well-thought-out context management architecture. Multi-agent orchestration is structurally sound but has critical safety gaps (unbounded leader recursion, no file-claim registry, no dispatch timeouts). Self-modification (`upgrade`) works but has no rollback mechanism. The system is not production-ready for multi-tenant or unattended deployment. For a solo developer who wants a Claude-based terminal agent with strong context discipline and task management: it works, it has real value today, and onboarding friction is real but manageable.
+**Bottom line for adopters:** Ryu is a capable single-developer coding agent with an unusually well-thought-out context management architecture and a mature multi-agent orchestration model. Self-correction is real: two critical bugs identified in the v224 roadmap have already been fixed (non-unique old_str detection at v234, Bedrock auto-rotation at v235). However, three critical safety gaps remain open (compaction cascade, unbounded leader recursion, zero-config defaults), and a newly-identified defect (TUI prompt caching bypass at v221) silently inflates costs for all TUI users. The system is not production-ready for multi-tenant or unattended deployment. For a solo developer who wants a Claude-based terminal agent with strong context discipline and task management: it works, it has real value today, and onboarding friction is real but manageable.
 
 ---
 

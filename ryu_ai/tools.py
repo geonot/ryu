@@ -104,6 +104,8 @@ class ToolExecutor:
             # Subagent recursive calls route via AgentOrchestrator.handle_tool
             # directly (with caller_id); these handlers serve the leader.
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
+            "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
+            "agent_run_template": lambda inp: self._exec_agent_tool("agent_run_template", inp),
             "agent_dispatch": lambda inp: self._exec_agent_tool("agent_dispatch", inp),
             "agent_send": lambda inp: self._exec_agent_tool("agent_send", inp),
             "agent_list": lambda inp: self._exec_agent_tool("agent_list", inp),
@@ -329,7 +331,7 @@ class ToolExecutor:
     @staticmethod
     def _append_changelog(cwd: Path, version: int, message: str) -> None:
         changelog = cwd / "CHANGELOG.md"
-        ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
         entry = f"- **[{version}]** ({ts}) {message}\n"
         try:
             if changelog.exists():
@@ -1516,19 +1518,49 @@ class ToolExecutor:
                           f"{(result.stderr or result.stdout).strip()[:600]}")
         return "Error: patch did not apply.\n" + "\n".join(errors)
 
+    @staticmethod
+    def _tag_pre_upgrade(repo_dir: Path) -> str:
+        """Tag HEAD before a self-modifying upgrade so there is always a
+        one-command rollback path (`git reset --hard <tag>` + reinstall).
+        Best-effort: a tagging failure must never block the upgrade itself."""
+        try:
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            tag = f"pre-upgrade-{ts}"
+            r = subprocess.run(
+                ["git", "tag", "-f", tag],
+                cwd=repo_dir, capture_output=True, text=True, timeout=15,
+            )
+            if r.returncode == 0:
+                # Keep only the 10 most recent pre-upgrade tags.
+                lst = subprocess.run(
+                    ["git", "tag", "-l", "pre-upgrade-*", "--sort=refname"],
+                    cwd=repo_dir, capture_output=True, text=True, timeout=15,
+                )
+                tags = [t for t in lst.stdout.split() if t]
+                for old in tags[:-10]:
+                    subprocess.run(["git", "tag", "-d", old], cwd=repo_dir,
+                                   capture_output=True, text=True, timeout=15)
+                return tag
+        except Exception:
+            log.debug("pre-upgrade tagging failed", exc_info=True)
+        return ""
+
     def _exec_upgrade(self, inp: dict) -> str:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
         repo_dir = Path(__file__).parent.parent.resolve()
+        rollback_tag = self._tag_pre_upgrade(repo_dir)
         try:
             version, commit_msg = self._git_save(repo_dir, repo_dir / "VERSION", msg)
         except RuntimeError as e:
             return str(e)
         result = subprocess.run([sys.executable, "-m", "pip", "install", "-e", "."], cwd=repo_dir, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
-            return f"Saved [{version}] but pip install failed: {result.stderr}"
-        return f"Upgraded: {commit_msg}\npip install -e . successful"
+            hint = f"\nRollback: git reset --hard {rollback_tag} && pip install -e ." if rollback_tag else ""
+            return f"Saved [{version}] but pip install failed: {result.stderr}{hint}"
+        tag_note = f" (rollback tag: {rollback_tag})" if rollback_tag else ""
+        return f"Upgraded: {commit_msg}\npip install -e . successful{tag_note}"
 
     def _exec_update_metadata(self, inp: dict) -> str:
         key = inp.get("key", "")
@@ -1579,6 +1611,8 @@ class ToolExecutor:
                 return f"Smoke test failed - aborting finish:\n{smoke_output}"
 
         version_file = cwd / "VERSION"
+        if is_ryu_project:
+            self._tag_pre_upgrade(repo_dir)
         try:
             version, commit_msg = self._git_save(cwd, version_file, msg)
         except RuntimeError as e:

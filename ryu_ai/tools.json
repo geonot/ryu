@@ -867,26 +867,57 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent with custom system instructions. Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true to create a LEADER-TIER coordinator instead: it gets a broad toolset (orchestration, task management, memory, observability), may always delegate to its own workers regardless of depth, and is meant to plan+synthesize rather than do the grunt work itself. Returns the new agent's ID.",
+    "description": "Create a subagent with custom system instructions, OR instantiate a named template (see agent_templates). Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true for a LEADER-TIER coordinator: broad toolset (task management, memory, observability, and delegation below the depth cap), meant to plan+synthesize rather than do grunt work. With template, name/system_prompt/leader are seeded from the template and any explicit field overrides it. Returns the new agent's ID.",
     "input_schema": {
       "type": "object",
       "properties": {
         "name": {
           "type": "string",
-          "description": "Short descriptive name for the agent (e.g., 'test-writer', 'refactor-auth')"
+          "description": "Short descriptive name for the agent (e.g., 'test-writer', 'refactor-auth'). Optional when template is given."
         },
         "system_prompt": {
           "type": "string",
-          "description": "System instructions defining the agent's role, expertise, constraints, and output expectations"
+          "description": "System instructions defining the agent's role, expertise, constraints, and output expectations. Optional when template is given."
+        },
+        "template": {
+          "type": "string",
+          "description": "Name of a predefined agent template to instantiate (e.g., 'code-reviewer', 'test-writer', 'bug-hunter', 'coordinator'). List with agent_templates."
         },
         "leader": {
           "type": "boolean",
-          "description": "If true, create a leader-tier coordinator (broad toolset, may delegate to its own workers, plans+synthesizes). Default false (a restricted worker)."
+          "description": "If true, create a leader-tier coordinator (broad toolset, plans+synthesizes, delegates below the depth cap). Default false (a restricted worker), or the template's tier when template is given."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "agent_templates",
+    "description": "List the available templated agents: built-in specialist roles (code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, coordinator) plus any user (~/.ryu/agent_templates/*.yml) or project (.ryu/agent_templates/*.yml) templates. Shows name, tier, source, and description for each.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "agent_run_template",
+    "description": "One-shot templated dispatch: instantiate a named agent template and immediately run a task on it, returning the agent's final report. Equivalent to agent_create {template} + agent_dispatch, in one call. The agent persists afterwards for follow-ups via agent_send.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "string",
+          "description": "Template name (see agent_templates)"
+        },
+        "task": {
+          "type": "string",
+          "description": "The task/instructions to run, with full context and definition of done"
         }
       },
       "required": [
-        "name",
-        "system_prompt"
+        "template",
+        "task"
       ]
     }
   },

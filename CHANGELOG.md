@@ -1,4 +1,19 @@
 # Changelog
+- **[238]** (2026-08-02 21:55) font: add curated monospace font catalogue to settings, download 9 font families
+
+- Download JetBrains Mono, Fira Code, Cascadia Code/Mono, Hack, IBM Plex Mono,
+  Source Code Pro, Inconsolata, Roboto Mono, Space Mono into
+  ~/.local/share/fonts/ryu-mono/ and refresh fc-cache
+- Replace plain text input in SettingsScreen with a scrollable visual font
+  catalogue: each entry shows install status dot (●/○), bold name, italic tagline
+- Clicking any row selects it (highlights green, populates custom input clears)
+- Custom font input below catalogue lets users type arbitrary names (deselects row)
+- Copy button copies resolved font name (catalogue pick or custom) to clipboard
+- Import textual.events.Click for row click handling
+- Settings box widened 64→80, max-height 80→90%
+- New CSS: font-catalogue, font-row, font-row-selected, font-dot-on/off,
+  font-name, font-tag, font-custom-row
+- Add scripts/install_fonts.sh for fresh installs with error-tolerant downloads
 - **[237]** (2026-07-31 20:28) Consolidate slash commands into a declarative registry; add Fable, compat backend, and frontier commands
 
 Command surface:

@@ -43,13 +43,17 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
+
+from .agent_templates import format_template_table, get_template
 
 log = logging.getLogger("ryu")
 
@@ -71,6 +75,8 @@ SUBAGENT_BASE_TOOLS = {
 # through the leader's ToolExecutor handlers (caller context matters).
 AGENT_TOOL_NAMES = {
     "agent_create",
+    "agent_templates",
+    "agent_run_template",
     "agent_dispatch",
     "agent_send",
     "agent_list",
@@ -226,6 +232,64 @@ class AdvisoryBoard:
         return out
 
 
+def _write_paths_of(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
+    """Paths a tool call will WRITE, for the file-claim registry."""
+    try:
+        if tool_name == "str_replace_based_edit_tool":
+            if (tool_input.get("command") or "") != "view":
+                p = tool_input.get("path")
+                return [p] if p else []
+        elif tool_name == "multi_file_edit":
+            return sorted({e.get("path") for e in tool_input.get("edits", []) if e.get("path")})
+        elif tool_name == "apply_patch":
+            import re as _re
+            patch = tool_input.get("patch") or ""
+            files = _re.findall(r"^\+\+\+ [ab/]*(.+)$", patch, _re.MULTILINE)
+            return sorted({f.split("\t")[0] for f in files if f and f != "/dev/null"})
+    except Exception:
+        pass
+    return []
+
+
+class FileClaimRegistry:
+    """Advisory write-claim tracking for concurrently running agents.
+
+    Parallel subagents editing the same file silently last-write-win each
+    other. This registry does not block writes (agents often legitimately
+    touch shared files sequentially) — it *detects* an overlapping claim by a
+    concurrently RUNNING peer and injects a loud warning into the tool result
+    so the agent (and its leader) can coordinate via advisory/agent_send.
+    """
+
+    def __init__(self) -> None:
+        self._claims: dict[str, str] = {}  # normalized path -> agent label
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _norm(path: str) -> str:
+        try:
+            return str(Path(path).resolve())
+        except Exception:
+            return path
+
+    def claim(self, owner: str, paths: list[str]) -> list[str]:
+        """Claim paths for *owner*; return conflict descriptions (if any)."""
+        conflicts: list[str] = []
+        with self._lock:
+            for p in paths:
+                key = self._norm(p)
+                holder = self._claims.get(key)
+                if holder and holder != owner:
+                    conflicts.append(f"{p} (also being written by {holder})")
+                self._claims[key] = owner
+        return conflicts
+
+    def release(self, owner: str) -> None:
+        with self._lock:
+            for key in [k for k, v in self._claims.items() if v == owner]:
+                del self._claims[key]
+
+
 def format_transcript(messages: list[dict[str, Any]], max_chars: int = 0) -> str:
     """Render an Anthropic-format message list as a readable transcript."""
     lines: list[str] = []
@@ -283,6 +347,8 @@ class AgentOrchestrator:
         self._next_id = 1
         # Shared cross-agent situational-awareness bulletin (see AdvisoryBoard).
         self.advisories = AdvisoryBoard()
+        # Advisory write-claim tracking across concurrently running agents.
+        self.file_claims = FileClaimRegistry()
         # Supervised background auto-drive units (see DriveUnit / drive_* tools).
         self.drives: dict[str, DriveUnit] = {}
         self._drive_threads: dict[str, threading.Thread] = {}
@@ -331,6 +397,10 @@ class AgentOrchestrator:
         try:
             if name == "agent_create":
                 return self._t_create(inp, caller_id)
+            if name == "agent_templates":
+                return format_template_table()
+            if name == "agent_run_template":
+                return self._t_run_template(inp, caller_id)
             if name == "agent_dispatch":
                 return self._t_dispatch(inp, caller_id)
             if name == "agent_send":
@@ -357,10 +427,24 @@ class AgentOrchestrator:
         name = (inp.get("name") or "").strip()
         system_prompt = (inp.get("system_prompt") or "").strip()
         leader = bool(inp.get("leader", False))
+        # Templated agents: `template` seeds name/prompt/tier from a named,
+        # battle-tested definition; explicit fields override template values.
+        template_name = (inp.get("template") or "").strip()
+        if template_name:
+            tpl = get_template(template_name)
+            if tpl is None:
+                return (
+                    f"Error: unknown template '{template_name}'.\n"
+                    + format_template_table()
+                )
+            name = name or tpl.name
+            system_prompt = system_prompt or tpl.system_prompt
+            if "leader" not in inp:
+                leader = tpl.leader
         if not name:
             return "Error: No name provided"
         if not system_prompt:
-            return "Error: No system_prompt provided"
+            return "Error: No system_prompt provided (or pass template: \"<name>\")"
         depth = 1
         if caller_id:
             with self._lock:
@@ -377,8 +461,10 @@ class AgentOrchestrator:
             )
             self.agents[agent_id] = sub
         self._notify("create", sub)
-        # Leaders can always recurse (they coordinate); workers only below cap.
-        can_recurse = leader or depth < self.max_depth
+        # Recursion is depth-bounded for everyone — leader tier grants a
+        # broader toolset, not an unbounded delegation chain. A leader at the
+        # depth cap must do its remaining coordination without new children.
+        can_recurse = depth < self.max_depth
         recurse = " It may delegate further (agent_create/agent_dispatch)." if can_recurse else ""
         tier = "leader-tier coordinator" if leader else f"worker (depth {depth})"
         return (
@@ -409,13 +495,32 @@ class AgentOrchestrator:
                 return "Error: an agent cannot dispatch to itself"
             jobs.append((sub, task))
 
+        # Per-batch wall-clock ceiling so a hung backend call can never block
+        # the leader indefinitely. On timeout, completed agents report their
+        # results and stragglers are marked; their threads finish in the
+        # background and remain inspectable via agent_get.
+        timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 900.0) or 0) or None
         if len(jobs) == 1 or not parallel:
             results = [self._run(sub, task) for sub, task in jobs]
         else:
             workers = min(len(jobs), self.max_concurrency)
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-agent") as pool:
-                futures = [pool.submit(self._run, sub, task) for sub, task in jobs]
-                results = [f.result() for f in futures]
+            pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-agent")
+            futures = [pool.submit(self._run, sub, task) for sub, task in jobs]
+            deadline = (time.monotonic() + timeout) if timeout else None
+            results = []
+            for (sub, _task), fut in zip(jobs, futures):
+                remaining = None
+                if deadline is not None:
+                    remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    results.append(fut.result(timeout=remaining))
+                except FuturesTimeoutError:
+                    results.append(
+                        f"[timeout] agent {sub.id} exceeded the dispatch ceiling "
+                        f"({timeout:.0f}s). It continues in the background — check "
+                        f"agent_get {{agent_id: \"{sub.id}\"}} or agent_send later."
+                    )
+            pool.shutdown(wait=False, cancel_futures=False)
 
         # Aggregate: the leader receives ALL subtask outcomes in one response
         # so it can clarify, re-dispatch, or mark work complete.
@@ -468,6 +573,22 @@ class AgentOrchestrator:
                 "Reply with your response; it will be returned to the leader."
             )
         return self._run(sub, framed)
+
+    def _t_run_template(self, inp: dict, caller_id: str | None) -> str:
+        """One-shot: instantiate a template and immediately dispatch a task."""
+        template_name = (inp.get("template") or "").strip()
+        task = (inp.get("task") or "").strip()
+        if not template_name or not task:
+            return "Error: template and task are required"
+        created = self._t_create({"template": template_name}, caller_id)
+        if created.startswith("Error"):
+            return created
+        # Recover the id from the registry rather than parsing prose.
+        with self._lock:
+            agent_id = f"a{self._next_id - 1}"
+        return self._t_dispatch(
+            {"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id
+        )
 
     def _t_list(self) -> str:
         snap = self.snapshot()
@@ -573,6 +694,17 @@ class AgentOrchestrator:
                 unit.error = str(e)
             finally:
                 unit.updated_at = _now()
+                # Surface terminal state on the shared advisory board so the
+                # leader (and peers) learn of completion without polling.
+                try:
+                    self.advisories.post(
+                        f"drive:{unit.id}",
+                        f"drive unit {unit.id} finished — {unit.status} after "
+                        f"{unit.rounds} rounds; {len(unit.outbox)} report(s) pushed. "
+                        f"Collect with drive_close {{drive_id: \"{unit.id}\"}}.",
+                    )
+                except Exception:
+                    log.debug("advisory post for drive %s failed", unit.id, exc_info=True)
                 self._notify("drive", None)
 
         t = threading.Thread(target=_runner, name=f"ryu-drive-{drive_id}", daemon=True)
@@ -688,6 +820,7 @@ class AgentOrchestrator:
             sub.error = str(e)
             return f"Error: agent {sub.id} failed: {e}"
         finally:
+            self.file_claims.release(f"{sub.id}:{sub.name[:16]}")
             sub.updated_at = _now()
             self._persist(sub)
             self._notify("finish", sub)
@@ -728,7 +861,24 @@ class AgentOrchestrator:
                 if name in AGENT_TOOL_NAMES:
                     out = self.handle_tool(name, tinp, caller_id=sub.id)
                 else:
+                    # Claim write targets before executing so concurrent peers
+                    # editing the same file get a loud, actionable warning
+                    # instead of silent last-write-wins corruption.
+                    write_paths = _write_paths_of(name, tinp)
+                    conflicts = (
+                        self.file_claims.claim(f"{sub.id}:{sub.name[:16]}", write_paths)
+                        if write_paths else []
+                    )
                     out = self.agent.tool_executor.exec_tool(tu)
+                    if conflicts:
+                        out = (
+                            (out or "")
+                            + "\n\n[WRITE-CONFLICT WARNING] Files also claimed by a "
+                            "concurrently running agent: "
+                            + "; ".join(conflicts)
+                            + ". Verify your change was not overwritten (re-read the "
+                            "file) and coordinate via advisory or your leader."
+                        )
                 # Control sentinels (__CLEAR_CONTEXT__ etc.) must never leak
                 # into a subagent loop — the restricted toolset prevents this,
                 # but guard defensively against composed tools.
@@ -749,9 +899,12 @@ class AgentOrchestrator:
         # Everyone can post advisories — it's the shared-awareness primitive.
         allowed.add("advisory")
         if sub.leader:
-            # Leaders coordinate: full orchestration + planning/observability,
-            # and they may always delegate regardless of depth.
-            allowed |= AGENT_TOOL_NAMES | LEADER_EXTRA_TOOLS
+            # Leaders coordinate: planning/observability always; orchestration
+            # (delegation + drives) only below the depth cap — leader tier is
+            # a toolset grant, not an exemption from the recursion bound.
+            allowed |= LEADER_EXTRA_TOOLS
+            if sub.depth < self.max_depth:
+                allowed |= AGENT_TOOL_NAMES
         elif sub.depth < self.max_depth:
             # Ordinary workers get peer messaging + recursive delegation, but
             # NOT the supervised drive-unit tools (a coordinator privilege).

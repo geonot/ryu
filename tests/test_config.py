@@ -121,10 +121,13 @@ def test_load_project_overrides_user(tmp_path, monkeypatch):
     assert cfg.project_type == "rust"
 
 
-def test_defaults_are_anthropic_aws_opus():
+def test_defaults_are_claude_code_fable():
+    # Policy: default rides the Claude Pro/Max subscription (claude-code
+    # backend) on the Mythos-class Fable model — subscription-flat-rate, so
+    # the expensive model is safe as the default.
     cfg = Config()
-    assert cfg.backend == "anthropic-aws"
-    assert cfg.model == "claude-opus-4-8"
+    assert cfg.backend == "claude-code"
+    assert cfg.model == "claude-fable-5"
 
 
 def test_builtin_opus_package_seeded(tmp_path, monkeypatch):

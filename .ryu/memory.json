@@ -42,8 +42,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-13T21:33:52+00:00",
-      "ts_accessed": "2026-07-31T07:58:33+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-08-06T17:38:39+00:00",
+      "access_count": 4
     },
     "advisory_leader_feature_design": {
       "key": "advisory_leader_feature_design",
@@ -182,8 +182,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-06-15T19:58:25+00:00",
-      "ts_accessed": "2026-06-15T19:58:25+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-06T17:38:49+00:00",
+      "access_count": 2
     },
     "tui_keybindings_final_scheme": {
       "key": "tui_keybindings_final_scheme",
@@ -305,8 +305,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-07-31T08:44:35+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-06T17:38:39+00:00",
+      "access_count": 1
     },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
@@ -323,8 +323,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T20:28:57+00:00",
-      "ts_accessed": "2026-07-31T20:28:57+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-06T17:38:39+00:00",
+      "access_count": 1
     }
   }
 }

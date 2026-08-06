@@ -120,20 +120,29 @@ PROJECT_TYPE_PRESETS: dict[str, dict[str, str]] = {
 DANGEROUS_COMMAND_PATTERNS: list[str] = [
     r"\brm\b.*\s-[^\s]*r[^\s]*f",   # rm -rf variants (word-boundary anchored)
     r"\brm\b.*\s-[^\s]*f[^\s]*r",   # rm -fr variants
+    # long-flag variants: rm --recursive --force (either order, other flags between)
+    r"\brm\b(?=.*--recursive)(?=.*(--force|\s-[^\s-]*f))",
+    r"\brm\b(?=.*--force)(?=.*(--recursive|\s-[^\s-]*r))",
+    r"\bfind\b.*\s-delete\b",        # find … -delete (mass unlink)
     r"\bmkfs\b",
-    r"\bdd\s+if=",
+    r"\bwipefs\b",
+    r"\bshred\b\s",
+    r"\bdd\s+(if|of)=",
     r":(){ :|:& };:",                 # fork bomb
-    r"> /dev/sd[a-z]",
-    r"\bchmod\s+-R\s+777\s+/\s*$",
-    r"\bchown\s+-R\s+.*\s+/\s*$",
+    r">\s*/dev/(sd[a-z]|nvme\d)",
+    r"\bgit\s+clean\b.*\s-[^\s]*[dx]", # git clean -fd / -fdx (deletes untracked)
+    r"\bgit\s+reset\s+--hard\b",       # discards uncommitted work
+    r"\bgit\s+push\b.*(--force\b|\s-f\b)",  # history rewrite on remote
+    r"\bchmod\s+(-R|--recursive)\s+777\s+/\s*$",
+    r"\bchown\s+(-R|--recursive)\s+.*\s+/\s*$",
+    r"\btruncate\b.*\s-s\s*0",
 ]
 
 # ── Backend registry: model short-name → technical name per backend ──
 # Hardcoded fallback aliases for openrouter (used when live fetch fails)
 _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
-    # Anthropic tiers. `fable` is the Mythos-class Claude Fable 5 — it sits
-    # ABOVE opus on both capability and price, so it is deliberately not the
-    # default for any backend.
+    # Anthropic tiers. `fable` is the Mythos-class Claude Fable 5 — the
+    # harness default (via the claude-code subscription backend).
     "fable": "anthropic/claude-fable-5",
     "opus": "anthropic/claude-opus-5",
     "sonnet": "anthropic/claude-sonnet-5",
@@ -259,19 +268,26 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
     # ── Anthropic tiers ───────────────────────────────────────────────
     # Mythos-class. Highest capability on long-horizon agentic work and
     # priced accordingly — opt in per task, do not leave it as the default.
+    # The flagship default — matches Config's backend/model defaults: the
+    # Mythos-class Fable model on the Claude Code (Pro/Max subscription)
+    # backend, reusing the OAuth token the Claude Code CLI already holds.
     "fable": {
+        "backend": "claude-code",
+        "model": "claude-fable-5",
+        "provider": "anthropic",
+    },
+    # Fable on metered API credit (workspace key) instead of subscription.
+    "fable-api": {
         "backend": "anthropic-aws",
         "model": "claude-fable-5",
         "provider": "anthropic",
     },
-    # The flagship default — matches Config's backend/model defaults.
     "opus": {
         "backend": "anthropic-aws",
         "model": "claude-opus-4-8",
         "provider": "anthropic",
     },
-    # Run on a Claude Pro/Max subscription instead of metered API credit,
-    # reusing the OAuth token the Claude Code CLI already holds.
+    # Subscription access on Opus (cheaper tier of the claude-code backend).
     "claude-code": {
         "backend": "claude-code",
         "model": "claude-opus-5",
@@ -319,8 +335,11 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
 
 @dataclass
 class Config:
-    backend: str = "anthropic-aws"
-    model: str = "claude-opus-4-8"
+    # Default rides the Claude Pro/Max subscription via the Claude Code OAuth
+    # token, on the Mythos-class Fable model. Users on metered API credit
+    # should select the `opus` package (anthropic-aws) instead.
+    backend: str = "claude-code"
+    model: str = "claude-fable-5"
     openrouter_api_key: str = ""
     # ── Anthropic AWS (workspace) ─────────────────────────────────────
     anthropic_api_key: str = ""
@@ -357,6 +376,11 @@ class Config:
     # default alone", which is not the same as "off".
     reasoning_effort: str = ""
     thinking_budget_tokens: int = 0
+    # ── multi-agent orchestration ─────────────────────────────────────
+    # Wall-clock ceiling (seconds) for a single agent_dispatch batch. On
+    # timeout the leader gets partial results plus a clear per-agent status
+    # instead of blocking indefinitely. 0 disables the ceiling.
+    agent_dispatch_timeout: float = 900.0
     # When True, a failed free-model call walks down the /free ranking instead
     # of surfacing the error. Off by default: silent model substitution is a
     # correctness hazard you should opt into deliberately.
@@ -367,10 +391,12 @@ class Config:
     geo: str = "global"
     bedrock_provider: str = ""
     bedrock_geo: str = ""
-    max_tokens: int = 0
-    max_context_token_count: int = 0
-    max_response_token_count: int = 0
-    max_compaction_token_count: int = 0
+    # Safe, working defaults — a fresh install must produce a functional
+    # harness without any numeric tuning. Users override in ~/.ryu/config.yml.
+    max_tokens: int = 16_000
+    max_context_token_count: int = 180_000
+    max_response_token_count: int = 16_000
+    max_compaction_token_count: int = 8_000
     # ── memory injection (relevance-gated working set) ────────────────
     memory_inject_token_budget: int = 700
     memory_inject_max_entries: int = 24
@@ -508,10 +534,23 @@ class Config:
         cfg.geo = effective_geo
         cfg.bedrock_geo = effective_geo
 
-        # Validate critical numeric fields — silently missing configs cause cryptic API errors
-        if cfg.max_tokens <= 0:
-            log.warning("Config: max_tokens is %d — API calls will fail. Set 'max_tokens' in ~/.ryu/config.yml", cfg.max_tokens)
-        if cfg.max_context_token_count <= 0:
-            log.warning("Config: max_context_token_count is %d. Set 'max_context_token_count' in ~/.ryu/config.yml", cfg.max_context_token_count)
+        # Clamp critical numeric fields back to safe defaults — a zero or
+        # negative value (explicitly set or from a stale config) causes
+        # cryptic API failures, so repair loudly rather than warn and crash.
+        _numeric_floors = {
+            "max_tokens": 16_000,
+            "max_context_token_count": 180_000,
+            "max_response_token_count": 16_000,
+            "max_compaction_token_count": 8_000,
+        }
+        for field_name, fallback in _numeric_floors.items():
+            val = getattr(cfg, field_name, 0)
+            if not isinstance(val, (int, float)) or val <= 0:
+                log.warning(
+                    "Config: %s=%r is invalid — using safe default %d. "
+                    "Set it in ~/.ryu/config.yml to tune.",
+                    field_name, val, fallback,
+                )
+                setattr(cfg, field_name, fallback)
 
         return cfg
