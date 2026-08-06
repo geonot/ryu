@@ -325,6 +325,24 @@
       "ts_created": "2026-07-31T20:28:57+00:00",
       "ts_accessed": "2026-08-06T17:38:39+00:00",
       "access_count": 1
+    },
+    "agent_templates_v239": {
+      "key": "agent_templates_v239",
+      "value": "v239+: Templated agents live in ryu_ai/agent_templates.py \u2014 10 built-ins (code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, coordinator[leader]), overlay from ~/.ryu/agent_templates/*.yml then .ryu/agent_templates/*.yml (stem=name; keys: description, leader, system_prompt). Model-side: agent_create {template}, agent_templates (list), agent_run_template {template, task} (one-shot create+dispatch). Human-side: /templates, /dispatch <template> <task>. Handlers registered in tools.py + AGENT_TOOL_NAMES + tools.json (48 tools). Default backend/model is now claude-code + claude-fable-5 (subscription flat-rate justifies Fable default); packages: fable (claude-code), fable-api (anthropic-aws metered).",
+      "kind": "decision",
+      "tags": [
+        "agents",
+        "templates",
+        "dispatch",
+        "fable",
+        "default-backend"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-06T17:54:37+00:00",
+      "ts_accessed": "2026-08-06T17:54:37+00:00",
+      "access_count": 0
     }
   }
 }
