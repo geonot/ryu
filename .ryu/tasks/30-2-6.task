@@ -1,12 +1,15 @@
 title: Add file-claim registry to prevent silent concurrent subagent write conflicts
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by:
 - 30-2-3
 created_at: '2026-06-30T13:47:09'
-updated_at: '2026-07-31T01:42:30'
-result: ''
+updated_at: '2026-08-06T10:54:17'
+result: 'Added FileClaimRegistry in agents.py: subagent loop claims write targets
+  (str_replace edits, multi_file_edit, apply_patch) before executing; overlapping
+  claims by concurrently running peers inject a loud WRITE-CONFLICT WARNING into the
+  tool result; claims released on agent finish.'
 description: 'Parallel subagents share one working tree. Two dispatched agents editing
   the same file will silently clobber each other: multi_file_edit/str_replace read,
   match and write with no coordination, and the loser''s change simply disappears
