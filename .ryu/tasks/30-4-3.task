@@ -1,12 +1,20 @@
 title: Add integration tests for TUI _process_message loop (highest-risk untested
   path)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-06-30T13:48:46'
-updated_at: '2026-07-31T01:42:47'
-result: ''
+updated_at: '2026-08-06T11:35:35'
+result: 'tests/test_tui_process_message.py: 7 integration tests driving the REAL RyuTUI
+  via app.run_test() with a hermetic Ryu (make_eval_ryu + FakeBackend injected via
+  monkeypatched tui.Ryu factory). Covers: happy path (text turn + bash tool roundtrip
+  + multi-tool turn), tool-error path (unknown tool doesn''t wedge input), steering-message-during-processing
+  (note injected into SAME user turn as tool_results, queue drained), backend-exception
+  path (initial send + mid-loop after tool results — processing flag released, error
+  surfaced in scrollback). Key trick: await the specific worker (worker.wait()), not
+  workers.wait_for_complete(), because interval-driven navtree workers get legitimately
+  cancelled. Full suite 591 passing.'
 description: 'tui.py::_process_message is the highest-risk untested path in the repo:
   it is the main interactive loop (~4400-line file), it owns the tool-execution cycle,
   steering-queue drain, sentinel handling (__RELOAD__, context-cleared, compaction),
