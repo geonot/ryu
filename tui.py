@@ -463,6 +463,23 @@ class CollapseToggle(Static):
         self.app.toggle_right_pane(self._pane_id)
 
 
+class SafeListView(ListView):
+    """ListView that tolerates clicks on rows removed mid-flight.
+
+    The task/agent panes rebuild their rows on a poll tick via lv.clear();
+    a click that lands just before a rebuild delivers _ChildClicked for a
+    ListItem that is no longer in the list, and stock Textual crashes with
+    ``ValueError: list.index(x): x not in list``. Drop those stale clicks —
+    the next click hits the fresh rows and works normally.
+    """
+
+    def _on_list_item__child_clicked(self, event: ListItem._ChildClicked) -> None:
+        if event.item not in self._nodes:
+            event.stop()
+            return
+        super()._on_list_item__child_clicked(event)
+
+
 class PaneHeader(Horizontal):
     """A right-pane header.
 
@@ -1607,7 +1624,7 @@ class TaskPanel(Vertical):
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("tasks", "task-panel", glyph="✓", classes="pane-header")
-        yield ListView(id="task-list")
+        yield SafeListView(id="task-list")
         detail = MessageBlock("", role="", id="task-detail")
         detail.display = False  # hidden until a task is selected
         yield detail
@@ -1732,7 +1749,7 @@ class AgentPanel(Vertical):
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("agents", "agent-panel", glyph="◆", classes="pane-header")
-        yield ListView(id="agent-list")
+        yield SafeListView(id="agent-list")
 
     def on_resize(self, event) -> None:  # type: ignore[override]
         """Re-render rows at the new width instead of keeping stale truncation."""

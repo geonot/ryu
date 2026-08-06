@@ -305,8 +305,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-08-06T18:37:56+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-08-06T18:42:10+00:00",
+      "access_count": 4
     },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
@@ -359,8 +359,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-06T18:29:09+00:00",
-      "ts_accessed": "2026-08-06T18:37:56+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-08-06T18:42:10+00:00",
+      "access_count": 3
     },
     "eval_probe": {
       "key": "eval_probe",
@@ -373,8 +373,27 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-06T18:35:03+00:00",
-      "ts_accessed": "2026-08-06T18:37:56+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-08-06T18:42:10+00:00",
+      "access_count": 6
+    },
+    "tui_listview_stale_click_fix": {
+      "key": "tui_listview_stale_click_fix",
+      "value": "PITFALL+FIX [tui.py]: task-list/agent-list panes rebuild rows on poll ticks via lv.clear(); a mouse click landing just before a rebuild delivers ListItem._ChildClicked for a widget already removed from _nodes \u2192 stock Textual ListView crashes with ValueError: list.index(x): x not in list (in _on_list_item__child_clicked). FIX: SafeListView(ListView) overrides _on_list_item__child_clicked to event.stop() and drop the click when event.item not in self._nodes, else defer to super(). Both panes now yield SafeListView; subclassing keeps query_one(..., ListView) and @on(ListView.Selected, \"#...\") working unchanged. Any future frequently-rebuilt ListView must use SafeListView.",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "listview",
+        "click",
+        "race",
+        "done"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-06T18:42:02+00:00",
+      "ts_accessed": "2026-08-06T18:42:10+00:00",
+      "access_count": 1
     }
   }
 }
