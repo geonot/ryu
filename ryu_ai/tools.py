@@ -1545,11 +1545,33 @@ class ToolExecutor:
             log.debug("pre-upgrade tagging failed", exc_info=True)
         return ""
 
+    @staticmethod
+    def _run_eval_guard() -> str:
+        """Run the ryu-eval regression harness before a self-modifying commit.
+
+        Returns "" on pass/skip, or a failure report that should abort the
+        upgrade/finish.  This is the guardrail that catches a self-edit which
+        breaks the tool loop *before* it is committed and reinstalled.
+        """
+        try:
+            from .evalcli import run_evals
+            rc, out = run_evals()
+        except Exception as e:  # the guard must never crash the commit path
+            log.warning("ryu-eval guard errored: %s", e)
+            return ""
+        if rc != 0:
+            tail = "\n".join(out.splitlines()[-25:])
+            return f"ryu-eval failed — aborting (self-edit broke the tool loop?):\n{tail}"
+        return ""
+
     def _exec_upgrade(self, inp: dict) -> str:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
         repo_dir = Path(__file__).parent.parent.resolve()
+        eval_err = self._run_eval_guard()
+        if eval_err:
+            return eval_err
         rollback_tag = self._tag_pre_upgrade(repo_dir)
         try:
             version, commit_msg = self._git_save(repo_dir, repo_dir / "VERSION", msg)
@@ -1609,6 +1631,9 @@ class ToolExecutor:
             if smoke_result.returncode != 0:
                 smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
                 return f"Smoke test failed - aborting finish:\n{smoke_output}"
+            eval_err = self._run_eval_guard()
+            if eval_err:
+                return eval_err
 
         version_file = cwd / "VERSION"
         if is_ryu_project:

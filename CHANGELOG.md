@@ -1,4 +1,5 @@
 # Changelog
+- **[257]** (2026-08-06 18:20) TUI: persistent scrollback across restarts, cache-aware system blocks + trace on TUI send path; crashover tests
 - **[254]** (2026-08-06 18:14) Tighten dispatch/drive-wait ceilings to 60s (async collection past ceiling), fix /dev/null claim-path extraction in apply_patch write-claims, +39 tests (compaction, agent templates, tracer, claims), README verified against shipped system
 - **[252]** (2026-08-06 18:00) Structured JSONL session tracer (.ryu/trace) with /stats and /trace events; defensive emit path
 - **[249]** (2026-08-06 17:54) Harness overhaul: templated agents (+/dispatch, /templates), fable default on claude-code backend, P0/P1 hardening — depth-capped leaders, dispatch timeout, compaction guard+snapshot, pre-upgrade rollback tags, file-claim registry, drive-completion advisories, hardened dangerous-command detection, safe config defaults

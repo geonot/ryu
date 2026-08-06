@@ -305,8 +305,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-08-06T17:38:39+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-08-06T18:28:23+00:00",
+      "access_count": 7
     },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
@@ -343,6 +343,20 @@
       "ts_created": "2026-08-06T17:54:37+00:00",
       "ts_accessed": "2026-08-06T17:54:37+00:00",
       "access_count": 0
+    },
+    "eval_probe": {
+      "key": "eval_probe",
+      "value": "the capital of eval-land is regression",
+      "kind": "fact",
+      "tags": [
+        "eval"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-06T18:27:15+00:00",
+      "ts_accessed": "2026-08-06T18:28:23+00:00",
+      "access_count": 12
     }
   }
 }
