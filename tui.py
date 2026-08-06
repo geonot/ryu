@@ -4,6 +4,7 @@ import asyncio
 import collections
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -3717,6 +3718,10 @@ class RyuTUI(App):
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
+        # Scrollback persistence: restore prior session history, then persist
+        # on a slow cadence (and again at quit).
+        self._restore_scrollback()
+        self.set_interval(30.0, self._persist_scrollback)
         # Apply initial collapse state for the right-column panes.
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
@@ -4008,6 +4013,7 @@ class RyuTUI(App):
         except Exception:
             dirty = []
         if not dirty:
+            self._persist_scrollback()
             self.exit()
             return
         names = ", ".join(d.path.name for d in dirty[:5])
@@ -4018,10 +4024,12 @@ class RyuTUI(App):
             if choice == "save":
                 editor.save_all()
                 if not editor.dirty_docs():
+                    self._persist_scrollback()
                     self.exit()
                 else:
                     self.notify("Some files could not be saved — not quitting.", severity="error")
             elif choice == "discard":
+                self._persist_scrollback()
                 self.exit()
 
         self.push_screen(
@@ -4441,6 +4449,69 @@ SummaryCard {{
         if rec is not None:
             rec["output"] = output
 
+    # ── scrollback persistence ──────────────────────────────────────────
+    # Render records are plain JSON-able dicts, so the visible conversation
+    # survives process restarts: saved per session to .ryu/scrollback/ on a
+    # timer and at quit, restored (bounded) for the main session at startup.
+    _SCROLLBACK_MAX_RECORDS = 400
+
+    def _scrollback_dir(self) -> Path | None:
+        try:
+            d = self.ryu.config.data_root / "scrollback"
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        except Exception:
+            return None
+
+    def _persist_scrollback(self) -> None:
+        """Write every session's render records to disk (best-effort)."""
+        if self.ryu is None:
+            return
+        d = self._scrollback_dir()
+        if d is None:
+            return
+        try:
+            for sess in self.ryu.sessions.ordered():
+                records = sess.scrollback if isinstance(sess.scrollback, list) else []
+                # Bound file size; drop live-widget backrefs via JSON round-trip.
+                payload = {
+                    "name": sess.name,
+                    "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "records": records[-self._SCROLLBACK_MAX_RECORDS:],
+                }
+                (d / f"session_{sess.id}.json").write_text(
+                    _json.dumps(payload, default=str)
+                )
+        except Exception:
+            pass  # persistence must never disturb the UI
+
+    def _restore_scrollback(self) -> None:
+        """Load the main session's saved scrollback (called once at mount)."""
+        if self.ryu is None:
+            return
+        d = self._scrollback_dir()
+        if d is None:
+            return
+        path = d / "session_0.json"
+        if not path.exists():
+            return
+        try:
+            payload = _json.loads(path.read_text())
+            records = payload.get("records") or []
+            if not records:
+                return
+            sess = self.ryu.sessions.get("0")
+            if sess is None or sess.scrollback:
+                return
+            sess.scrollback = records
+            sess.scrollback.append(
+                {"kind": "divider",
+                 "label": f"history restored ({payload.get('saved_at', '?')})"}
+            )
+            self._rebuild_conversation()
+        except Exception:
+            pass
+
     # ── session switching ───────────────────────────────────────────────
     def _rebuild_conversation(self) -> None:
         """Tear down the conversation pane and replay the active session's records."""
@@ -4675,10 +4746,16 @@ SummaryCard {{
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
-                augmented_system = self.ryu._build_system_prompt()
+                # Cache-aware system blocks: stable prefix + volatile tail with
+                # a cache_control breakpoint between them (same as headless
+                # core). A flat string here would bust the prompt cache on
+                # every TUI turn.
+                augmented_system = self.ryu._build_system_blocks()
+                _t0 = time.monotonic()
                 resp = await asyncio.to_thread(
                     self.ryu.api.send_message, self.ryu.messages, augmented_system
                 )
+                self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
             except Exception as e:
                 self._add_message(f"API error: {str(e)}", "assistant")
@@ -4876,10 +4953,12 @@ SummaryCard {{
                 self._update_status()
 
             try:
-                augmented_system = self.ryu._build_system_prompt()
+                augmented_system = self.ryu._build_system_blocks()
+                _t0 = time.monotonic()
                 resp = await asyncio.to_thread(
                     self.ryu.api.send_message, self.ryu.messages, augmented_system
                 )
+                self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
             except Exception as e:
                 self._add_message(f"API error: {str(e)}", "assistant")

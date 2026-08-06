@@ -1,11 +1,11 @@
 title: 'P2: Observability & Debuggability'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-06-30T13:44:50'
-updated_at: '2026-06-30T13:44:50'
-result: ''
+updated_at: '2026-08-06T11:19:58'
+result: All subtasks complete
 description: 'P2 observability and debuggability: makes failures visible and diagnosable.
   Includes audit log timing, trace IDs for agent dispatches, TUI scrollback persistence,
   and a telemetry/session summary command.'
