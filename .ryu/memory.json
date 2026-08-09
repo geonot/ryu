@@ -86,8 +86,8 @@
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-08-06T18:29:09+00:00",
-      "ts_accessed": "2026-08-09T03:17:53+00:00",
-      "access_count": 7
+      "ts_accessed": "2026-08-06T18:42:10+00:00",
+      "access_count": 3
     },
     "tui_hotkeys_and_hostile_terminals": {
       "key": "tui_hotkeys_and_hostile_terminals",
@@ -121,8 +121,8 @@
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-08-09T03:12:43+00:00",
-      "ts_accessed": "2026-08-09T03:17:53+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-08-09T03:12:43+00:00",
+      "access_count": 0
     },
     "tui_long_running_commands": {
       "key": "tui_long_running_commands",
@@ -139,6 +139,23 @@
       "pinned": false,
       "ts_created": "2026-08-09T03:13:28+00:00",
       "ts_accessed": "2026-08-09T03:13:28+00:00",
+      "access_count": 0
+    },
+    "test_isolation_data_root": {
+      "key": "test_isolation_data_root",
+      "value": "PITFALL: chdir alone does NOT isolate a test from the real .ryu store.\n\nConfig.data_root is `field(default_factory=lambda: Path.cwd() / \".ryu\")` \u2014 it binds at CONSTRUCTION time. The base_config fixture is constructed before chdir_tmp changes directory, so data_root points at the REAL repo. TaskManager survives this because it re-resolves Path.cwd() on every call; MemoryStore does not, because it captures data_root once at __init__.\n\nSymptom (found v267): the \"hermetic\" ryu-eval memory scenario wrote an eval_probe entry into the repo's production .ryu/memory.json on every run.\n\nRULE: any fixture building a Config for a test that touches MemoryStore \u2014 or any other subsystem that captures data_root once \u2014 must explicitly set `cfg.data_root = tmp_path / \".ryu\"`. Do not rely on chdir. When adding a subsystem, prefer resolving paths per-call over caching data_root, or the same class of leak returns.\n\nVerification method: snapshot .ryu/memory.json before and after the suite and assert byte-identical.",
+      "kind": "pitfall",
+      "tags": [
+        "tests",
+        "fixtures",
+        "isolation",
+        "config"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-09T03:21:50+00:00",
+      "ts_accessed": "2026-08-09T03:21:50+00:00",
       "access_count": 0
     }
   }

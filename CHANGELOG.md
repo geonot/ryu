@@ -1,4 +1,20 @@
 # Changelog
+- **[267]** (2026-08-09 03:21) Fix eval harness leaking into the real .ryu store
+
+The ryu-eval scenarios claimed to be hermetic but wrote into the repo's
+production .ryu/memory.json — the memory scenario left an 'eval_probe'
+entry behind on every run, which is how it survived the memory cleanup
+in v266 and reappeared immediately after.
+
+Cause: Config.data_root is a default_factory bound to Path.cwd() at
+CONSTRUCTION time, and the base_config fixture is built before chdir_tmp
+changes directory, so data_root pointed at the real repo rather than the
+tmp dir. The chdir isolated TaskManager (which resolves cwd per call) but
+not MemoryStore (which captures data_root once).
+
+Re-pin base_config.data_root to the tmp dir in the eval_ryu fixture and
+remove the stale eval_probe entry. Verified: memory store is byte-identical
+before and after a ryu-eval run, and after the full suite. 603 tests pass.
 - **[266]** (2026-08-09 03:19) Consolidate docs and prune stale state: remove review/remediation artifacts, document ryu-setup + ryu-eval
 
 Docs:
