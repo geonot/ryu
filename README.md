@@ -5,7 +5,7 @@ agentic loop that lets a large language model read and edit files, run shell
 commands, search a codebase, manage tasks, and orchestrate sub-agents — all
 from your terminal, either through a Textual TUI or a plain CLI.
 
-> Package name: `ryu-ai` · Version: 252 · Python ≥ 3.10
+> Package name: `ryu-ai` · Version: 265 · Python ≥ 3.10
 
 ## What it is
 
@@ -64,17 +64,30 @@ pip install -e ".[dev]"
 
 Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual[syntax]`, `pyperclip`.
 
-This installs three console entry points:
+This installs five console entry points:
 
-| Command   | Launches                       |
-|-----------|--------------------------------|
-| `ryu`     | Textual TUI (`tui:main`)       |
-| `ryu-ai`  | Textual TUI (`tui:main`)       |
-| `ryu-cli` | CLI agent (`ryu_ai.core:main`) |
+| Command     | Launches                                      |
+|-------------|-----------------------------------------------|
+| `ryu`       | Textual TUI (`tui:main`)                      |
+| `ryu-ai`    | Textual TUI (`tui:main`)                      |
+| `ryu-cli`   | CLI agent (`ryu_ai.core:main`)                |
+| `ryu-setup` | Interactive first-run config wizard           |
+| `ryu-eval`  | Regression eval suite for the tool loop       |
 
 ## Quickstart
 
-Launch the interactive TUI:
+First run — create `~/.ryu/config.yml` and verify your credentials:
+
+```bash
+ryu-setup
+```
+
+The wizard picks a backend, prompts only for the credentials that backend
+needs, and confirms them with a one-token test call. On the default
+`claude-code` backend there is nothing to enter: it reuses the login the
+Claude Code CLI already holds.
+
+Then launch the TUI:
 
 ```bash
 ryu
@@ -125,20 +138,8 @@ ryu-cli --auto "add a CONTRIBUTING.md describing the dev workflow"
 ryu-cli --auto "refactor the config loader" --rounds 10
 ```
 
-Full CLI surface (`ryu-cli --help`):
-
-```
-usage: ryu-cli [-h] [-x ...] [--auto ...] [--rounds ROUNDS]
-
-Ryu AI agent
-
-options:
-  -h, --help           show this help message and exit
-  -x, --exec ...       Execute a command non-interactively and exit
-  --auto, --drive ...  Auto-driver mode: treat the prompt as a GOAL; a Driver
-                       agent directs a Worker agent until the goal is met
-  --rounds ROUNDS      Max Driver<->Worker rounds in auto-driver mode (default 20)
-```
+`--exec` has the short form `-x`, and `--drive` is an alias for `--auto`.
+Run `ryu-cli --help` for the full surface.
 
 ## Configuration
 
@@ -396,3 +397,25 @@ mypy ryu_ai
 
 Continuous integration (GitHub Actions) runs all three — **ruff**, **mypy**,
 and **pytest** (with coverage) — on Python 3.10 and 3.12. Keep them green.
+
+### The self-modification guardrail
+
+`ryu` can edit and reinstall its own harness through the `save`, `upgrade`,
+and `finish` tools, so the agent loop needs a way to prove it did not break
+itself. That is `ryu-eval`:
+
+```bash
+ryu-eval
+```
+
+It replays scripted tool calls through the real `Ryu.send_user_message` loop
+against a fake backend, asserting the `send → tool_use → tool_result → send`
+protocol still holds. The suite is hermetic and offline, and runs in under a
+second. `upgrade` and `finish` run it automatically — after lint and the smoke
+test, before the git commit — so a change that breaks the loop cannot be
+committed. Outside a repo checkout it reports a skip rather than failing, so
+the guardrail only binds where the eval suite exists.
+
+Add a scenario in `tests/eval/test_loop_evals.py` whenever you change
+`core.py`, `tools.py`, or `agents.py` in a way the existing scenarios would
+not catch.

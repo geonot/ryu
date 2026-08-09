@@ -1,29 +1,28 @@
-title: Debug and fix /free-refresh TUI hang issue
-status: complete
-atomic: false
-priority: high
+title: tiktoken-based token counting for OpenRouter and Google backends
+status: pending
+atomic: true
+priority: low
 blocked_by: []
-created_at: '2026-05-07T14:56:11'
-updated_at: '2026-07-31T01:38:45'
-result: All subtasks complete
-description: 'The /free-refresh command causes the TUI to hang and become unresponsive.
-  Investigate potential causes:
-
-  - Excessive timeouts with many models being tested
-
-  - Models that should be filtered out
-
-  - Blocking operations preventing UI responsiveness
-
-  - Timeout configurations that are too long
+created_at: '2026-08-08T20:10:48'
+updated_at: '2026-08-08T20:10:48'
+result: ''
+description: 'Replace the character-based 1.18x token heuristic on OpenRouter and
+  Google backends with a tiktoken counter. The heuristic over-counts by 15-30% on
+  JSON-heavy tool output, causing premature context eviction.
 
 
-  Definition of done:
+  Implementation:
 
-  - Root cause identified
+  1. Add `tiktoken` as an optional dependency in pyproject.toml under [project.optional-dependencies]
+  as `tokenizers = ["tiktoken"]`.
 
-  - Fix implemented
+  2. Add a `count_tokens` override to OpenRouterBackend and GoogleBackend that loads
+  `tiktoken.get_encoding("cl100k_base")` lazily and caches the encoder.
 
-  - /free-refresh completes without hanging
+  3. Fall back to the existing character heuristic when tiktoken is not installed,
+  so the dependency stays optional.
 
-  - TUI remains responsive during operation'
+
+  Done when: token counts for the two backends come from tiktoken where available,
+  the character heuristic remains as a fallback, and tests cover both the tiktoken
+  path and the fallback path.'

@@ -1,226 +1,6 @@
 {
   "version": 2,
   "entries": {
-    "mem_upgrade_analysis": {
-      "key": "mem_upgrade_analysis",
-      "value": "DONE (v196). Memory/metadata/context upgrade shipped. New: ryu_ai/memory.py (MemoryStore v2: typed kinds, salience+TF-IDF stemmed retrieval, token-budgeted relevance-gated injection, consolidate/capture), ryu_ai/metadata.py (MetadataStore: typed categories, staleness, grouped render). Wired in core.py (_recent_context_query, _build_system_prompt, _execute_compaction capture) + tools.py (_exec_memory new actions, _exec_update_metadata category/conf) + config knobs memory_inject_token_budget/max_entries. tools.json + system_prompt.txt updated. tests/test_memory_v2.py added. Also fixed TUI wrap (tui.py _force_wrap/_wrapped_height). All tests pass, ruff clean.",
-      "kind": "fact",
-      "tags": [],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-13T20:31:52+00:00",
-      "ts_accessed": "2026-06-13T20:31:52+00:00",
-      "access_count": 0
-    },
-    "tool_use_enhancements_v198": {
-      "key": "tool_use_enhancements_v198",
-      "value": "v198: Major tool-use upgrade in ryu_ai/tools.py. (1) exec_tool now runs pre-dispatch validation via _validate_args (missing required, unknown args w/ did-you-mean, type mismatch) and _did_you_mean for unknown tool names. (2) _exec_sequence supports {{stepN}}/{{stepN.field}} templating via _interpolate_step_refs + _SEQ_TEMPLATE_RE for tool chains. (3) New tool_help tool (_exec_tool_help): list all or single schema. (4) New apply_patch tool (_exec_apply_patch): unified-diff via git apply w/ patch fallback, auto -pN detect, dry_run. tools.json now 42 tools. Tests in tests/test_tool_chains.py (17). System prompt updated.",
-      "kind": "decision",
-      "tags": [
-        "tools",
-        "tool-chains",
-        "validation"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-13T21:04:02+00:00",
-      "ts_accessed": "2026-06-13T21:04:02+00:00",
-      "access_count": 0
-    },
-    "tui_v2_layout": {
-      "key": "tui_v2_layout",
-      "value": "TUI v2 (tui.py): right column #right-panels stacks FileTreePanel + TaskPanel + AgentPanel, each with a PaneHeader (centered title + right-aligned CollapseToggle \u25bc/\u25b6). app.toggle_right_pane(pane_id) collapses/expands (adds .collapsed class height:1, hides body) and _reorder_right_panes() sinks collapsed panes to bottom via container.move_child(after=-1). Bindings: ctrl+b toggle_files, ctrl+e toggle_editor, ctrl+left/right resize column (_right_width 24-80 step4), esc show_conversation. NavTree moved from left to inside FileTreePanel (id still #nav-tree). File select -> ContentSwitcher #center current='editor'. Headless test via app.run_test(); needs non-bedrock backend (openrouter) to init Ryu.",
-      "kind": "convention",
-      "tags": [
-        "tui",
-        "ui",
-        "layout"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-13T21:33:52+00:00",
-      "ts_accessed": "2026-08-06T17:38:39+00:00",
-      "access_count": 4
-    },
-    "advisory_leader_feature_design": {
-      "key": "advisory_leader_feature_design",
-      "value": "Feature work (v199+): (1) Leader-tier agents: SubAgent gains `leader: bool`; agent_create accepts `leader` arg \u2192 leaders get broad toolset (SUBAGENT_BASE_TOOLS + AGENT_TOOL_NAMES + advisory) and can always recurse. (2) Advisory system: AgentOrchestrator owns AdvisoryBoard = capped deque(maxlen~12) of {from,text,ts}. New `advisory` tool posts advisory; user posts via /advisory slash cmd. Compact digest (token-capped, recent N, only when non-empty) injected into BOTH leader _build_system_prompt AND subagent _system_for. (3) Agents pane: selecting leader/subagent toggles main panel (transcript vs conversation) - wired in tui _on_agent_selected; mark leaders distinctly. (4) Minimize context: advisory digest hard char cap ~600, dedupe, drop stale. Files: agents.py, tools.py, core.py, tui.py, tools.json.",
-      "kind": "decision",
-      "tags": [
-        "advisory",
-        "leader",
-        "agents",
-        "tools"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T08:30:15+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 2
-    },
-    "advisory_leader_feature_done": {
-      "key": "advisory_leader_feature_done",
-      "value": "SHIPPED: leader-tier agents + advisory system. agents.py: SubAgent.leader bool; AdvisoryBoard (deque maxlen12, post/list/clear/digest with dedupe+char cap); orchestrator.advisories, post_advisory(), advisory_digest(exclude), _t_advisory (text posts / empty reads), LEADER_EXTRA_TOOLS, _tools_for grants leaders full orchestration+task+memory+everyone gets advisory; _system_for injects exclude-self digest + leader role + advisory etiquette; _notify accepts None. tools.json: agent_create.leader param + advisory tool. tools.py: advisory handler + format_tool_call. core.py: /advisory cmd (post/read/clear) + leader digest injected into _build_system_prompt (exclude=leader) + /help entry. tui.py AgentPanel: \u2666 crown marks leaders, sig includes leader. Selecting agent in pane already toggles main panel (transcript view) via _on_agent_selected. Context-minimal: digest hard-capped 600 chars, only injected non-empty.",
-      "kind": "fact",
-      "tags": [
-        "advisory",
-        "leader",
-        "agents",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T08:33:46+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 3
-    },
-    "drive_unit_peer_msg_design": {
-      "key": "drive_unit_peer_msg_design",
-      "value": "Feature: (1) peer/reply messaging \u2014 make AgentOrchestrator._t_send caller_id-aware: block self-send, attribute inbound message with sender label (\"Message from <sender>:\"), so leader\u2194sub and sub\u2194peer replies work (agent_send already in AGENT_TOOL_NAMES given to non-leaf workers). (2) Async supervised DRIVE UNIT: convert blocking /drive into background units the leader spawns+polls. New DriveManager on orchestrator + DriveUnit dataclass (id d1.., goal, status running/achieved/unreachable/failed/closed, driver+worker agent ids, thread, transcript, leader_outbox, rounds). AutoDriver gains [[REPORT TO LEADER]] sentinel captured into outbox (non-terminal push). Leader tools: drive_start(goal,max_rounds)->returns drive id immediately (bg thread), drive_status(drive_id?,wait?)->progress/completion/pushed msgs, drive_close(drive_id)->terminate+final summary. Tools registered in tools.py + agents.py AGENT_TOOL_NAMES-style routing; leader-only (not ordinary workers).",
-      "kind": "decision",
-      "tags": [
-        "agents",
-        "drive",
-        "peer-messaging",
-        "async"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T10:24:52+00:00",
-      "ts_accessed": "2026-06-15T13:40:52+00:00",
-      "access_count": 1
-    },
-    "drive_unit_peer_msg_done": {
-      "key": "drive_unit_peer_msg_done",
-      "value": "SHIPPED [210]: (1) Peer/leader messaging \u2014 _t_send caller_id-aware, blocks self-send, attributes inbound (\"Message from peer agent 'X' (aN)\" / \"Message from your leader\"); peer\u2194peer + leader\u2194sub reply works. (2) Supervised background drive units: drive_start/drive_status/drive_close leader-tier tools (DRIVE_TOOL_NAMES, denied to ordinary workers). drive_start spawns daemon-thread AutoDriver, returns id immediately. autodrive.py: [[REPORT TO LEADER]] non-terminal sentinel + on_report callback + extract_leader_report(); Driver pushes interim notes to unit.outbox. DriveUnit dataclass + drives/_drive_threads/_next_drive_id on orchestrator. drive_status supports wait:N. All in tools.json + tools.py registry. Tests in tests/test_agents.py (21 pass). Fixed pre-existing test_subagent_toolset_restricted bug (advisory always-allowed).",
-      "kind": "fact",
-      "tags": [
-        "agents",
-        "drive",
-        "peer-messaging",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T10:30:40+00:00",
-      "ts_accessed": "2026-06-15T13:40:52+00:00",
-      "access_count": 1
-    },
-    "interactive_sessions_done": {
-      "key": "interactive_sessions_done",
-      "value": "SHIPPED [212]: Switchable interactive primary/leader sessions in agents pane (task 27). New ryu_ai/sessions.py (Session dataclass + SessionManager: main id=\"0\" uncloseable, create/switch/close/rename/snapshot, fallback-on-close). Ryu.__init__ builds self.sessions=SessionManager(ContextManager); messages/context_mgr/system_mode/_undo_history are now @property delegating to sessions.active so the whole conversation loop is session-agnostic (self.messages=[] routes via setter). New Ryu.new_session() + _cmd_session() + /session|/sessions slash cmd (list|new|switch|close|rename). TUI (tui.py): AgentPanel.refresh_agents(snapshot, sessions) renders a 'sessions' tier (only when >1) above 'subagents'; items carry session_id vs agent_id. _on_agent_selected routes session rows to _switch_session. Per-session scrollback: _add_message/_add_tool/_add_summary_card/_add_context_divider append render records to sessions.active.scrollback; _rebuild_conversation replays them on switch; _update_tool mutates the stashed record. _switch_session/_spawn_session guarded against switching while _processing (worker writes active session). Bindings: Ctrl+N new session, Ctrl+Tab next. /session intercepted in TUI handle_submit for focus+scrollback swap. Tests: tests/test_sessions.py (11). test_core_smoke._make_ryu updated to build SessionManager before property access.",
-      "kind": "fact",
-      "tags": [
-        "sessions",
-        "tui",
-        "agents",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T13:51:02+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 1
-    },
-    "tui_collapsible_markup_pitfall": {
-      "key": "tui_collapsible_markup_pitfall",
-      "value": "PITFALL+FIX [214]: Textual Collapsible(title=...) runs the title through Content.from_text() which PARSES console markup. ToolBlock fed tool output (esp. memory values) as titles; markup-shaped tokens ([link=, [/], [/bold]) raised MarkupError 'Expected markup value (found ...)' mid-render \u2014 the \u2026\u25bc in the error is ToolBlock's truncation affordance, confirming it's the collapsible-title path. textual.markup.escape() is INSUFFICIENT (only escapes balanced [...]). FIX: tui.py ToolBlock._command_preview/_get_summary now return literal Content(...) instead of escape(str); border_title also Content (Textual coerces it back to the bare name, harmless). Removed `from textual.markup import escape`, added `from textual.content import Content`. RULE: never pass arbitrary/tool-derived text into a markup-parsed Textual slot (Collapsible title, markup=True Static/Label) \u2014 wrap in Content. Regression test: tests/test_tui_markup.py.",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "markup",
-        "toolblock",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T13:59:58+00:00",
-      "ts_accessed": "2026-06-15T13:59:58+00:00",
-      "access_count": 0
-    },
-    "tui_terminal_hostile_keys_fix": {
-      "key": "tui_terminal_hostile_keys_fix",
-      "value": "PITFALL+FIX [tui.py, root not ryu_ai/]: ctrl+arrow and ctrl+,/ctrl+. are mangled by xfce4-terminal/VTE (inserts literal char into focused TextArea; ctrl+arrow not encoded). F-keys (f5-f8) are unreliable too (terminal/tmux collisions). FINAL FIX (v-current): PRIMARY bindings are now alt+[ / alt+] (narrow/widen right panel) and alt+, / alt+. (page prev/next doc) \u2014 alt+char is ESC-prefixed and delivered cleanly by VTE. ctrl+* and f5/f6/f7/f8 kept as aliases for modern terminals. The real bulletproofing is NOT the binding system (it loses to focused TextAreas): added RyuTUI._PANEL_PAGE_ACTIONS dict + classmethod resolve_hotkey(event) (matches event.key, falls back to alt+<rawchar>) + dispatch_hotkey(event)->bool. App.on_key calls dispatch_hotkey as last resort; BOTH EditorArea._on_key and ChatInput._on_key call self.app.dispatch_hotkey(event) BEFORE super()._on_key so the hotkeys win over char insertion. Header hint + docstrings updated to alt+,/alt+. . Verified: import OK (validates binding names), resolve_hotkey unit cases pass, ruff clean.",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "keybindings",
-        "vte",
-        "xfce4",
-        "paging",
-        "resize"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T14:13:40+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 2
-    },
-    "cache_diagnosis_v1": {
-      "key": "cache_diagnosis_v1",
-      "value": "PROMPT CACHE BROKEN (3 layers): (1) NO cache_control breakpoints anywhere in backends.py \u2014 Anthropic/Bedrock caching is opt-in per block; without ephemeral markers there is ZERO caching, every turn re-bills full prefix, cache_read/write read 0. (2) _build_system_prompt (core.py ~1259) rebuilds system EVERY turn with volatile tails: current_datetime (per-second), context_token_count (per-turn), memory section + advisory digest (per-turn) \u2192 largest reused prefix cache-misses every turn even WITH caching. (3) auto_evict rewrites OLDEST/lowest-score turns first (the cacheable prefix), freeing only to 85% of soft threshold \u2192 minimal tokens, maximal cache invalidation. Fix: split system static|volatile, add cache_control breakpoints, make eviction cache-aware (chunked, only at hard threshold).",
-      "kind": "pitfall",
-      "tags": [
-        "cache",
-        "context",
-        "eviction",
-        "cost"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T19:58:25+00:00",
-      "ts_accessed": "2026-08-06T17:38:49+00:00",
-      "access_count": 2
-    },
-    "tui_keybindings_final_scheme": {
-      "key": "tui_keybindings_final_scheme",
-      "value": "TUI panel/paging hotkeys FINAL scheme (tui.py, root): alt+h=narrower panel, alt+l=wider panel, alt+j=prev file, alt+k=next file; aliases f5/f6 (resize) f7/f8 (page). NEVER bind ctrl+[ (==ESC 0x1b, triggers editor close), ctrl+arrow or ctrl+punct (VTE/xfce4 mangle). resolve_hotkey: _PANEL_PAGE_ACTIONS named table \u2192 alt+<char> via _ALT_CHAR_ACTIONS \u2192 meta/alt flag + event.character fallback. Dispatched from App.on_key AND ChatInput/EditorArea._on_key so fires regardless of focus. Agents panel: always pass full sessions snapshot (don't gate on len>1) + empty placeholder. config.prompt_cache toggles cache breakpoints.",
-      "kind": "convention",
-      "tags": [
-        "tui",
-        "keybindings",
-        "agents-panel",
-        "vte"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-06-15T20:32:03+00:00",
-      "ts_accessed": "2026-07-31T07:58:33+00:00",
-      "access_count": 2
-    },
-    "tui_pane_resize_reflow_fix": {
-      "key": "tui_pane_resize_reflow_fix",
-      "value": "PITFALL+FIX [tui.py v226]: Widening/narrowing the right column (alt+l/f6) changed geometry but NOT text. Three independent causes, all needed fixing: (1) row labels truncated at hard-coded constants \u2014 task title [:26], agent name [:16], session name [:18] \u2014 so width never affected them; replaced with _ellipsize(text, width) + _pane_content_width(widget) which reads widget.size.width and falls back to app._right_width, minus 3 for padding+scrollbar. (2) refresh_tasks/refresh_agents early-return when the change-detection signature matches; width was NOT in the signature so a resize never rebuilt rows \u2014 width is now the first element of both sigs. (3) _apply_right_width set styles + refresh(layout=True) but Textual only fires Resize on widgets whose size actually changed and the panes cache rows, so added call_after_refresh(_relayout_right_panes) which calls panel.relayout_content() (invalidates sig + re-renders). Also: MessageBlock#task-detail needed explicit _force_wrap + _rewrap_and_refresh_virtual_size after load_text or it keeps stale line breaks. AgentPanel now caches _last_snapshot/_last_sessions so resize can re-render without waiting for the poll tick. Width now persisted to ~/.ryu/tui_settings.json key \"right_width\". Tests: tests/test_tui_resize.py (5 tests, uses asyncio.run wrappers since pytest-asyncio is NOT installed).",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "resize",
-        "panes",
-        "truncation",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-07-31T02:20:05+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 1
-    },
     "cache_strategy_verified_v226": {
       "key": "cache_strategy_verified_v226",
       "value": "VERIFIED (empirically, not just by reading): prompt caching is correct end-to-end as of v226. Probe: built Ryu(), called _build_system_parts() across turns \u2014 stable prefix is BYTE-IDENTICAL across turns (2412 chars) and volatile tail is only 50 chars = 2.0% of the system prompt. Live token count correctly lives in the volatile tail (moves 1197\u21922395\u21923593 per turn) and NOT in the cached body; date is injected as %Y-%m-%d (not a timestamp) so it stays stable within a session. Four-breakpoint budget respected: identity+stable-system / tools (last tool marked) / moving message-tail marker. _with_message_cache_breakpoint marks the last content block of the LAST message so the whole prior conversation is a prefix hit. Eviction is cache-aware: AUTO_EVICT_TRIGGER=0.78, TARGET=0.55, MIN_FREE=8000, and _select_oldest_contiguous evicts a single oldest PREFIX span so the surviving suffix stays byte-identical (breakpoint just advances) rather than fragmenting the prefix. count_tokens memoised on adler32 of message JSON. Conclusion: no cache fixes needed; do not \"optimise\" this without re-running the probe.",
@@ -233,46 +13,9 @@
       ],
       "confidence": 0.9,
       "source": "agent",
-      "pinned": false,
+      "pinned": true,
       "ts_created": "2026-07-31T02:20:05+00:00",
       "ts_accessed": "2026-07-31T02:20:05+00:00",
-      "access_count": 0
-    },
-    "tui_editor_contentswitcher_pitfall": {
-      "key": "tui_editor_contentswitcher_pitfall",
-      "value": "PITFALL+FIX [tui.py v227]: ContentSwitcher is unsafe as a source of truth for \"which doc is active\". Two distinct failures: (1) add_content(set_current=True) applies `current` only AFTER the child mounts, so reading switcher.current straight after load() returns None -> current_doc None -> focus/save/close/status all no-op. (2) Assigning `current` for a not-yet-mounted child makes watch_current raise NoMatches AFTER storing the reactive, so the watcher never re-runs and the child keeps display=False: editor renders as an EMPTY BOX with a correct tab strip + status line above it. FIX: FileEditorPanel owns self._active_id; _set_active() sets it, calls _apply_visibility() (which uses set_reactive to avoid the watcher and then sets child.display = (child.id == active) manually), and re-applies via call_after_refresh for the fresh-mount case. Also: focus must happen after _show_view + call_after_refresh (a widget in a hidden switcher slot cannot take focus).",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "contentswitcher",
-        "editor",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-07-31T03:00:57+00:00",
-      "ts_accessed": "2026-07-31T07:58:29+00:00",
-      "access_count": 1
-    },
-    "tui_editor_textarea_pitfalls": {
-      "key": "tui_editor_textarea_pitfalls",
-      "value": "PITFALL [tui.py v227 editor]: (1) TextArea NORMALISES stray control bytes on load (\\x1e -> \\n), so baselining the dirty-hash off the string you passed in marks untouched files dirty the instant they open -> spurious save prompts. Always baseline off area.text AFTER construction/load_text. (2) Dirty tracking must be content-hash based, not a flag, or undoing back to the original still claims modified. (3) TextArea binds ctrl+e to end-of-line, so an app-level \"ctrl+e\" binding silently does nothing while any TextArea has focus -> route app-global chords through RyuTUI._GLOBAL_ACTIONS/resolve_hotkey. (4) Backward search must anchor on min(selection.start, selection.end), not cursor_location (== selection END), or find_prev re-selects the match it is already on. (5) Preserve newlines: open with newline=\"\" and write area.text verbatim; TextArea keeps document.newline (CRLF) so LF-normalising on save corrupts CRLF files.",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "textarea",
-        "editor",
-        "dirty",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-07-31T03:00:57+00:00",
-      "ts_accessed": "2026-07-31T03:00:57+00:00",
       "access_count": 0
     },
     "tui_right_rail_design": {
@@ -292,22 +35,6 @@
       "ts_accessed": "2026-07-31T08:16:17+00:00",
       "access_count": 0
     },
-    "roadmap_30_audit_v235": {
-      "key": "roadmap_30_audit_v235",
-      "value": "Task-list audit at v235: pruned 38 open -> 22, all under one root (task 30). Closed as already-shipped (verified in code, not assumed): 1-3..1-6 (/free-refresh: ranker.py timeout 60->15s, concurrency 4->8, tui.py:4308 @work+asyncio.to_thread+progress_callback), 17 (dup umbrella of shipped TUI work), 30-1-4 (uniqueness checks exist at tools.py:1086 and :1206), 30-2-7 (backends.py:663-690 rotation loop). Merged: old task 8 + 30-3-2 -> 30-3-1 (traces); old task 9 -> 30-4-5 (only doc consolidation remained; the other 6 items were verified already done). Moved+promoted: 30-5-3 ryu-eval -> 30-2-8 at high (guardrail must precede risky self-edits); 30-4-3 TUI _process_message tests -> high. Dependency chains added: 30-3-4<-30-3-1, 30-4-2<-30-1-5, 30-2-6<-30-2-3, 30-4-4<-30-1-2+30-2-2. Execution order is recorded in task 30's description. Known-stale facts found during audit: README says \"39 built-in tools\" but tools.json has 46.",
-      "kind": "decision",
-      "tags": [
-        "tasks",
-        "roadmap",
-        "planning"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-07-31T08:44:35+00:00",
-      "ts_accessed": "2026-08-06T18:42:10+00:00",
-      "access_count": 4
-    },
     "slash_command_registry_v237": {
       "key": "slash_command_registry_v237",
       "value": "v237: Slash commands are DECLARATIVE. ryu_ai/commands.py holds one `COMMANDS: list[Command]` table; dispatch, /help, tab-completion, and did-you-mean are ALL derived from it. To add a command: append a Command(name, group, summary, handler, usage, aliases, subs, detail, wants_progress, frontier) and write `Ryu._cmd_<x>(self, arg: str)`. Do NOT add if/elif branches to handle_slash_command \u2014 it is now a 20-line table lookup.\n\nINVARIANTS enforced by tests/test_commands.py: (1) every Command.handler must exist on Ryu; (2) every handler must accept a positional arg string (uniform contract handler(arg)); (3) wants_progress=True handlers must have a progress_callback kwarg; (4) no duplicate names/aliases; (5) every command in a declared GROUPS group; (6) ALIAS_EXPANSIONS/NORMALISERS must point at real commands.\n\nCONSOLIDATIONS: /free absorbed /freebie + /models free|cheap (subs: list refresh status reset use cheap auto). /context absorbed /clear (subs: report evict compact clear budget). /route absorbed /geo + /region. Plurals are ALIAS_EXPANSIONS (/models -> \"model list\"). Cross-namespace redirects live in NORMALISERS ((\"model\",\"list\",\"free\") -> \"free list\").\n\nNEW: ryu_ai/providers.py = Provider table for CompatBackend (one OpenAI-compatible class instead of per-vendor classes): moonshot/kimi, deepseek, zai/glm, groq, cerebras, nvidia, together, xai, mistral, chutes, openai, ollama, lmstudio, vllm. `fable` = anthropic/claude-fable-5 (Mythos-class, 1M ctx, $10/$50 per Mtok \u2014 ABOVE opus; test guards it from becoming a default). New cmds: /think /cost /trace /agents /ensemble.\n\nPITFALL: /model used to accept ANY string incl. backend/package names (\"claude-code\") and fail opaquely at API time. Ryu._model_arg_redirect() now repairs backend/package/provider names. Keep that helper in sync when adding backends.",
@@ -321,7 +48,7 @@
       ],
       "confidence": 0.9,
       "source": "agent",
-      "pinned": false,
+      "pinned": true,
       "ts_created": "2026-07-31T20:28:57+00:00",
       "ts_accessed": "2026-08-06T17:38:39+00:00",
       "access_count": 1
@@ -357,10 +84,62 @@
       ],
       "confidence": 0.9,
       "source": "agent",
-      "pinned": false,
+      "pinned": true,
       "ts_created": "2026-08-06T18:29:09+00:00",
-      "ts_accessed": "2026-08-06T18:42:10+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-08-09T03:17:53+00:00",
+      "access_count": 7
+    },
+    "tui_hotkeys_and_hostile_terminals": {
+      "key": "tui_hotkeys_and_hostile_terminals",
+      "value": "TUI hotkey scheme (tui.py at repo ROOT, not ryu_ai/). Verified against source at v265.\n\nPRIMARY: alt+h=narrower right panel, alt+l=wider, alt+j=prev open file, alt+k=next, alt+r=minimise/restore right column (rail). Aliases: f5/f6 (resize), f7/f8 (paging), f9 (rail).\n\nNEVER bind: ctrl+[ (== ESC 0x1b, fires editor close), ctrl+arrow, or ctrl+punctuation (ctrl+,/ctrl+.) \u2014 xfce4-terminal/VTE mangles them, inserting a literal char into a focused TextArea. F-keys alone are unreliable (terminal/tmux collisions), which is why alt+char is primary: it is ESC-prefixed and delivered cleanly.\n\nTextual's binding system is NOT sufficient \u2014 a focused TextArea wins over app bindings. The real mechanism is a 3-stage resolver: RyuTUI._PANEL_PAGE_ACTIONS (canonical key name) -> _GLOBAL_ACTIONS -> _ALT_CHAR_ACTIONS (alt+<rawchar>, plus a meta/alt-flag + event.character fallback for drivers that deliver alt-chords as bare chars). resolve_hotkey(event) classmethod does the matching; dispatch_hotkey(event)->bool runs it. App.on_key calls dispatch_hotkey as a last resort, and BOTH EditorArea._on_key and ChatInput._on_key call app.dispatch_hotkey BEFORE super()._on_key so hotkeys beat character insertion.\n\nRULE: any new app-global chord must go in the action tables, not just in BINDINGS, or it silently dies whenever a TextArea has focus.",
+      "kind": "convention",
+      "tags": [
+        "tui",
+        "keybindings",
+        "vte",
+        "hotkeys"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-09T03:12:18+00:00",
+      "ts_accessed": "2026-08-09T03:12:18+00:00",
+      "access_count": 0
+    },
+    "textual_widget_pitfalls": {
+      "key": "textual_widget_pitfalls",
+      "value": "Hard-won Textual pitfalls in tui.py. Each cost a debugging session; all have regression tests.\n\n1. MARKUP INJECTION. Collapsible(title=...) and any markup=True Static/Label run text through Content.from_text(), which PARSES console markup. Feeding tool output (memory values especially) into a title raises MarkupError on tokens like [link=, [/], [/bold]. textual.markup.escape() is INSUFFICIENT \u2014 it only escapes balanced [...]. FIX: return a literal Content(...) object. RULE: never pass arbitrary or tool-derived text into a markup-parsed slot; wrap in Content. Test: tests/test_tui_markup.py.\n\n2. CONTENTSWITCHER IS NOT A SOURCE OF TRUTH for \"which doc is active\". (a) add_content(set_current=True) applies `current` only AFTER the child mounts, so reading switcher.current immediately after load() returns None. (b) Assigning `current` for a not-yet-mounted child makes watch_current raise NoMatches AFTER storing the reactive, so the watcher never re-runs and the child stays display=False \u2014 the editor renders as an EMPTY BOX under a correct tab strip. FIX: FileEditorPanel owns self._active_id and sets child.display manually (via set_reactive to bypass the watcher), re-applied through call_after_refresh. Focus only after _show_view + call_after_refresh; a widget in a hidden switcher slot cannot take focus.\n\n3. TEXTAREA. (a) It NORMALISES control bytes on load (\\x1e -> \\n), so baseline the dirty-hash off area.text AFTER load_text, never off the string you passed in, or files are dirty the instant they open. (b) Dirty tracking must be content-hash based, not a flag, or undo-to-original still claims modified. (c) TextArea binds ctrl+e (end-of-line), so app-level ctrl+e silently dies while it has focus \u2014 route global chords through resolve_hotkey. (d) Backward search must anchor on min(selection.start, selection.end), not cursor_location (== selection END), or find_prev re-selects the current match. (e) Open with newline=\"\" and write area.text verbatim; LF-normalising on save corrupts CRLF files.\n\n4. LISTVIEW REBUILD RACE. Panes that rebuild rows on poll ticks call lv.clear(); a click landing just before a rebuild delivers _ChildClicked for a removed widget and stock ListView crashes with \"ValueError: list.index(x): x not in list\". FIX: SafeListView overrides _on_list_item__child_clicked to event.stop() and drop the click when event.item not in self._nodes. RULE: any frequently-rebuilt ListView must use SafeListView.\n\n5. RESIZE DOESN'T REFLOW TEXT BY DEFAULT. Three independent causes, all needed fixing: hard-coded label truncation ([:26] etc.) ignores width \u2014 use _ellipsize(text, _pane_content_width(widget)); change-detection signatures that omit width mean a resize never rebuilds rows \u2014 width must be first in the sig; and Textual only fires Resize when a widget's own size changes, so panes that cache rows need call_after_refresh(_relayout_right_panes). MessageBlock also needs _force_wrap + _rewrap_and_refresh_virtual_size after load_text or it keeps stale line breaks. Tests: tests/test_tui_resize.py (uses asyncio.run wrappers \u2014 pytest-asyncio is NOT installed).",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "textual",
+        "editor",
+        "listview",
+        "markup"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": true,
+      "ts_created": "2026-08-09T03:12:43+00:00",
+      "ts_accessed": "2026-08-09T03:17:53+00:00",
+      "access_count": 4
+    },
+    "tui_long_running_commands": {
+      "key": "tui_long_running_commands",
+      "value": "RULE: any slash command that does network I/O must run off the TUI event loop, or it freezes the whole interface. Learned from the /free refresh hang (froze the UI 10+ min).\n\nThe established pattern in tui.py: _process_slash_command is decorated @work(exclusive=True) and runs the blocking body via asyncio.to_thread(); UI updates from that worker thread go through app.call_from_thread() (never touch widgets directly from a thread). Long operations report progress through the declared channel: set wants_progress=True on the Command in ryu_ai/commands.py and the handler receives progress_callback=, which streams live [progress] lines instead of dead air.\n\nBound the work as well as offloading it: ryu_ai/freebie/ranker.py uses _PROBE_TIMEOUT=15.0 and _DEFAULT_CONCURRENCY=8, and _is_free() filters junk candidates (context < 2048, huggingface:/koboldai:/mancer: providers) before probing. Original 60s timeout at concurrency 4 across 50+ models was a ~750s worst case; the current settings bring it to ~75s.\n\nDo not raise the timeout or drop concurrency without recomputing that worst case. Regression tests: tests/test_freebie.py.",
+      "kind": "convention",
+      "tags": [
+        "tui",
+        "async",
+        "slash-commands",
+        "responsiveness"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-09T03:13:28+00:00",
+      "ts_accessed": "2026-08-09T03:13:28+00:00",
+      "access_count": 0
     },
     "eval_probe": {
       "key": "eval_probe",
@@ -372,28 +151,9 @@
       "confidence": 0.9,
       "source": "agent",
       "pinned": false,
-      "ts_created": "2026-08-06T18:35:03+00:00",
-      "ts_accessed": "2026-08-06T18:42:10+00:00",
-      "access_count": 6
-    },
-    "tui_listview_stale_click_fix": {
-      "key": "tui_listview_stale_click_fix",
-      "value": "PITFALL+FIX [tui.py]: task-list/agent-list panes rebuild rows on poll ticks via lv.clear(); a mouse click landing just before a rebuild delivers ListItem._ChildClicked for a widget already removed from _nodes \u2192 stock Textual ListView crashes with ValueError: list.index(x): x not in list (in _on_list_item__child_clicked). FIX: SafeListView(ListView) overrides _on_list_item__child_clicked to event.stop() and drop the click when event.item not in self._nodes, else defer to super(). Both panes now yield SafeListView; subclassing keeps query_one(..., ListView) and @on(ListView.Selected, \"#...\") working unchanged. Any future frequently-rebuilt ListView must use SafeListView.",
-      "kind": "pitfall",
-      "tags": [
-        "tui",
-        "textual",
-        "listview",
-        "click",
-        "race",
-        "done"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-08-06T18:42:02+00:00",
-      "ts_accessed": "2026-08-06T18:42:10+00:00",
-      "access_count": 1
+      "ts_created": "2026-08-09T03:15:28+00:00",
+      "ts_accessed": "2026-08-09T03:17:53+00:00",
+      "access_count": 8
     }
   }
 }

@@ -1,10 +1,26 @@
-title: 12 Ryu Improvements Sprint
-status: complete
-atomic: false
-priority: high
+title: Streaming response support in backends and TUI rendering
+status: pending
+atomic: true
+priority: low
 blocked_by: []
-created_at: '2026-05-16T23:19:05'
-updated_at: '2026-05-16T23:26:30'
-result: All 12 improvements delivered across tools.py, core.py, context.py, and tools.json.
-description: A curated set of 12 high-impact improvements to the Ryu harness covering
-  performance, DX, resilience, and tooling. Each is a subtask below.
+created_at: '2026-08-08T20:10:48'
+updated_at: '2026-08-08T20:10:48'
+result: ''
+description: 'All backends currently block until the full response is received. Add
+  streaming so the TUI can render tokens as they arrive.
+
+
+  Implementation:
+
+  1. Add `stream_message(messages, system, tools_override, on_token)` to the Backend
+  abstract base. The default implementation calls `send_message` and invokes `on_token`
+  once with the full text, so non-streaming backends keep working unchanged.
+
+  2. Override in the Anthropic-family backends using the SDK''s streaming API.
+
+  3. Wire the TUI send path to append incremental text to the active assistant block.
+
+
+  Done when: the TUI renders assistant text incrementally on at least one backend,
+  non-streaming backends are unaffected, and tool_use/tool_result pairing is preserved
+  across a streamed turn.'
