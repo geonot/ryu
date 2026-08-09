@@ -1,4 +1,32 @@
 # Changelog
+- **[266]** (2026-08-09 03:19) Consolidate docs and prune stale state: remove review/remediation artifacts, document ryu-setup + ryu-eval
+
+Docs:
+- Remove docs/review.md, ROADMAP.md, docs/postmortems/, and the stray root
+  test_freebie_fix.py. The roadmap's P0-P3 items all shipped, so the document
+  described a system that no longer exists; the review and postmortem were
+  point-in-time artifacts citing versions and filenames now gone. README +
+  CHANGELOG are now the only prose docs.
+- README: document ryu-setup (first-run wizard) and ryu-eval, which were both
+  undocumented despite being the onboarding path and the self-modification
+  guardrail. Entry-point table said three commands; five ship.
+- README: version 252 -> 265; replace the copy-pasted ryu-cli --help block
+  with a one-line pointer so it cannot drift.
+- Verified against source: 48 tools, 24 slash commands, 10 agent templates,
+  15 providers, 10 packages, and every config default in the table match.
+
+State:
+- Tasks: 98 files -> 3. Removed 93 completed tasks and 2 orphaned notes,
+  and rewrote the surviving P4 items as a flat backlog (the "Remediation
+  Roadmap" parent framing no longer applied).
+- Memory: 23 entries -> 8. Deleted superseded diagnoses and shipped-feature
+  records; merged 5 Textual bugs into one textual_widget_pitfalls entry and
+  2 contradictory keybinding entries into one verified against tui.py
+  (alt+h/l/j/k/r is current; the alt+[ scheme was stale). Captured the
+  postmortem's durable rule as tui_long_running_commands before deleting
+  the file. Pinned the four load-bearing invariants.
+
+603 tests pass; ryu-eval 7/7. No dangling references to removed files.
 - **[257]** (2026-08-06 18:20) TUI: persistent scrollback across restarts, cache-aware system blocks + trace on TUI send path; crashover tests
 - **[254]** (2026-08-06 18:14) Tighten dispatch/drive-wait ceilings to 60s (async collection past ceiling), fix /dev/null claim-path extraction in apply_patch write-claims, +39 tests (compaction, agent templates, tracer, claims), README verified against shipped system
 - **[252]** (2026-08-06 18:00) Structured JSONL session tracer (.ryu/trace) with /stats and /trace events; defensive emit path

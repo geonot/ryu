@@ -140,20 +140,6 @@
       "ts_created": "2026-08-09T03:13:28+00:00",
       "ts_accessed": "2026-08-09T03:13:28+00:00",
       "access_count": 0
-    },
-    "eval_probe": {
-      "key": "eval_probe",
-      "value": "the capital of eval-land is regression",
-      "kind": "fact",
-      "tags": [
-        "eval"
-      ],
-      "confidence": 0.9,
-      "source": "agent",
-      "pinned": false,
-      "ts_created": "2026-08-09T03:15:28+00:00",
-      "ts_accessed": "2026-08-09T03:17:53+00:00",
-      "access_count": 8
     }
   }
 }
