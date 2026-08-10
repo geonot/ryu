@@ -21,6 +21,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
+    Checkbox,
     Collapsible,
     ContentSwitcher,
     DirectoryTree,
@@ -74,7 +75,8 @@ global
   ctrl+b      file tree
   ctrl+e      toggle editor / conversation
   ctrl+n      new session      ctrl+tab  next session
-  ctrl+,      settings         f1        this help
+  ctrl+,      settings (toggles in the main pane)   f1  this help
+  esc         back to the conversation from any main-pane view
   alt+h/alt+l narrower / wider right panel   (aliases f5 / f6)
   alt+j/alt+k previous / next open file      (aliases f7 / f8)
   alt+r       minimise / restore right column (alias f9)
@@ -88,6 +90,10 @@ editor
   ctrl+z      undo             ctrl+y    redo         ctrl+shift+z  redo
   ctrl+x/c/v  cut / copy / paste
   esc         back to the conversation (the file stays open)
+
+tasks / agents
+  select a task in the right column to open it in the main pane;
+  select it again (or press esc) to go back to the conversation
 
 conversation
   enter       send             shift+enter  newline
@@ -1597,7 +1603,14 @@ class FileTreePanel(Vertical):
 
 
 class TaskPanel(Vertical):
-    """Live task list — selecting a task shows its details and status."""
+    """Live task list — selecting a task opens it in the *center* pane.
+
+    The pane used to host an inline ``#task-detail`` block that expanded
+    underneath the list. That was cramped (the right column is ~34 cells wide)
+    and the open/close toggle was easy to lose track of. Tasks now open in the
+    main panel exactly like files do: select a row and the task view takes over
+    the center; Esc returns to the conversation.
+    """
 
     _STATUS_GLYPHS = {"complete": "✓", "pending": "○", "in_progress": "▶"}
 
@@ -1605,29 +1618,26 @@ class TaskPanel(Vertical):
         super().__init__(**kwargs)
         self._signature: tuple | None = None
         self._tasks: dict[str, dict] = {}
-        # Track which task's detail is currently open so a second click closes it.
+        # Which task is currently shown in the center pane, so a poll-tick
+        # refresh can push updated content into it and the row can be marked
+        # active.
         self._open_task_id: str | None = None
         # Last width the rows were rendered at; a change forces a rebuild so
         # labels re-truncate to the new pane width.
         self._rendered_width: int = 0
 
     def on_resize(self, event) -> None:  # type: ignore[override]
-        """Re-render rows + detail text when the pane is resized."""
+        """Re-render rows when the pane is resized."""
         self.relayout_content()
 
     def relayout_content(self) -> None:
-        """Force a width-aware rebuild of the list rows and the open detail."""
+        """Force a width-aware rebuild of the list rows."""
         self._signature = None  # invalidate the change-detection cache
         self.refresh_tasks()
-        if self._open_task_id is not None:
-            self.show_detail(self._open_task_id)
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("tasks", "task-panel", glyph="✓", classes="pane-header")
         yield SafeListView(id="task-list")
-        detail = MessageBlock("", role="", id="task-detail")
-        detail.display = False  # hidden until a task is selected
-        yield detail
 
     def refresh_tasks(self) -> None:
         """Rebuild the list only when the on-disk task set actually changed."""
@@ -1677,50 +1687,80 @@ class TaskPanel(Vertical):
             lv.index = prev_index
 
     def toggle_detail(self, task_id: str) -> None:
-        """Open the detail pane for ``task_id``; selecting the open task closes it."""
-        if self._open_task_id == task_id:
+        """Open ``task_id`` in the center pane.
+
+        Re-selecting the task that is already displayed *and* visible closes it
+        (returns to the conversation). If the task view is open but hidden
+        behind another center view, re-selecting reveals it again rather than
+        closing — otherwise a click that looks like "show me this" would
+        silently do nothing visible.
+        """
+        if self._open_task_id == task_id and self._is_task_view_visible():
             self.close_detail()
         else:
             self.show_detail(task_id)
 
-    def close_detail(self) -> None:
-        """Hide the task description pane and forget which task was open."""
-        self._open_task_id = None
+    def _is_task_view_visible(self) -> bool:
         try:
-            detail = self.query_one("#task-detail", MessageBlock)
-            detail.load_text("")
-            detail.display = False
+            return self.app.query_one("#center", ContentSwitcher).current == "task-view"
         except Exception:
-            pass
+            return False
+
+    def close_detail(self) -> None:
+        """Forget the open task and return the center pane to the conversation."""
+        self._open_task_id = None
+        self._mark_active_row()
+        if self._is_task_view_visible():
+            try:
+                self.app._show_view("conversation")
+            except Exception:
+                pass
 
     def show_detail(self, task_id: str) -> None:
+        """Render ``task_id`` into the center task view and reveal it."""
         t = self._tasks.get(task_id)
         if not t:
             return
-        lines = [
-            f"{t['id']}  [{t.get('status', '?')}]  {t.get('priority', '')}",
-            t.get("title", ""),
-        ]
-        if t.get("blocked_by"):
-            lines.append(f"blocked by: {', '.join(t['blocked_by'])}")
-        desc = (t.get("description") or "").strip()
-        if desc:
-            lines.append(desc[:400])
-        result = (t.get("result") or "").strip()
-        if result:
-            lines.append(f"result: {result[:200]}")
-        lines.append("")
-        lines.append("(select again or press esc to close)")
-        detail = self.query_one("#task-detail", MessageBlock)
-        detail.load_text("\n".join(lines))
-        detail.display = True
-        # Re-wrap against the pane's *current* width: load_text alone leaves the
-        # wrapped document at whatever width it was last laid out for, so after
-        # a resize the detail text kept its old line breaks.
-        _force_wrap(detail, detail.size.width or _pane_content_width(self))
-        detail._rewrap_and_refresh_virtual_size()
-        detail.refresh(layout=True)
         self._open_task_id = task_id
+        try:
+            view = self.app.query_one("#task-view", TaskView)
+        except Exception:
+            return
+        view.show_task(t)
+        self._mark_active_row()
+        try:
+            self.app._show_view("task-view")
+        except Exception:
+            pass
+
+    def refresh_open_detail(self) -> None:
+        """Push fresh on-disk data into the center view for the open task.
+
+        Called from the poll tick so a task that completes while you are
+        looking at it updates in place instead of showing a stale status.
+        """
+        if self._open_task_id is None:
+            return
+        t = self._tasks.get(self._open_task_id)
+        if not t:
+            return
+        try:
+            self.app.query_one("#task-view", TaskView).show_task(t)
+        except Exception:
+            pass
+
+    def _mark_active_row(self) -> None:
+        """Give the open task's row an `row-active` class for a visual anchor."""
+        try:
+            lv = self.query_one("#task-list", ListView)
+        except Exception:
+            return
+        for item in lv.children:
+            item.set_class(
+                getattr(item, "task_id", None) is not None
+                and item.task_id == self._open_task_id,
+                "row-active",
+            )
 
 
 class AgentPanel(Vertical):
@@ -1851,6 +1891,86 @@ class AgentPanel(Vertical):
 
         if prev_index is not None and 0 <= prev_index < len(lv):
             lv.index = prev_index
+
+
+class TaskView(_CopyableMixin):
+    """Read-only center-pane view of a single task.
+
+    The right-column pane is ~34 cells wide, which is far too cramped for a
+    task description — they routinely run to several paragraphs and were being
+    truncated at 400 characters to fit. Rendering into the center pane means
+    full text, no truncation, soft wrap, and Ctrl+C copy via _CopyableMixin.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__("", read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
+        self._task_id: str | None = None
+
+    @property
+    def task_id(self) -> str | None:
+        return self._task_id
+
+    def show_task(self, t: dict) -> None:
+        """Render task dict *t*. Preserves scroll position on in-place updates."""
+        text = self._format(t)
+        if text == self.text:
+            return  # nothing changed — don't disturb the cursor/scroll
+        same_task = self._task_id == t.get("id")
+        scroll_y = self.scroll_y if same_task else 0
+        self._task_id = t.get("id")
+        self.load_text(text)
+        if same_task:
+            self.scroll_to(y=scroll_y, animate=False)
+
+    @staticmethod
+    def _format(t: dict) -> str:
+        # NB: deliberately NOT named _render — Textual's Widget._render() is
+        # part of the rendering protocol and shadowing it breaks the widget.
+        status = t.get("status", "?")
+        glyph = TaskPanel._STATUS_GLYPHS.get(status, "○")
+        lines = [
+            f"{glyph}  task {t.get('id', '?')}  ·  {status}",
+            "",
+            t.get("title", "") or "(untitled)",
+            "─" * 60,
+            "",
+        ]
+
+        meta: list[str] = []
+        if t.get("priority"):
+            meta.append(f"priority   {t['priority']}")
+        meta.append(f"atomic     {'yes' if t.get('atomic') else 'no'}")
+        if t.get("blocked_by"):
+            meta.append(f"blocked by {', '.join(t['blocked_by'])}")
+        for key, label in (("created_at", "created"), ("updated_at", "updated"),
+                           ("completed_at", "completed")):
+            if t.get(key):
+                meta.append(f"{label:<10} {t[key]}")
+        if meta:
+            lines += meta + [""]
+
+        # Full description — no truncation. This is the whole point of moving
+        # the task detail into the center pane.
+        desc = (t.get("description") or "").strip()
+        lines += ["description", "─" * 60, desc or "(none)", ""]
+
+        result = (t.get("result") or "").strip()
+        if result:
+            lines += ["result", "─" * 60, result, ""]
+
+        notes = t.get("notes") or []
+        if notes:
+            lines += ["notes", "─" * 60]
+            for n in notes:
+                if isinstance(n, dict):
+                    stamp = n.get("timestamp", "")
+                    lines.append(f"· [{stamp}] {n.get('note', '')}" if stamp else f"· {n.get('note', '')}")
+                else:
+                    lines.append(f"· {n}")
+            lines.append("")
+
+        lines.append("(esc — back to conversation)")
+        return "\n".join(lines)
 
 
 class AgentTranscript(_CopyableMixin):
@@ -2149,17 +2269,27 @@ def _check_font_installed(fc_name: str) -> bool:
         return False
 
 
-class SettingsScreen(ModalScreen):
-    """Ctrl+, — UI settings: font family preference and UI scale.
+class SettingsView(Vertical):
+    """Ctrl+, — UI settings, rendered in the *center* pane.
+
+    This used to be a ModalScreen. A modal was the wrong shape for it: the font
+    catalogue alone is 10 rows, and stacking scale + layout settings on top
+    meant the box overflowed its 90%-height cap on short terminals, so the Save
+    button could be scrolled off-screen with no affordance. As a center view it
+    gets the full pane height and behaves like every other view (Esc returns to
+    the conversation).
+
+    Settings surfaced here — *all* of the persisted keys in
+    ~/.ryu/tui_settings.json:
+      font_family  monospace font preference (advisory: apply in your terminal)
+      font_size    UI scale / density preset
+      right_width  right-column width in cells
+      right_rail   right column minimised to an activity-bar rail
 
     Font family is stored as a preference string (the user must apply it in
     their terminal emulator; we can't change terminal fonts from inside a TUI).
     Ryu ships curated monospace fonts in ~/.local/share/fonts/ryu-mono/ and
     displays a picker so you can see what's available and copy the name.
-    UI scale adjusts padding / min-heights across key widgets to create a
-    density effect analogous to font-size zoom.
-
-    Settings are persisted to ~/.ryu/tui_settings.json on Save.
     """
 
     BINDINGS = [
@@ -2167,11 +2297,18 @@ class SettingsScreen(ModalScreen):
         Binding("ctrl+s", "save_settings", "Save", priority=True),
     ]
 
-    def __init__(self, current_settings: dict, **kwargs) -> None:
+    def __init__(self, current_settings: dict | None = None, **kwargs) -> None:
         super().__init__(**kwargs)
+        current_settings = current_settings or {}
         self._initial = current_settings.copy()
         self._font_family = current_settings.get("font_family", "")
         self._font_size = current_settings.get("font_size", "m")
+        # Layout settings (previously only reachable via hotkeys, never shown).
+        try:
+            self._right_width = int(current_settings.get("right_width", 34))
+        except (TypeError, ValueError):
+            self._right_width = 34
+        self._right_rail = bool(current_settings.get("right_rail", False))
         # Track which catalogue entry is highlighted (index into _MONO_FONTS)
         self._font_pick: int | None = None
         for i, (_, fc_name, _) in enumerate(_MONO_FONTS):
@@ -2231,6 +2368,35 @@ class SettingsScreen(ModalScreen):
                         value=(key == self._font_size),
                         id=f"size-{key}",
                     )
+
+            # ── Layout ────────────────────────────────────────────────────
+            # These two are persisted settings that previously had no UI at
+            # all — they were only reachable via alt+h / alt+l / alt+r, so a
+            # user who never found the hotkeys could not discover them.
+            yield Static("Right Column Width", classes="settings-section-label")
+            yield Static(
+                f"Width of the files / tasks / agents column, in cells "
+                f"({RyuTUI._RIGHT_MIN_WIDTH}–{RyuTUI._RIGHT_MAX_WIDTH}).  "
+                "Also adjustable live with alt+h / alt+l.",
+                classes="settings-hint",
+            )
+            with Horizontal(classes="width-row"):
+                yield Button("−", id="width-dec-btn")
+                yield Static(str(self._right_width), id="width-value")
+                yield Button("+", id="width-inc-btn")
+
+            yield Static("Rail Mode", classes="settings-section-label")
+            yield Static(
+                "Minimise the right column to a narrow activity-bar strip "
+                "(alt+r).  Panes stay one click away.",
+                classes="settings-hint",
+            )
+            with Horizontal(classes="rail-row"):
+                yield Checkbox(
+                    "Collapse right column to a rail",
+                    value=self._right_rail,
+                    id="rail-checkbox",
+                )
 
             yield Static("", id="settings-status")
 
@@ -2317,6 +2483,51 @@ class SettingsScreen(ModalScreen):
         if btn_id.startswith("size-"):
             self._font_size = btn_id[5:]
 
+    # ── Layout controls ─────────────────────────────────────────────
+
+    @on(Button.Pressed, "#width-inc-btn")
+    def _width_inc(self) -> None:
+        self._nudge_width(RyuTUI._RIGHT_STEP)
+
+    @on(Button.Pressed, "#width-dec-btn")
+    def _width_dec(self) -> None:
+        self._nudge_width(-RyuTUI._RIGHT_STEP)
+
+    def _nudge_width(self, delta: int) -> None:
+        """Change the width and apply it LIVE so the effect is visible.
+
+        Applying immediately (rather than only on Save) matters here: the whole
+        point of a width control is seeing the column resize as you tune it.
+        Cancel restores the original value.
+        """
+        self._right_width = max(
+            RyuTUI._RIGHT_MIN_WIDTH,
+            min(RyuTUI._RIGHT_MAX_WIDTH, self._right_width + delta),
+        )
+        try:
+            self.query_one("#width-value", Static).update(str(self._right_width))
+        except Exception:
+            pass
+        self._apply_layout_live()
+
+    @on(Checkbox.Changed, "#rail-checkbox")
+    def _rail_changed(self, event: Checkbox.Changed) -> None:
+        self._right_rail = bool(event.value)
+        self._apply_layout_live()
+
+    def _apply_layout_live(self) -> None:
+        """Push width/rail onto the running app without persisting them."""
+        app = self.app
+        if not isinstance(app, RyuTUI):
+            return
+        try:
+            app._right_width = self._right_width
+            app._rail = self._right_rail
+            # _apply_rail also calls _apply_right_width, so this covers both.
+            app._apply_rail()
+        except Exception:
+            pass
+
     # ── Save / cancel ─────────────────────────────────────────────────────────
 
     def _resolved_font_name(self) -> str:
@@ -2328,17 +2539,63 @@ class SettingsScreen(ModalScreen):
             return _MONO_FONTS[self._font_pick][1]
         return ""
 
-    @on(Button.Pressed, "#settings-save-btn")
-    def action_save_settings(self) -> None:
-        result = {
+    def sync_from(self, settings: dict, app: RyuTUI) -> None:
+        """Re-seed the controls from persisted settings + live app state.
+
+        Width and rail can be changed by hotkeys (alt+h/l/r) while this view is
+        mounted but hidden. Without this re-sync, opening settings afterwards
+        would show stale values and Save would silently revert the user's
+        hotkey adjustments.
+        """
+        self._initial = dict(settings)
+        self._right_width = getattr(app, "_right_width", self._right_width)
+        self._right_rail = bool(getattr(app, "_rail", self._right_rail))
+        self._initial["right_width"] = self._right_width
+        self._initial["right_rail"] = self._right_rail
+        self._font_size = settings.get("font_size", self._font_size)
+        try:
+            self.query_one("#width-value", Static).update(str(self._right_width))
+        except Exception:
+            pass
+        try:
+            cb = self.query_one("#rail-checkbox", Checkbox)
+            with cb.prevent(Checkbox.Changed):
+                cb.value = self._right_rail
+        except Exception:
+            pass
+        try:
+            self.query_one("#settings-status", Static).update("")
+        except Exception:
+            pass
+
+    def collect(self) -> dict:
+        """Return every setting this view owns, as persisted-key -> value."""
+        return {
             "font_family": self._resolved_font_name(),
             "font_size": self._font_size,
+            "right_width": self._right_width,
+            "right_rail": self._right_rail,
         }
-        self.dismiss(result)
+
+    @on(Button.Pressed, "#settings-save-btn")
+    def action_save_settings(self) -> None:
+        app = self.app
+        if isinstance(app, RyuTUI):
+            app._commit_settings(self.collect())
+        try:
+            self.query_one("#settings-status", Static).update("✓ Saved")
+        except Exception:
+            pass
 
     @on(Button.Pressed, "#settings-cancel-btn")
     def action_dismiss_settings(self) -> None:
-        self.dismiss(None)
+        """Revert any live-applied layout changes, then leave the view."""
+        app = self.app
+        if isinstance(app, RyuTUI):
+            self._right_width = self._initial.get("right_width", app._right_width)
+            self._right_rail = bool(self._initial.get("right_rail", False))
+            self._apply_layout_live()
+            app.action_show_conversation()
 
 
 # ── header bar ────────────────────────────────────────────────────────────────
@@ -3216,9 +3473,7 @@ class RyuTUI(App):
     }
 
     #right-panels.rail NavTree,
-    #right-panels.rail ListView,
-    #right-panels.rail #task-detail,
-    #right-panels.rail MessageBlock#task-detail {
+    #right-panels.rail ListView {
         display: none;
     }
 
@@ -3253,8 +3508,6 @@ class RyuTUI(App):
 
     FileTreePanel.collapsed NavTree,
     TaskPanel.collapsed ListView,
-    TaskPanel.collapsed #task-detail,
-    TaskPanel.collapsed MessageBlock#task-detail,
     AgentPanel.collapsed ListView {
         display: none;
     }
@@ -3299,27 +3552,7 @@ class RyuTUI(App):
         text-style: italic;
     }
 
-    #task-detail {
-        height: auto;
-        max-height: 12;
-        color: #66aa88;
-        background: #0e0e18;
-        padding: 0 1;
-        border: none;
-        border-top: solid #252535;
-        margin: 0;
-    }
 
-    MessageBlock#task-detail {
-        height: auto;
-        max-height: 12;
-        color: #66aa88;
-        background: #0e0e18;
-        padding: 0 1;
-        border: none;
-        border-top: solid #252535;
-        margin: 0;
-    }
 
     .context-divider {
         width: 100%;
@@ -3373,20 +3606,78 @@ class RyuTUI(App):
         color: #00ff88;
     }
 
-    /* ── Settings modal ─────────────────────────────────────────── */
-    SettingsScreen {
-        align: center middle;
-        background: #0a0a1288;
+    /* ── Settings view (center pane) ─────────────────────────────── */
+    SettingsView {
+        width: 1fr;
+        height: 1fr;
+        background: #0a0a12;
+        align-horizontal: center;
+        overflow-y: auto;
     }
 
     #settings-box {
         width: 80;
+        max-width: 100%;
         height: auto;
-        max-height: 90%;
         border: solid #00ff88;
         background: #0e0e18;
         padding: 1 2;
-        overflow-y: auto;
+        margin: 1 0;
+    }
+
+    /* ── task view (center pane) ─────────────────────────────────── */
+    TaskView {
+        width: 1fr;
+        height: 1fr;
+        background: #0a0a12;
+        padding: 1 2;
+        scrollbar-size: 1 1;
+    }
+
+    /* the row whose task is open in the center pane */
+    #task-list > ListItem.row-active {
+        background: #1a3328;
+    }
+
+    /* ── layout settings controls ────────────────────────────────── */
+    .width-row {
+        height: 3;
+        margin-bottom: 1;
+    }
+
+    .width-row Button {
+        min-width: 5;
+        width: 5;
+        background: #1a1a2e;
+        color: #c8c8d4;
+        border: solid #333355;
+    }
+
+    .width-row Button:hover {
+        background: #254840;
+        color: #00ff88;
+    }
+
+    #width-value {
+        width: 8;
+        height: 3;
+        content-align: center middle;
+        color: #00ff88;
+    }
+
+    .rail-row {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #rail-checkbox {
+        background: #0e0e18;
+        color: #888899;
+        border: none;
+    }
+
+    #rail-checkbox > .toggle--label {
+        color: #888899;
     }
 
     #settings-title {
@@ -3697,6 +3988,8 @@ class RyuTUI(App):
                 yield ConversationPane(id="conversation")
                 yield FileEditorPanel(id="editor")
                 yield AgentTranscript(id="agent-view")
+                yield TaskView(id="task-view")
+                yield SettingsView(self._tui_settings, id="settings-view")
             with Vertical(id="right-panels"):
                 yield FileTreePanel(id="files-panel")
                 yield TaskPanel(id="task-panel")
@@ -3762,7 +4055,10 @@ class RyuTUI(App):
     # ── side panels: dynamic refresh ────────────────────────────────
     def _refresh_panels(self) -> None:
         try:
-            self.query_one("#task-panel", TaskPanel).refresh_tasks()
+            panel = self.query_one("#task-panel", TaskPanel)
+            panel.refresh_tasks()
+            # Keep an open task view in sync with on-disk state.
+            panel.refresh_open_detail()
         except Exception:
             pass
         try:
@@ -3819,6 +4115,31 @@ class RyuTUI(App):
             self.query_one("#user-input", ChatInput).focus()
         elif view == "editor":
             self.query_one("#editor", FileEditorPanel)._focus_current()
+        elif view == "task-view":
+            # Focus so esc / ctrl+c (copy) reach the view rather than the input.
+            self.call_after_refresh(lambda: self._safe_focus("#task-view"))
+        elif view == "settings-view":
+            self.call_after_refresh(lambda: self._safe_focus("#settings-view"))
+
+    def _safe_focus(self, selector: str) -> None:
+        """Focus a center view once it has actually been revealed.
+
+        A widget inside a hidden ContentSwitcher slot cannot take focus, so
+        this is always deferred behind a refresh.
+        """
+        try:
+            widget = self.query_one(selector)
+        except Exception:
+            return
+        try:
+            if widget.focusable:
+                widget.focus()
+            else:
+                nxt = next((c for c in widget.query("*") if c.focusable), None)
+                if nxt is not None:
+                    nxt.focus()
+        except Exception:
+            pass
 
     # ── right-column panes: collapse / expand / resize ──────────────────
     def _apply_pane_collapse(self, pane_id: str) -> None:
@@ -4236,16 +4557,36 @@ class RyuTUI(App):
     # ── Settings modal ────────────────────────────────────────────────────────
 
     def action_open_settings(self) -> None:
-        """Ctrl+, — open the settings modal."""
-        def _on_settings_saved(result: dict | None) -> None:
-            if result is None:
-                return  # cancelled
-            self._tui_settings.update(result)
-            self._font_size = result.get("font_size", self._font_size)
-            _save_tui_settings(self._tui_settings)
-            self._apply_font_size(self._font_size)
+        """Ctrl+, — toggle the settings view in the center pane.
 
-        self.push_screen(SettingsScreen(self._tui_settings), _on_settings_saved)
+        Toggle (not just open): pressing the same key that opened a view should
+        put it away again, matching ctrl+e for the editor.
+        """
+        switcher = self.query_one("#center", ContentSwitcher)
+        if switcher.current == "settings-view":
+            self.action_show_conversation()
+            return
+        # Re-sync the controls from live state before showing: width/rail can
+        # have been changed by hotkeys since the view was last opened, and a
+        # stale widget would silently revert them on Save.
+        try:
+            self.query_one("#settings-view", SettingsView).sync_from(self._tui_settings, self)
+        except Exception:
+            pass
+        self._show_view("settings-view")
+
+    def _commit_settings(self, result: dict) -> None:
+        """Persist settings from the settings view and apply them."""
+        self._tui_settings.update(result)
+        self._font_size = result.get("font_size", self._font_size)
+        try:
+            self._right_width = int(result.get("right_width", self._right_width))
+        except (TypeError, ValueError):
+            pass
+        self._rail = bool(result.get("right_rail", self._rail))
+        _save_tui_settings(self._tui_settings)
+        self._apply_font_size(self._font_size)
+        self._apply_rail()
 
     def _apply_font_size(self, size_key: str) -> None:
         """Apply a UI-density preset by patching inline styles on key widgets.
@@ -4320,12 +4661,17 @@ SummaryCard {{
         self._page_editor(-1)
 
     def action_show_conversation(self) -> None:
-        # Esc also dismisses the task description pane if it is open.
-        try:
-            self.query_one("#task-panel", TaskPanel).close_detail()
-        except Exception:
-            pass
-        if self.query_one("#center", ContentSwitcher).current != "conversation":
+        # Esc leaving the task view also clears the panel's "open task" marker,
+        # so re-selecting that same row opens it again instead of toggling shut.
+        switcher = self.query_one("#center", ContentSwitcher)
+        if switcher.current == "task-view":
+            try:
+                panel = self.query_one("#task-panel", TaskPanel)
+                panel._open_task_id = None
+                panel._mark_active_row()
+            except Exception:
+                pass
+        if switcher.current != "conversation":
             self._show_view("conversation")
 
     @on(DirectoryTree.FileSelected, "#nav-tree")

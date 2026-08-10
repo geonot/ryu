@@ -157,6 +157,24 @@
       "ts_created": "2026-08-09T03:21:50+00:00",
       "ts_accessed": "2026-08-09T03:21:50+00:00",
       "access_count": 0
+    },
+    "tui_center_views_v268": {
+      "key": "tui_center_views_v268",
+      "value": "v268: Tasks and Settings now render in the CENTER pane, not the right column / a modal.\n\n#center ContentSwitcher slots are now: conversation | editor | agent-view | task-view | settings-view.\n\nTASKS: TaskPanel no longer owns an inline #task-detail MessageBlock (removed, along with its CSS). Selecting a row -> TaskPanel.show_detail() -> renders into TaskView (#task-view, a _CopyableMixin TextArea) and calls app._show_view(\"task-view\"). Full description, NO 400-char truncation (that limit only existed to fit a 34-cell column).\n- toggle_detail closes ONLY if the task view is currently VISIBLE; if open-but-hidden it reveals instead (otherwise the click looked like a no-op). That was the \"expanding a task doesn't close\" bug.\n- action_show_conversation clears panel._open_task_id when leaving task-view, else re-selecting that row toggled shut instead of opening.\n- Open row gets .row-active class. Poll tick calls panel.refresh_open_detail() to keep it live.\n- TaskView._format is deliberately NOT named _render \u2014 Textual's Widget._render() is rendering protocol; shadowing it breaks the widget (mypy caught this).\n\nSETTINGS: SettingsScreen(ModalScreen) -> SettingsView(Vertical), a center slot. ctrl+, TOGGLES it (matches ctrl+e). All 4 persisted keys now have UI: font_family, font_size, right_width (+/- buttons), right_rail (Checkbox). Previously right_width/right_rail were hotkey-only and undiscoverable.\n- Width/rail apply LIVE for feedback; Cancel reverts via _initial; Save -> app._commit_settings().\n- sync_from(settings, app) re-seeds controls on open because alt+h/l/r can change width/rail while the view is mounted-but-hidden \u2014 without it Save silently reverted hotkey changes. Uses cb.prevent(Checkbox.Changed) to avoid feedback loop.\n\nTests: tests/test_tui_center_views.py (12 tests). NOTE tests/ is gitignored (root .gitignore is `*`), so `git stash` does NOT give a clean test baseline \u2014 verify baselines by rule-count diff instead.",
+      "kind": "decision",
+      "tags": [
+        "tui",
+        "tasks",
+        "settings",
+        "center-pane",
+        "contentswitcher"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-10T21:52:42+00:00",
+      "ts_accessed": "2026-08-10T21:52:42+00:00",
+      "access_count": 0
     }
   }
 }
