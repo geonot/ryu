@@ -1,0 +1,761 @@
+"""Declarative slash-command registry — the single source of truth.
+
+Before this module the slash surface was a 40-branch ``if/elif`` chain in
+``core.py`` plus a hand-maintained ``_cmd_help`` string that had already
+drifted out of sync with reality (``/free-refresh`` documented but never
+routed, ``/session``/``/sessions`` special-cased in two places, ``/models
+free`` and ``/free`` doing overlapping things).
+
+Everything about a command now lives in one :class:`Command` record:
+canonical name, aliases, group, one-line summary, usage, subcommands, and
+the ``Ryu`` method that implements it.  From that single table we derive:
+
+* dispatch (:func:`resolve`)
+* help, grouped and per-topic (:func:`help_text`)
+* tab-completion candidates for the TUI (:func:`completions`)
+* "did you mean" repair for typos (:func:`suggest`)
+
+Design rules enforced here:
+
+1. **One namespace per concept.**  Anything about free models is ``/free``.
+   Anything about the conversation window is ``/context``.  Plurals are
+   aliases that expand to ``<singular> list`` — never separate handlers.
+2. **Verb-first subcommands.**  ``/free refresh``, ``/session new``,
+   ``/context evict`` — consistent across every namespace.
+3. **Bare command = show state.**  ``/model``, ``/backend``, ``/think`` with
+   no argument always report, never mutate.
+4. **Aliases are cheap, handlers are not.**  Legacy spellings survive as
+   alias expansions so no muscle memory breaks.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+# ── data model ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Sub:
+    """A subcommand of a namespace command."""
+
+    name: str
+    summary: str
+    usage: str = ""
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Command:
+    """One slash command namespace."""
+
+    name: str               # canonical, no leading slash
+    group: str              # help section
+    summary: str            # one line, shown in grouped help
+    handler: str            # Ryu method name
+    usage: str = ""         # argument shape, shown in detail help
+    aliases: tuple[str, ...] = ()
+    subs: tuple[Sub, ...] = ()
+    detail: str = ""        # long-form prose for `/help <cmd>`
+    wants_progress: bool = False   # handler accepts progress_callback=
+    frontier: bool = False         # flagged ✦ in help — newer/experimental
+
+    @property
+    def slash(self) -> str:
+        return "/" + self.name
+
+
+# ── group ordering / titles ───────────────────────────────────────────────
+
+GROUPS: list[tuple[str, str]] = [
+    ("session", "Sessions & conversation"),
+    ("context", "Context window"),
+    ("model", "Models & routing"),
+    ("free", "Free & cheap access"),
+    ("agent", "Agents & autonomy"),
+    ("project", "Project & memory"),
+    ("system", "System"),
+]
+
+
+# ── the registry ──────────────────────────────────────────────────────────
+
+COMMANDS: list[Command] = [
+    # ── sessions ─────────────────────────────────────────────────────
+    Command(
+        name="session",
+        group="session",
+        summary="Manage top-level interactive sessions",
+        handler="_cmd_session",
+        usage="[list | new [name] | go <id> | close [id] | rename <id> <name>]",
+        aliases=("s", "sessions"),
+        subs=(
+            Sub("list", "Show all sessions with token counts", aliases=("ls",)),
+            Sub("new", "Spawn a session and switch to it", "new [name]", ("spawn",)),
+            Sub("go", "Switch focus to a session", "go <id>", ("switch", "sw")),
+            Sub("close", "Close a session (main cannot be closed)", "close [id]", ("rm", "kill")),
+            Sub("rename", "Rename a session", "rename <id> <name>", ("mv",)),
+        ),
+        detail=(
+            "Sessions are independent conversations sharing one process, one\n"
+            "config and one project. Each owns its own message list, context\n"
+            "manager and undo history.\n\n"
+            "TUI shortcuts: Ctrl+N new session, Ctrl+Tab cycle focus."
+        ),
+    ),
+    # ── context ──────────────────────────────────────────────────────
+    Command(
+        name="context",
+        group="context",
+        summary="Inspect and shape the context window",
+        handler="_cmd_context",
+        usage="[report | evict [auto|aggressive|ultra] | compact | clear | budget]",
+        aliases=("ctx", "c"),
+        subs=(
+            Sub("report", "Per-turn token / priority breakdown", aliases=("show", "")),
+            Sub("evict", "Drop low-priority turns", "evict [auto|aggressive|ultra]"),
+            Sub("compact", "Summarise and collapse the conversation"),
+            Sub("clear", "Wipe history, keep config", aliases=("wipe",)),
+            Sub("budget", "Show token budget and cache posture"),
+        ),
+        detail=(
+            "Eviction targets: auto ~55% of the window, aggressive ~40%,\n"
+            "ultra ~30% (emergency). Eviction preserves a protected tail and\n"
+            "any files pinned by an open effort, so a mid-task evict will not\n"
+            "strip the files you are actively editing."
+        ),
+    ),
+    # ── models & routing ─────────────────────────────────────────────
+    Command(
+        name="model",
+        group="model",
+        summary="Show or set the active model",
+        handler="_cmd_model",
+        usage="[<alias|id> | list | search <q> | top <cat> | cheap | info <id>]",
+        aliases=("m", "models"),
+        subs=(
+            Sub("list", "Aliases for the current backend", aliases=("ls", "")),
+            Sub("search", "Fuzzy search the model catalogue", "search <query>", ("find", "grep")),
+            Sub("refresh", "Re-fetch the catalogue from the provider"),
+            Sub("top", "Rank by context|output|tools|cheap|new", "top <category>"),
+            Sub("cheap", "Cheapest paid models by input price", aliases=("price",)),
+            Sub("info", "Full card for one model", "info <id>", ("show",)),
+        ),
+        detail=(
+            "Aliases resolve per backend, so `/model opus` means the right\n"
+            "thing whether you are on anthropic-aws, bedrock, openrouter or a\n"
+            "Pro/Max subscription token. Switching backend preserves the tier\n"
+            "alias where the target backend has one.\n\n"
+            "Tier aliases: fable > opus > sonnet > haiku.\n"
+            "`fable` is Anthropic's Mythos-class Claude Fable 5 — 1M context,\n"
+            "top-ranked on agentic coding arenas, priced above Opus."
+        ),
+    ),
+    Command(
+        name="backend",
+        group="model",
+        summary="Show or switch the API backend",
+        handler="_cmd_backend",
+        usage="[<name> | list]",
+        aliases=("b", "backends"),
+        subs=(
+            Sub("list", "All available backends and their auth status", aliases=("ls", "")),
+        ),
+        detail=(
+            "Backends: anthropic-aws, claude-code (Pro/Max OAuth), bedrock,\n"
+            "google, openrouter, and `compat` — a generic OpenAI-compatible\n"
+            "client covering Moonshot/Kimi, DeepSeek, Z.ai GLM, Groq,\n"
+            "Cerebras, NVIDIA NIM, Together, xAI, Mistral, Chutes, and any\n"
+            "local Ollama / LM Studio / vLLM server.\n\n"
+            "See `/provider list` for the compat provider table."
+        ),
+    ),
+    Command(
+        name="provider",
+        group="model",
+        summary="Select the upstream provider for the active backend",
+        handler="_cmd_provider",
+        usage="[<name> | list]",
+        aliases=("p",),
+        subs=(
+            Sub("list", "Providers, endpoints, env vars, and key status", aliases=("ls", "")),
+        ),
+        detail=(
+            "For Bedrock this is the model-ID vendor prefix (anthropic, meta…).\n"
+            "For the `compat` backend this selects the base URL + API-key env\n"
+            "var: moonshot, deepseek, zai, groq, cerebras, nvidia, together,\n"
+            "xai, mistral, chutes, openai, ollama, lmstudio, vllm."
+        ),
+    ),
+    Command(
+        name="route",
+        group="model",
+        summary="Geo / region routing for the active backend",
+        handler="_cmd_route",
+        usage="[geo <g> | region <r> | region list | rotate]",
+        aliases=("geo", "region"),
+        subs=(
+            Sub("geo", "Set inference geography (none|us|global)", "geo <name>"),
+            Sub("region", "Set or list regions", "region [<name>|list]"),
+            Sub("rotate", "Force-rotate to the next geo/region", aliases=("next",)),
+        ),
+        detail=(
+            "Bedrock-only today. `/route rotate` is what the throttle handler\n"
+            "calls internally — invoke it by hand when a region is degraded."
+        ),
+    ),
+    Command(
+        name="package",
+        group="model",
+        summary="Activate a named backend+model+routing bundle",
+        handler="_cmd_package",
+        usage="[<name> | list]",
+        aliases=("pkg", "packages"),
+        subs=(
+            Sub("list", "All defined packages", aliases=("ls", "")),
+            Sub("show", "Full definition of one package", "show <name>"),
+        ),
+        detail=(
+            "Packages are the sane way to switch everything at once. Built-ins:\n"
+            "  fable       Claude Fable 5, Mythos-class, 1M ctx (premium)\n"
+            "  opus        Claude Opus, the default workhorse\n"
+            "  claude-code Pro/Max subscription OAuth instead of metered API\n"
+            "  kimi        Moonshot Kimi — cheap 1M-context agentic coding\n"
+            "  glm         Z.ai GLM — cheapest competent tool-caller\n"
+            "  deepseek    DeepSeek V-series — cheap long context\n"
+            "  local       Ollama at 127.0.0.1:11434, zero cost\n"
+            "Define your own under `packages:` in ~/.ryu/config.yml."
+        ),
+    ),
+    Command(
+        name="think",
+        group="model",
+        summary="Set reasoning effort / thinking budget",
+        handler="_cmd_think",
+        usage="[off | low | medium | high | max | <token budget>]",
+        frontier=True,
+        detail=(
+            "Maps onto whichever knob the active backend exposes:\n"
+            "  anthropic-aws / claude-code → extended thinking budget_tokens\n"
+            "  openrouter / compat        → reasoning.effort (or max_tokens)\n"
+            "  google                     → thinking budget\n"
+            "A numeric argument is treated as an explicit token budget and\n"
+            "coerced to the nearest effort level for providers that only\n"
+            "accept enum levels. `off` disables thinking entirely."
+        ),
+    ),
+    # ── free & cheap ─────────────────────────────────────────────────
+    Command(
+        name="free",
+        group="free",
+        summary="Ranked free models: list, benchmark, select, fail over",
+        handler="_cmd_free",
+        usage="[list [N] | refresh [force] | status | reset | use <n|id> | cheap [N] | auto [on|off]]",
+        aliases=("freebie", "f"),
+        wants_progress=True,
+        subs=(
+            Sub("list", "Ranked free-model table", "list [N]", ("ls", "table", "")),
+            Sub("refresh", "Fetch + benchmark + rank all free models", "refresh [force]", ("bench", "probe")),
+            Sub("status", "Session availability + blacklist state", aliases=("stat",)),
+            Sub("reset", "Clear the session blacklist", aliases=("unblock",)),
+            Sub("use", "Switch to a ranked free model by rank or id", "use <n|id>", ("pick", "set")),
+            Sub("cheap", "Near-free paid models by $/Mtok", "cheap [N]", ("budget",)),
+            Sub("auto", "Auto-failover across ranked free models", "auto [on|off]"),
+        ),
+        detail=(
+            "One namespace for every zero/near-zero-cost access path. This\n"
+            "absorbs what used to be split across `/free`, `/freebie` and\n"
+            "`/models free|cheap`.\n\n"
+            "`refresh` probes every free OpenRouter model with a graded\n"
+            "reasoning battery and ranks by composite = quality × throughput ×\n"
+            "availability; dead models are blacklisted so the next refresh\n"
+            "skips them (`refresh force` re-probes everything).\n\n"
+            "`auto on` installs FreebieClient in front of the backend: on a\n"
+            "429/5xx/empty-completion it walks down the ranking rather than\n"
+            "failing the turn. This is the mode you want for long unattended\n"
+            "runs on free tiers."
+        ),
+    ),
+    # ── agents ───────────────────────────────────────────────────────
+    Command(
+        name="drive",
+        group="agent",
+        summary="Auto-driver: a Driver agent steers a Worker to a goal",
+        handler="_cmd_drive",
+        usage="[--rounds N] <goal>",
+        wants_progress=True,
+        detail=(
+            "Blocking foreground drive. The Driver never touches tools; it\n"
+            "reads the Worker's reports and issues the next instruction, and\n"
+            "terminates on goal-achieved / unreachable / round cap. A full\n"
+            "transcript is written to .ryu/autodrive/<timestamp>.md.\n\n"
+            "For background, non-blocking units use the drive_start /\n"
+            "drive_status / drive_close tools instead — those return a handle\n"
+            "immediately and let several goals run concurrently."
+        ),
+    ),
+    Command(
+        name="agents",
+        group="agent",
+        summary="List subagents and drive units with status",
+        handler="_cmd_agents",
+        usage="[list | show <id> | drives]",
+        aliases=("agent",),
+        frontier=True,
+        subs=(
+            Sub("list", "All subagents: id, tier, status, parent", aliases=("ls", "")),
+            Sub("show", "Full transcript of one agent", "show <id>", ("get", "cat")),
+            Sub("drives", "Live background drive units", aliases=("units",)),
+        ),
+    ),
+    Command(
+        name="templates",
+        group="agent",
+        summary="List templated agents (built-in + user + project)",
+        handler="_cmd_templates",
+        aliases=("tpl",),
+        detail=(
+            "Templated agents are named, reusable specialist definitions\n"
+            "(code-reviewer, test-writer, bug-hunter, coordinator, …).\n"
+            "Add your own as ~/.ryu/agent_templates/<name>.yml or\n"
+            ".ryu/agent_templates/<name>.yml (description, leader,\n"
+            "system_prompt). Run one with /dispatch <name> <task>."
+        ),
+    ),
+    Command(
+        name="dispatch",
+        group="agent",
+        summary="Run a templated agent on a task and print its report",
+        handler="_cmd_dispatch",
+        usage="<template> <task>",
+        wants_progress=True,
+        detail=(
+            "One-shot templated dispatch from the prompt line: instantiates\n"
+            "the named template (see /templates) and runs the task on it,\n"
+            "blocking until the agent reports. The agent persists afterwards\n"
+            "— inspect with /agents show <id>, continue via the model's\n"
+            "agent_send tool."
+        ),
+    ),
+    Command(
+        name="advisory",
+        group="agent",
+        summary="Post a steering advisory visible to every active agent",
+        handler="_cmd_advisory",
+        usage="[<text> | clear]",
+        aliases=("adv",),
+        detail=(
+            "A token-bounded shared blackboard. Post before churny work —\n"
+            "rebuilds, cache wipes, mass edits — so peer agents do not read\n"
+            "the resulting weirdness as breakage."
+        ),
+    ),
+    Command(
+        name="ensemble",
+        group="agent",
+        summary="Fan one prompt out to N models and diff the answers",
+        handler="_cmd_ensemble",
+        usage="[--models a,b,c] <prompt>",
+        frontier=True,
+        wants_progress=True,
+        detail=(
+            "Parallel single-turn sampling across models for cheap consensus\n"
+            "checks: three cheap models agreeing is often worth more than one\n"
+            "expensive model asserting. Runs tool-free, so it is safe and\n"
+            "side-effect free. Defaults to the models in the `ensemble`\n"
+            "config key, else the top-3 free ranked models."
+        ),
+    ),
+    # ── project & memory ─────────────────────────────────────────────
+    Command(
+        name="project",
+        group="project",
+        summary="Project identity and effective build/run/test commands",
+        handler="_cmd_project",
+        usage="[show | type <t> | set <key> <value>]",
+        aliases=("proj",),
+    ),
+    Command(
+        name="memory",
+        group="project",
+        summary="Persistent knowledge store",
+        handler="_cmd_memory",
+        usage="[list | get <k> | set <k>=<v> | search <q> | pin <k> | delete <k> | clear]",
+        aliases=("mem",),
+        subs=(
+            Sub("list", "All entries, newest first", aliases=("ls", "")),
+            Sub("get", "Read one entry", "get <key>"),
+            Sub("set", "Write an entry", "set <key>=<value>"),
+            Sub("search", "Relevance search across the store", "search <query>", ("find",)),
+            Sub("pin", "Force an entry into every prompt", "pin <key>"),
+            Sub("unpin", "Un-force an entry", "unpin <key>"),
+            Sub("delete", "Remove an entry", "delete <key>", ("rm", "del")),
+            Sub("clear", "Wipe session (or `clear all` for persistent)", "clear [all]"),
+        ),
+        detail=(
+            "Entries are typed (decision | pitfall | convention | glossary |\n"
+            "preference | fact | summary | todo). Only the most salient and\n"
+            "query-relevant subset is injected into the system prompt under a\n"
+            "token budget; everything else stays on disk until `search`\n"
+            "recalls it."
+        ),
+    ),
+    Command(
+        name="cost",
+        group="project",
+        summary="Spend breakdown for this session",
+        handler="_cmd_cost",
+        usage="[show | reset | rate]",
+        frontier=True,
+        detail=(
+            "Per-model token and dollar accounting including cache-read and\n"
+            "cache-write tiers, plus an effective $/turn burn rate and a\n"
+            "projection to context exhaustion. `rate` shows the marginal cost\n"
+            "of the current model versus the cheapest alternative that still\n"
+            "supports tool use."
+        ),
+    ),
+    # ── system ───────────────────────────────────────────────────────
+    Command(
+        name="stats",
+        group="project",
+        summary="Session aggregates: API latency, tokens, cache hit-rate, tool mix",
+        handler="_cmd_stats",
+        detail=(
+            "Computed from the structured JSONL session trace\n"
+            "(.ryu/trace/session_*.jsonl): API call count with p50/p95\n"
+            "latency, token totals, prompt-cache hit-rate, tool call counts\n"
+            "and error rate, time spent per tool, and lifecycle events."
+        ),
+    ),
+    Command(
+        name="status",
+        group="system",
+        summary="One-screen health: backend, context, cost, tool error rate",
+        handler="_cmd_status",
+        usage="",
+        aliases=("st",),
+    ),
+    Command(
+        name="trace",
+        group="system",
+        summary="Inspect raw request/response envelopes",
+        handler="_cmd_trace",
+        usage="[on | off | last [n] | dump <path>]",
+        frontier=True,
+        detail=(
+            "The debugging tool the harness was missing. `trace on` records\n"
+            "every backend call — model, system-prompt hash, cache breakpoint\n"
+            "positions, token usage, latency, and the exact tool schema sent —\n"
+            "into a ring buffer. `trace last` prints the most recent, `trace\n"
+            "dump` writes JSONL for offline diffing. Use it when the model\n"
+            "starts behaving differently after a context edit and you need to\n"
+            "prove what actually changed on the wire."
+        ),
+    ),
+    Command(
+        name="danger",
+        group="system",
+        summary="Dangerous-shell-command policy",
+        handler="_cmd_danger",
+        usage="[allow | warn | block]",
+    ),
+    Command(
+        name="reload",
+        group="system",
+        summary="Reinstall ryu from source and restart in place",
+        handler="_cmd_reload",
+        usage="",
+        detail=(
+            "pip install -e . then os.execv. This is the self-hosting loop's\n"
+            "commit point: the agent edits its own harness, /reload swaps the\n"
+            "running process for the edited one, and the conversation resumes."
+        ),
+    ),
+    Command(
+        name="help",
+        group="system",
+        summary="Grouped command help; `/help <topic>` for detail",
+        handler="_cmd_help",
+        usage="[<command> | all | frontier]",
+        aliases=("h", "?"),
+    ),
+]
+
+
+# ── alias expansion: legacy/plural spellings → canonical invocation ───────
+# The value is prepended to whatever argument the user typed, so
+# `/models free` becomes `/model list free` → `/free list`… see NORMALISERS.
+
+ALIAS_EXPANSIONS: dict[str, str] = {
+    "models": "model list",
+    "backends": "backend list",
+    "packages": "package list",
+    "sessions": "session list",
+    "freebie": "free status",
+    "geo": "route geo",
+    "region": "route region",
+    "clear": "context clear",
+    "compact": "context compact",
+    "evict": "context evict",
+    "new": "session new",
+    "agent": "agents",
+}
+
+# Cross-namespace redirects applied after expansion, so overlapping concepts
+# collapse onto their owning namespace instead of being implemented twice.
+NORMALISERS: list[tuple[tuple[str, ...], str]] = [
+    (("model", "list", "free"), "free list"),
+    (("model", "free"), "free list"),
+    (("model", "list", "cheap"), "free cheap"),
+    (("model", "cheap"), "free cheap"),
+    (("model", "list", "price"), "free cheap"),
+]
+
+
+# ── indexes ───────────────────────────────────────────────────────────────
+
+
+def _build_index() -> dict[str, Command]:
+    idx: dict[str, Command] = {}
+    for cmd in COMMANDS:
+        idx[cmd.name] = cmd
+        for a in cmd.aliases:
+            idx.setdefault(a, cmd)
+    return idx
+
+
+_INDEX: dict[str, Command] = _build_index()
+
+
+def all_names() -> list[str]:
+    """Every accepted token (canonical names + aliases), sorted."""
+    return sorted(_INDEX)
+
+
+def get(name: str) -> Command | None:
+    return _INDEX.get(name.lstrip("/").lower())
+
+
+def is_command(text: str) -> bool:
+    return text.strip().startswith("/")
+
+
+# ── resolution ────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Resolution:
+    """The outcome of parsing a slash line."""
+
+    command: Command | None = None
+    arg: str = ""
+    token: str = ""                       # what the user actually typed
+    suggestions: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.command is not None
+
+
+def resolve(text: str) -> Resolution:
+    """Parse a raw ``/…`` line into a command plus its argument string.
+
+    Applies alias expansion and cross-namespace normalisation, so the caller
+    only ever sees canonical commands.
+    """
+    raw = text.strip()
+    if not raw.startswith("/"):
+        return Resolution(token=raw)
+    parts = raw[1:].split()
+    if not parts:
+        return Resolution(token="")
+    token = parts[0].lower()
+    rest = parts[1:]
+
+    # 1. alias expansion on the head token
+    head = token
+    if head in ALIAS_EXPANSIONS:
+        expanded = ALIAS_EXPANSIONS[head].split()
+        words = expanded + rest
+    else:
+        words = [head] + rest
+
+    # 2. cross-namespace normalisation on the (cmd, sub, …) prefix
+    for prefix, replacement in NORMALISERS:
+        if tuple(w.lower() for w in words[: len(prefix)]) == prefix:
+            words = replacement.split() + words[len(prefix):]
+            break
+
+    cmd = _INDEX.get(words[0].lower())
+    if cmd is None:
+        return Resolution(token=token, suggestions=suggest(token))
+    return Resolution(command=cmd, arg=" ".join(words[1:]).strip(), token=token)
+
+
+def resolve_sub(cmd: Command, arg: str) -> tuple[str, str]:
+    """Split ``arg`` into a canonical subcommand name and its remainder.
+
+    Subcommand aliases are folded to their canonical name. When the first
+    word matches no subcommand, the empty-name default sub is returned (if
+    the command declares one) and the whole argument is passed through — so
+    ``/model opus`` still means "set model to opus".
+    """
+    words = arg.split(None, 1)
+    if not words:
+        return "", ""
+    first = words[0].lower()
+    remainder = words[1].strip() if len(words) > 1 else ""
+    for sub in cmd.subs:
+        if first == sub.name or first in sub.aliases:
+            return sub.name, remainder
+    return "", arg
+
+
+def suggest(token: str, limit: int = 3, cutoff: float = 0.5) -> list[str]:
+    """Fuzzy "did you mean" over command names and aliases."""
+    token = token.lower().lstrip("/")
+    if not token:
+        return []
+    scored: list[tuple[float, str]] = []
+    for name, cmd in _INDEX.items():
+        canonical = cmd.name
+        ratio = SequenceMatcher(None, token, name).ratio()
+        if name.startswith(token):
+            ratio = max(ratio, 0.9)
+        if token in name:
+            ratio = max(ratio, 0.75)
+        if ratio >= cutoff:
+            scored.append((ratio, canonical))
+    best: dict[str, float] = {}
+    for ratio, canonical in scored:
+        best[canonical] = max(best.get(canonical, 0.0), ratio)
+    ranked = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+    return ["/" + n for n, _ in ranked[:limit]]
+
+
+# ── completion (TUI) ──────────────────────────────────────────────────────
+
+
+def completions(prefix: str, limit: int = 12) -> list[tuple[str, str]]:
+    """Completion candidates for a partial slash line.
+
+    Returns ``(insertion, summary)`` pairs. Completes the command token when
+    the line has no space yet, otherwise completes subcommands of the
+    already-typed command.
+    """
+    raw = prefix.strip()
+    if not raw.startswith("/"):
+        return []
+    body = raw[1:]
+    if " " not in body:
+        token = body.lower()
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for name in sorted(_INDEX):
+            cmd = _INDEX[name]
+            if cmd.name in seen:
+                continue
+            if name.startswith(token) or cmd.name.startswith(token):
+                seen.add(cmd.name)
+                mark = "✦ " if cmd.frontier else ""
+                out.append((cmd.slash + " ", mark + cmd.summary))
+        return out[:limit]
+
+    head, _, tail = body.partition(" ")
+    cmd = _INDEX.get(head.lower())
+    if cmd is None:
+        return []
+    sub_prefix = tail.strip().lower()
+    if " " in tail.strip():
+        return []
+    out = []
+    for sub in cmd.subs:
+        if not sub.name:
+            continue
+        if sub.name.startswith(sub_prefix):
+            out.append((f"/{cmd.name} {sub.name} ", sub.summary))
+    return out[:limit]
+
+
+# ── help rendering ────────────────────────────────────────────────────────
+
+_GROUP_TITLES = dict(GROUPS)
+
+
+def _group_order(group: str) -> int:
+    for i, (name, _) in enumerate(GROUPS):
+        if name == group:
+            return i
+    return len(GROUPS)
+
+
+def help_text(topic: str = "") -> str:
+    """Grouped overview, or full detail for one command."""
+    topic = topic.strip().lstrip("/").lower()
+
+    if topic and topic not in ("all", "frontier"):
+        cmd = _INDEX.get(topic)
+        if cmd is None:
+            hints = suggest(topic)
+            hint = f"  Did you mean: {', '.join(hints)}" if hints else ""
+            return f"No command '/{topic}'.\n{hint}".rstrip()
+        return _command_detail(cmd)
+
+    show_all = topic == "all"
+    frontier_only = topic == "frontier"
+
+    lines: list[str] = []
+    if frontier_only:
+        lines.append("Frontier commands (newer, experimental):")
+    else:
+        lines.append("Ryu slash commands — `/help <command>` for detail.")
+    lines.append("")
+
+    by_group: dict[str, list[Command]] = {}
+    for cmd in COMMANDS:
+        if frontier_only and not cmd.frontier:
+            continue
+        by_group.setdefault(cmd.group, []).append(cmd)
+
+    for group in sorted(by_group, key=_group_order):
+        cmds = by_group[group]
+        lines.append(f"{_GROUP_TITLES.get(group, group).upper()}")
+        for cmd in cmds:
+            mark = "✦" if cmd.frontier else " "
+            lines.append(f" {mark} {cmd.slash:<12} {cmd.summary}")
+            if show_all and cmd.subs:
+                for sub in cmd.subs:
+                    if not sub.name:
+                        continue
+                    lines.append(f"      {sub.name:<10} {sub.summary}")
+        lines.append("")
+
+    lines.append("Conventions: bare command shows state; plurals are aliases")
+    lines.append("(`/models` → `/model list`); every namespace takes verb")
+    lines.append("subcommands (`/free refresh`, `/session new`, `/context evict`).")
+    lines.append("Tab completes commands and subcommands; Ctrl+K opens the palette.")
+    return "\n".join(lines).rstrip()
+
+
+def _command_detail(cmd: Command) -> str:
+    lines = [f"{cmd.slash}  —  {cmd.summary}"]
+    if cmd.usage:
+        lines.append(f"Usage:   {cmd.slash} {cmd.usage}")
+    if cmd.aliases:
+        lines.append("Aliases: " + ", ".join("/" + a for a in cmd.aliases))
+    lines.append(f"Group:   {_GROUP_TITLES.get(cmd.group, cmd.group)}")
+    if cmd.subs:
+        lines.append("")
+        lines.append("Subcommands:")
+        for sub in cmd.subs:
+            if not sub.name:
+                continue
+            usage = sub.usage or sub.name
+            alias = f"  (alias: {', '.join(a for a in sub.aliases if a)})" if any(sub.aliases) else ""
+            lines.append(f"  {usage:<28} {sub.summary}{alias}")
+    if cmd.detail:
+        lines.append("")
+        lines.append(cmd.detail)
+    return "\n".join(lines)

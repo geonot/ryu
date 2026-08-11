@@ -46,13 +46,38 @@ class Session:
     # records here when switching away, and replays them when switching back.
     # Core never inspects this — it only persists/relocates it.
     scrollback: list[Any] = field(default_factory=list)
+    # Memo for the token estimate: (signature, tokens). The estimate walks the
+    # whole conversation (json.dumps of every message), which the UI polls on a
+    # timer — without this a long session pays that cost on every tick.
+    _token_memo: tuple[Any, int] | None = field(default=None, repr=False, compare=False)
+
+    def _token_signature(self) -> tuple:
+        """Cheap proxy for 'has the conversation changed'.
+
+        Message count plus the size of the last message. Tool results are
+        appended (and the final block mutated as output streams in), so this
+        catches every real change without serialising the whole history.
+        """
+        msgs = self.messages
+        if not msgs:
+            return (0, 0)
+        last = msgs[-1]
+        # Messages are dicts by contract, but stay defensive: a non-dict tail
+        # simply yields a distinct signature rather than raising in a UI poll.
+        content = last.get("content", "") if isinstance(last, dict) else last
+        return (len(msgs), len(str(content)))
 
     def summary(self, count_tokens) -> dict[str, Any]:
         """Lightweight view for UI panels."""
-        try:
-            tokens = count_tokens(self.messages)
-        except Exception:
-            tokens = 0
+        sig = self._token_signature()
+        if self._token_memo is not None and self._token_memo[0] == sig:
+            tokens = self._token_memo[1]
+        else:
+            try:
+                tokens = count_tokens(self.messages)
+            except Exception:
+                tokens = 0
+            self._token_memo = (sig, tokens)
         return {
             "id": self.id,
             "name": self.name,

@@ -1,4 +1,61 @@
 # Changelog
+- **[269]** Fix task-selection "flash" and TUI poll-tick lag; un-break .gitignore
+
+- **Task clicks flashed open then shut.** `SafeListView` overrode
+  `_on_list_item__child_clicked` and called `super()`. Textual's
+  `_get_dispatch_methods` walks the *entire* MRO and invokes every class that
+  defines the handler, so the base implementation ran twice and posted two
+  `Selected` messages per click. Task rows toggle, so the second message closed
+  what the first had just opened and focus snapped back to the chat input —
+  exactly the reported "flashes the input highlighted instead of opening".
+  Fixed with `event.prevent_default()` (stops the MRO walk) plus an inline
+  reimplementation of the 3-line base behaviour; the stale-click guard that
+  motivated the subclass is preserved.
+- **The 2s poll tick did real work every tick.** `TaskPanel.refresh_tasks`
+  parsed every `.task` file through pure-Python YAML *before* comparing
+  signatures, so the "cheap" unchanged path cost ~25 ms with 30 tasks, on the
+  UI thread, forever. Added `TaskManager.tasks_fingerprint()` (a stat()-only
+  change token) to gate the parse, and switched parsing to libyaml's
+  `CSafeLoader` when available (0.82 ms → 0.09 ms per file).
+  Measured: `_refresh_panels` 34.4 ms → 0.51 ms per tick (67x).
+- **Token counts were recomputed on every tick.** `Session.summary` ran a full
+  `json.dumps` of the conversation for the panel's token display (~2.3 ms on a
+  120k-token session, every 2s). Now memoized on a (message count, tail length)
+  signature that still catches in-place mutation of the streaming last block.
+- **`.gitignore` contained a single `*`** — the file `python -m venv` writes
+  into its own root, because this project directory doubles as a virtualenv
+  (`pyvenv.cfg`, `bin/`, `lib/`). Since `save` runs `git add --all`, that
+  wildcard had been silently swallowing every new file: **7 `ryu_ai/` modules**
+  (`commands`, `providers`, `trace`, `agent_templates`, `setup_wizard`,
+  `evalcli`, `claude_code_auth`) **and 11 test files were never committed**,
+  while committed code imported them — a fresh clone could not run. Replaced
+  with a targeted ignore list and committed the missing sources.
+- Add `tests/test_tui_listview_dispatch.py` (13 tests): single-dispatch click
+  behaviour, open/close/swap semantics, stale-click safety, fingerprint
+  correctness, YAML-repair parity, token memoization, and wall-clock budget
+  guards for the poll tick. Verified each fix is load-bearing by reverting it
+  and observing the corresponding failures.
+
+- **[268]** (2026-08-10 21:52) Open tasks and settings in the main pane; install ruff+mypy
+
+- Tasks now open in the center pane (new TaskView) like file opens, instead
+  of an inline block crammed into the ~34-cell right column. Full task
+  description, no 400-char truncation; Ctrl+C copy; live-updates on poll.
+- Fix "expanding a task doesn't close": toggle now closes only when the task
+  view is actually visible (reveals it when open-but-hidden), and Esc clears
+  the open marker so re-selecting the same row re-opens instead of no-op'ing.
+- Settings moved from a ModalScreen to a center-pane SettingsView; ctrl+,
+  toggles it. The modal's 90%-height cap could scroll Save off-screen.
+- All four persisted settings now have UI: font_family, font_size, and the
+  previously hotkey-only/undiscoverable right_width and right_rail. Width and
+  rail apply live for feedback; Cancel reverts; reopening re-syncs from live
+  state so Save can't clobber alt+h/l/r changes.
+- Rename TaskView._format (was _render) — it collided with Textual's
+  Widget._render rendering protocol.
+- Remove dead #task-detail CSS; update F1 help.
+- Add tests/test_tui_center_views.py (12 regression tests); update the
+  obsolete task-detail resize test.
+- Install ruff 0.16.2 + mypy 2.3.0 (already declared in [dev] extras).
 - **[267]** (2026-08-09 03:21) Fix eval harness leaking into the real .ryu store
 
 The ryu-eval scenarios claimed to be hermetic but wrote into the repo's

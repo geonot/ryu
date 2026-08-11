@@ -10,6 +10,20 @@ from typing import Any
 
 import yaml
 
+# libyaml-backed loader when available: ~9x faster than the pure-Python one
+# (0.09 ms vs 0.82 ms per task file). The TUI re-parses every task file on a
+# 2s poll tick, so this is the difference between a smooth UI and a visible
+# hitch once a project has a few dozen tasks.
+try:
+    _YamlLoader: Any = yaml.CSafeLoader
+except AttributeError:  # pragma: no cover - pure-Python PyYAML build
+    _YamlLoader = yaml.SafeLoader
+
+
+def _yaml_load(text: str) -> Any:
+    """``yaml.safe_load`` using the C loader when the build provides one."""
+    return yaml.load(text, Loader=_YamlLoader)
+
 log = logging.getLogger("ryu")
 
 
@@ -68,7 +82,7 @@ class TaskManager:
     def parse_task_file(self, path: Path) -> dict[str, Any]:
         content = path.read_text()
         try:
-            task = yaml.safe_load(content) or {}
+            task = _yaml_load(content) or {}
             if not isinstance(task, dict):
                 raise yaml.YAMLError(f"expected a mapping, got {type(task).__name__}")
         except yaml.YAMLError as e:
@@ -203,6 +217,22 @@ class TaskManager:
                 if blocker.get("status") != "complete":
                     blocking.append(blocker_id)
         return len(blocking) > 0, blocking
+
+    def tasks_fingerprint(self) -> tuple:
+        """Cheap change-token for the whole task set: no YAML parsing.
+
+        A ``stat()`` sweep is ~100x cheaper than parsing every task file, so
+        pollers (the TUI refreshes on a 2s tick) can early-return on an
+        unchanged fingerprint instead of re-parsing the directory each time.
+        """
+        try:
+            return tuple(sorted(
+                (p.name, st.st_mtime_ns, st.st_size)
+                for p in self.get_tasks_dir().glob("*.task")
+                if (st := p.stat())
+            ))
+        except OSError:
+            return ()
 
     def get_all_tasks(self) -> list[dict[str, Any]]:
         """Return every task file as a parsed dict, sorted by ID."""

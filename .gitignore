@@ -1,2 +1,45 @@
-# Created by venv; see https://docs.python.org/3/library/venv.html
-*
+# NOTE: this file previously contained a single "*" — the .gitignore that
+# `python -m venv` drops into its own root, because this project directory
+# doubles as a virtualenv (see pyvenv.cfg, bin/, lib/, include/).
+#
+# Because `save` runs `git add --all`, that wildcard silently swallowed every
+# new file: 7 ryu_ai/ modules (commands, providers, trace, agent_templates,
+# setup_wizard, evalcli, claude_code_auth) and 11 test files were never
+# committed, while committed code imported them. A fresh clone was broken and
+# nothing warned about it. Keep this list targeted — never re-introduce "*".
+
+# ── virtualenv living in the repo root ──────────────────────────────
+/pyvenv.cfg
+/bin/
+/include/
+/lib/
+/lib64/
+/share/
+/venv/
+/.venv/
+
+# ── python build / cache artifacts ──────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.benchmarks/
+
+# ── local agent state (per-checkout, not shared) ────────────────────
+.ryu/scrollback/
+.ryu/trace/
+.ryu/logs/
+.ryu/system_prompt.txt
+.ryu/tui_settings.json
+
+# transient local state
+/.coverage
+/.ryu/audit.log
+/.ryu/agents/
+/.ryu/context/
+/lib64
+/props/

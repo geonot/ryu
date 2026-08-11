@@ -175,6 +175,40 @@
       "ts_created": "2026-08-10T21:52:42+00:00",
       "ts_accessed": "2026-08-10T21:52:42+00:00",
       "access_count": 0
+    },
+    "flaky_tui_process_message": {
+      "key": "flaky_tui_process_message",
+      "value": "tests/test_tui_process_message.py is SLOW (~134s for 7 tests) and LOAD-SENSITIVE/FLAKY. Failure mode: _tool_results() comes back empty -> \"assert ('one' in '')\". Root: _drive() awaits the @work worker then a single pilot.pause(); under CPU contention the tool-result append hasn't landed. Observed v269: with fix 7/7 pass; at baseline HEAD 3/7 FAILED in the same conditions; in-process repro loop 0/20 fail for BOTH. So it is pre-existing and timing-related, NOT caused by code changes. DO NOT run this file with a <200s timeout and conclude \"hang\" - it is merely slow. Real fix would be to await a settled condition (poll for tool_result) instead of a fixed pause.",
+      "kind": "pitfall",
+      "tags": [
+        "tests",
+        "flaky",
+        "tui",
+        "timing"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-11T01:52:43+00:00",
+      "ts_accessed": "2026-08-11T01:52:43+00:00",
+      "access_count": 0
+    },
+    "gitignore_wildcard_swallowed_sources": {
+      "key": "gitignore_wildcard_swallowed_sources",
+      "value": "v269: The repo root .gitignore contained a single \"*\" \u2014 written by `python -m venv` because the project dir doubles as a virtualenv (pyvenv.cfg, bin/, lib/, include/ all live at root). Because `save` runs `git add --all`, this SILENTLY swallowed every new file for many versions: 7 ryu_ai/ modules (commands, providers, trace, agent_templates, setup_wizard, evalcli, claude_code_auth) + 11 test files were never committed, while committed code (core.py, tui.py) imported them. A fresh clone was broken; nothing warned. Masked further because the editable install (pip install -e .) shadows sys.path, so imports resolve to the working tree even from a clean worktree \u2014 always verify with `test -f <worktree>/path`, NOT `python -c import`. Replaced with a targeted ignore list. CHECK `git status --porcelain -uall` after save; if untracked source appears, .gitignore is lying.",
+      "kind": "pitfall",
+      "tags": [
+        "git",
+        "save",
+        "gitignore",
+        "venv"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-11T01:52:54+00:00",
+      "ts_accessed": "2026-08-11T01:52:54+00:00",
+      "access_count": 0
     }
   }
 }

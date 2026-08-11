@@ -477,13 +477,31 @@ class SafeListView(ListView):
     ListItem that is no longer in the list, and stock Textual crashes with
     ``ValueError: list.index(x): x not in list``. Drop those stale clicks —
     the next click hits the fresh rows and works normally.
+
+    DOUBLE-DISPATCH PITFALL (this bit us badly — a click on a task "flashed"
+    the view open and shut again). Textual's ``_get_dispatch_methods`` walks
+    the *whole* MRO and invokes **every** class that defines the handler, so
+    overriding ``_on_list_item__child_clicked`` and calling ``super()`` runs
+    the base implementation TWICE: once via our super() call, once via the
+    MRO walk. Two ``Selected`` messages were posted per click, so any
+    toggle-style handler (open task → re-select closes it) instantly undid
+    itself and focus snapped back to the chat input.
+
+    The fix is ``event.prevent_default()``, which sets ``_no_default_action``
+    and makes the MRO walk stop before reaching ``ListView``. We therefore
+    must NOT call super() — we reimplement the (three-line) base behaviour
+    here instead. Regression test: test_tui_listview_dispatch.py.
     """
 
     def _on_list_item__child_clicked(self, event: ListItem._ChildClicked) -> None:
+        # Stop Textual invoking ListView's handler as well as ours.
+        event.prevent_default()
+        event.stop()
         if event.item not in self._nodes:
-            event.stop()
             return
-        super()._on_list_item__child_clicked(event)
+        self.focus()
+        self.index = self._nodes.index(event.item)
+        self.post_message(self.Selected(self, event.item, self.index))
 
 
 class PaneHeader(Horizontal):
@@ -1640,16 +1658,34 @@ class TaskPanel(Vertical):
         yield SafeListView(id="task-list")
 
     def refresh_tasks(self) -> None:
-        """Rebuild the list only when the on-disk task set actually changed."""
+        """Rebuild the list only when the on-disk task set actually changed.
+
+        Runs on a 2s poll tick on the UI thread, so the *unchanged* path must
+        be nearly free. It previously parsed every ``.task`` file through
+        pure-Python YAML before comparing signatures — ~25 ms per tick with 30
+        tasks, which is a visible stutter while typing. Now a stat()-only
+        fingerprint gates the parse, so the steady state costs ~0.2 ms.
+        """
         try:
             from ryu_ai.tasks import TaskManager
-            tasks = TaskManager().get_all_tasks()
+            tm = TaskManager()
+            fingerprint = tm.tasks_fingerprint()
         except Exception:
-            tasks = []
+            tm, fingerprint = None, ()
         # Width participates in the signature so a resize re-renders the rows
         # at the new truncation width instead of early-returning unchanged.
         avail = _pane_content_width(self)
-        sig = (avail, tuple((t["id"], t.get("status"), t.get("title")) for t in tasks))
+        # Fast path: nothing on disk changed and the pane is the same width.
+        if self._signature is not None and self._signature[0] == (avail, fingerprint):
+            return
+        try:
+            tasks = tm.get_all_tasks() if tm is not None else []
+        except Exception:
+            tasks = []
+        sig = (
+            (avail, fingerprint),
+            tuple((t["id"], t.get("status"), t.get("title")) for t in tasks),
+        )
         if sig == self._signature:
             return
         self._signature = sig
