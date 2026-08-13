@@ -75,8 +75,11 @@ global
   ctrl+b      file tree
   ctrl+e      toggle editor / conversation
   ctrl+n      new session      ctrl+tab  next session
+  alt+c       conversations: browse / restore saved history (alias f2)
   ctrl+,      settings (toggles in the main pane)   f1  this help
   esc         back to the conversation from any main-pane view
+  tab         cycle panes: chat input -> open file -> files -> tasks
+              -> agents  (chat content is never a tab stop)
   alt+h/alt+l narrower / wider right panel   (aliases f5 / f6)
   alt+j/alt+k previous / next open file      (aliases f7 / f8)
   alt+r       minimise / restore right column (alias f9)
@@ -1215,6 +1218,13 @@ class FileEditorPanel(Vertical):
         idx = max(self._index_of(self._current_id()), 0)
         self.activate(self._docs[(idx + delta) % len(self._docs)].eid)
 
+    def current_area(self):
+        """The EditorArea of the active document, or None. Used by the tab ring."""
+        try:
+            return self._area(self.current_doc)
+        except Exception:
+            return None
+
     def _focus_current(self) -> None:
         area = self._area(self.current_doc)
         if area is not None:
@@ -2089,13 +2099,18 @@ class ChatInput(TextArea):
         self.text = new_text
         self.move_cursor(self.document.end)
 
+    def complete_slash(self) -> bool:
+        """Run slash-command completion. Called by the app's Tab binding.
+
+        Tab is an app-level priority binding (it drives the pane focus ring),
+        so it never reaches this widget's key handler — the app delegates here
+        instead when the input holds a slash command.
+        """
+        return self._try_complete()
+
     async def _on_key(self, event) -> None:
-        # Tab completes slash commands; everywhere else it is left alone.
-        if event.key == "tab" and self.text.startswith("/"):
-            if self._try_complete():
-                event.prevent_default()
-                event.stop()
-                return
+        # NOTE: Tab does not arrive here — the app's priority binding claims it
+        # and calls complete_slash() when appropriate. See _tab_consumed_by_widget.
         if event.key not in ("tab", "shift+tab"):
             self._completion_cycle = []
         # shift+enter → insert a literal newline (multi-line input)
@@ -2270,6 +2285,104 @@ class FileFinderScreen(ModalScreen):
     def _open(self, rel: str) -> None:
         path = (self._root / rel).resolve()
         self.dismiss(path)
+
+
+class ConversationPickerScreen(ModalScreen):
+    """Alt+C / F2 — browse saved conversations and restore one.
+
+    Ryu starts fresh every run, so this is the way back to prior work. Each row
+    shows id, when it was last touched, size, and a derived one-line summary,
+    all read from the archive *index* — the heavy per-conversation payload is
+    only touched when you actually pick one.
+
+    Enter restores the highlighted conversation; ``d`` deletes it (with the
+    list rebuilt in place); esc dismisses.
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss_picker", "Close", priority=True),
+        Binding("down", "cursor_down", "Down", show=False),
+        Binding("up", "cursor_up", "Up", show=False),
+        Binding("enter", "restore_selected", "Restore", priority=True),
+        Binding("d", "delete_selected", "Delete", show=False),
+    ]
+
+    def __init__(self, store, active_id: str | None = None, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._store = store
+        self._active_id = active_id
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="conv-box"):
+            yield Static("Conversations — enter to restore, d to delete, esc to close",
+                         id="conv-title", markup=False)
+            yield ListView(id="conv-results")
+
+    def on_mount(self) -> None:
+        self._populate()
+        self.query_one("#conv-results", ListView).focus()
+
+    def _populate(self) -> None:
+        lv = self.query_one("#conv-results", ListView)
+        lv.clear()
+        try:
+            entries = self._store.list()
+        except Exception:
+            entries = []
+        if not entries:
+            item = ListItem(Label("No saved conversations yet.", markup=False))
+            lv.append(item)
+            return
+        for meta in entries:
+            mark = "●" if meta.id == self._active_id else " "
+            header = (
+                f"{mark} {meta.id:>3}  {meta.when()}  ({meta.age()} ago)  "
+                f"{meta.message_count} msgs  ~{meta.tokens:,} tok"
+            )
+            row = Vertical(
+                Static(header, markup=False, classes="conv-head"),
+                Static(f"     {meta.label()}", markup=False, classes="conv-summary"),
+                classes="conv-row",
+            )
+            item = ListItem(row)
+            item.conv_id = meta.id
+            lv.append(item)
+        lv.index = 0
+
+    def _selected_id(self) -> str | None:
+        lv = self.query_one("#conv-results", ListView)
+        item = lv.highlighted_child
+        return getattr(item, "conv_id", None) if item else None
+
+    @on(ListView.Selected, "#conv-results")
+    def _on_row_selected(self, event: ListView.Selected) -> None:
+        conv_id = getattr(event.item, "conv_id", None)
+        if conv_id:
+            self.dismiss(conv_id)
+
+    def action_cursor_down(self) -> None:
+        self.query_one("#conv-results", ListView).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        self.query_one("#conv-results", ListView).action_cursor_up()
+
+    def action_restore_selected(self) -> None:
+        conv_id = self._selected_id()
+        if conv_id:
+            self.dismiss(conv_id)
+
+    def action_delete_selected(self) -> None:
+        conv_id = self._selected_id()
+        if not conv_id:
+            return
+        try:
+            self._store.delete(conv_id)
+        except Exception:
+            pass
+        self._populate()
+
+    def action_dismiss_picker(self) -> None:
+        self.dismiss(None)
 
 
 # ── Curated monospace font catalogue ─────────────────────────────────────────
@@ -3642,6 +3755,62 @@ class RyuTUI(App):
         color: #00ff88;
     }
 
+    /* ── Ctrl+R conversation picker (modal) ──────────────────── */
+    ConversationPickerScreen {
+        align: center top;
+        background: #0a0a1288;
+    }
+
+    #conv-box {
+        width: 80%;
+        max-width: 120;
+        height: auto;
+        max-height: 80%;
+        margin: 4 0 0 0;
+        border: solid #00ff88;
+        background: #0e0e18;
+    }
+
+    #conv-title {
+        height: 1;
+        padding: 0 1;
+        background: #12121e;
+        color: #667;
+    }
+
+    #conv-results {
+        height: auto;
+        max-height: 24;
+        background: #0e0e18;
+        scrollbar-size: 1 1;
+    }
+
+    #conv-results > ListItem {
+        background: #0e0e18;
+        color: #888899;
+        padding: 0 1;
+    }
+
+    #conv-results > ListItem.--highlight {
+        background: #1a3328;
+    }
+
+    .conv-row {
+        height: auto;
+    }
+
+    .conv-head {
+        color: #c8c8d4;
+    }
+
+    #conv-results > ListItem.--highlight .conv-head {
+        color: #00ff88;
+    }
+
+    .conv-summary {
+        color: #667;
+    }
+
     /* ── Settings view (center pane) ─────────────────────────────── */
     SettingsView {
         width: 1fr;
@@ -3922,6 +4091,17 @@ class RyuTUI(App):
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
         Binding("ctrl+comma", "open_settings", "Settings", show=False, priority=True),
+        # NOT ctrl+r: that is the editor's "reload from disk", and the
+        # app-level priority pass runs before the focused widget, so binding it
+        # here would silently shadow reload. alt+c / f2 follow the established
+        # alt+<letter>-with-function-key-alias scheme.
+        Binding("alt+c", "open_conversations", "Conversations", show=False, priority=True),
+        Binding("f2", "open_conversations", "Conversations", priority=True),
+        # Tab / shift+tab walk an EXPLICIT ring of workspace regions (see
+        # _focus_ring) rather than Textual's default DOM-order walk over every
+        # focusable widget. Priority so they beat the Screen-level defaults.
+        Binding("tab", "focus_ring_next", "Next pane", show=False, priority=True),
+        Binding("shift+tab", "focus_ring_prev", "Prev pane", show=False, priority=True),
     ]
 
     # Right-column width bounds (cells).
@@ -4064,10 +4244,14 @@ class RyuTUI(App):
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
-        # Scrollback persistence: restore prior session history, then persist
-        # on a slow cadence (and again at quit).
-        self._restore_scrollback()
+        # Conversation archive. We deliberately do NOT replay history at
+        # startup: parsing a large transcript and mounting hundreds of widgets
+        # was the dominant cost of `on_mount`, and it silently reattached you
+        # to yesterday's context. Start fresh; restore on request with alt+c
+        # or /conversations. Legacy scrollback is folded into the archive once,
+        # off the startup path, so nothing is lost.
         self.set_interval(30.0, self._persist_scrollback)
+        self.call_after_refresh(self._import_legacy_scrollback)
         # Apply initial collapse state for the right-column panes.
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
@@ -4156,6 +4340,117 @@ class RyuTUI(App):
             self.call_after_refresh(lambda: self._safe_focus("#task-view"))
         elif view == "settings-view":
             self.call_after_refresh(lambda: self._safe_focus("#settings-view"))
+
+    # ── tab focus ring ──────────────────────────────────────────────────
+    # Textual's default tab handling walks every focusable widget in DOM
+    # order. That is wrong here for two reasons:
+    #
+    #   1. COST. Conversation blocks (MessageBlock / ToolOutput / SummaryCard)
+    #      subclass TextArea, which is focusable by default. A long session has
+    #      hundreds of them, so Tab crawled through the transcript one block at
+    #      a time — the "tabbing lags" symptom. It was not slow code; it was
+    #      hundreds of stops nobody wanted.
+    #   2. SEMANTICS. Tab should move between *regions of work*, not between
+    #      paragraphs of chat output.
+    #
+    # So we define the ring explicitly, in the order asked for:
+    #
+    #      chat input → [main pane, only if it holds an open file]
+    #                 → file picker → tasks → agent sessions → (wrap)
+    #
+    # The main pane is skipped whenever it is showing chat content, and
+    # right-column panes are skipped while collapsed or railed, so the ring
+    # only ever contains places you can actually do something.
+    _RING_PANES = (
+        ("files-panel", "#nav-tree"),
+        ("task-panel", "#task-list"),
+        ("agent-panel", "#agent-list"),
+    )
+
+    def _focus_ring(self) -> list:
+        """The widgets Tab cycles through, in order, given current UI state."""
+        ring: list = []
+
+        def _add(selector: str) -> None:
+            try:
+                widget = self.query_one(selector)
+            except Exception:
+                return
+            if widget.focusable:
+                ring.append(widget)
+
+        _add("#user-input")
+
+        # Main pane: only joins the ring when it is showing something you can
+        # edit or navigate — an open file, a task detail, settings, or an agent
+        # transcript. Plain conversation content is never a tab stop.
+        try:
+            current = self.query_one("#center", ContentSwitcher).current
+        except Exception:
+            current = None
+        if current == "editor":
+            editor = self.query_one("#editor", FileEditorPanel)
+            if editor.open_count:
+                area = editor.current_area()
+                if area is not None and area.focusable:
+                    ring.append(area)
+        elif current in ("task-view", "agent-view", "settings-view"):
+            _add(f"#{current}")
+
+        # Right column: file picker → tasks → agent sessions. A collapsed or
+        # railed pane contributes nothing.
+        if not self._rail:
+            for pane_id, selector in self._RING_PANES:
+                if self._collapsed_panes.get(pane_id, False):
+                    continue
+                _add(selector)
+        return ring
+
+    def _cycle_focus(self, step: int) -> None:
+        """Move focus by *step* positions around the ring."""
+        ring = self._focus_ring()
+        if not ring:
+            return
+        focused = self.focused
+        # Match on the focused widget or its nearest ring ancestor, so focus
+        # sitting on a child (e.g. a ListItem) still advances predictably.
+        index = None
+        for i, widget in enumerate(ring):
+            node = focused
+            while node is not None:
+                if node is widget:
+                    index = i
+                    break
+                node = node.parent
+            if index is not None:
+                break
+        target = ring[0] if index is None else ring[(index + step) % len(ring)]
+        target.focus()
+
+    def _tab_consumed_by_widget(self) -> bool:
+        """True when the focused widget owns Tab and we must not steal it.
+
+        App-level priority bindings are checked BEFORE the focused widget sees
+        the key, so without this the ring would swallow slash-command
+        tab-completion in the chat input.
+        """
+        focused = self.focused
+        if isinstance(focused, ChatInput):
+            # Completion only applies to a single-line slash command.
+            text = focused.text
+            return text.startswith("/") and "\n" not in text
+        return False
+
+    def action_focus_ring_next(self) -> None:
+        if self._tab_consumed_by_widget():
+            self.query_one("#user-input", ChatInput).complete_slash()
+            return
+        self._cycle_focus(1)
+
+    def action_focus_ring_prev(self) -> None:
+        if self._tab_consumed_by_widget():
+            return
+        self._cycle_focus(-1)
 
     def _safe_focus(self, selector: str) -> None:
         """Focus a center view once it has actually been revealed.
@@ -4863,53 +5158,56 @@ SummaryCard {{
             return None
 
     def _persist_scrollback(self) -> None:
-        """Write every session's render records to disk (best-effort)."""
-        if self.ryu is None:
-            return
-        d = self._scrollback_dir()
-        if d is None:
-            return
-        try:
-            for sess in self.ryu.sessions.ordered():
-                records = sess.scrollback if isinstance(sess.scrollback, list) else []
-                # Bound file size; drop live-widget backrefs via JSON round-trip.
-                payload = {
-                    "name": sess.name,
-                    "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "records": records[-self._SCROLLBACK_MAX_RECORDS:],
-                }
-                (d / f"session_{sess.id}.json").write_text(
-                    _json.dumps(payload, default=str)
-                )
-        except Exception:
-            pass  # persistence must never disturb the UI
+        """Archive the active conversation (best-effort, never disturbs the UI).
 
-    def _restore_scrollback(self) -> None:
-        """Load the main session's saved scrollback (called once at mount)."""
+        Writes through :class:`ConversationStore`, so the periodic autosave and
+        an explicit `/conversations save` update the *same* archive entry rather
+        than accumulating duplicates.
+        """
         if self.ryu is None:
             return
-        d = self._scrollback_dir()
-        if d is None:
-            return
-        path = d / "session_0.json"
-        if not path.exists():
-            return
         try:
-            payload = _json.loads(path.read_text())
-            records = payload.get("records") or []
-            if not records:
-                return
-            sess = self.ryu.sessions.get("0")
-            if sess is None or sess.scrollback:
-                return
-            sess.scrollback = records
-            sess.scrollback.append(
-                {"kind": "divider",
-                 "label": f"history restored ({payload.get('saved_at', '?')})"}
-            )
-            self._rebuild_conversation()
+            self.ryu.save_conversation()
         except Exception:
             pass
+
+    def _import_legacy_scrollback(self) -> None:
+        """One-shot migration of pre-archive scrollback into the store.
+
+        Deferred behind a refresh so it never sits on the startup critical
+        path — the old blob could be hundreds of KB.
+        """
+        if self.ryu is None:
+            return
+        try:
+            legacy = self.ryu.config.data_root / "scrollback"
+            if not (legacy / "session_0.json").exists():
+                return
+            conv_id = self.ryu.conversations.import_legacy_scrollback(legacy)
+            if conv_id:
+                self.notify(
+                    f"Previous history archived as conversation {conv_id} "
+                    "— alt+c to browse.",
+                    timeout=6.0,
+                )
+        except Exception:
+            pass
+
+    # ── conversation archive: restore ───────────────────────────────────
+    def _restore_conversation(self, conv_id: str) -> None:
+        """Load an archived conversation into the active session and repaint."""
+        if self._processing:
+            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
+            return
+        ok, msg = self.ryu.restore_conversation(conv_id)
+        if not ok:
+            self.notify(msg, severity="error", timeout=3.0)
+            return
+        self._show_view("conversation")
+        self._rebuild_conversation()
+        self._update_status()
+        self.notify(msg, timeout=3.0)
+        self.query_one("#user-input", ChatInput).focus()
 
     # ── session switching ───────────────────────────────────────────────
     def _rebuild_conversation(self) -> None:
@@ -5036,6 +5334,12 @@ SummaryCard {{
                 self._add_message(text, "user")
                 self._handle_session_command("/session " + _res.arg)
                 return
+            # /conversations is front-end owned for the same reason: restoring
+            # swaps the visible transcript, which must happen on the UI thread.
+            if _res.ok and _res.command.name == "conversations":
+                self._add_message(text, "user")
+                self._handle_conversation_command(_res.arg)
+                return
             self._add_message(text, "user")
             self._process_slash_command(text)
             return
@@ -5071,6 +5375,29 @@ SummaryCard {{
             self._add_message(f"Command error: {str(e)}", "assistant")
         finally:
             self._set_processing(False)
+
+    def _handle_conversation_command(self, arg: str) -> None:
+        """Front-end `/conversations` handler.
+
+        Bare `/conversations` opens the interactive picker (better than a wall
+        of text when you just want to get back somewhere). `restore` drives the
+        UI swap directly; everything else delegates to core and echoes.
+        """
+        parts = arg.split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not sub:
+            self.action_open_conversations()
+            return
+        if sub.isdigit():
+            sub, rest = "restore", sub
+        if sub in ("restore", "load", "open", "go"):
+            if not rest:
+                self.action_open_conversations()
+                return
+            self._restore_conversation(rest)
+            return
+        self._add_message(self.ryu._cmd_conversation(arg), "assistant")
 
     def _handle_session_command(self, text: str) -> None:
         """Front-end `/session` handler: list / new / switch / close / rename.
@@ -5111,6 +5438,26 @@ SummaryCard {{
             return
         from ryu_ai import commands as _cmdreg
         self._add_message(_cmdreg.help_text("session"), "assistant")
+
+    def action_open_conversations(self) -> None:
+        """Alt+C / F2 — browse saved conversations and restore one."""
+        if self.ryu is None:
+            return
+        # Capture the live conversation first so it appears in the picker and
+        # cannot be lost by restoring over it.
+        self._persist_scrollback()
+
+        def _picked(conv_id: str | None) -> None:
+            if conv_id:
+                self._restore_conversation(conv_id)
+
+        self.push_screen(
+            ConversationPickerScreen(
+                self.ryu.conversations,
+                active_id=self.ryu._active_conversation_id,
+            ),
+            _picked,
+        )
 
     def action_new_session(self) -> None:
         """Ctrl+N — spawn a fresh interactive session and focus it."""

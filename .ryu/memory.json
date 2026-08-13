@@ -209,6 +209,43 @@
       "ts_created": "2026-08-11T01:52:54+00:00",
       "ts_accessed": "2026-08-11T01:52:54+00:00",
       "access_count": 0
+    },
+    "model_aliases_global_pollution": {
+      "key": "model_aliases_global_pollution",
+      "value": "PITFALL (v270): Constructing an OpenRouter backend MUTATES PROCESS-GLOBAL STATE.\n\nryu_ai/backends.py:301 (OpenRouterBackend.__init__) does:\n    MODEL_ALIASES[\"openrouter\"] = dict(self.registry.aliases)\ni.e. it REPLACES the openrouter alias table from the on-disk model registry.\nmodels.py:84 does the same.\n\nConsequence for tests: any test that builds a real Ryu() with `backend:\nopenrouter` silently rewrites MODEL_ALIASES for the WHOLE pytest process.\nLater tests reading the static table then fail depending on file order, e.g.\ntests/test_slash_dispatch.py::test_fable_alias_exists_on_every_anthropic_backend\n-> \"openrouter has no fable alias\". Passes alone, fails when a TUI test that\nconstructs Ryu runs first. Easy to misdiagnose as \"my change broke it\".\n\nFIX pattern used in tests/test_tui_focus_ring.py `project` fixture:\n    from ryu_ai.config import MODEL_ALIASES\n    saved = {k: dict(v) for k, v in MODEL_ALIASES.items()}\n    ... yield ...\n    MODEL_ALIASES.clear(); MODEL_ALIASES.update(saved)\n\nAlso: a TUI test that touches app.ryu needs $HOME/.ryu/config.yml to exist\n(Config.load raises FileNotFoundError otherwise) \u2014 monkeypatch.setenv HOME to\ntmp_path and write a minimal config. chdir alone is NOT enough.",
+      "kind": "pitfall",
+      "tags": [
+        "tests",
+        "isolation",
+        "backends",
+        "openrouter",
+        "aliases"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-13T01:50:37+00:00",
+      "ts_accessed": "2026-08-13T01:50:37+00:00",
+      "access_count": 0
+    },
+    "tab_focus_ring_and_conversations_v270": {
+      "key": "tab_focus_ring_and_conversations_v270",
+      "value": "v270: Startup, tabbing, and conversation persistence.\n\n1. STARTUP (~13.4s -> ~2.2s). on_mount used to call _restore_scrollback(),\nwhich replayed the saved transcript. The 410KB JSON parsed in 3.7ms; the real\ncost was MOUNTING 400 render records as widgets = 11.3s. Ryu now starts fresh\nand never replays implicitly. Measure widget mounts, not file I/O.\n\n2. TAB RING (1060 stops -> 4). MessageBlock/ToolOutput/SummaryCard subclass\nTextArea (for ctrl+c copy), and TextArea is focusable by default, so Textual's\nstock tab walked the entire transcript. RyuTUI._focus_ring() defines an explicit\nring: chat input -> main pane (ONLY if editor/task-view/agent-view/settings,\nnever conversation) -> #nav-tree -> #task-list -> #agent-list. Collapsed/railed\npanes are excluded. Bound tab/shift+tab with priority=True.\n  GOTCHA: app-level priority bindings run BEFORE the focused widget's _on_key,\n  so binding tab at app level would kill slash-completion in ChatInput. Fixed\n  via _tab_consumed_by_widget() -> ChatInput.complete_slash().\n  GOTCHA: ctrl+r was ALREADY the editor's reload-from-disk; binding it at app\n  level with priority would silently shadow it. Conversation picker is alt+c\n  (alias f2), matching the alt+<letter>+function-key convention.\n\n3. CONVERSATIONS. New ryu_ai/conversations.py: ConversationStore writes\n.ryu/conversations/<id>.json + a light index.json, so /conversations list reads\nonly metadata (date/age/size/derived summary) and never opens a payload.\nRestore loads BOTH messages (model memory) and scrollback (visible transcript);\nrestoring either alone is a lie. Current conversation is archived before being\noverwritten. /conversations|/conv|/history; bare `/conversations 3` = restore.\nTUI intercepts the command (like /session) because restore repaints on the UI\nthread. Legacy scrollback/session_0.json migrated once, deferred via\ncall_after_refresh, guarded by a .imported MARKER file \u2014 renaming alone is not\nenough because an older build still running rewrites that blob every 30s.\n\nTests: tests/test_conversations.py (23), tests/test_tui_focus_ring.py (12).",
+      "kind": "decision",
+      "tags": [
+        "tui",
+        "focus",
+        "tab",
+        "startup",
+        "conversations",
+        "persistence"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-13T01:50:53+00:00",
+      "ts_accessed": "2026-08-13T01:50:53+00:00",
+      "access_count": 0
     }
   }
 }

@@ -1,4 +1,68 @@
 # Changelog
+- **[270]** Fast startup, pane-based tabbing, and an addressable conversation archive
+
+Four related fixes, all measured rather than guessed.
+
+**Startup: ~13.4s -> ~2.2s.** `on_mount` replayed the saved transcript before
+the UI was interactive. The 410KB blob parsed in 3.7ms — the cost was mounting
+400 render records as widgets: **11.3s**. Ryu now starts with a fresh
+conversation and never replays history implicitly.
+
+**Tabbing: 1060 stops -> 4.** `MessageBlock`/`ToolOutput`/`SummaryCard` all
+subclass `TextArea`, which is focusable by default, and Textual's stock Tab
+walks every focusable widget in DOM order — so Tab crawled through the
+transcript one paragraph at a time and reaching the file tree took ~1000
+presses. Tab now cycles an explicit ring of *work regions*:
+chat input -> main pane (**only** when it holds an open file/task/settings/agent
+view, never chat content) -> file tree -> tasks -> agent sessions.
+Collapsed and railed panes drop out of the ring. 20 hops = 3.6ms.
+Tab still completes slash commands in the chat input: the app-level priority
+binding delegates to `ChatInput.complete_slash()` rather than shadowing it.
+
+**Conversations are now saved by id and restored on request.** New
+`ryu_ai/conversations.py` stores each conversation as
+`.ryu/conversations/<id>.json` plus a lightweight `index.json`, so listing
+reads only metadata (date, age, size, derived summary) and never touches a
+payload. `/conversations` (aliases `/conv`, `/history`) lists, restores,
+saves, renames and deletes; `/conversations 3` is shorthand for restore.
+**alt+c** (alias **f2**) opens an interactive picker — *not* ctrl+r, which is
+already the editor's reload-from-disk and would have been silently shadowed by
+the app-level priority pass.
+
+Restore brings back **both** halves of the state — the API message history and
+the visible transcript — because restoring either alone yields a conversation
+the model cannot remember or a pane with no context behind it. The current
+conversation is archived first, so restoring never discards unsaved work.
+Pre-existing `scrollback/session_0.json` is migrated into the archive once, off
+the startup path, guarded by a marker file (an older build still running
+rewrites that blob on its own 30s timer, which would otherwise re-import
+duplicate history on every boot).
+
+Adds `tests/test_conversations.py` (23) and `tests/test_tui_focus_ring.py` (12).
+- **[269]** (2026-08-11 01:53) Fix task-selection flash + TUI poll lag; recover 18 files swallowed by a wildcard .gitignore
+
+Task clicks flashed open then shut: SafeListView overrode
+_on_list_item__child_clicked and called super(), but Textual dispatches every
+handler in the MRO, so the base ran twice and posted two Selected messages per
+click. Task rows toggle, so the second closed what the first opened and focus
+snapped back to the chat input. Fixed with prevent_default() + an inline
+reimplementation; the stale-click guard is preserved.
+
+Poll-tick lag: refresh_tasks parsed every .task file through pure-Python YAML
+before comparing signatures, so the "cheap" unchanged path cost ~25ms every 2s
+on the UI thread. Added a stat()-only tasks_fingerprint() to gate the parse and
+switched to CSafeLoader (0.82ms -> 0.09ms/file). Session.summary token counts
+are now memoized instead of re-serialising the conversation each tick.
+Measured: _refresh_panels 34.4ms -> 0.51ms per tick (67x).
+
+Root-caused a silent repo corruption along the way: .gitignore was a single "*"
+(written by venv, since the project root doubles as a virtualenv). Because save
+runs git add --all, 7 ryu_ai modules and 11 test files had never been committed
+while committed code imported them -- a fresh clone could not run. Replaced with
+a targeted ignore list and committed the missing sources.
+
+Adds tests/test_tui_listview_dispatch.py (13 tests). Each fix verified
+load-bearing by reverting it and observing the matching failures.
 - **[269]** Fix task-selection "flash" and TUI poll-tick lag; un-break .gitignore
 
 - **Task clicks flashed open then shut.** `SafeListView` overrode

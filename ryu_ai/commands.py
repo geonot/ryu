@@ -104,6 +104,33 @@ COMMANDS: list[Command] = [
             "TUI shortcuts: Ctrl+N new session, Ctrl+Tab cycle focus."
         ),
     ),
+    Command(
+        name="conversations",
+        group="session",
+        summary="Browse and restore saved conversations",
+        handler="_cmd_conversation",
+        usage="[list | restore <id> | save [name] | rename <id> <name> | delete <id>]",
+        aliases=("conversation", "conv", "convo", "history"),
+        subs=(
+            Sub("list", "Show saved conversations with date + summary", aliases=("ls",)),
+            Sub("restore", "Load a conversation by id", "restore <id>",
+                ("load", "open", "go")),
+            Sub("save", "Archive the current conversation", "save [name]", ("new",)),
+            Sub("rename", "Name a conversation", "rename <id> <name>", ("mv",)),
+            Sub("delete", "Delete a conversation", "delete <id>", ("rm", "del")),
+        ),
+        detail=(
+            "Ryu starts every run with a FRESH conversation — prior history is\n"
+            "never replayed implicitly. Past conversations are archived under\n"
+            ".ryu/conversations/ and addressed by a short id.\n\n"
+            "  /conversations           list them (date, age, size, summary)\n"
+            "  /conversations 3         restore id 3 (shorthand)\n"
+            "  /conversations save api  archive the current one under a name\n\n"
+            "Restoring brings back BOTH the model's message history and the\n"
+            "visible transcript, and archives the current conversation first so\n"
+            "nothing is lost. In the TUI, alt+c opens the conversation picker."
+        ),
+    ),
     # ── context ──────────────────────────────────────────────────────
     Command(
         name="context",

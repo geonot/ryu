@@ -31,6 +31,7 @@ dist/
 
 # ── local agent state (per-checkout, not shared) ────────────────────
 .ryu/scrollback/
+.ryu/conversations/
 .ryu/trace/
 .ryu/logs/
 .ryu/system_prompt.txt

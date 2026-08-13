@@ -20,6 +20,7 @@ from .agents import AgentOrchestrator
 from .backends import Backend, create_backend
 from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
 from .context import ContextManager
+from .conversations import ConversationStore
 from .memory import MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
@@ -112,6 +113,13 @@ class Ryu:
         # which session it is operating on. Session "0" ("main") is the
         # original primary and can never be closed.
         self.sessions = SessionManager(ContextManager(self.config, self.api))
+        # Archived conversations, addressed by short id. Startup no longer
+        # replays history implicitly — you begin fresh and restore on request
+        # (`/conversations restore <id>`), so nothing is loaded here.
+        self.conversations = ConversationStore(self.config.data_root / "conversations")
+        # Id of the archive entry the active session is being written back to,
+        # so repeated autosaves update one entry instead of spawning many.
+        self._active_conversation_id: str | None = None
         self.tool_executor = ToolExecutor(self)
         # Multi-agent orchestration: leader-dispatched parallel subagents
         self.orchestrator = AgentOrchestrator(self)
@@ -239,6 +247,114 @@ class Ryu:
             return f"Renamed session '{rn[0]}' to '{rn[1]}'."
         from . import commands as cmdreg
         return cmdreg.help_text("session")
+
+    # ── conversation archive ──────────────────────────────────────────
+    def save_conversation(self, name: str = "", scrollback: list | None = None) -> str | None:
+        """Archive the active session, updating its existing entry if any."""
+        sess = self.sessions.active
+        records = scrollback if scrollback is not None else sess.scrollback
+        try:
+            tokens = self.api.count_tokens_estimate(self.messages)
+        except Exception:
+            tokens = 0
+        conv_id = self.conversations.save(
+            messages=self.messages,
+            scrollback=records if isinstance(records, list) else [],
+            conv_id=self._active_conversation_id,
+            name=name,
+            session_name=sess.name,
+            tokens=tokens,
+        )
+        if conv_id:
+            self._active_conversation_id = conv_id
+        return conv_id
+
+    def restore_conversation(self, ref: str) -> tuple[bool, str]:
+        """Load an archived conversation into the ACTIVE session.
+
+        Restores both halves of the state: ``messages`` (so the model actually
+        remembers the conversation) and ``scrollback`` (so the front-end can
+        repaint it). The caller is responsible for the repaint.
+        """
+        conv = self.conversations.load(ref)
+        if conv is None:
+            return False, f"No conversation '{ref}'. Try /conversations list."
+        # Archive whatever is currently in the session before overwriting it,
+        # so restoring never silently destroys unsaved work.
+        if self.messages:
+            self.save_conversation()
+        sess = self.sessions.active
+        self.messages = list(conv.messages)
+        sess.scrollback = list(conv.scrollback)
+        self._active_conversation_id = conv.meta.id
+        # The context manager's eviction bookkeeping describes the old
+        # conversation; rebuild it against the restored one.
+        try:
+            self.context_mgr = ContextManager(self.config, self.api)
+        except Exception:
+            pass
+        return True, (
+            f"Restored conversation {conv.meta.id} "
+            f"({conv.meta.label()}) — {len(conv.messages)} messages."
+        )
+
+    def _cmd_conversation(self, arg: str) -> str:
+        """`/conversations` — list / restore / save / rename / delete archives."""
+        parts = arg.split(None, 1)
+        sub = parts[0].lower() if parts else "list"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        # Bare `/conversations 3` is a restore — the common case deserves the
+        # short spelling rather than requiring the verb.
+        if sub.isdigit():
+            sub, rest = "restore", sub
+
+        if sub in ("", "list", "ls"):
+            entries = self.conversations.list()
+            if not entries:
+                return "No saved conversations yet."
+            lines = ["Conversations:", ""]
+            for m in entries:
+                mark = "*" if m.id == self._active_conversation_id else " "
+                lines.append(
+                    f" {mark} {m.id:>3}  {m.when()}  ({m.age():>3} ago)  "
+                    f"{m.message_count:>3} msgs  ~{m.tokens:,} tok"
+                )
+                lines.append(f"        {m.label()}")
+            lines.append("")
+            lines.append("Restore with: /conversations restore <id>")
+            return "\n".join(lines)
+
+        if sub in ("restore", "load", "open", "go"):
+            if not rest:
+                return "Usage: /conversations restore <id>"
+            ok, msg = self.restore_conversation(rest)
+            return msg
+
+        if sub in ("save", "new"):
+            conv_id = self.save_conversation(name=rest)
+            if conv_id is None:
+                return "Nothing to save — this conversation is empty."
+            return f"Saved conversation {conv_id}." + (f" ({rest})" if rest else "")
+
+        if sub in ("rename", "mv"):
+            bits = rest.split(None, 1)
+            if len(bits) < 2:
+                return "Usage: /conversations rename <id> <name>"
+            if not self.conversations.rename(bits[0], bits[1]):
+                return f"No conversation '{bits[0]}'."
+            return f"Renamed conversation {bits[0]} to '{bits[1]}'."
+
+        if sub in ("delete", "rm", "del"):
+            if not rest:
+                return "Usage: /conversations delete <id>"
+            if not self.conversations.delete(rest):
+                return f"No conversation '{rest}'."
+            if rest == self._active_conversation_id:
+                self._active_conversation_id = None
+            return f"Deleted conversation {rest}."
+
+        from . import commands as cmdreg
+        return cmdreg.help_text("conversations")
 
     # ── cost tracking ─────────────────────────────────────────────────
     def _emit_trace(self, kind: str, **fields: Any) -> None:
