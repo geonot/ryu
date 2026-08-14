@@ -340,6 +340,25 @@
       "ts_created": "2026-08-14T18:45:56+00:00",
       "ts_accessed": "2026-08-14T18:45:56+00:00",
       "access_count": 0
+    },
+    "permissions_v276": {
+      "key": "permissions_v276",
+      "value": "v276: Tool permission layer (ryu_ai/permissions.py) \u2014 R1 from review.md roadmap.\n\nCAPABILITY MODEL: every tool classified read|state|write|exec|spawn in TOOL_CAPABILITIES; test_permissions.py enforces bijection with tools.json both directions. str_replace_based_edit_tool is input-sensitive: command=view \u2192 read, else write. Plugins may declare 'capability' in tool_definition(); unknown tools default to exec (fail conservative).\n\nMODES: yolo (DEFAULT \u2014 fully permissive, zero prompts, byte-for-byte historical behavior; user explicitly wants this kept first-class \"badass\" mode) | gated (write/exec/spawn ask approver; read/state always run) | plan (deny mutations outright).\n\nCHOKE POINT: single gate in ToolExecutor.exec_tool after arg validation. Covers TUI, CLI repl, sequence steps (they recurse into exec_tool), and subagent dispatch (agents.py:881 calls exec_tool). ToolExecutor.__init__ builds self.permissions = PermissionManager.from_config(config).\n\nAPPROVERS: TUI sets permissions.approver = RyuTUI._permission_approver (call_from_thread \u2192 ConfirmScreen modal \u2192 threading.Event; worker thread parks). CLI repl uses Ryu._terminal_approver (input()). allow_user_input=False leaves approver None \u2192 gated calls FAIL CLOSED with readable error.\n\nGRANTS: session_grants set (tool names + bash first-tokens, granted via 'allow_session' answer); persistent .ryu/permissions.yml with mode/allow_tools/allow_commands (prefix match). permissions.yml mode overrides config.permission_mode. /permissions slash command (mode|allow|revoke|persist) \u2014 deliberately NO tool for this so agent can't un-gate itself. CLI flags: --yolo/--gated/--plan/--permission-mode on both ryu and ryu-cli.\n\nPITFALL: tests building ToolExecutor via __new__ (test_new_features.py) bypass __init__ and must wire te.permissions manually.",
+      "kind": "decision",
+      "tags": [
+        "permissions",
+        "security",
+        "exec_tool",
+        "gating",
+        "yolo",
+        "roadmap"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T20:05:37+00:00",
+      "ts_accessed": "2026-08-14T20:05:37+00:00",
+      "access_count": 0
     }
   }
 }

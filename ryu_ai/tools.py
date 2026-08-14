@@ -51,6 +51,11 @@ class ToolExecutor:
         # names that collide with core tools, so this cannot silently
         # override `bash`/`save`; the dict update is a no-op for them.
         self._handlers.update(getattr(self.config, "plugin_handlers", {}) or {})
+        # ── Permission gate (single choke point for every caller) ─────
+        # TUI, CLI repl, sequence steps, and subagent dispatch all route
+        # through exec_tool, so this one gate covers the whole surface.
+        from .permissions import PermissionManager
+        self.permissions = PermissionManager.from_config(self.config)
 
     def _rebuild_tool_def_index(self) -> None:
         """Build O(1) name→tool_def lookup from config.tools.
@@ -465,6 +470,14 @@ class ToolExecutor:
                 self._last_error_call = (name, dict(inp))
                 self._audit_log(name, inp, err)
                 return err
+
+        # ── Permission gate (yolo mode short-circuits to None) ──────
+        denial = self.permissions.gate(name, inp, tool_def)
+        if denial is not None:
+            self._session_tool_errors += 1
+            self._last_error_call = (name, dict(inp))
+            self._audit_log(name, inp, denial)
+            return denial
 
         if tool_def and "composed" in tool_def:
             result = self._exec_composed_tool(tool_def, inp)

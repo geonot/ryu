@@ -178,6 +178,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
+| `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
 | `project_name`            | —               | Name of the current project                               |
 | `project_type`            | —               | Project type preset, e.g. `python`, `rust`, `node`, `go`, … |
 | `build_command` / `run_command` / `test_command` | — | Commands used by the `build` / `run` / `test` tools |
@@ -311,6 +312,31 @@ Guarantees worth knowing:
   `validate_tool_registry()` at startup; a handler that raises returns a normal
   `Error: ...` tool result the model can read and react to.
 - **Duplicate tool names are rejected**, with the first registration winning.
+
+## Permissions
+
+Every tool call passes through a single capability gate in
+`ToolExecutor.exec_tool` (`ryu_ai/permissions.py`). Tools are classified as
+`read` / `state` / `write` / `exec` / `spawn`, and three modes decide what
+runs:
+
+| Mode | Behavior |
+|---|---|
+| `yolo` | Everything runs, no prompts. **The default** — the classic fully-permissive harness, kept as a first-class mode. |
+| `gated` | `write`/`exec`/`spawn` tools prompt for approval (modal in the TUI, stdin in the CLI). `read`/`state` tools always run. Approve once, or grant for the session ("allow `pytest` this session"). |
+| `plan` | Read-only: mutations and execution are denied outright — the agent can inspect and plan but not touch. |
+
+Select at launch (`ryu --gated`, `ryu --plan`, `ryu --yolo`), in config
+(`permission_mode:`), or live via `/permissions mode <m>`. Session grants
+persist to `.ryu/permissions.yml` with `/permissions persist`; the file also
+supports `allow_tools:` and `allow_commands:` (command-prefix) allowlists
+that never prompt in gated mode.
+
+Two deliberate properties: there is **no tool** for changing permission
+mode — only the human-facing slash command and flags — so the agent can
+never un-gate itself; and in non-interactive contexts a gated call **fails
+closed** with a readable error instead of hanging. `sequence` steps and
+subagent tool calls route through the same gate, so nothing bypasses it.
 
 ## Slash commands
 

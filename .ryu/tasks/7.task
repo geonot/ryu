@@ -1,0 +1,15 @@
+title: 'R5: Git worktree isolation for parallel subagents'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T12:10:15'
+result: ''
+description: 'review.md §6 R5, §1.5. Each dispatched subagent gets its own git worktree;
+  the leader merges results. Converts FileClaimRegistry (agents.py:262-299) from advisory
+  to structural — kills the last-write-wins hazard where the conflict warning arrives
+  after the write. Also address: agent_dispatch blocks until all complete (a slow
+  agent stalls the batch); consider async dispatch beyond drive_start. DoD: parallel
+  dispatches operate in isolated worktrees; leader merge path tested including a deliberate
+  conflict.'

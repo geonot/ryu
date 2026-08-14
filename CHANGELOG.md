@@ -1,4 +1,5 @@
 # Changelog
+- **[276]** (2026-08-14 18:46) Add comprehensive v275 architecture review and competitive differentiation roadmap
 - **[275]** (2026-08-14 18:27) tasks 1-4: pin ruff config, tiktoken counting, tool plugin API, streaming responses
 - **[270]** (2026-08-13 01:51) Fast startup, pane-based tab ring, and an addressable conversation archive
 

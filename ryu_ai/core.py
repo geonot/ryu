@@ -129,6 +129,11 @@ class Ryu:
         # so repeated autosaves update one entry instead of spawning many.
         self._active_conversation_id: str | None = None
         self.tool_executor = ToolExecutor(self)
+        # Interactive terminal approver for gated permission mode. The TUI
+        # replaces this with its modal approver; non-interactive contexts
+        # (allow_user_input=False) leave it None so gated calls fail closed.
+        if allow_user_input:
+            self.tool_executor.permissions.approver = self._terminal_approver
         # Multi-agent orchestration: leader-dispatched parallel subagents
         self.orchestrator = AgentOrchestrator(self)
         # Surface any tools.json <-> handler-registry mismatches at startup
@@ -2002,6 +2007,72 @@ class Ryu:
         self.messages = []
         return f"Context cleared ({count} messages removed). Ready for a fresh conversation."
 
+    def _terminal_approver(self, request) -> str:
+        """stdin/stdout approval prompt for gated mode in the plain CLI repl.
+
+        The TUI overrides ``tool_executor.permissions.approver`` with a modal
+        version; this is the fallback for `ryu-cli` interactive sessions.
+        """
+        print(f"\n⚠ Permission request — {request.tool} ({request.capability})")
+        print(f"  {request.summary}")
+        try:
+            answer = input(
+                f"  [y]es once / [s]ession (allow '{request.session_grant}') / [N]o: "
+            ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "deny"
+        if answer in ("y", "yes"):
+            return "allow"
+        if answer in ("s", "session"):
+            return "allow_session"
+        return "deny"
+
+    def _cmd_permissions(self, arg: str) -> str:
+        """Show or change the tool permission mode / grants.
+
+        Usage:
+            /permissions                     show mode + grants
+            /permissions mode <yolo|gated|plan>
+            /permissions allow <tool-or-command>
+            /permissions revoke <grant>
+            /permissions persist
+        """
+        from .permissions import MODES
+        pm = self.tool_executor.permissions
+        parts = arg.strip().split(None, 1)
+        verb = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not verb:
+            return pm.describe()
+        if verb == "mode":
+            mode = rest.lower()
+            if mode not in MODES:
+                return f"Unknown mode '{rest}'. Valid: {', '.join(MODES)}"
+            pm.mode = mode
+            self.config.permission_mode = mode
+            extra = ""
+            if mode == "yolo":
+                extra = "  (full permissive — no prompts, classic behavior)"
+            return f"Permission mode set to: {mode}{extra}"
+        if verb == "allow":
+            if not rest:
+                return "Usage: /permissions allow <tool-name or command-prefix>"
+            pm.session_grants.add(rest)
+            return f"Session grant added: {rest}  (persist with /permissions persist)"
+        if verb == "revoke":
+            if rest in pm.session_grants:
+                pm.session_grants.discard(rest)
+                return f"Session grant revoked: {rest}"
+            if rest in pm.allow_tools or rest in pm.allow_commands:
+                pm.allow_tools.discard(rest)
+                pm.allow_commands = [c for c in pm.allow_commands if c != rest]
+                pm.persist()
+                return f"Persistent grant revoked: {rest}"
+            return f"No grant named '{rest}'."
+        if verb == "persist":
+            return pm.persist()
+        return f"Unknown subcommand '{verb}'. See /help permissions."
+
     def _cmd_danger(self, arg: str) -> str:
         """Show or change the dangerous command policy.
 
@@ -2809,7 +2880,24 @@ def main():
                              "agent directs a Worker agent until the goal is met")
     parser.add_argument("--rounds", dest="rounds", type=int, default=20,
                         help="Max Driver<->Worker rounds in auto-driver mode (default 20)")
+    parser.add_argument("--permission-mode", dest="permission_mode",
+                        choices=["yolo", "gated", "plan"], default=None,
+                        help="Tool permission mode (default: yolo — fully permissive)")
+    parser.add_argument("--yolo", action="store_const", const="yolo",
+                        dest="permission_mode",
+                        help="Full permissive mode: no approval prompts (default)")
+    parser.add_argument("--gated", action="store_const", const="gated",
+                        dest="permission_mode",
+                        help="Prompt for approval on write/exec/spawn tools")
+    parser.add_argument("--plan", action="store_const", const="plan",
+                        dest="permission_mode",
+                        help="Read-only planning mode: deny mutations")
     args = parser.parse_args()
+
+    def _apply_permission_mode(r: Ryu) -> None:
+        if args.permission_mode:
+            r.config.permission_mode = args.permission_mode
+            r.tool_executor.permissions.mode = args.permission_mode
 
     if args.auto_goal:
         from .autodrive import run_auto_drive
@@ -2819,6 +2907,7 @@ def main():
             print("Error: --auto requires a goal")
             sys.exit(2)
         r = Ryu(allow_user_input=False)
+        _apply_permission_mode(r)
 
         def _on_turn(turn):
             label = "DRIVER" if turn.speaker == "driver" else "WORKER"
@@ -2837,9 +2926,11 @@ def main():
     elif args.exec_cmd:
         prompt = " ".join(args.exec_cmd)
         r = Ryu(allow_user_input=False)
+        _apply_permission_mode(r)
         r.send_user_message(prompt)
     else:
         r = Ryu()
+        _apply_permission_mode(r)
         r.repl()
 
 

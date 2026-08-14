@@ -1,57 +1,24 @@
-title: tiktoken-based token counting for OpenRouter and Google backends
+title: 'R1: Permission & approval system (gate exec_tool)'
 status: complete
-atomic: true
-priority: low
+atomic: false
+priority: high
 blocked_by: []
-created_at: '2026-08-08T20:10:48'
-updated_at: '2026-08-14T11:10:27'
-result: 'Added tiktoken-based counting for OpenRouter + Google. Implementation: Backend._get_tiktoken_encoder()
-  lazily loads and caches cl100k_base as CLASS state (also caches the failure via
-  _tiktoken_failed, else a missing package costs an ImportError per call); Backend.count_tokens_local()
-  encodes or falls back. Both backends override count_tokens_estimate() rather than
-  count_tokens() — deliberate, since neither provider has a counting endpoint, so
-  overriding the estimate upgrades ALL call sites including per-turn eviction scoring
-  in ContextManager.index_turns, not just the cached whole-conversation path. Declared
-  [project.optional-dependencies] tokenizers = ["tiktoken>=0.5"]; documented in README.
-
-
-  FOUND+FIXED A REAL BUG while testing: count_tokens_local()''s fallback originally
-  called self.count_tokens_estimate(), which subclasses override to call count_tokens_local()
-  -> infinite mutual recursion on every machine WITHOUT tiktoken (i.e. the default
-  install). Now calls Backend.count_tokens_estimate(self, ...) explicitly; pinned
-  by test_no_infinite_recursion_when_tiktoken_missing.
-
-
-  CORRECTED THE TASK''S PREMISE: measured, the heuristic does NOT uniformly over-count
-  15-30% on JSON. It over-counts prose +23%, tools.json +16%, context.py +10%, but
-  UNDER-counts git diffs -9%, python code -18%, CJK -47%. Under-counting is the dangerous
-  direction (real overflow, not just premature eviction) — that, not the JSON over-count,
-  is the actual justification. Also noted cl100k_base is GPT-4''s tokenizer while
-  OpenRouter proxies Llama/Qwen and Gemini uses SentencePiece, so this stays a calibrated
-  approximation; documented in docstrings + README.
-
-
-  14 tests in tests/test_token_counting.py cover both paths (exact-match vs encoder,
-  differs-from-heuristic, non-ASCII correction, encoder caching, ImportError fallback,
-  failure caching, encode-exception fallback, recursion guard, other backends unaffected).
-  ~0.9ms/call. Full suite green, ruff clean.'
-description: 'Replace the character-based 1.18x token heuristic on OpenRouter and
-  Google backends with a tiktoken counter. The heuristic over-counts by 15-30% on
-  JSON-heavy tool output, causing premature context eviction.
-
-
-  Implementation:
-
-  1. Add `tiktoken` as an optional dependency in pyproject.toml under [project.optional-dependencies]
-  as `tokenizers = ["tiktoken"]`.
-
-  2. Add a `count_tokens` override to OpenRouterBackend and GoogleBackend that loads
-  `tiktoken.get_encoding("cl100k_base")` lazily and caches the encoder.
-
-  3. Fall back to the existing character heuristic when tiktoken is not installed,
-  so the dependency stays optional.
-
-
-  Done when: token counts for the two backends come from tiktoken where available,
-  the character heuristic remains as a fallback, and tests cover both the tiktoken
-  path and the fallback path.'
+created_at: '2026-08-14T12:10:14'
+updated_at: '2026-08-14T13:05:47'
+result: 'Shipped ryu_ai/permissions.py: capability model (read/state/write/exec/spawn)
+  covering all 48 tools with bijection-enforced tests; three modes — yolo (DEFAULT,
+  fully permissive, byte-for-byte historical behavior per user request), gated (approval
+  prompts for write/exec/spawn via TUI modal or CLI stdin, session grants, persistent
+  .ryu/permissions.yml allowlists), plan (read-only). Single choke point in ToolExecutor.exec_tool
+  covers TUI/CLI/sequence/subagents. /permissions slash command + --yolo/--gated/--plan
+  flags on both entrypoints. No tool can change the mode (agent cannot un-gate itself);
+  gated fails closed without an approver. 26 new tests; full suite 732 passing.'
+description: 'Highest priority adoption blocker (review.md §6 R1, §3.1). Build a capability
+  model per tool (read/write/exec/network/spawn) with modes: auto (current), gated
+  (prompt on write/exec/network), plan (read-only), yolo. Single choke point: wrap
+  ToolExecutor.exec_tool — all three TUI call sites (tui.py:5663/5670/5694) already
+  route through it. Add session-scoped grants (''allow pytest this session''), persistent
+  per-project allowlists in .ryu/permissions.yml, and a command ALLOWLIST mode replacing
+  the 17-entry regex blocklist as recommended default. Reuse the existing (currently
+  unused for this) ConfirmScreen. DoD: gated mode prompts before any write/exec/network
+  tool; plan mode blocks mutations; allowlist mode enforced; tests cover all modes.'

@@ -1,0 +1,13 @@
+title: 'R7: Lazy tool schemas — cut token floor to <3k'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T12:10:15'
+result: ''
+description: 'review.md §6 R7, §1.2. tools.json is ~7,773 tokens ≈ 5.7% of the 180k
+  budget before any work; MCP (task 4) will multiply it. Ship a ~12-tool core set
+  always loaded; load remaining schemas on demand via tool_help-style progressive
+  disclosure. Target: <3,000-token floor. DoD: measured floor <3k tokens; agent can
+  still discover and invoke every tool; eval guard scenarios still pass.'

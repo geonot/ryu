@@ -1,0 +1,14 @@
+title: 'R4: Publish benchmarks (SWE-bench, Terminal-Bench, context-manager A/B)'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T12:10:15'
+result: ''
+description: 'review.md §6 R4, §2c, Appendix gap #2. Run SWE-bench Verified and Terminal-Bench;
+  add an internal ''self-modification success rate'' metric. Publish harness AND failures.
+  Crucially: benchmark the context manager specifically — show cache-aware contiguous
+  eviction beats naive eviction on cost and cache-hit rate over a 200-turn session.
+  That is the single strongest marketing asset available. DoD: reproducible benchmark
+  harness in-repo, numbers in README with methodology.'

@@ -489,6 +489,32 @@ COMMANDS: list[Command] = [
         usage="[allow | warn | block]",
     ),
     Command(
+        name="permissions",
+        group="system",
+        summary="Tool permission mode and allowlists",
+        handler="_cmd_permissions",
+        usage="[mode yolo|gated|plan] [allow <tool-or-cmd>] [revoke <grant>] [persist]",
+        aliases=("perms", "perm"),
+        subs=(
+            Sub("mode", "set the permission mode", usage="mode <yolo|gated|plan>"),
+            Sub("allow", "grant a tool or command prefix for this session", usage="allow <tool-or-command>"),
+            Sub("revoke", "remove a session grant", usage="revoke <grant>"),
+            Sub("persist", "write mode + grants to .ryu/permissions.yml"),
+        ),
+        detail=(
+            "Capability-gated tool approval. Modes:\n"
+            "  yolo   — everything runs, no prompts (the classic fully\n"
+            "           permissive harness; the default — kept first-class)\n"
+            "  gated  — write/exec/spawn tools prompt for approval;\n"
+            "           read/state tools always run\n"
+            "  plan   — read-only: mutations and exec are denied outright\n"
+            "\n"
+            "Deliberately human-only: there is no tool for this, so the\n"
+            "agent can never un-gate itself. Session grants clear on\n"
+            "restart; `persist` writes them to .ryu/permissions.yml."
+        ),
+    ),
+    Command(
         name="reload",
         group="system",
         summary="Reinstall ryu from source and restart in place",

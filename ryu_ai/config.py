@@ -430,6 +430,11 @@ class Config:
     api_connect_timeout: float = 30.0
     api_write_timeout: float = 120.0
     dangerous_commands: str = "warn"  # warn | block | allow
+    # ── tool permission gating (permissions.py) ──────────────────────
+    # yolo (default: everything runs, no prompts — the classic fully
+    # permissive harness) | gated (write/exec/spawn prompt for approval)
+    # | plan (read-only). .ryu/permissions.yml `mode:` overrides this.
+    permission_mode: str = "yolo"
     # ── packages (named config bundles) ──────────────────────────────
     packages: dict[str, Package] = field(default_factory=dict)
     default_package: str = ""

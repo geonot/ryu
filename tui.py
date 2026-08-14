@@ -4113,6 +4113,11 @@ class RyuTUI(App):
         self._startup_error: str | None = None
         try:
             self.ryu: Ryu | None = Ryu()
+            # Route gated-permission approval prompts through a modal.
+            # exec_tool runs in a worker thread (asyncio.to_thread), so the
+            # approver marshals to the UI thread and blocks the worker on a
+            # threading.Event until the user answers.
+            self.ryu.tool_executor.permissions.approver = self._permission_approver
         except Exception as e:
             self.ryu = None
             self._startup_error = str(e)
@@ -5844,6 +5849,49 @@ SummaryCard {{
 
         return self._input_response if self._input_response else "(empty response)"
 
+    def _permission_approver(self, request) -> str:
+        """Blocking approver bridging the tool worker thread to a modal.
+
+        Called on the exec_tool worker thread (never the UI thread — yolo
+        mode short-circuits before this, and the UI thread never runs
+        exec_tool directly). Pushes a ConfirmScreen via call_from_thread
+        and parks the worker on a threading.Event until answered.
+        Escape/cancel maps to deny (fail closed).
+        """
+        import threading as _threading
+
+        done = _threading.Event()
+        answer: list[str] = ["deny"]
+
+        def _show() -> None:
+            def _answered(choice: str | None) -> None:
+                mapping = {"allow": "allow", "session": "allow_session"}
+                answer[0] = mapping.get(choice or "", "deny")
+                done.set()
+
+            try:
+                self.push_screen(
+                    ConfirmScreen(
+                        f"Permission: {request.tool} ({request.capability})",
+                        request.summary,
+                        [
+                            ("allow", "Allow once"),
+                            ("session", f"Allow '{request.session_grant}' this session"),
+                            ("deny", "Deny"),
+                        ],
+                    ),
+                    _answered,
+                )
+            except Exception:
+                done.set()  # UI unavailable → deny
+
+        try:
+            self.call_from_thread(_show)
+        except Exception:
+            return "deny"
+        done.wait()
+        return answer[0]
+
 def main() -> None:
     import argparse
 
@@ -5852,14 +5900,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Ryu AI agent")
     parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
                         help="Execute a command non-interactively and exit")
+    parser.add_argument("--permission-mode", dest="permission_mode",
+                        choices=["yolo", "gated", "plan"], default=None,
+                        help="Tool permission mode (default: yolo — fully permissive)")
+    parser.add_argument("--yolo", action="store_const", const="yolo",
+                        dest="permission_mode",
+                        help="Full permissive mode: no approval prompts (default)")
+    parser.add_argument("--gated", action="store_const", const="gated",
+                        dest="permission_mode",
+                        help="Prompt for approval on write/exec/spawn tools")
+    parser.add_argument("--plan", action="store_const", const="plan",
+                        dest="permission_mode",
+                        help="Read-only planning mode: deny mutations")
     args = parser.parse_args()
 
     if args.exec_cmd:
         prompt = " ".join(args.exec_cmd)
         r = RyuCLI(allow_user_input=False)
+        if args.permission_mode:
+            r.config.permission_mode = args.permission_mode
+            r.tool_executor.permissions.mode = args.permission_mode
         r.send_user_message(prompt)
     else:
         app = RyuTUI()
+        if args.permission_mode and app.ryu is not None:
+            app.ryu.config.permission_mode = args.permission_mode
+            app.ryu.tool_executor.permissions.mode = args.permission_mode
         app.run()
 
 

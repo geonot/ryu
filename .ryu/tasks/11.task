@@ -1,0 +1,32 @@
+title: Harness hygiene fixes from review §3 leaks
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-08-14T12:10:26'
+updated_at: '2026-08-14T12:10:26'
+result: ''
+description: 'Bundle of smaller concrete fixes review.md identified outside the R-roadmap:
+
+  1. Invert tiktoken default (§3.2): accurate token counting should be the default
+  install, heuristic the fallback — under-counting causes real context overflow.
+
+  2. finish post-install verification (§1.4, §3.3): after pip install -e ., run the
+  import smoke against the INSTALLED package; auto-rollback to the pre-upgrade tag
+  on failure. Record model version in commit metadata (non-determinism gap).
+
+  3. Expand eval guard beyond 7 scenarios (§3.3): add eviction-under-pressure, agent
+  dispatch, and streaming scenarios so a self-modification corrupting eviction cannot
+  ship green.
+
+  4. Fix OpenRouter ctor mutating process-global MODEL_ALIASES (backends.py:301) —
+  recorded pitfall, breaks test isolation.
+
+  5. Effort blocks: add timeout/auto-close for unclosed efforts that pin files forever
+  (§2a).
+
+  6. Structural: stop project dir doubling as its own virtualenv (venv wrote wildcard
+  .gitignore, swallowed 18 files v269); document or relocate venv.
+
+  DoD: each item fixed with a regression test, or explicitly split into its own task
+  if larger than expected.'

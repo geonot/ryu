@@ -1,0 +1,14 @@
+title: 'R9: LSP integration (definitions, references, diagnostics, rename)'
+status: pending
+atomic: false
+priority: low
+blocked_by:
+- '8'
+created_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T12:10:15'
+result: ''
+description: 'review.md §6 R9. Real go-to-definition, find-references, diagnostics,
+  rename via LSP. file_overview.py already does AST work — natural extension point.
+  This is the axis Cursor/Kilo actually win on. DoD: at least pyright/pylsp wired
+  for Python with lsp_definition/lsp_references/lsp_diagnostics tools; graceful degradation
+  when no server installed.'
