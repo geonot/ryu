@@ -246,6 +246,25 @@
       "ts_created": "2026-08-13T01:50:53+00:00",
       "ts_accessed": "2026-08-13T01:50:53+00:00",
       "access_count": 0
+    },
+    "ruff_config_pinned_v271": {
+      "key": "ruff_config_pinned_v271",
+      "value": "v271: pyproject.toml now pins [tool.ruff]. Before, there was NO [tool.ruff] section, so ruff 0.16 enabled ~414 rules by default -> 407 findings, 243 of them stylistic (177 BLE001 blind-except, 66 S110 try-except-pass). CRITICAL: ToolExecutor._exec_finish (ryu_ai/tools.py ~line 1623) gates every commit on `ruff check .` returning 0, so an unpinned ruleset HARD-BLOCKS the finish/release path, and any `pip install -U ruff` can re-block it.\n\nPinned config: select = [E4,E7,E9,F,I,UP,B,C4,PIE]; ignore = [UP035, B008]; exclude = [bin,include,lib,lib64,venv,.ryu,props,examples] because THE REPO ROOT DOUBLES AS A VIRTUALENV (pyvenv.cfg present) and ruff would otherwise lint site-packages; per-file-ignores {\"tests/*\": [\"E402\"]} for the pytest.importorskip()-before-import pattern.\n\nDeliberately NOT selected: BLE/BLE001/S110 \u2014 broad `except Exception` around optional backend imports and Textual widget lookups is INTENTIONAL in this codebase. Do not \"fix\" them.\n\nPITFALL found while fixing: B905 zip(strict=True) is WRONG for pairwise-slide idioms like zip(scores, scores[1:]) \u2014 unequal length is the point. That site carries a `# noqa: B905`. The two zips in agents.py:519/537 ARE genuinely 1:1 (futures/results built one-per-job) so strict=True is correct there and now asserts the invariant.\n\nGuardrail: tests/test_lint_config.py (6 tests) locks the ruleset \u2014 asserts [tool.ruff] exists, select is explicit and keeps F/E4/E7/E9, BLE/S110/ALL stay out, venv dirs excluded, tests/* E402 ignore, and that `ruff check .` actually exits 0.",
+      "kind": "decision",
+      "tags": [
+        "ruff",
+        "lint",
+        "finish",
+        "pyproject",
+        "ci",
+        "venv"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T18:04:59+00:00",
+      "ts_accessed": "2026-08-14T18:04:59+00:00",
+      "access_count": 0
     }
   }
 }

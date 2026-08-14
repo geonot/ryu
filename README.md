@@ -60,9 +60,23 @@ pip install -e .
 
 # With development tooling (pytest, ruff, mypy)
 pip install -e ".[dev]"
+
+# With accurate local token counting (tiktoken)
+pip install -e ".[tokenizers]"
 ```
 
 Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual[syntax]`, `pyperclip`.
+
+**Optional extra — `tokenizers`.** The OpenRouter and Google backends have no
+provider-side token-counting endpoint, so by default they estimate context
+usage with a ~4-chars-per-token heuristic. That heuristic over-counts JSON and
+schema payloads by ~16% and, more dangerously, *under*-counts source code by
+~18% and CJK text by ~47% — under-counting causes real context overflow rather
+than merely premature eviction. Installing `tiktoken` switches both backends to
+the `cl100k_base` encoder (~0.9 ms per call, encoder cached per process). It
+remains an approximation, since OpenRouter proxies Llama/Qwen/DeepSeek and
+Gemini uses SentencePiece, but a far better calibrated one. Without the extra
+everything still works, just on the heuristic.
 
 This installs five console entry points:
 

@@ -43,6 +43,12 @@ filterwarnings = [
 ]
 
 [project.optional-dependencies]
+# Accurate local token counting for backends with no provider-side counting
+# endpoint (OpenRouter, Google). Optional: without it those backends fall
+# back to the ~4-chars-per-token heuristic.
+tokenizers = [
+    "tiktoken>=0.5",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
