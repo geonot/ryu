@@ -302,6 +302,25 @@
       "ts_created": "2026-08-14T18:15:23+00:00",
       "ts_accessed": "2026-08-14T18:15:23+00:00",
       "access_count": 0
+    },
+    "streaming_v274": {
+      "key": "streaming_v274",
+      "value": "v274: Streaming responses (ryu_ai/backends.py + tui.py).\n\nAPI: Backend.stream_message(messages, system, tools_override, on_token) + Backend.supports_streaming(). DEFAULT stream_message is NON-streaming \u2014 calls send_message and fires on_token once with concatenated text \u2014 so every backend works via this method unchanged. Real streaming only on _AnthropicNativeBackend (=> claude-code AND anthropic-aws); OpenRouter/Google/Bedrock/compat inherit the default.\n\nTHE CRITICAL RULE: only TEXT deltas go to on_token. The returned dict is built by running stream.get_final_message() through the SAME _to_ryu_response() the blocking path uses. NEVER reassemble tool_use blocks from partial JSON deltas \u2014 that is precisely where hand-rolled streaming breaks tool_use/tool_result pairing. Verified live: a streamed tool turn returned an intact toolu_ id + parsed input.\n\n_with_retries(perform, messages, system, tools_override): send_message's retry loop was extracted into this shared driver so streaming inherits IDENTICAL auth-refresh/429/502/connection handling. Add new send paths through it, never duplicate the loop. NOTE: a mid-stream failure may retry the WHOLE request, so on_token output is PROVISIONAL until stream_message returns; the returned dict is the source of truth.\n\nTUI PITFALLS (both cost a bug, both now have tests):\n1. DUPLICATE TEXT \u2014 _handle_response re-renders text blocks from the final response, which the stream already rendered. It now takes streamed=bool and suppresses ONLY that first response's text, resetting the flag each loop iteration (continuations are streamed separately and set it themselves).\n2. SCROLLBACK SPAM \u2014 record scrollback ONCE in _end_stream, never per token, else hundreds of partial duplicates land in the persisted transcript. _end_stream also REMOVES the placeholder block when nothing streamed (pure tool_use turn) so no empty bordered block is left.\non_token fires on the worker thread -> must hop via self.app.call_from_thread(self._append_stream, chunk). Errors call _discard_stream().\n\nBoth send sites stream: initial turn AND the tool-loop continuation (where most agentic text appears). Tests: tests/test_streaming.py (13).",
+      "kind": "decision",
+      "tags": [
+        "streaming",
+        "backends",
+        "tui",
+        "anthropic",
+        "tool-pairing",
+        "retries"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T18:26:52+00:00",
+      "ts_accessed": "2026-08-14T18:26:52+00:00",
+      "access_count": 0
     }
   }
 }
