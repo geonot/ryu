@@ -1,4 +1,34 @@
 # Changelog
+- **[270]** (2026-08-13 01:51) Fast startup, pane-based tab ring, and an addressable conversation archive
+
+Startup ~13.4s -> ~2.2s: on_mount replayed the saved transcript before the UI
+was interactive. The 410KB blob parsed in 3.7ms — the cost was mounting 400
+render records as widgets (11.3s). Ryu now starts fresh and never replays
+history implicitly.
+
+Tab: 1060 stops -> 4. MessageBlock/ToolOutput/SummaryCard subclass TextArea
+(for ctrl+c copy) and TextArea is focusable by default, so Textual's stock tab
+walked the whole transcript. Tab now cycles an explicit ring of work regions:
+chat input -> main pane (only when it holds an open file/task/settings/agent
+view, never chat content) -> file tree -> tasks -> agent sessions. Collapsed
+and railed panes drop out. Tab still completes slash commands: the app-level
+priority binding delegates to ChatInput.complete_slash() instead of shadowing
+it. Picker is alt+c/f2, not ctrl+r — that is already editor reload-from-disk.
+
+New ryu_ai/conversations.py: conversations saved by id under
+.ryu/conversations/<id>.json with a light index.json, so listing reads only
+metadata (date, age, size, derived summary) and never opens a payload.
+/conversations (aliases /conv, /history) lists/restores/saves/renames/deletes;
+/conversations 3 is shorthand for restore. Restore brings back both the API
+message history and the visible transcript, and archives the current
+conversation first so nothing is lost. Legacy scrollback is migrated once, off
+the startup path, guarded by a marker file (an older build still running
+rewrites that blob every 30s).
+
+Adds tests/test_conversations.py (23) and tests/test_tui_focus_ring.py (12).
+The latter also restores MODEL_ALIASES around each test: constructing an
+OpenRouter backend replaces that table process-wide, which broke unrelated
+tests depending on file order.
 - **[270]** Fast startup, pane-based tabbing, and an addressable conversation archive
 
 Four related fixes, all measured rather than guessed.

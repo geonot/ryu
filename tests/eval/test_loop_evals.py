@@ -22,7 +22,6 @@ from .conftest import (
     tool_use,
 )
 
-
 # ── scenario 1: bash exec + output capture ────────────────────────────────
 
 def test_eval_bash_roundtrip(eval_ryu):

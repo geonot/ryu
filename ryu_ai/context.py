@@ -756,7 +756,7 @@ class ContextManager:
             first_text = first_content
 
         # ── High-value preserved categories ──────────────────────────────
-        if first_text.startswith("[COMPACTION CONTEXT]") or first_text.startswith("[CRASHOVER"):
+        if first_text.startswith(("[COMPACTION CONTEXT]", "[CRASHOVER")):
             return "compaction"
 
         # Task focus reset: contains architectural intent worth preserving

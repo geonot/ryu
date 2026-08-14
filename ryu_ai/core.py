@@ -5,20 +5,28 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import time
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import yaml
 
 from .agents import AgentOrchestrator
 from .backends import Backend, create_backend
-from .config import BACKEND_NAMES, BEDROCK_GEOGRAPHIES, BEDROCK_REGIONS, MODEL_ALIASES, PROJECT_TYPE_PRESETS, Config, Package
+from .config import (
+    BACKEND_NAMES,
+    BEDROCK_GEOGRAPHIES,
+    BEDROCK_REGIONS,
+    MODEL_ALIASES,
+    PROJECT_TYPE_PRESETS,
+    Config,
+    Package,
+)
 from .context import ContextManager
 from .conversations import ConversationStore
 from .memory import MemoryStore
@@ -167,11 +175,11 @@ class Ryu:
     # attributes; the property setters keep them routed to the active session,
     # so `self.messages = []` (clear/compact/focus) mutates only that session.
     @property
-    def messages(self) -> List[dict[str, Any]]:
+    def messages(self) -> list[dict[str, Any]]:
         return self.sessions.active.messages
 
     @messages.setter
-    def messages(self, value: List[dict[str, Any]]) -> None:
+    def messages(self, value: list[dict[str, Any]]) -> None:
         self.sessions.active.messages = value
 
     @property
@@ -1005,7 +1013,7 @@ class Ryu:
                 f"Full model ID: {new_model_id}\n"
                 f"(was: region={current_region} geo={current_geo})"
             )
-        if arg in BEDROCK_REGIONS or arg.startswith("us-") or arg.startswith("eu-") or arg.startswith("ap-"):
+        if arg in BEDROCK_REGIONS or arg.startswith(("us-", "eu-", "ap-")):
             be.region = arg
             return f"Region set to {arg}\nFull model ID: {be.build_model_id()}"
         return (
@@ -1019,7 +1027,7 @@ class Ryu:
 
     # ── package commands ───────────────────────────────────────────────
 
-    def _apply_package(self, pkg: "Package") -> str:
+    def _apply_package(self, pkg: Package) -> str:
         """Apply a Package's settings to the live config + backend.
 
         Returns a multi-line status string describing what changed.
@@ -1167,7 +1175,7 @@ class Ryu:
         lines.append("")
         lines.append("Available project types:")
         from .config import PROJECT_TYPE_PRESETS
-        for pt, preset in PROJECT_TYPE_PRESETS.items():
+        for pt in PROJECT_TYPE_PRESETS:
             lines.append(f"  {pt}")
         lines.append("")
         lines.append("Set in .ryu/config.yml:  project_type, project_name,")
@@ -1383,8 +1391,8 @@ class Ryu:
             progress_callback: Optional callback fn(msg: str) for live progress updates
         """
         try:
-            from .freebie import refresh_free_models, FreeModelStore
             from .backends import OpenRouterBackend
+            from .freebie import FreeModelStore, refresh_free_models
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
 

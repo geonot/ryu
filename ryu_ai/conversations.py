@@ -56,7 +56,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _sort_key(meta: "ConversationMeta") -> tuple:
+def _sort_key(meta: ConversationMeta) -> tuple:
     """Newest-first ordering with a deterministic tiebreak.
 
     Timestamps can still collide (same millisecond, or a restored archive

@@ -13,15 +13,14 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-
 # ── helpers ────────────────────────────────────────────────────────────────
 
 def _make_tool_executor(tmp_path: Path):
     """Build a minimal ToolExecutor wired to a throwaway directory."""
     from ryu_ai.memory import MemoryStore
     from ryu_ai.metadata import MetadataStore
-    from ryu_ai.tools import ToolExecutor
     from ryu_ai.tasks import TaskManager
+    from ryu_ai.tools import ToolExecutor
 
     class FakeConfig:
         tools: list = []
@@ -53,11 +52,11 @@ def _make_tool_executor(tmp_path: Path):
 
 def _make_effort_executor(tmp_path: Path):
     """A ToolExecutor with a real ContextManager + FakeBackend api and live messages."""
-    from ryu_ai.tools import ToolExecutor
-    from ryu_ai.tasks import TaskManager
-    from ryu_ai.context import ContextManager
-    from ryu_ai.config import Config
     from ryu_ai.backends import Backend
+    from ryu_ai.config import Config
+    from ryu_ai.context import ContextManager
+    from ryu_ai.tasks import TaskManager
+    from ryu_ai.tools import ToolExecutor
 
     class _FakeBackend(Backend):
         def send_message(self, messages, system=None, tools_override=None):

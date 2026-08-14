@@ -42,7 +42,7 @@ class Package:
     max_tokens: int | None = None
 
     @classmethod
-    def from_dict(cls, name: str, data: dict[str, Any]) -> "Package":
+    def from_dict(cls, name: str, data: dict[str, Any]) -> Package:
         return cls(
             name=name,
             backend=data.get("backend"),
@@ -424,7 +424,7 @@ class Config:
     api_write_timeout: float = 120.0
     dangerous_commands: str = "warn"  # warn | block | allow
     # ── packages (named config bundles) ──────────────────────────────
-    packages: dict[str, "Package"] = field(default_factory=dict)
+    packages: dict[str, Package] = field(default_factory=dict)
     default_package: str = ""
     # ── project identity ──────────────────────────────────────────────
     project_name: str = ""
@@ -451,7 +451,7 @@ class Config:
         }
 
     @classmethod
-    def load(cls, project_config_path: Path | None = None) -> "Config":
+    def load(cls, project_config_path: Path | None = None) -> Config:
         cfg = cls()
 
         # Seed built-in packages first; user/project YAML packages of the same

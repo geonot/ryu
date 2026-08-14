@@ -7,7 +7,7 @@ inside FreebieClient.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 # Bump this when the probe methodology changes so stale scores are invalidated.
@@ -37,7 +37,7 @@ class ProbeDetail:
         return d
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ProbeDetail":
+    def from_dict(cls, d: dict[str, Any]) -> ProbeDetail:
         return cls(
             quality_raw=d.get("quality_raw", 0.0),
             quality_responses=d.get("quality_responses", []),
@@ -85,12 +85,12 @@ class RankedFreeModel:
         return d
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "RankedFreeModel":
+    def from_dict(cls, d: dict[str, Any]) -> RankedFreeModel:
         probe_raw = d.pop("probe", {})
         obj = cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
         obj.probe = ProbeDetail.from_dict(probe_raw)
         return obj
 
-    def __lt__(self, other: "RankedFreeModel") -> bool:
+    def __lt__(self, other: RankedFreeModel) -> bool:
         """Higher composite_score ranks first (for sorted(..., reverse=True))."""
         return self.composite_score < other.composite_score

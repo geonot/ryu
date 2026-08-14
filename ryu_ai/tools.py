@@ -1367,7 +1367,7 @@ class ToolExecutor:
         upstream output — turning ``sequence`` into a real tool chain.
         """
         if isinstance(value, str):
-            def _sub(m: "_re.Match") -> str:
+            def _sub(m: _re.Match) -> str:
                 idx = int(m.group(1)) - 1
                 if idx < 0 or idx >= len(prior):
                     return m.group(0)  # out-of-range → leave placeholder intact

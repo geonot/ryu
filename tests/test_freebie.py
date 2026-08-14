@@ -11,10 +11,9 @@ and the async probe pipeline are intentionally out of scope.
 
 from __future__ import annotations
 
+from ryu_ai.freebie import ranker
 from ryu_ai.freebie.models import PROBE_VERSION, ProbeDetail, RankedFreeModel
 from ryu_ai.freebie.store import FreeModelStore, _human_age, _is_text_only
-from ryu_ai.freebie import ranker
-
 
 # ──────────────────────────────────────────────────────────────────────────
 # models.py

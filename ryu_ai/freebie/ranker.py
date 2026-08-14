@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .models import ProbeDetail, RankedFreeModel, PROBE_VERSION
+from .models import PROBE_VERSION, ProbeDetail, RankedFreeModel
 from .store import FreeModelStore
 
 log = logging.getLogger("ryu.freebie")

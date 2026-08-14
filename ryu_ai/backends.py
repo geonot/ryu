@@ -30,6 +30,7 @@ from .config import (
     Config,
 )
 from .models import get_openrouter_registry
+
 log = logging.getLogger("ryu")
 
 
@@ -283,7 +284,7 @@ class OpenRouterBackend(Backend):
             raise ImportError(
                 "The 'openai' package is required for the OpenRouter backend.\n"
                 "Install it with: pip install openai"
-            )
+            ) from None
         api_key = config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
         if not api_key:
             raise ValueError(
@@ -408,7 +409,7 @@ class GoogleBackend(Backend):
             raise ImportError(
                 "The 'openai' package is required for the Google backend.\n"
                 "Install it with: pip install openai"
-            )
+            ) from None
         api_key = self._api_keys[self._current_key_index]
         self.client = _openai.OpenAI(
             api_key=api_key,
@@ -537,7 +538,7 @@ class CompatBackend(Backend):
             raise ImportError(
                 "The 'openai' package is required for the compat backend.\n"
                 "Install it with: pip install openai"
-            )
+            ) from None
 
         provider_name = (config.provider or "moonshot").strip().lower()
         provider = get_provider(provider_name)
@@ -680,7 +681,7 @@ class BedrockBackend(Backend):
             raise ImportError(
                 "The 'boto3' package is required for the Bedrock backend.\n"
                 "Install it with: pip install boto3"
-            )
+            ) from None
 
         self._boto3 = boto3
         self._botocore = botocore
@@ -1161,7 +1162,7 @@ class _AnthropicNativeBackend(Backend):
             raise ImportError(
                 f"The 'anthropic' package is required for the {backend_label} backend.\n"
                 "Install it with: pip install anthropic"
-            )
+            ) from None
         return _anthropic
 
     def _resolve_model(self) -> str:

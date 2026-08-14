@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import json
 
-from ryu_ai.memory import MemoryStore, _stem, _content_tokens
+from ryu_ai.memory import MemoryStore, _content_tokens, _stem
 from ryu_ai.metadata import MetadataStore
-
 
 # ── stemming / tokenization ─────────────────────────────────────────────────
 

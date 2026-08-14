@@ -25,9 +25,9 @@ get_ranked_free_models – Read the current persisted ranking (no network)
 """
 
 from .client import FreebieClient, FreebieExhaustedError
-from .models import RankedFreeModel, ProbeDetail
-from .store import FreeModelStore
+from .models import ProbeDetail, RankedFreeModel
 from .ranker import refresh_free_models
+from .store import FreeModelStore
 
 
 def get_ranked_free_models(

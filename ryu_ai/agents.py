@@ -516,7 +516,7 @@ class AgentOrchestrator:
             futures = [pool.submit(self._run, sub, task) for sub, task in jobs]
             deadline = (time.monotonic() + timeout) if timeout else None
             results = []
-            for (sub, _task), fut in zip(jobs, futures):
+            for (sub, _task), fut in zip(jobs, futures, strict=True):
                 remaining = None
                 if deadline is not None:
                     remaining = max(0.0, deadline - time.monotonic())
@@ -534,7 +534,7 @@ class AgentOrchestrator:
         # Aggregate: the leader receives ALL subtask outcomes in one response
         # so it can clarify, re-dispatch, or mark work complete.
         sections = []
-        for (sub, _task), result in zip(jobs, results):
+        for (sub, _task), result in zip(jobs, results, strict=True):
             sections.append(
                 f"=== agent {sub.id} '{sub.name}' — {sub.status.value} ===\n{result}"
             )

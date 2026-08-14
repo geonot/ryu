@@ -50,6 +50,36 @@ dev = [
     "mypy>=1.8",
 ]
 
+[tool.ruff]
+# Pin the ruleset explicitly. Without this, ruff's "default" set is whatever
+# the installed ruff version decides it is -- 0.16 enables ~414 rules, which
+# turned `ruff check .` into 407 findings that are overwhelmingly stylistic
+# (BLE001 blind-except, S110 try-except-pass). That matters because the
+# `finish` tool *gates commits* on `ruff check .` returning 0, so an unpinned
+# ruleset means a ruff upgrade can silently block the release path.
+target-version = "py310"
+line-length = 120
+exclude = [
+    "bin", "include", "lib", "lib64", "venv",  # repo doubles as a virtualenv
+    ".ryu", "props", "examples",
+]
+
+[tool.ruff.lint]
+# E4/E7/E9+F is ruff's historical default (real bugs, not style). I/UP/B/C4/PIE
+# add import hygiene, modern syntax, and genuine footguns. Deliberately NOT
+# enabled: BLE001/S110 -- this codebase uses broad `except Exception: pass`
+# defensively around optional backends and TUI widget lookups, on purpose.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "C4", "PIE"]
+ignore = [
+    "UP035",  # deprecated-import: typing.Dict etc. still needed for py310 runtime paths
+    "B008",   # function-call-in-default-argument: intentional for Path defaults
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use pytest.importorskip() before importing the module under test, which
+# is by definition a module-level import that cannot be at the top of the file.
+"tests/*" = ["E402"]
+
 [tool.mypy]
 python_version = "3.10"
 

@@ -158,7 +158,7 @@ class MemoryEntry:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, key: str, data: dict[str, Any]) -> "MemoryEntry":
+    def from_dict(cls, key: str, data: dict[str, Any]) -> MemoryEntry:
         kind = str(data.get("kind", _DEFAULT_KIND)).lower()
         if kind not in _VALID_KINDS:
             kind = _DEFAULT_KIND

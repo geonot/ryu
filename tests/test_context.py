@@ -306,7 +306,9 @@ def test_score_recency_is_monotonic_increasing(base_config, fake_backend):
     assert len(evictable) >= 3, "need enough turns to test monotonicity"
     scores = [mgr.score_turn(t) for t in evictable]
     # Each successive evictable turn should score >= previous
-    for prev, curr in zip(scores, scores[1:]):
+    # Deliberate pairwise slide: scores[1:] is one shorter by construction,
+    # so strict=True would be wrong here (noqa: B905).
+    for prev, curr in zip(scores, scores[1:]):  # noqa: B905
         assert curr >= prev - 1e-9, f"score dropped: {prev:.4f} -> {curr:.4f}"
 
 

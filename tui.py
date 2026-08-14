@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import json as _json
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Callable
 from typing import Any, ClassVar
 
 from textual import on, work
@@ -34,8 +35,6 @@ from textual.widgets import (
     Static,
     TextArea,
 )
-
-import json as _json
 
 from ryu_ai import Ryu
 from ryu_ai.core import ToolAction, interpret_tool_result
@@ -2574,7 +2573,7 @@ class SettingsView(Vertical):
             if node is None:
                 break
             widget_id: str = getattr(node, "id", "") or ""
-            if widget_id.startswith("frow-") or widget_id.startswith("fname-") or widget_id.startswith("fdot-"):
+            if widget_id.startswith(("frow-", "fname-", "fdot-")):
                 # Extract index
                 idx_str = widget_id.split("-", 1)[1] if "-" in widget_id else ""
                 if idx_str.isdigit():
@@ -2885,7 +2884,7 @@ def _elide_middle(text: str, width: int) -> str:
 
 def _is_free_model(model: str) -> bool:
     m = (model or "").lower()
-    return m.endswith(":free") or m.endswith("/free") or ":free:" in m
+    return m.endswith((":free", "/free")) or ":free:" in m
 
 
 def _cost_is_relevant(backend: str, model: str) -> bool:

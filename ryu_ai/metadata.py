@@ -79,7 +79,7 @@ class MetaEntry:
         }
 
     @classmethod
-    def from_any(cls, key: str, data: Any) -> "MetaEntry":
+    def from_any(cls, key: str, data: Any) -> MetaEntry:
         # Legacy flat form: ``"key": "value"``.
         if not isinstance(data, dict):
             return cls(key=key, value=str(data), category=_guess_category(key))

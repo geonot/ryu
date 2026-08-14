@@ -143,7 +143,7 @@ def test_plain_text_turn_reaches_conversation(tui_app):
     app = _run(main())
     # The assistant text must have been rendered into the conversation pane.
     # (scrollback records survive app exit)
-    texts = [r for r in app.ryu.sessions.active.scrollback or []]
+    texts = list(app.ryu.sessions.active.scrollback or [])
     assert any("hello from the model" in str(r) for r in texts)
 
 

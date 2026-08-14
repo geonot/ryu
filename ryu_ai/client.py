@@ -77,7 +77,7 @@ class Settings:
     # ── Class methods ─────────────────────────────────────────────────────────
 
     @classmethod
-    def from_config(cls, config_path: str | Path | None = None) -> "Settings":
+    def from_config(cls, config_path: str | Path | None = None) -> Settings:
         """Build Settings by loading ryu_ai.config.Config from YAML.
 
         Search order (first found wins):
@@ -98,7 +98,7 @@ class Settings:
         return cls._from_cfg(cfg)
 
     @classmethod
-    def _from_cfg(cls, cfg: Any) -> "Settings":
+    def _from_cfg(cls, cfg: Any) -> Settings:
         """Convert a ryu_ai.config.Config object → Settings (internal helper)."""
         return cls(
             backend=getattr(cfg, "backend", "bedrock"),
@@ -148,7 +148,7 @@ class Settings:
 
         return cfg
 
-    def merge(self, overrides: dict[str, Any]) -> "Settings":
+    def merge(self, overrides: dict[str, Any]) -> Settings:
         """Return a *new* Settings with override key/value pairs applied.
 
         Unknown keys are silently ignored so callers can pass raw dicts without
@@ -201,7 +201,7 @@ class ChatResponse:
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def _from_raw(cls, raw: dict[str, Any]) -> "ChatResponse":
+    def _from_raw(cls, raw: dict[str, Any]) -> ChatResponse:
         """Build a ChatResponse from the internal Anthropic-format response dict."""
         # Extract text from content blocks
         text_parts: list[str] = []
@@ -522,7 +522,7 @@ class RyuClient:
 
     # ── Context manager ───────────────────────────────────────────────────────
 
-    def __enter__(self) -> "RyuClient":
+    def __enter__(self) -> RyuClient:
         return self
 
     def __exit__(
