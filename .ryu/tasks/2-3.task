@@ -1,12 +1,14 @@
 title: 'Tier 3: opt-in Docker execution for bash + config/docs'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by:
 - 2-2
 created_at: '2026-08-14T13:17:31'
-updated_at: '2026-08-14T13:17:31'
-result: ''
+updated_at: '2026-08-14T13:27:59'
+result: 'docker mode: docker run --rm with project mounted at same path, configurable
+  image, --network none option. /sandbox slash command, --sandbox CLI flag on both
+  entrypoints, README section + config table. 26 tests, full suite 758 passing.'
 description: 'sandbox_mode: docker → bash commands run in a container (configurable
   image, project mounted rw at same path, network configurable). /sandbox slash command
   (show|off|jail|docker), --sandbox CLI flag, README section. Tests assert generated
