@@ -14,7 +14,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -54,6 +54,44 @@ class Backend(ABC):
                 use entirely (e.g. for plain text generation calls).
         """
         ...
+
+    def stream_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Send a message, invoking ``on_token`` with incremental text.
+
+        The return value is the same complete response dict that
+        :meth:`send_message` produces, so callers get tool_use blocks, stop
+        reason and usage exactly as before -- ``on_token`` is purely additive
+        for progressive rendering.
+
+        The default implementation is deliberately non-streaming: it calls
+        :meth:`send_message` and emits the full text in a single ``on_token``
+        callback. That keeps every non-streaming backend working unchanged
+        while callers can uniformly use this method.
+        """
+        resp = self.send_message(messages, system, tools_override)
+        if on_token is not None:
+            text = "".join(
+                b.get("text", "")
+                for b in resp.get("content", [])
+                if b.get("type") == "text"
+            )
+            if text:
+                on_token(text)
+        return resp
+
+    def supports_streaming(self) -> bool:
+        """Whether this backend streams incrementally (vs. one final callback).
+
+        Lets the UI decide whether to show a progressive cursor without
+        having to special-case backend names.
+        """
+        return False
 
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
         """Cheap character-based token *estimate* (no network call).
@@ -1379,6 +1417,66 @@ class _AnthropicNativeBackend(Backend):
         system: str | None = None,
         tools_override: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        """Blocking send. Delegates to the shared retry driver."""
+        return self._with_retries(
+            lambda kwargs: self._to_ryu_response(
+                self.client.messages.create(**kwargs), kwargs["model"]
+            ),
+            messages,
+            system,
+            tools_override,
+        )
+
+    def supports_streaming(self) -> bool:
+        return True
+
+    def stream_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        tools_override: list[dict[str, Any]] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Stream via the SDK's ``messages.stream()`` context manager.
+
+        Correctness note: we emit only ``text`` deltas to ``on_token``, then
+        call ``get_final_message()`` and run the result through the *same*
+        :meth:`_to_ryu_response` used by the blocking path. That is what keeps
+        tool_use/tool_result pairing intact across a streamed turn -- we never
+        reassemble tool blocks from partial JSON deltas ourselves, which is
+        where hand-rolled streaming implementations usually break.
+
+        A failure mid-stream propagates to :meth:`_with_retries`, which may
+        retry the whole request. Callers must therefore treat ``on_token``
+        output as provisional until this returns; the returned dict is the
+        single source of truth.
+        """
+        if on_token is None:
+            return self.send_message(messages, system, tools_override)
+
+        def perform(kwargs: dict[str, Any]) -> dict[str, Any]:
+            with self.client.messages.stream(**kwargs) as stream:
+                for chunk in stream.text_stream:
+                    if chunk:
+                        on_token(chunk)
+                final = stream.get_final_message()
+            return self._to_ryu_response(final, kwargs["model"])
+
+        return self._with_retries(perform, messages, system, tools_override)
+
+    def _with_retries(
+        self,
+        perform: Any,
+        messages: list[dict[str, Any]],
+        system: str | None,
+        tools_override: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """Run ``perform(kwargs)`` under the shared retry policy.
+
+        Factored out of :meth:`send_message` so the streaming path inherits
+        *identical* auth-refresh / 429 / 502 / connection handling rather than
+        duplicating it and drifting out of sync.
+        """
         name = self.backend_name
         last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
@@ -1387,8 +1485,7 @@ class _AnthropicNativeBackend(Backend):
                 # (which may swap self.client) is picked up on the retry.
                 self._prepare_request()
                 kwargs = self._build_request(messages, system, tools_override)
-                resp = self.client.messages.create(**kwargs)
-                return self._to_ryu_response(resp, kwargs["model"])
+                return perform(kwargs)
             except self._anthropic.AuthenticationError as e:
                 if attempt < self.MAX_RETRIES - 1 and self._recover_auth_error(e):
                     log.warning("%s 401, re-authenticated and retrying", name)

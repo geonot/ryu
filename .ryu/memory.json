@@ -284,6 +284,24 @@
       "ts_created": "2026-08-14T18:10:43+00:00",
       "ts_accessed": "2026-08-14T18:10:43+00:00",
       "access_count": 0
+    },
+    "tool_plugins_v273": {
+      "key": "tool_plugins_v273",
+      "value": "v273: External tool plugin API \u2014 ryu_ai/plugins.py.\n\nCONTRACT: a plugin is any importable module with module-level tool_definition() -> dict (a tools.json-style entry needing name/description/input_schema) and handle(inp) -> str. Registered via `plugins: [my_tools.web_search]` in ~/.ryu/config.yml or project .ryu/config.yml.\n\nWIRING (3 touch points): (1) Config.plugins/plugin_errors/plugin_handlers fields; (2) Config.load_plugins() called at the END of Config.load(), AFTER tools.json is read \u2014 order matters, built-in names must be known to be reserved; (3) ToolExecutor.__init__ does self._handlers.update(config.plugin_handlers) after _build_handler_registry(), and validate_tool_registry() prepends config.plugin_errors.\n\nINVARIANTS (each has a test in tests/test_plugins.py, 17 tests):\n- Plugins CANNOT shadow built-ins (reserved_names). Overriding `bash`/`save` would be a code-exec footgun invisible in a transcript.\n- load_plugins() NEVER raises. Import failure, non-dict/missing-key schema, tool_definition() raising -> all collected into .errors. A broken third-party module must not brick startup.\n- Handlers are wrapped: exceptions -> \"Error: plugin tool 'x' raised RuntimeError: ...\" so the model sees a normal tool failure; None -> \"\"; non-str -> str().\n- Config.load_plugins() is IDEMPOTENT \u2014 it strips previously registered plugin tools from self.tools first, so /reload can't accumulate duplicates.\n- Duplicate tool names across two plugins: first wins, second becomes an error.\n\nFREE BEHAVIOUR: plugin tools flow through the normal exec_tool path, so they inherit pre-dispatch schema validation (\"Error: tool 'greet' missing required argument(s): 'who'\") with no extra work.\n\nTESTING NOTE: use monkeypatch.syspath_prepend(tmpdir) + write a .py file; clean sys.modules afterwards or modules leak between tests.",
+      "kind": "decision",
+      "tags": [
+        "plugins",
+        "tools",
+        "config",
+        "extensibility",
+        "registry"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T18:15:23+00:00",
+      "ts_accessed": "2026-08-14T18:15:23+00:00",
+      "access_count": 0
     }
   }
 }

@@ -4121,6 +4121,15 @@ class RyuTUI(App):
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
         self._processing = False
+        # ── Streaming render state ────────────────────────────────────
+        # _stream_block is the assistant MessageBlock currently receiving
+        # token deltas; _stream_text is its accumulated text (kept separately
+        # so we record scrollback exactly once, on completion).
+        self._stream_block: MessageBlock | None = None
+        self._stream_text: str = ""
+        # Whether the last stream actually emitted text — drives duplicate
+        # suppression in _handle_response.
+        self._last_stream_had_text: bool = False
         # Queue for steering messages typed while the agent is running.
         # Drained and injected as a synthetic user note on each tool-results cycle.
         self._steering_queue: collections.deque[str] = collections.deque()
@@ -5089,6 +5098,52 @@ SummaryCard {{
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
 
+    def _begin_stream(self) -> MessageBlock:
+        """Mount an empty assistant block to receive streamed text.
+
+        Deliberately NOT recorded in scrollback here -- ``_end_stream``
+        records the final text once. Appending per token would write
+        hundreds of partial duplicates into the persisted transcript.
+        """
+        pane = self.query_one("#conversation", ConversationPane)
+        block = MessageBlock("", "assistant")
+        block.add_class("assistant")
+        block.border_title = "assistant"
+        pane.mount(block)
+        self._stream_block = block
+        self._stream_text = ""
+        return block
+
+    def _append_stream(self, chunk: str) -> None:
+        """Append a token chunk to the active streaming block.
+
+        Called from the API worker thread via ``call_from_thread``; safe to
+        invoke after the block is gone (a context clear can unmount it).
+        """
+        block = getattr(self, "_stream_block", None)
+        if block is None or not block.is_mounted:
+            return
+        self._stream_text += chunk
+        block.load_text(self._stream_text)
+        block.refresh(layout=True)
+
+    def _end_stream(self) -> str:
+        """Finalise the streaming block and record it in scrollback once."""
+        block = getattr(self, "_stream_block", None)
+        text = getattr(self, "_stream_text", "")
+        self._stream_block = None
+        self._stream_text = ""
+        if block is None:
+            return text
+        if not text:
+            # Nothing streamed (e.g. a pure tool_use turn) -- drop the
+            # placeholder rather than leaving an empty bordered block.
+            if block.is_mounted:
+                block.remove()
+            return text
+        self._scrollback().append({"kind": "message", "content": text, "role": "assistant"})
+        return text
+
     def _add_summary_card(self, content: str, title: str = "complete") -> None:
         """Mount a green summary card — used for task_complete and finish."""
         pane = self.query_one("#conversation", ConversationPane)
@@ -5474,6 +5529,49 @@ SummaryCard {{
             nxt = order[0]
         self._switch_session(nxt)
 
+    def _discard_stream(self) -> None:
+        """Tear down a streaming block after an error, without recording it."""
+        block = getattr(self, "_stream_block", None)
+        if block is not None and block.is_mounted:
+            block.remove()
+        self._stream_block = None
+        self._stream_text = ""
+        self._last_stream_had_text = False
+
+    async def _send_streaming(self, augmented_system: Any) -> dict[str, Any]:
+        """Send one request, rendering assistant text as it arrives.
+
+        Falls back transparently to a plain blocking send on backends whose
+        ``supports_streaming()`` is False, so behaviour is unchanged there
+        (the base ``stream_message`` would still work, but skipping the
+        placeholder block avoids a pointless mount/unmount).
+        """
+        api = self.ryu.api
+        self._last_stream_had_text = False
+
+        if not getattr(api, "supports_streaming", lambda: False)():
+            return await asyncio.to_thread(
+                api.send_message, self.ryu.messages, augmented_system
+            )
+
+        self._begin_stream()
+
+        # on_token fires on the worker thread; hop back to the UI thread.
+        def on_token(chunk: str) -> None:
+            self.app.call_from_thread(self._append_stream, chunk)
+
+        try:
+            resp = await asyncio.to_thread(
+                api.stream_message, self.ryu.messages, augmented_system, None, on_token
+            )
+        except Exception:
+            self._discard_stream()
+            raise
+
+        self._last_stream_had_text = bool(getattr(self, "_stream_text", ""))
+        self._end_stream()
+        return resp
+
     @work(exclusive=True)
     async def _process_message(self, text: str) -> None:
         self._set_processing(True)
@@ -5497,23 +5595,30 @@ SummaryCard {{
                 # every TUI turn.
                 augmented_system = self.ryu._build_system_blocks()
                 _t0 = time.monotonic()
-                resp = await asyncio.to_thread(
-                    self.ryu.api.send_message, self.ryu.messages, augmented_system
-                )
+                resp = await self._send_streaming(augmented_system)
                 self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
             except Exception as e:
+                self._discard_stream()
                 self._add_message(f"API error: {str(e)}", "assistant")
                 self._set_processing(False)
                 return
 
-            await self._handle_response(resp)
+            # Text already rendered incrementally by the stream; suppress the
+            # duplicate render in _handle_response for this first response.
+            await self._handle_response(resp, streamed=self._last_stream_had_text)
         except Exception as e:
             self._add_message(f"Internal error: {str(e)}", "assistant")
         finally:
             self._set_processing(False)
 
-    async def _handle_response(self, resp: dict[str, Any]) -> None:
+    async def _handle_response(self, resp: dict[str, Any], streamed: bool = False) -> None:
+        # `streamed` applies to THIS response only: its text was already
+        # rendered token-by-token, so re-rendering here would duplicate it.
+        # Subsequent responses in the tool loop are fetched by the blocking
+        # path below and must render normally, hence the reset at the end
+        # of each iteration.
+        suppress_text = streamed
         while True:
             assistant_content = resp.get("content", [])
             self.ryu.messages.append({"role": "assistant", "content": assistant_content})
@@ -5523,10 +5628,11 @@ SummaryCard {{
                 btype = block.get("type")
                 if btype == "text":
                     text_block = block.get("text", "")
-                    if text_block:
+                    if text_block and not suppress_text:
                         self._add_message(text_block, "assistant")
                 elif btype == "tool_use":
                     tool_uses.append(block)
+            suppress_text = False
 
             self._update_status()
 
@@ -5700,12 +5806,14 @@ SummaryCard {{
             try:
                 augmented_system = self.ryu._build_system_blocks()
                 _t0 = time.monotonic()
-                resp = await asyncio.to_thread(
-                    self.ryu.api.send_message, self.ryu.messages, augmented_system
-                )
+                # Stream the continuation too — during an agentic run this is
+                # where most assistant text appears.
+                resp = await self._send_streaming(augmented_system)
                 self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
+                suppress_text = self._last_stream_had_text
             except Exception as e:
+                self._discard_stream()
                 self._add_message(f"API error: {str(e)}", "assistant")
                 return
 

@@ -37,6 +37,11 @@ another toward a goal.
 - **Multiple LLM backends** — Claude Code (Claude Pro/Max subscription, the
   default), Anthropic-on-AWS, AWS Bedrock, OpenRouter, Google (Gemini), and a
   generic OpenAI-compatible `compat` backend covering a dozen-plus providers.
+- **Streaming responses** — on the Anthropic-family backends (`claude-code`,
+  `anthropic-aws`) the TUI renders assistant text token-by-token as it arrives.
+  Tool blocks are always taken from the final message, so `tool_use`/
+  `tool_result` pairing is preserved across a streamed turn. Backends without
+  streaming support fall back to a single render with no behaviour change.
 - **Two front-ends** — a Textual TUI (`ryu` / `ryu-ai`) and a CLI (`ryu-cli`).
 - **Built-in editor** — tabbed, syntax-highlighted file editing inside the TUI:
   undo/redo, find, go-to-line, atomic saves that preserve CRLF, unsaved-changes

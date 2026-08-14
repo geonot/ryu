@@ -1,11 +1,47 @@
 title: Streaming response support in backends and TUI rendering
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-08-08T20:10:48'
-updated_at: '2026-08-08T20:10:48'
-result: ''
+updated_at: '2026-08-14T11:26:33'
+result: 'Added streaming end-to-end. Backend ABC gains stream_message(messages, system,
+  tools_override, on_token) whose DEFAULT implementation calls send_message and fires
+  on_token once with the concatenated text — so every non-streaming backend keeps
+  working unchanged — plus supports_streaming() so the UI need not special-case backend
+  names.
+
+
+  Real streaming on _AnthropicNativeBackend (covers both claude-code and anthropic-aws)
+  via the SDK''s messages.stream() context manager. KEY CORRECTNESS DECISION: only
+  text deltas go to on_token; the response dict is built by running get_final_message()
+  through the SAME _to_ryu_response() as the blocking path. Tool blocks are never
+  reassembled from partial JSON deltas — that is exactly where hand-rolled streaming
+  breaks tool_use/tool_result pairing. Also refactored send_message''s ~40-line retry
+  loop into a shared _with_retries(perform, ...) driver so streaming inherits IDENTICAL
+  auth-refresh/429/502/connection handling instead of duplicating and drifting.
+
+
+  TUI: _begin_stream/_append_stream/_end_stream manage an assistant MessageBlock that
+  receives token deltas (on_token hops threads via call_from_thread). Both send sites
+  stream — the initial turn AND the tool-loop continuation, which is where most text
+  appears during agentic runs. Two subtle bugs handled: (1) DUPLICATE TEXT — _handle_response
+  re-renders text from the final response, so it now takes a `streamed` flag that
+  suppresses exactly the first response''s text and resets per iteration; (2) SCROLLBACK
+  SPAM — scrollback is recorded once in _end_stream, not per token, and an empty placeholder
+  (pure tool_use turn) is removed rather than left as an empty bordered block. Errors
+  call _discard_stream so a mid-stream failure surfaces "API error" with no orphaned
+  block.
+
+
+  VERIFIED LIVE against the real claude-code backend, not just fakes: (a) plain turn
+  arrived in 2 chunks with "".join(chunks) == final text exactly; (b) tool-use turn
+  streamed 3 text chunks AND returned an intact tool_use block (valid toolu_ id, parsed
+  input {''city'':''Tokyo''}, stop_reason tool_use). 13 tests in tests/test_streaming.py
+  incl. the duplicate-suppression regression, tool-pairing across a streamed turn,
+  non-streaming backends unaffected, error cleanup, and scrollback-recorded-once.
+  Full suite (~713 tests) green, ruff clean. Note: the task-4 lint guardrail caught
+  unsorted imports in the new test file — the regression test earned its keep.'
 description: 'All backends currently block until the full response is received. Add
   streaming so the TUI can render tokens as they arrive.
 
