@@ -435,6 +435,14 @@ class Config:
     # permissive harness) | gated (write/exec/spawn prompt for approval)
     # | plan (read-only). .ryu/permissions.yml `mode:` overrides this.
     permission_mode: str = "yolo"
+    # ── sandboxing (sandbox.py) ─────────────────────────────────
+    # off (default: no confinement) | jail (writes confined to project +
+    # .ryu, secret reads denied, bash wrapped via bwrap/sandbox-exec when
+    # available) | docker (bash runs in a container).
+    sandbox_mode: str = "off"
+    sandbox_write_roots: list[str] = field(default_factory=list)
+    sandbox_network: bool = True
+    sandbox_docker_image: str = ""
     # ── packages (named config bundles) ──────────────────────────────
     packages: dict[str, Package] = field(default_factory=dict)
     default_package: str = ""

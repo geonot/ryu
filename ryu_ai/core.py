@@ -2027,6 +2027,25 @@ class Ryu:
             return "allow_session"
         return "deny"
 
+    def _cmd_sandbox(self, arg: str) -> str:
+        """Show or change the execution sandbox mode.
+
+        Usage:
+            /sandbox                 show mode + policy
+            /sandbox off|jail|docker set the mode
+        """
+        from .sandbox import SANDBOX_MODES, SandboxPolicy
+        sb = self.tool_executor.sandbox
+        mode = arg.strip().lower()
+        if not mode:
+            return sb.describe()
+        if mode not in SANDBOX_MODES:
+            return f"Unknown mode '{arg}'. Valid: {', '.join(SANDBOX_MODES)}"
+        self.config.sandbox_mode = mode
+        self.tool_executor.sandbox = SandboxPolicy.from_config(self.config)
+        extra = "  (no confinement — classic behavior)" if mode == "off" else ""
+        return f"Sandbox mode set to: {mode}{extra}"
+
     def _cmd_permissions(self, arg: str) -> str:
         """Show or change the tool permission mode / grants.
 
@@ -2892,12 +2911,19 @@ def main():
     parser.add_argument("--plan", action="store_const", const="plan",
                         dest="permission_mode",
                         help="Read-only planning mode: deny mutations")
+    parser.add_argument("--sandbox", dest="sandbox_mode",
+                        choices=["off", "jail", "docker"], default=None,
+                        help="Execution sandbox mode (default: off)")
     args = parser.parse_args()
 
     def _apply_permission_mode(r: Ryu) -> None:
         if args.permission_mode:
             r.config.permission_mode = args.permission_mode
             r.tool_executor.permissions.mode = args.permission_mode
+        if args.sandbox_mode:
+            from .sandbox import SandboxPolicy
+            r.config.sandbox_mode = args.sandbox_mode
+            r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
 
     if args.auto_goal:
         from .autodrive import run_auto_drive

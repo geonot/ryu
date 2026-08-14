@@ -47,10 +47,12 @@ def _make_tool_executor(tmp_path: Path):
     te._session_tool_errors = 0
     te._session_tool_total = 0
     te._last_error_call = None
-    # __new__ bypasses __init__, so wire the permission gate explicitly
-    # (yolo = historical fully-permissive behavior).
+    # __new__ bypasses __init__, so wire the permission + sandbox gates
+    # explicitly (yolo/off = historical fully-permissive behavior).
     from ryu_ai.permissions import PermissionManager
+    from ryu_ai.sandbox import SandboxPolicy
     te.permissions = PermissionManager(mode="yolo")
+    te.sandbox = SandboxPolicy(mode="off")
     return te
 
 

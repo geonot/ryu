@@ -1,4 +1,5 @@
 # Changelog
+- **[278]** (2026-08-14 20:06) R1: capability-based tool permission layer — yolo (default, fully permissive) | gated (approval prompts) | plan (read-only); single choke point in exec_tool, /permissions command, CLI flags, persistent allowlists
 - **[276]** (2026-08-14 18:46) Add comprehensive v275 architecture review and competitive differentiation roadmap
 - **[275]** (2026-08-14 18:27) tasks 1-4: pin ruff config, tiktoken counting, tool plugin API, streaming responses
 - **[270]** (2026-08-13 01:51) Fast startup, pane-based tab ring, and an addressable conversation archive

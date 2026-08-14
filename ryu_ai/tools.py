@@ -56,6 +56,9 @@ class ToolExecutor:
         # through exec_tool, so this one gate covers the whole surface.
         from .permissions import PermissionManager
         self.permissions = PermissionManager.from_config(self.config)
+        # ── Sandbox policy (off by default — no behavior change) ──────
+        from .sandbox import SandboxPolicy
+        self.sandbox = SandboxPolicy.from_config(self.config)
 
     def _rebuild_tool_def_index(self) -> None:
         """Build O(1) name→tool_def lookup from config.tools.
@@ -473,6 +476,14 @@ class ToolExecutor:
 
         # ── Permission gate (yolo mode short-circuits to None) ──────
         denial = self.permissions.gate(name, inp, tool_def)
+        if denial is not None:
+            self._session_tool_errors += 1
+            self._last_error_call = (name, dict(inp))
+            self._audit_log(name, inp, denial)
+            return denial
+
+        # ── Sandbox path policy (off mode short-circuits to None) ────
+        denial = self.sandbox.gate(name, inp)
         if denial is not None:
             self._session_tool_errors += 1
             self._last_error_call = (name, dict(inp))
@@ -943,6 +954,10 @@ class ToolExecutor:
                 return f"Error: cwd '{cwd_override}' does not exist or is not a directory"
             run_cwd = str(cwd_path)
         danger_mode = self.config.dangerous_commands
+        # Tier 2/3: in jail/docker sandbox modes the actual shell invocation
+        # is wrapped (bwrap / sandbox-exec / docker run). Off mode returns
+        # the command untouched with an empty notice — zero behavior change.
+        exec_cmd, sandbox_notice = self.sandbox.wrap_bash(cmd, run_cwd)
         if danger_mode != "allow":
             for pattern in DANGEROUS_COMMAND_PATTERNS:
                 if _re.search(pattern, cmd):
@@ -950,11 +965,11 @@ class ToolExecutor:
                     log.warning(warning)
                     if danger_mode == "block":
                         return f"Error: Command blocked by safety guardrail.\n{warning}"
-                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
-                    out = self._format_bash_output(result, prefix=warning + "\n")
+                    result = subprocess.run(exec_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
+                    out = self._format_bash_output(result, prefix=sandbox_notice + warning + "\n")
                     return out
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
-        return self._format_bash_output(result)
+        result = subprocess.run(exec_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
+        return self._format_bash_output(result, prefix=sandbox_notice)
 
     # ── bash output formatter ─────────────────────────────────────────
     _MAX_BASH_OUTPUT_BYTES = 20_000  # 20 KB hard cap per stream

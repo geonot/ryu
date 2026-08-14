@@ -179,6 +179,10 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
 | `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
+| `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
+| `sandbox_write_roots`     | `[]`            | Extra directories writable in jail mode                   |
+| `sandbox_network`         | `true`          | Allow network in jail/docker sandbox                      |
+| `sandbox_docker_image`    | `python:3.12-slim` | Image used by `sandbox_mode: docker`                   |
 | `project_name`            | —               | Name of the current project                               |
 | `project_type`            | —               | Project type preset, e.g. `python`, `rust`, `node`, `go`, … |
 | `build_command` / `run_command` / `test_command` | — | Commands used by the `build` / `run` / `test` tools |
@@ -337,6 +341,23 @@ mode — only the human-facing slash command and flags — so the agent can
 never un-gate itself; and in non-interactive contexts a gated call **fails
 closed** with a readable error instead of hanging. `sequence` steps and
 subagent tool calls route through the same gate, so nothing bypasses it.
+
+### Sandboxing
+
+Orthogonal to permissions: `sandbox_mode` confines *where* approved
+actions can reach (`ryu_ai/sandbox.py`, enforced at the same `exec_tool`
+choke point).
+
+| Mode | Behavior |
+|---|---|
+| `off` | No confinement. **The default** — zero behavior change. |
+| `jail` | File-tool writes confined to project root + `.ryu` (+`sandbox_write_roots`); reads of secret material (`~/.ssh`, `~/.aws`, `~/.kube`, credential files) denied. Shell commands are kernel-confined via `bwrap` (Linux) or `sandbox-exec` (macOS) when installed — otherwise a loud notice marks the degraded path. |
+| `docker` | Shell commands run in a container (`sandbox_docker_image`) with the project mounted read-write at the same path; `sandbox_network: false` cuts egress. |
+
+Select with `--sandbox jail|docker` at launch or `/sandbox <mode>` live.
+Like permissions, sandbox mode is human-only — no tool can change it.
+Symlink escapes are resolved before the jail check; `apply_patch` targets
+are extracted from the diff headers and jailed too.
 
 ## Slash commands
 

@@ -489,6 +489,27 @@ COMMANDS: list[Command] = [
         usage="[allow | warn | block]",
     ),
     Command(
+        name="sandbox",
+        group="system",
+        summary="Execution sandbox mode (off | jail | docker)",
+        handler="_cmd_sandbox",
+        usage="[off | jail | docker]",
+        detail=(
+            "Execution confinement. Modes:\n"
+            "  off    — no confinement (the classic fully permissive\n"
+            "           harness; the default)\n"
+            "  jail   — file-tool writes confined to project + .ryu, secret\n"
+            "           reads (~/.ssh, ~/.aws, …) denied; bash wrapped via\n"
+            "           bwrap (Linux) / sandbox-exec (macOS) when installed\n"
+            "  docker — bash commands run in a container with the project\n"
+            "           mounted; strongest isolation\n"
+            "\n"
+            "Human-only: there is no tool for this, so the agent cannot\n"
+            "un-sandbox itself. Config: sandbox_mode, sandbox_write_roots,\n"
+            "sandbox_network, sandbox_docker_image."
+        ),
+    ),
+    Command(
         name="permissions",
         group="system",
         summary="Tool permission mode and allowlists",

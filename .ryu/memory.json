@@ -359,6 +359,25 @@
       "ts_created": "2026-08-14T20:05:37+00:00",
       "ts_accessed": "2026-08-14T20:05:37+00:00",
       "access_count": 0
+    },
+    "sandbox_v278": {
+      "key": "sandbox_v278",
+      "value": "v278+: Sandbox layer (ryu_ai/sandbox.py) \u2014 R2 from review.md roadmap.\n\nMODES: off (DEFAULT \u2014 total no-op, gate() returns None immediately, wrap_bash returns cmd untouched; classic permissive harness preserved) | jail | docker. SANDBOX_MODES tuple; unknown modes degrade to off with warning.\n\nTIER 1 (jail, pure python): SandboxPolicy.gate(name, inp) at exec_tool choke point right AFTER permission gate. write_paths_of() extracts targets from str_replace_based_edit_tool (mutating commands only), multi_file_edit, apply_patch (+++ headers, b/ stripped, /dev/null skipped). read_paths_of() covers multi_file_read, edit-tool view, file_overview, search_files, diff_files. Writes confined to project_root + data_root + sandbox_write_roots; resolve() before comparison kills symlink escapes and ../ traversal. Reads outside project are ALLOWED (only writes jailed) except SECRET_READ_DENY_DIRS (~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.docker, ~/.azure, ~/.config/gcloud) and DENY_FILES (~/.netrc etc).\n\nTIER 2: wrap_bash(cmd, cwd) -> (wrapped, notice). jail mode: bwrap preferred (--ro-bind / /, --bind write roots, --unshare-net if sandbox_network false), sandbox-exec seatbelt on macOS (deny file-write* + allow subpaths). No wrapper binary \u2192 degrades to Tier 1 with loud '[sandbox notice]' prefixed to output.\n\nTIER 3: docker mode \u2192 docker run --rm -v proj:proj -w ... image /bin/sh -c cmd; --network none when sandbox_network false.\n\nCONTROL: /sandbox slash command (human-only, no tool), --sandbox flag on both entrypoints, config sandbox_mode/sandbox_write_roots/sandbox_network/sandbox_docker_image.\n\nPITFALL: same as permissions \u2014 test helpers using ToolExecutor.__new__ must wire te.sandbox = SandboxPolicy(mode=\"off\") manually. Also SandboxPolicy.from_config uses Path.cwd() as project_root at construction time \u2014 tests must set .project_root explicitly after chdir.",
+      "kind": "decision",
+      "tags": [
+        "sandbox",
+        "security",
+        "jail",
+        "bwrap",
+        "docker",
+        "roadmap"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T20:27:17+00:00",
+      "ts_accessed": "2026-08-14T20:27:17+00:00",
+      "access_count": 0
     }
   }
 }

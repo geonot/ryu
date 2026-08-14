@@ -1,0 +1,13 @@
+title: 'Tier 3: opt-in Docker execution for bash + config/docs'
+status: pending
+atomic: true
+priority: medium
+blocked_by:
+- 2-2
+created_at: '2026-08-14T13:17:31'
+updated_at: '2026-08-14T13:17:31'
+result: ''
+description: 'sandbox_mode: docker → bash commands run in a container (configurable
+  image, project mounted rw at same path, network configurable). /sandbox slash command
+  (show|off|jail|docker), --sandbox CLI flag, README section. Tests assert generated
+  docker run command; skip live docker tests unless daemon present.'

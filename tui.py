@@ -5912,20 +5912,29 @@ def main() -> None:
     parser.add_argument("--plan", action="store_const", const="plan",
                         dest="permission_mode",
                         help="Read-only planning mode: deny mutations")
+    parser.add_argument("--sandbox", dest="sandbox_mode",
+                        choices=["off", "jail", "docker"], default=None,
+                        help="Execution sandbox mode (default: off)")
     args = parser.parse_args()
+
+    def _apply_modes(r) -> None:
+        if args.permission_mode:
+            r.config.permission_mode = args.permission_mode
+            r.tool_executor.permissions.mode = args.permission_mode
+        if args.sandbox_mode:
+            from ryu_ai.sandbox import SandboxPolicy
+            r.config.sandbox_mode = args.sandbox_mode
+            r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
 
     if args.exec_cmd:
         prompt = " ".join(args.exec_cmd)
         r = RyuCLI(allow_user_input=False)
-        if args.permission_mode:
-            r.config.permission_mode = args.permission_mode
-            r.tool_executor.permissions.mode = args.permission_mode
+        _apply_modes(r)
         r.send_user_message(prompt)
     else:
         app = RyuTUI()
-        if args.permission_mode and app.ryu is not None:
-            app.ryu.config.permission_mode = args.permission_mode
-            app.ryu.tool_executor.permissions.mode = args.permission_mode
+        if app.ryu is not None:
+            _apply_modes(app.ryu)
         app.run()
 
 

@@ -1,0 +1,16 @@
+title: 'Tier 1: filesystem path policy (jail) for file tools'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-08-14T13:17:30'
+updated_at: '2026-08-14T13:27:18'
+result: 'SandboxPolicy in ryu_ai/sandbox.py: off/jail/docker modes, write jail (project+data_root+extra
+  roots, symlink-escape-proof), secret read denial, enforced at exec_tool choke point
+  after permission gate.'
+description: 'ryu_ai/sandbox.py: SandboxPolicy with sandbox_mode config (off|jail|docker,
+  default OFF — yolo stays fully permissive). In jail mode: writes confined to project
+  root + data_root; reads denied for secret paths (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud,
+  credentials files). Enforced in write tools (str_replace edit tool, multi_file_edit,
+  apply_patch) and read tools (multi_file_read, file_overview, search_files). Pure-Python,
+  deterministic tests.'
