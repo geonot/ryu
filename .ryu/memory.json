@@ -321,6 +321,25 @@
       "ts_created": "2026-08-14T18:26:52+00:00",
       "ts_accessed": "2026-08-14T18:26:52+00:00",
       "access_count": 0
+    },
+    "review_v275_findings": {
+      "key": "review_v275_findings",
+      "value": "v275 competitive review \u2192 review.md. VERIFIED MEASUREMENTS: 16.4k LOC ryu_ai, 5.9k tui.py, 9.6k tests, 713 tests all pass, 48 tools, 278 versioned commits, avg 8.7 files/commit. Token floor: tools.json ~7773 tok + system_prompt ~2424 tok = ~10197 tok = 5.7% of 180k budget.\n\nTOP ADOPTION BLOCKER (verified): NO per-tool approval gate. exec_tool called unconditionally at tui.py:5663/5670/5694. ConfirmScreen exists but only wired to editor-save/quit. Only shell guard = 17 regex DANGEROUS_COMMAND_PATTERNS (config.py:120-138) defaulting to \"warn\" = logs then RUNS ANYWAY (tools.py:936-942). Trivially bypassed (R=rm; $R -rf /).\n\nOTHER GAPS: no MCP (zero occurrences), no sandbox, no headless JSON output, no benchmarks (zero swe-bench refs), no LSP, no git worktree isolation.\n\nGENUINE DIFFERENTIATORS: (1) cache-aware contiguous eviction context.py:396-471 \u2014 evicts oldest CONTIGUOUS prefix to move cache breakpoint once instead of fragmenting; nobody else does this. (2) effort-scoped file pinning context.py:126-254. (3) salience-weighted memory w/ kind taxonomy. (4) finish gate tools.py:1623-1660 = ruff+smoke+7-scenario eval before commit \u2014 the thing that makes self-hosting safe.\n\nLEAK: ToolSignal is a STRING-prefix control channel (__FINISH__: etc, core.py:50-101) \u2014 tool output beginning with a sentinel can hijack loop control. Fix = structured ToolResult.\n\nROADMAP: R1 permissions (wrap exec_tool, single choke point) > R2 sandbox > R8 headless > R3 MCP client AND server > R7 lazy schemas > R4 benchmarks > R5 worktrees > R6 structured results > R9 LSP > R10 team. Strategic wedge = MCP-server + published context benchmark: expose effort/memory/eviction via MCP so Claude Code/Cursor users adopt Ryu's brain.",
+      "kind": "decision",
+      "tags": [
+        "review",
+        "roadmap",
+        "security",
+        "competitive",
+        "mcp",
+        "permissions"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T18:45:56+00:00",
+      "ts_accessed": "2026-08-14T18:45:56+00:00",
+      "access_count": 0
     }
   }
 }

@@ -1,4 +1,5 @@
 # Changelog
+- **[275]** (2026-08-14 18:27) tasks 1-4: pin ruff config, tiktoken counting, tool plugin API, streaming responses
 - **[270]** (2026-08-13 01:51) Fast startup, pane-based tab ring, and an addressable conversation archive
 
 Startup ~13.4s -> ~2.2s: on_mount replayed the saved transcript before the UI
