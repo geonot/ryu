@@ -46,6 +46,11 @@ class ToolExecutor:
         # signatures (no-arg, extra positional, inline) are normalized to
         # ``handler(inp) -> str`` via small lambdas so dispatch is uniform.
         self._handlers: dict[str, Any] = self._build_handler_registry()
+        # ── User-defined plugin tools ─────────────────────────────────
+        # Merged after the built-ins. Config.load_plugins() already rejects
+        # names that collide with core tools, so this cannot silently
+        # override `bash`/`save`; the dict update is a no-op for them.
+        self._handlers.update(getattr(self.config, "plugin_handlers", {}) or {})
 
     def _rebuild_tool_def_index(self) -> None:
         """Build O(1) name→tool_def lookup from config.tools.
@@ -141,6 +146,10 @@ class ToolExecutor:
         stale handlers surface immediately rather than at tool-call time.
         """
         warnings: list[str] = []
+        # Plugin load diagnostics are registry problems too -- surface them
+        # here so a typo'd `plugins:` entry is visible at startup instead of
+        # manifesting as a mysteriously absent tool.
+        warnings.extend(getattr(self.config, "plugin_errors", []) or [])
         declared = {t.get("name") for t in self.config.tools if t.get("name")}
         composed = {
             t.get("name") for t in self.config.tools

@@ -1,11 +1,38 @@
 title: External tool plugin API for user-defined tools
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-08-08T20:10:54'
-updated_at: '2026-08-08T20:10:54'
-result: ''
+updated_at: '2026-08-14T11:15:05'
+result: 'Added external tool plugin API. New ryu_ai/plugins.py: ToolPlugin Protocol
+  (tool_definition() -> dict, handle(inp) -> str), LoadedPlugin/PluginLoadResult dataclasses,
+  and load_plugins(module_paths, reserved_names) which imports each module, validates
+  the schema entry, and wraps handlers. Config gains `plugins: list[str]` (+ plugin_errors,
+  plugin_handlers) and Config.load_plugins(), called at the end of Config.load() after
+  tools.json so built-in names are known and reservable; it is idempotent (strips
+  previously registered plugin tools first) so a reload cannot accumulate duplicates.
+  ToolExecutor.__init__ merges config.plugin_handlers into self._handlers after _build_handler_registry(),
+  and validate_tool_registry() now prepends config.plugin_errors so a typo''d plugins:
+  entry is visible at startup rather than showing up as a mysteriously absent tool.
+  Documented under README "Tool plugins".
+
+
+  Three hardening decisions beyond the task spec, all tested: (1) plugins CANNOT shadow
+  built-ins — a plugin named `bash`/`save` is rejected, since silently overriding
+  it is a code-execution footgun invisible in a transcript; (2) a broken plugin degrades
+  to a diagnostic instead of bricking startup — import errors, malformed schemas,
+  and tool_definition() raising are all collected as errors, never propagated; (3)
+  handlers are wrapped so a plugin exception returns "Error: plugin tool ''x'' raised
+  RuntimeError: ..." — reads like a normal tool failure the model can react to — and
+  non-string returns are coerced.
+
+
+  Verified end-to-end: plugin tools also inherit the standard pre-dispatch argument
+  validation ("Error: tool ''greet'' missing required argument(s): ''who''"). 17 tests
+  in tests/test_plugins.py, incl. the definition-of-done test that writes a plugin
+  to a tmp dir, points config at it, builds a real ToolExecutor and dispatches via
+  exec_tool with zero edits to core files. Full suite green, ruff clean.'
 description: 'Let users add custom tools without editing tools.json or tools.py.
 
 

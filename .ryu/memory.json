@@ -265,6 +265,25 @@
       "ts_created": "2026-08-14T18:04:59+00:00",
       "ts_accessed": "2026-08-14T18:04:59+00:00",
       "access_count": 0
+    },
+    "tiktoken_counting_v272": {
+      "key": "tiktoken_counting_v272",
+      "value": "v272: tiktoken token counting for OpenRouter/Google (ryu_ai/backends.py).\n\nTHE TRAP (cost a test failure, now pinned): Backend.count_tokens_local()'s fallback must call `Backend.count_tokens_estimate(self, messages)` EXPLICITLY, never `self.count_tokens_estimate(...)`. OpenRouterBackend/GoogleBackend override count_tokens_estimate() to delegate INTO count_tokens_local(), so dynamic dispatch makes the two bounce off each other -> RecursionError. This fires only when tiktoken is ABSENT, i.e. on the DEFAULT install (tiktoken is an optional extra), so it would have shipped broken for most users. Regression: tests/test_token_counting.py::test_no_infinite_recursion_when_tiktoken_missing.\n\nDESIGN: the backends override count_tokens_estimate(), NOT count_tokens(). Deliberate \u2014 neither provider has a counting endpoint so count_tokens() stays None; overriding the *estimate* upgrades ALL call sites at once, incl. per-turn eviction scoring in ContextManager.index_turns (context.py:309), not just the adler32-cached whole-conversation path (context.py:279).\n\nEncoder cache is CLASS state on Backend (_tiktoken_encoder, _tiktoken_failed). Tests MUST reset both in an autouse fixture or the \"simulate missing tiktoken\" test poisons later tests. Instantiate backends with __new__ in tests \u2014 OpenRouterBackend.__init__ needs an API key and mutates global MODEL_ALIASES.\n\nMEASURED heuristic (len/4*1.18) vs cl100k_base: prose +23%, tools.json +16%, context.py +10%, README +6%, git diff -9%, python code -18%, CJK -47%. So the old \"over-counts JSON 15-30%\" belief is WRONG; it UNDER-counts code and non-ASCII, which is the dangerous direction (real overflow vs premature eviction). cl100k_base is GPT-4's tokenizer while OpenRouter proxies Llama/Qwen/DeepSeek and Gemini is SentencePiece -> still an approximation. ~0.9ms/call cached.",
+      "kind": "pitfall",
+      "tags": [
+        "tiktoken",
+        "backends",
+        "tokens",
+        "context",
+        "recursion",
+        "optional-deps"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-14T18:10:43+00:00",
+      "ts_accessed": "2026-08-14T18:10:43+00:00",
+      "access_count": 0
     }
   }
 }

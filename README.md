@@ -261,6 +261,52 @@ everything at once with `/package <name>`. Built-ins:
 Define your own under `packages:` in `~/.ryu/config.yml` (same-name entries
 override the built-ins).
 
+### Tool plugins
+
+Add your own tools without touching `tools.json` or `tools.py`. A plugin is any
+importable module exposing two module-level callables:
+
+```python
+# my_tools/web_search.py
+
+def tool_definition() -> dict:
+    return {
+        "name": "web_search",
+        "description": "Search the web and return the top results.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    }
+
+
+def handle(inp: dict) -> str:
+    return do_search(inp["query"])
+```
+
+Register it in `~/.ryu/config.yml` or a project `.ryu/config.yml`:
+
+```yaml
+plugins:
+  - my_tools.web_search
+```
+
+The module must be importable (on `PYTHONPATH` or pip-installed). On startup
+Ryu imports each entry, appends its `tool_definition()` to the tool list, and
+registers `handle` in the dispatch registry, so the model can call it like any
+built-in — including the same pre-dispatch argument validation.
+
+Guarantees worth knowing:
+
+- **Plugins cannot shadow built-in tools.** A plugin named `bash` or `save` is
+  rejected rather than silently overriding core behaviour.
+- **A broken plugin degrades, it does not crash the agent.** Import failures,
+  malformed schemas, and handler exceptions become diagnostics reported by
+  `validate_tool_registry()` at startup; a handler that raises returns a normal
+  `Error: ...` tool result the model can read and react to.
+- **Duplicate tool names are rejected**, with the first registration winning.
+
 ## Slash commands
 
 Every command is declared once in `ryu_ai/commands.py`; dispatch, help, and

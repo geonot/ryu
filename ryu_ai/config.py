@@ -417,6 +417,13 @@ class Config:
     driver_prompt_template: str = ""
     worker_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
+    # Importable dotted module paths providing user-defined tools; each must
+    # expose tool_definition() -> dict and handle(inp) -> str. See plugins.py.
+    plugins: list[str] = field(default_factory=list)
+    # Diagnostics from the last plugin load, surfaced by validate_tool_registry.
+    plugin_errors: list[str] = field(default_factory=list)
+    # name -> handler, registered into ToolExecutor's dispatch registry.
+    plugin_handlers: dict[str, Any] = field(default_factory=dict)
     log_level: str = "WARNING"
     shell_timeout: int = 120
     api_read_timeout: float = 300.0
@@ -440,6 +447,34 @@ class Config:
     def ensure_dirs(self) -> None:
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.get_context_dir().mkdir(exist_ok=True)
+
+    def load_plugins(self) -> list[str]:
+        """Import ``self.plugins`` and append their tools to ``self.tools``.
+
+        Built-in tool names are reserved: a plugin cannot shadow ``bash`` or
+        ``save``. Errors are stored on ``self.plugin_errors`` (and returned)
+        rather than raised, so a broken third-party module degrades to a
+        warning instead of bricking startup.
+
+        Idempotent: re-running drops previously registered plugin tools first,
+        so a ``/reload`` cannot accumulate duplicates.
+        """
+        from .plugins import load_plugins as _load
+
+        # Drop anything registered by a previous call before recomputing.
+        previous = set(self.plugin_handlers)
+        if previous:
+            self.tools = [t for t in self.tools if t.get("name") not in previous]
+
+        builtin_names = {t.get("name") for t in self.tools if t.get("name")}
+        result = _load(list(self.plugins or []), reserved_names=builtin_names)
+
+        self.tools.extend(result.definitions)
+        self.plugin_handlers = dict(result.handlers)
+        self.plugin_errors = list(result.errors)
+        for err in result.errors:
+            log.warning("plugin load: %s", err)
+        return self.plugin_errors
 
     def get_effective_commands(self) -> dict[str, str]:
         """Return build/run/test commands, falling back to project_type preset."""
@@ -510,6 +545,12 @@ class Config:
                 cfg.tools = json.loads(package_tools.read_text())
             except Exception:
                 cfg.tools = []
+
+        # ── User-defined tool plugins ─────────────────────────────────
+        # Loaded after the built-ins so their names are known and can be
+        # treated as reserved. A bad plugin degrades to a diagnostic rather
+        # than preventing startup.
+        cfg.load_plugins()
 
         # Configure structured logging
         level = getattr(logging, cfg.log_level.upper(), logging.WARNING)
