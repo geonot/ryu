@@ -1,0 +1,36 @@
+title: Add step cap + exit-code contract to ryu-cli -x (benchmark blocker)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-08-14T18:49:30'
+updated_at: '2026-08-14T18:49:30'
+result: ''
+description: 'Surfaced by building bench/ (v285). Two concrete gaps that block credible
+  benchmarking, both small.
+
+
+  1. NO TURN/STEP CAP. `ryu-cli -x` (core.py main -> send_user_message) runs the tool
+  loop until the model stops on its own. The ONLY bound is an external wall-clock
+  timeout, which kills the process (subprocess.TimeoutExpired) rather than terminating
+  gracefully with partial work preserved. EVERY published agent benchmark reports
+  a step/turn cap (SWE-agent, OpenHands, Devin all do); Ryu currently cannot state
+  one. Add --max-turns N (and/or --max-tool-calls N) that stops the loop cleanly,
+  records why, and leaves the worktree in a usable state.
+
+
+  2. NO EXIT-CODE CONTRACT. send_user_message returns None and -x always exits 0 regardless
+  of what happened. bench/swebench_run.py therefore has to infer success from patch
+  presence, which is exactly the vanity-metric trap documented in bench/README.md
+  §4. Need deterministic codes: 0=completed, N=step-cap hit, N=api error, N=tool failure
+  threshold.
+
+
+  OVERLAPS task 3 (H4 UNIX citizen) which specifies --output-format json + exit codes.
+  Split out because benchmarking needs ONLY the cap + exit codes, not the full JSON
+  envelope, and H7 (task 6) is blocked on it now.
+
+
+  DoD: --max-turns enforced and reported; ryu-cli -x exits nonzero on failure/cap;
+  bench/swebench_run.py reads the exit code instead of inferring; test covers cap-hit
+  and clean-completion paths.'

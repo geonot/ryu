@@ -1,4 +1,59 @@
 # Changelog
+- **[284]** (2026-08-15 00:25) Tool space audit: measure all 4,335 tool calls, re-scope H2
+
+Analyzed the complete tool-call census in .ryu/audit.log (114 days).
+_audit_log fires on every dispatch path, so this is a census not a sample.
+New doc: tool-audit.md.
+
+DISTRIBUTION: bash 51.1%, top-6 = 84%, top-20 = 98.6%. 22 tools cover 99%;
+12 of 48 never used; median session touches 8 of 48. Core sets must be
+ranked by SESSION-BREADTH not call-volume — save is 15th by volume but 7th
+by breadth, search_files is 5th by volume but 13th by breadth.
+
+BASH IS EATING THE TOOL SPACE: measured bypass rates where a dedicated
+tool already exists — tests 94%, search 80%, list 43%, read 30%, commit
+26%. bash schema is 88 tok vs search_files 266; the agent picks the cheap
+generalist 4:1, driven by composability (bash->bash is the top bigram at
+1,604) and model priors. A specialist must be strictly better than shell
+on a perceivable axis or it goes unused regardless of schema cost.
+
+H2 RE-SCOPED — the old framing was wrong on the number and the reason:
+- Real tiktoken count is 7,570 tok, not the 9,855 chars/4 I published.
+  A 23-34% overstatement, retracted in review.md. chars/4 is not a safe
+  estimator for structured text.
+- Schemas sit in the CACHED prefix, so the full block costs ~$0.23/100
+  turns and a 12-tool core saves ~$0.16 — while each schema-miss costs
+  $0.025 AND 6.4s p50 latency at ~2 misses/session. As a cost play it is a
+  wash and a latency regression.
+- The real justification is H1: uncached free/local backends bill 10x and
+  a 48-option surface degrades weak models. Success metric is now task
+  completion on a 30B model, not tokens saved.
+- Discovery trap: hiding a schema hides EXISTENCE, and the measured
+  consequence is silent fallback to bash. tool_help — the tool that exists
+  for progressive disclosure — has 0 calls in 4,335. Keep a name+purpose
+  index resident always; lazy-load arguments only.
+
+TWO URGENT INCIDENTAL FINDINGS:
+- audit.log stores secrets in plaintext with zero redaction, unbounded.
+  A LIVE GITHUB PAT IS ON DISK RIGHT NOW (4 occurrences). Task 13.
+- Prompt cache reports 0 reads across 792 real api_calls. The
+  cache_control machinery is correct, so either claude-code omits the
+  usage field or caching genuinely is not happening — the latter would
+  swing H2's economics by 10x. Task 14, blocks task 5.
+
+Also confirmed test-fixture pollution of the live audit log (no_such_tool
+x34, bash_exec_typo x13) — the recorded data_root pitfall, in production
+data.
+
+New tasks: 13 (redaction), 14 (cache blindness), 15 (fix/delete bypassed
+specialists), 16 (persistent shell — 292 bare cd + 460 trivial echo calls
+are ~17% of ALL tool calls, a bigger win than any schema optimization),
+17 (instrument bypass rate + miss-to-bash conversion).
+
+Recorded the generalizable bug class as a pinned pitfall: instrumentation
+that confirms a mechanism ran rather than an outcome occurred — three
+confirmed instances now (dead flag, cache blindness, predicted for lazy
+schemas).
 - **[283]** (2026-08-15 00:10) Reposition roadmap: hacker power tool, not org platform
 
 review.md §6 rewritten around a stated objective function — "maximize

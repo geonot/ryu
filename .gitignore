@@ -44,3 +44,7 @@ dist/
 /.ryu/context/
 /lib64
 /props/
+
+# benchmark artifacts (predictions/logs are large + regenerable)
+/bench/results/
+/logs/run_evaluation/
