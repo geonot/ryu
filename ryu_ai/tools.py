@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
+from .redact import redact, redact_obj
 from .tasks import TaskManager
 
 if TYPE_CHECKING:
@@ -35,6 +36,11 @@ class ToolExecutor:
         self._session_tool_total: int = 0
         # ── Last failed tool call (for /retry) ────────────────────────
         self._last_error_call: tuple[str, dict] | None = None
+        # Groups audit entries by run. Without it the log is one undifferentiated
+        # stream and per-session metrics (distinct tools/session, bypass rate)
+        # have to be reconstructed from timestamp gaps — a heuristic that the
+        # tool-audit analysis had to guess at (30-min idle gap).
+        self._audit_session_id: str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         # ── Tool-def lookup index (O(1) by name) ──────────────────────
         # Built once at init and invalidated lazily when config.tools changes.
         # Avoids O(n) linear scan over tools list on every tool dispatch.
@@ -329,19 +335,57 @@ class ToolExecutor:
         else:
             return f"Error: Unknown composed type '{comp_type}'"
 
+    #: Roll audit.log once it exceeds this. One generation of history is kept
+    #: (audit.log.1). Unbounded growth was the status quo: 5.7 MB and climbing,
+    #: which is both a disk and a blast-radius problem for anything that leaks
+    #: into it.
+    _AUDIT_MAX_BYTES = 8 * 1024 * 1024
+
+    @staticmethod
+    def _audit_origin() -> str:
+        """``test`` when running under pytest, else ``live``.
+
+        Test fixtures were writing into the real ``.ryu/audit.log`` (34
+        ``no_such_tool`` + 13 ``bash_exec_typo`` entries are pure fixture
+        pollution). Any usage analytics built on this log would otherwise
+        train on ryu's own test suite. Tagging is cheaper and more honest than
+        trying to stop every test from touching the store.
+        """
+        return "test" if "pytest" in sys.modules else "live"
+
+    def _rotate_audit_log(self, audit_path: Path) -> None:
+        """Roll the log when oversized. Best-effort; never blocks a write."""
+        try:
+            if audit_path.exists() and audit_path.stat().st_size > self._AUDIT_MAX_BYTES:
+                audit_path.replace(audit_path.with_suffix(".log.1"))
+        except OSError:
+            log.debug("audit log rotation failed", exc_info=True)
+
     def _audit_log(self, tool_name: str, tool_input: dict[str, Any], result: str) -> None:
         audit_path = self.config.data_root / "audit.log"
         try:
+            # Redact at WRITE time: a read-time filter would still leave the
+            # plaintext credential on disk. Both the tool input (which carries
+            # e.g. a `git push https://<PAT>@...` command line) and the result
+            # preview (which can echo it back) go through the redactor.
             entry = {
                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "session": self._audit_session_id,
+                "origin": self._audit_origin(),
                 "tool": tool_name,
-                "input": tool_input,
+                "input": redact_obj(tool_input),
                 "result_len": len(result),
-                "result_preview": result[:500] if result else "",
+                "result_preview": redact(result[:500]) if result else "",
                 "error": result.startswith("Error") if result else False,
             }
+            self._rotate_audit_log(audit_path)
             with open(audit_path, "a") as f:
                 f.write(json.dumps(entry) + "\n")
+            # Owner-only: the log is a transcript of everything the agent did.
+            try:
+                audit_path.chmod(0o600)
+            except OSError:
+                pass
         except Exception:
             log.debug("Failed to write audit log entry", exc_info=True)
 

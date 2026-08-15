@@ -665,7 +665,36 @@ Four entry points:
 | Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`, `context_evict`) |
 | `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool |
 | `/trace` | in-app | Wire-level envelope debugging: `trace on` records every backend call (model, system-prompt hash, cache breakpoints, exact tool schema); `trace last` / `trace dump <path>` to inspect |
-| Audit log | `.ryu/audit.log` | Every tool execution with its input and result |
+| Audit log | `.ryu/audit.log` | Every tool execution with its (redacted) input and result, tagged with `session` and `origin=live\|test` |
+
+### Audit log safety
+
+The audit log is a complete transcript of everything the agent did, so it is
+also the most likely place for a credential to land — a `git push
+https://<PAT>@…` command line is enough.
+
+- **Secrets are redacted at write time**, not read time, so the plaintext is
+  never persisted. `ryu_ai/redact.py` covers GitHub/GitLab tokens, Anthropic /
+  OpenAI / OpenRouter / Google / HuggingFace keys, AWS access keys, Slack and
+  Stripe tokens, npm tokens, JWTs, PEM private-key blocks, `Authorization`
+  headers, and `*SECRET*`/`*TOKEN*`/`*PASSWORD*`-style assignments. Each match
+  becomes `<redacted:kind>`, keeping the trail legible without the value.
+  Detection is pattern-based rather than entropy-based on purpose: entropy
+  heuristics fire on git SHAs, UUIDs and base64 blobs, which appear constantly
+  in this log.
+- **The file is `0600`** and **rotates at 8 MB** to `audit.log.1`.
+- **`origin=test` marks entries written under pytest**, so usage analytics
+  never train on ryu's own test suite.
+
+Logs written before this shipped still contain plaintext. Clean them once:
+
+```bash
+python scripts/redact_audit_log.py --dry-run   # report
+python scripts/redact_audit_log.py             # rewrite in place, atomically
+```
+
+**Redaction is not rotation.** Any credential that appeared in a log should be
+treated as disclosed and rotated at the provider.
 
 ## Supported providers
 

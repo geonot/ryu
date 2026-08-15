@@ -1,0 +1,157 @@
+"""Secret redaction, and the audit log's write-time guarantees.
+
+This exists because `.ryu/audit.log` held a live GitHub PAT in plaintext, in 12
+places, in a 5.7 MB world-readable file, for the project's entire history.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ryu_ai.redact import has_secret, redact, redact_obj
+
+# Realistic shapes. None of these are real credentials.
+SECRETS = [
+    ("github_pat", "git push https://github_pat_11BL2CGTA0kABCDEFGH1234567890abcdefXYZ@github.com/a/b"),
+    ("github_token", "gh_auth ghp_ABCDEFGHIJKLMNOP1234567890abcd"),
+    ("gitlab_token", "glpat-ABCDEFGHIJKLMNOP1234"),
+    ("anthropic_key", "ANTHROPIC_API_KEY=sk-ant-api03-AAAABBBBCCCCDDDDEEEE1234"),
+    ("openrouter_key", "sk-or-v1-abcdef0123456789abcdef0123456789"),
+    ("google_key", "AIzaSyA1234567890abcdefghijklmnopqrstuvw"),
+    ("hf_token", "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"),
+    ("aws_access_key", "aws_access_key_id AKIAIOSFODNN7EXAMPLE"),
+    ("slack_token", "xoxb-1234567890-ABCDEFGHIJKLMNOP"),
+    ("stripe_key", "sk_live_ABCDEFGHIJKLMNOP1234"),
+    ("npm_token", "npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
+    ("jwt", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K"),
+]
+
+# Things that merely LOOK secret-ish and must survive: the audit trail is
+# useless if ordinary work gets shredded.
+INNOCENT = [
+    "git commit -m 'fix the token parser'",
+    "ls -la /home/user/project",
+    "def redact(text: str) -> str: return text",
+    "grep -rn 'password' --include=*.py .",
+    "abcdef1234567890abcdef1234567890abcdef12",     # a git sha
+    "550e8400-e29b-41d4-a716-446655440000",          # a uuid
+    "https://example.com/path?q=search&page=2",
+    "SECRET_KEY_NAME",                               # a bare name, no value
+]
+
+
+@pytest.mark.parametrize("label,text", SECRETS, ids=[s[0] for s in SECRETS])
+def test_known_credential_shapes_are_redacted(label, text):
+    out = redact(text)
+    assert "<redacted:" in out, f"{label} not redacted: {out}"
+    # The literal secret must be gone, but surrounding context should remain.
+    assert has_secret(text)
+    assert not has_secret(out)
+
+
+@pytest.mark.parametrize("text", INNOCENT)
+def test_ordinary_text_is_untouched(text):
+    assert redact(text) == text, f"false positive on: {text}"
+
+
+def test_redaction_is_idempotent():
+    """A second pass must not re-match the marker written by the first —
+    otherwise `has_secret` reports a false positive on an already-clean file."""
+    once = redact("export MY_API_KEY=abcdef1234567890")
+    assert redact(once) == once
+    assert not has_secret(once)
+
+
+def test_private_key_block_is_redacted():
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+    assert "<redacted:private_key>" in redact(pem)
+
+
+def test_auth_header_keeps_the_header_name():
+    out = redact("curl -H 'Authorization: Bearer abcdefghijklmnop1234'")
+    assert "Authorization" in out and "abcdefghijklmnop1234" not in out
+
+
+def test_redact_obj_walks_nested_structures():
+    obj = {"cmd": "echo ghp_ABCDEFGHIJKLMNOP1234567890abcd", "args": [{"k": "AKIAIOSFODNN7EXAMPLE"}]}
+    out = redact_obj(obj)
+    assert "ghp_" not in json.dumps(out)
+    assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(out)
+
+
+def test_redact_obj_is_depth_bounded():
+    deep: object = "AKIAIOSFODNN7EXAMPLE"
+    for _ in range(40):
+        deep = [deep]
+    assert "too-deep" in json.dumps(redact_obj(deep))
+
+
+def test_redact_preserves_non_string_scalars():
+    assert redact_obj({"n": 1, "b": True, "z": None}) == {"n": 1, "b": True, "z": None}
+
+
+# ── the audit log itself ──────────────────────────────────────────────────────
+
+def _last_entry(path):
+    return json.loads(path.read_text().strip().splitlines()[-1])
+
+
+def _executor(tmp_path):
+    from ryu_ai.core import Ryu
+
+    ryu = Ryu(allow_user_input=False)
+    ryu.config.data_root = tmp_path
+    return ryu.tool_executor
+
+
+def test_secrets_never_reach_the_audit_log(tmp_path):
+    """The regression the task asked for: a PAT on a command line must not
+    round-trip to disk."""
+    te = _executor(tmp_path)
+    pat = "github_pat_11BL2CGTA0kABCDEFGH1234567890abcdefXYZ"
+    te.exec_tool({"name": "bash", "input": {"command": f"echo tok={pat}"}})
+
+    raw = (tmp_path / "audit.log").read_text()
+    assert pat not in raw, "credential round-tripped into the audit log"
+    assert "<redacted:github_pat>" in raw
+    # ...in the result preview too, not just the input.
+    entry = _last_entry(tmp_path / "audit.log")
+    assert pat not in entry["result_preview"]
+
+
+def test_audit_entries_carry_session_and_origin(tmp_path):
+    """Without origin tagging, usage analytics train on the test suite."""
+    te = _executor(tmp_path)
+    te.exec_tool({"name": "bash", "input": {"command": "echo hi"}})
+    entry = _last_entry(tmp_path / "audit.log")
+    assert entry["origin"] == "test"          # we are under pytest
+    assert entry["session"]
+    # Same executor => same session id across calls.
+    te.exec_tool({"name": "bash", "input": {"command": "echo hi2"}})
+    assert _last_entry(tmp_path / "audit.log")["session"] == entry["session"]
+
+
+def test_audit_log_is_owner_only(tmp_path):
+    te = _executor(tmp_path)
+    te.exec_tool({"name": "bash", "input": {"command": "echo hi"}})
+    mode = (tmp_path / "audit.log").stat().st_mode & 0o777
+    assert mode == 0o600, f"audit log is {oct(mode)}, expected 0600"
+
+
+def test_audit_log_rotates_when_oversized(tmp_path, monkeypatch):
+    te = _executor(tmp_path)
+    monkeypatch.setattr(type(te), "_AUDIT_MAX_BYTES", 500)
+    for i in range(40):
+        te.exec_tool({"name": "bash", "input": {"command": f"echo {'x' * 50} {i}"}})
+    assert (tmp_path / "audit.log.1").exists(), "log never rotated"
+    assert (tmp_path / "audit.log").stat().st_size <= 500 * 4
+
+
+def test_audit_write_failure_never_breaks_a_tool_call(tmp_path):
+    """Logging is bookkeeping; a broken log must not fail the actual work."""
+    te = _executor(tmp_path)
+    te.config.data_root = tmp_path / "does" / "not" / "exist"
+    out = te.exec_tool({"name": "bash", "input": {"command": "echo survived"}})
+    assert "survived" in out
