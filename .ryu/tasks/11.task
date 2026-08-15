@@ -1,32 +1,50 @@
-title: Harness hygiene fixes from review §3 leaks
+title: 'H3: Harness hygiene & self-trust'
 status: pending
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-08-14T12:10:26'
-updated_at: '2026-08-14T12:10:26'
+updated_at: '2026-08-14T17:09:17'
 result: ''
-description: 'Bundle of smaller concrete fixes review.md identified outside the R-roadmap:
+description: 'review.md §6 H3, §3.2-3.4. The agent''s ability to safely modify itself
+  is the COMPOUNDING asset — every leak here taxes all future work.
+
 
   1. Invert tiktoken default (§3.2): accurate token counting should be the default
-  install, heuristic the fallback — under-counting causes real context overflow.
+  install, heuristic the fallback. Under-counting causes REAL context overflow, not
+  premature eviction. The unsafe path is currently the default.
+
 
   2. finish post-install verification (§1.4, §3.3): after pip install -e ., run the
   import smoke against the INSTALLED package; auto-rollback to the pre-upgrade tag
-  on failure. Record model version in commit metadata (non-determinism gap).
+  on failure. Record model version in commit metadata (non-determinism gap — nothing
+  currently pins which model authored which commit).
+
 
   3. Expand eval guard beyond 7 scenarios (§3.3): add eviction-under-pressure, agent
   dispatch, and streaming scenarios so a self-modification corrupting eviction cannot
   ship green.
 
-  4. Fix OpenRouter ctor mutating process-global MODEL_ALIASES (backends.py:301) —
+
+  4. NEW — audit for other DEAD FLAGS in the style of free_auto_failover (task 12):
+  config fields that are written and asserted but never read on any execution path.
+  Write a test that greps for config fields with no reader outside config/tests. This
+  class of bug — tests certifying state mutation rather than effect — is the most
+  dangerous one found in the entire review, because the test suite actively conceals
+  it.
+
+
+  5. Fix OpenRouter ctor mutating process-global MODEL_ALIASES (backends.py:301) —
   recorded pitfall, breaks test isolation.
 
-  5. Effort blocks: add timeout/auto-close for unclosed efforts that pin files forever
+
+  6. Effort blocks: timeout/auto-close for unclosed efforts that pin files forever
   (§2a).
 
-  6. Structural: stop project dir doubling as its own virtualenv (venv wrote wildcard
-  .gitignore, swallowed 18 files v269); document or relocate venv.
+
+  7. Structural: stop the project dir doubling as its own virtualenv (venv wrote a
+  wildcard .gitignore that swallowed 18 files in v269); document or relocate venv.
+
 
   DoD: each item fixed with a regression test, or explicitly split into its own task
   if larger than expected.'

@@ -378,6 +378,42 @@
       "ts_created": "2026-08-14T20:27:17+00:00",
       "ts_accessed": "2026-08-14T20:27:17+00:00",
       "access_count": 0
+    },
+    "positioning_hacker_tool_v283": {
+      "key": "positioning_hacker_tool_v283",
+      "value": "v283: ROADMAP REPOSITIONED \u2014 Ryu is a HACKER POWER TOOL, not an org platform. review.md \u00a76 rewritten.\n\nOBJECTIVE FUNCTION: \"maximize useful autonomous work per dollar and per operator-hour, on hardware the operator controls, with no vendor able to revoke it.\" Every roadmap item justifies against that sentence or is cut.\n\nREJECTED PERMANENTLY (not deferred): R3 MCP client+server (org integration surface; plugins.py is strictly more capable for a solo operator; MCP schemas would blow the token floor H2 exists to shrink \u2014 honest cost: ~1000s of third-party servers must be hand-written as plugins; mitigation if wrong = thin LAZY client only, NEVER a server). R10 team layer (shared memory, OTel, RBAC, cost attribution). Also SSO, policy-as-code, audit shipping, hosted control plane.\n\nNEW ROADMAP: H1 free/local autonomy (was unlisted, now TOP), H2 token floor <3k, H3 hygiene/self-trust, H4 UNIX citizen (was R8 headless), H5 worktrees (was R5), H6 structured results (was R6), H7 self-instrumentation (was R4 benchmarks), H8 LSP (was R9). Tasks: 12=H1, 5=H2, 11=H3, 3=H4, 7=H5, 8=H6, 6=H7(blocked by 12), 9=H8(blocked by 8).\n\nKEY RETRACTION: the earlier review called freebie \"impressive engineering, questionable priority.\" WRONG \u2014 retracted in \u00a72c and \u00a74. Zero-marginal-cost operation is the ONE capability funded competitors are STRUCTURALLY barred from copying (free-model routing cannibalizes metered revenue). Moat is incentive-incompatibility, not technical difficulty. Root error: scored a subsystem against an assumed enterprise objective function, and used LOC-share as evidence of misallocation without checking whether it was WIRED IN.\n\nRATIONALE FOR THE FRAME: differentiated assets (cache-aware eviction, effort pinning, salience memory, eval-gated self-modification) all serve ONE OPERATOR, not a procurement checklist. Org axes = frontal war vs funded incumbents. R1+R2 already bought the only safety that matters for an individual; yolo stays DEFAULT (steerability available one flag away, not mandatory \u2014 an org tool would invert that default).",
+      "kind": "decision",
+      "tags": [
+        "roadmap",
+        "positioning",
+        "freebie",
+        "strategy",
+        "review"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T00:09:44+00:00",
+      "ts_accessed": "2026-08-15T00:09:44+00:00",
+      "access_count": 0
+    },
+    "dead_flag_free_auto_failover": {
+      "key": "dead_flag_free_auto_failover",
+      "value": "DEAD FLAG BUG CLASS \u2014 found v283, fix is task 12 (H1).\n\n`free_auto_failover` is defined at config.py:388, SET by /free auto on at core.py:1377, ASSERTED by test_slash_dispatch.py:153-157 \u2014 and READ BY NOTHING on any send path. `grep -rn free_auto_failover` returns exactly 4 sites: the config default, the two setter branches, and the test. No reader.\n\nResult: the user runs `/free auto on`, is told \"Free-model auto-failover enabled,\" the test suite is green, and NO FAILOVER CODE EXISTS. Similarly FreebieClient (freebie/client.py, 418 LOC, full waterfall implementation) is NEVER CONSTRUCTED outside docstrings in commands.py/core.py.\n\nTHE GENERALIZABLE LESSON: the test asserted STATE MUTATION (flag flipped) rather than EFFECT (behavior changed). That is why the suite concealed the defect instead of catching it. Any test of the form `assert config.X is True` after a command, with no assertion about what X causes, is this bug waiting to happen.\n\nMITIGATION (task 11 / H3 item 4): add an audit test that finds config fields with no reader outside config.py and tests/. Check for other instances before assuming this is the only one.",
+      "kind": "pitfall",
+      "tags": [
+        "config",
+        "freebie",
+        "tests",
+        "dead-code",
+        "h1"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T00:09:55+00:00",
+      "ts_accessed": "2026-08-15T00:09:55+00:00",
+      "access_count": 0
     }
   }
 }

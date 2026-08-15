@@ -1,14 +1,21 @@
-title: 'R9: LSP integration (definitions, references, diagnostics, rename)'
+title: 'H8: LSP integration (definitions, references, diagnostics, rename)'
 status: pending
 atomic: false
 priority: low
 blocked_by:
 - '8'
 created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T17:09:17'
 result: ''
-description: 'review.md §6 R9. Real go-to-definition, find-references, diagnostics,
-  rename via LSP. file_overview.py already does AST work — natural extension point.
-  This is the axis Cursor/Kilo actually win on. DoD: at least pyright/pylsp wired
-  for Python with lsp_definition/lsp_references/lsp_diagnostics tools; graceful degradation
-  when no server installed.'
+description: 'review.md §6 H8. Blocked by task 8 (H6/structured results).
+
+
+  Real go-to-definition, find-references, diagnostics, rename via pyright/pylsp. file_overview.py
+  already does AST work — natural extension point. Direct operator leverage on large
+  repos; this is the axis Cursor wins on.
+
+
+  DoD: lsp_definition/lsp_references/lsp_diagnostics tools wired for Python; graceful
+  degradation when no server installed. NOTE: coordinate with H2 (task 5) — new tools
+  add to the token floor, so these must land behind progressive disclosure, not in
+  the always-resident core set.'

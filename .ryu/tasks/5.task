@@ -1,13 +1,30 @@
-title: 'R7: Lazy tool schemas — cut token floor to <3k'
+title: 'H2: Cut token floor to <3k — lazy tool schemas'
 status: pending
 atomic: false
-priority: medium
+priority: high
 blocked_by: []
 created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-14T12:10:15'
+updated_at: '2026-08-14T17:09:17'
 result: ''
-description: 'review.md §6 R7, §1.2. tools.json is ~7,773 tokens ≈ 5.7% of the 180k
-  budget before any work; MCP (task 4) will multiply it. Ship a ~12-tool core set
-  always loaded; load remaining schemas on demand via tool_help-style progressive
-  disclosure. Target: <3,000-token floor. DoD: measured floor <3k tokens; agent can
-  still discover and invoke every tool; eval guard scenarios still pass.'
+description: 'review.md §6 H2, §1.2. RE-MEASURED: tools.json is 39,420 chars ≈ 9,855
+  tokens across 48 tools — up from 7,773 earlier in the review cycle. The floor grew
+  ~27% DURING the review, and nothing resists that growth.
+
+
+  WHY THIS MATTERS FOR THE HACKER FRAME (not just cost): this preamble is paid on
+  EVERY turn on EVERY model. Plus ~2,424 tokens of system prompt ≈ 12,300-token floor
+  (6.8% of a 180k budget). On a free or local model — H1''s target — 12k tokens of
+  tool schema is both a large fraction of usable context AND a quality drag on a weaker
+  model that must attend over it before reaching the user''s actual problem. H2 is
+  what makes H1''s cheap models coherent.
+
+
+  SHIP: ~12-tool always-resident core set; disclose remaining schemas on demand via
+  tool_help-style progressive disclosure.
+
+
+  DoD: measured floor <3,000 tokens using a REAL TOKENIZER (tiktoken), not chars/4
+  — the review''s own figures are chars/4 and must not be reused for the acceptance
+  measurement; agent still discovers and invokes all 48 tools; eval guard scenarios
+  pass; a benchmark shows turns-to-completion did not regress (a smaller floor that
+  causes more discovery round-trips is a loss, not a win).'

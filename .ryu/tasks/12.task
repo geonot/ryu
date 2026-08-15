@@ -1,0 +1,57 @@
+title: 'H1: The $0 agent — wire free/local model autonomy into the loop'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-08-14T17:08:40'
+updated_at: '2026-08-14T17:08:40'
+result: ''
+description: 'review.md §6 H1. TOP PRIORITY — this is the project''s only incentive-incompatible
+  moat and it is currently non-functional.
+
+
+  VERIFIED DEFECT: `free_auto_failover` is a DEAD FLAG. Defined config.py:388, set
+  by /free auto on at core.py:1377, asserted by test_slash_dispatch.py:153-157, and
+  READ BY NOTHING in any send path (`grep -rn free_auto_failover` returns only those
+  4 sites). The user is told failover is on; no failover code runs. The tests certify
+  state mutation rather than effect — that is the bug behind the bug.
+
+
+  ASSET ALREADY BUILT: freebie/client.py (418 LOC) FreebieClient implements the complete
+  waterfall — ranked traversal, transient detection (_TRANSIENT_HTTP={429,500,502,503,504}),
+  session blacklist, tool-schema passthrough, streaming (complete_stream). It is never
+  constructed outside slash-command docstrings. Engine built, not connected to drivetrain.
+
+
+  SHIP:
+
+  1. Wire FreebieClient into the backend send path behind free_auto_failover. On 429/5xx/timeout/empty,
+  walk down the ranking instead of failing the turn; blacklist the failed model and
+  continue. Make core.py:1362''s docstring true: "the difference between a free-tier
+  overnight drive finishing and dying at 3am."
+
+  2. Extend the waterfall to LOCAL models as terminal fallback. providers.py already
+  declares ollama/lmstudio/vllm. Order: cloud free tier -> next free model -> local.
+  Local has no rate limit and no cost, so it is the always-available floor. A drive
+  must never stop because a vendor throttled you.
+
+  3. Non-blocking /free refresh. Ranking is multi-minute (_PROBE_TIMEOUT=15s, concurrency
+  8; ranker.py comments explicitly cite TUI hangs). Run as background drive unit with
+  progress.
+
+  4. Preserve tool-calling through the waterfall — ranked store already tracks supports_tools;
+  a fallback that drops tool support silently breaks the agent loop. Assert tool capability
+  when the turn carries tools.
+
+
+  MEASURED CONTEXT REALITY: live ranked store = 5 models, ALL tool-capable, ALL >=256k
+  context (median 262144, max 1M, composite 4.17-7.61). Free tier is rate-limit/quality-constrained,
+  NOT context-constrained. Design for throttling + quality fallback, not tiny windows.
+  Caveat: n=5, one machine, one moment — do not hard-code the assumption.
+
+
+  DoD: an overnight autonomous drive completes on free models with zero API spend,
+  surviving at least one simulated 429 storm; local model serves as terminal fallback;
+  a regression test proves the FLAG CHANGES SEND-PATH BEHAVIOR (not just that the
+  flag flips — that is the test that should have existed and did not); /free refresh
+  never blocks the UI thread.'
