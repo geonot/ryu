@@ -1,0 +1,54 @@
+title: 'TOOL-USE PROGRAM: make the tool layer earn its tokens (consolidates 5,8,15,16,17)'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-08-15T10:12:46'
+updated_at: '2026-08-15T10:12:46'
+result: ''
+description: "Umbrella for all tool-use work. Consolidates and SUPERSEDES tasks 5\
+  \ (H2 lazy schemas), 8 (H6 ToolResult), 15 (specialist cleanup), 16 (persistent\
+  \ shell), 17 (selection instrumentation).\n\n═══ THE MEASUREMENT THAT REFRAMES EVERYTHING\
+  \ ═══\nRe-analysed .ryu/audit.log (4,754 entries) fresh rather than trusting tool-audit.md's\
+  \ summary. The headline finding is NOT the Zipf distribution — it is COMPOSITION:\n\
+  \n  74.4% of all bash calls are CHAINED (&&, ||, ;, |)\n  50.0% start with `cd`\n\
+  \  Only 640 of 2,492 bash calls (25.7%) are a single segment\n  Segment histogram:\
+  \ 1:640  2:369  3:395  4:267  5:211  6:186  7:129  8:79\n\n  Of chained calls, 713\
+  \ MIX a specialist job with other steps; only 30 are purely\n  a specialist job.\
+  \ Of 639 single-segment bash calls, just 26 are a pure specialist job.\n\n=> RE-DERIVED\
+  \ BYPASS RATES (all segments of a chain classified, not just the head):\n     search\
+  \ 81.1% (bash 674 vs search_files 157)\n     test   90.2% (bash 174 vs test 19)\n\
+  \     read   71.6% (bash 532 vs multi_file_read 211)\n     list   70.6% (bash 142\
+  \ vs file_overview 59)\n     diff  100.0% (bash 23 vs diff_files 0)\n     commit\
+  \ 16.2% (bash 6 vs save 31)   <-- the ONE specialist that wins\n     lint: 115 bash\
+  \ calls, NO specialist exists\n\n═══ WHY TASK 15's PREMISE IS WRONG ═══\nTask 15\
+  \ said: \"a specialist must be strictly better or delete it,\" and proposed deleting\n\
+  search_files/diff_files to save ~600 tokens. The composition data says the specialists\n\
+  are not losing on QUALITY or on SCHEMA COST — they lose because THEY CANNOT COMPOSE.\n\
+  `grep -n X f.py | head -60` is ONE pipeline; search_files cannot pipe into head.\n\
+  `cd d && echo === && grep A && grep B` is ONE round-trip; four specialist calls\
+  \ are four.\nAt 6.4s p50 per round-trip, batching 4 steps into 1 bash call is a\
+  \ ~19s saving. The agent\nis not being lazy — IT IS BEING CORRECT. Deleting the\
+  \ specialists would ratify the bypass\nand lose permission granularity (bash is\
+  \ capability `exec`, the top class), sandbox PATH\npolicy (which gates file tools\
+  \ by path), and structured output that can be evicted\nintelligently. `save` proves\
+  \ specialists CAN win: 16% bypass, because commit is atomic,\nnot composable, and\
+  \ the tool does strictly more (VERSION bump + changelog + add+commit).\n\nRULE DERIVED:\
+  \ A specialist beats the shell only when it is ATOMIC (not a pipeline stage)\nand\
+  \ does STRICTLY MORE than the shell one-liner. Otherwise the winning move is to\
+  \ make\nthe SHELL better and cheaper, not to add more specialists.\n\n═══ THE PROGRAM\
+  \ (ordered by measured value, not by original task number) ═══\n20-1  Persistent\
+  \ shell + batch semantics. Attacks the 50% `cd` tax and 24% trivial-echo\n     \
+  \ tax directly. Highest measured value of anything here. (was task 16)\n20-2  ToolResult\
+  \ substrate. Kills sentinel hijack; gives every later item a place to put\n    \
+  \  structured status/metrics. Everything else is cleaner on top of it. (was task\
+  \ 8)\n20-3  Selection instrumentation productized from the throwaway analysis above,\
+  \ gated on\n      origin tagging so it does not train on the test suite. (was task\
+  \ 17)\n20-4  Specialist policy: apply the ATOMIC+STRICTLY-MORE rule. Do NOT mass-delete.\n\
+  \      (replaces task 15)\n20-5  Tool-set-aware schema economics — the defensible\
+  \ remnant of H2 now that tool\n      sets (v289/v290) already ship the win lazy-loading\
+  \ was chasing. (replaces task 5)\n\nDoD: bypass rates re-measured after 20-1..20-4\
+  \ and reported in review.md; no capability\nregression in the eval guard; every\
+  \ claim in this task re-verified against a FRESH audit\nlog with origin=live filtering\
+  \ (the current log contains known test-fixture pollution:\nno_such_tool x37, bash_exec_typo\
+  \ x13)."

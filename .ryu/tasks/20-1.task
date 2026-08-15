@@ -1,0 +1,32 @@
+title: 'Shell session state: measure what''s left after v286''s cwd fix'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-08-15T10:13:05'
+updated_at: '2026-08-15T10:18:53'
+result: ''
+description: "Supersedes task 16. RE-SCOPED AND DOWNGRADED from high after the premise\
+  \ was falsified — see the note on this task, which is required reading before starting.\n\
+  \nWHAT CHANGED: I claimed the leading-`cd` tax was unfixed. It is fixed. `_capture_final_cwd`\n\
+  (tools.py, v286) already absorbs `cd X && …` into the sticky `_shell_cwd`. Measured\
+  \ by day,\nthe cd-prefix share of bash falls 87.0% (08-13) -> 63.1% (08-14) -> 25.3%\
+  \ (08-15, v286).\nThe lifetime 38.1% figure I originally cited is a longitudinal\
+  \ artifact, not a current rate.\n\nWHAT ACTUALLY REMAINS (all must be re-measured\
+  \ over a RECENT window before any build):\n1. Trivial scaffolding: ~24% of bash\
+  \ calls are echo/pwd/which. A large share are\n   progress-printing inside chains\
+  \ (`echo \"=== section ===\" && …`), which is the agent\n   structuring its own\
+  \ output, NOT a state workaround. Verify before treating as waste.\n2. True cross-call\
+  \ state that cwd does not cover: exported env vars, activated virtualenvs,\n   background\
+  \ processes, shell functions. NOTE the harness deliberately does not keep a\n  \
+  \ live shell — the v286 docstring argues a persistent process would execute outside\
+  \ the\n   per-call bwrap/sandbox-exec wrap and outside the permission gate, converting\
+  \ a UX win\n   into a sandbox escape. That argument still stands and is the main\
+  \ reason this is now\n   MEDIUM, not HIGH.\n3. Residual 25.3% cd-prefix rate: is\
+  \ it the agent being redundant now that cwd persists\n   (i.e. a PROMPT problem\
+  \ — the tool description could state the guarantee more loudly),\n   or genuine\
+  \ directory switching? Cheapest possible fix; check it first.\n\nDoD: recent-window\
+  \ measurement of (1)(2)(3) reported before any implementation; if a\npersistent\
+  \ session is still judged worthwhile, it must preserve per-call permission and\n\
+  sandbox gating with a regression test proving neither can be bypassed, plus wedge\n\
+  timeout/auto-reset; otherwise close this task with the measurement as its result."

@@ -526,6 +526,24 @@
       "ts_created": "2026-08-15T16:50:55+00:00",
       "ts_accessed": "2026-08-15T16:50:55+00:00",
       "access_count": 0
+    },
+    "audit_log_is_longitudinal_not_snapshot": {
+      "key": "audit_log_is_longitudinal_not_snapshot",
+      "value": "PITFALL (v291, cost a written-and-reverted change): .ryu/audit.log is a 114-DAY LONGITUDINAL RECORD of a harness that was changing underneath it \u2014 NOT a snapshot of current behavior. Every lifetime average silently mixes pre-fix and post-fix regimes.\n\nWHAT HAPPENED: analysing all 4,754 entries, I measured 953/2,501 bash calls (38.1%) prefixed with `cd X && ...` and 892 of those re-entering the same dir. I found tools.py:_CD_ONLY anchored on `$` (bare `cd` only, which matched 0 calls), concluded the documented promise \"a leading `cd <dir> && ...` is remembered\" was a LIE, wrote the fix, tested it green, and only then discovered `_capture_final_cwd` (shipped v286) ALREADY did exactly this via a different code path. Reverted.\n\nTHE TELL I SHOULD HAVE CHECKED FIRST \u2014 bucket the metric BY DAY:\n  2026-08-13  87.0% cd-prefixed\n  2026-08-14  63.1%\n  2026-08-15  25.3%   <- v286 landed\nThe lifetime 38.1% described a problem that no longer existed at that magnitude.\n\nMY VERSION WAS ALSO WORSE: stripping `cd X &&` and pre-validating the dir returned a synthetic \"Error: cd: no such directory\", while HEAD passes the whole command to the shell and surfaces the REAL error + nonzero exit. Less code, more faithful.\n\nRULES NOW ENCODED IN TASKS 20-3/20-4:\n1. Any tool-usage statistic MUST be recomputed over a RECENT WINDOW before it justifies work. ryu-toolstats (20-3) must default to a window, never all-time, and emit rate-over-time (per day/version) \u2014 \"did what we shipped move this number?\" is the actual question.\n2. NEVER delete/modify a tool on lifetime bypass rates (20-4 hard precondition). A tool can read 100% bypassed for its whole life because of a defect fixed last week.\n3. Before \"fixing\" anything the data implicates, grep HEAD for an existing fix on a different code path. `_CD_ONLY` looked dead; `_capture_final_cwd` was doing the work.\n\nRELATED: same family as instrumentation_confirms_mechanism_not_effect \u2014 I confirmed a MECHANISM was absent (_CD_ONLY never fires) without confirming the EFFECT was still occurring (agents still paying the cd tax).\n\nNOT AFFECTED by this correction: the COMPOSITION finding (74.4% of bash calls are chained; only 26 of 639 single-segment bash calls are a pure specialist job) \u2014 a structural property of the commands, not a trending rate. That remains the spine of the tool-use program.",
+      "kind": "pitfall",
+      "tags": [
+        "audit",
+        "metrics",
+        "verification",
+        "bug-class",
+        "tools"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T17:20:40+00:00",
+      "ts_accessed": "2026-08-15T17:20:40+00:00",
+      "access_count": 0
     }
   }
 }

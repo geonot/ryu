@@ -1,4 +1,5 @@
 # Changelog
+- **[290]** (2026-08-15 16:51) Tool groups: composable named tool bundles (+shell/+edit/+inspect/...) that unpack into individual tools when a set resolves; sets mix groups and tools; live-measured sizes
 - **[289]** (2026-08-15 16:31) Tool sets + TUI Opus default: named tool subsets (min/coding/orchestrator/readonly/max), /toolset command, Settings pickers
 - **[288]** (2026-08-15 03:27) SWE-bench leaderboard eligibility research + --no-network flag
 

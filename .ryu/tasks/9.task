@@ -3,19 +3,43 @@ status: pending
 atomic: false
 priority: low
 blocked_by:
-- '8'
+- 20-2
+- 20-4
 created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-14T17:09:17'
+updated_at: '2026-08-15T10:15:21'
 result: ''
-description: 'review.md §6 H8. Blocked by task 8 (H6/structured results).
+description: 'review.md §6 H8. LSP integration (definitions, references, diagnostics,
+  rename).
 
 
-  Real go-to-definition, find-references, diagnostics, rename via pyright/pylsp. file_overview.py
-  already does AST work — natural extension point. Direct operator leverage on large
-  repos; this is the axis Cursor wins on.
+  Blocked by 20-2 (ToolResult — LSP results are structured artifacts and need somewhere
+
+  typed to live) and now ALSO by 20-4 (specialist policy).
 
 
-  DoD: lsp_definition/lsp_references/lsp_diagnostics tools wired for Python; graceful
-  degradation when no server installed. NOTE: coordinate with H2 (task 5) — new tools
-  add to the token floor, so these must land behind progressive disclosure, not in
-  the always-resident core set.'
+  WHY 20-4 GATES THIS: LSP tools are exactly the case the specialist rule was written
+  for.
+
+  Measured bypass for read/search-class specialists is 71-81% because the shell composes
+  and
+
+  they do not. An LSP `find_references` tool must be judged against the same rule
+  before it
+
+  is built: it IS atomic, and it DOES do strictly more than `grep` (true symbol resolution,
+
+  not text matching) — which is the strongest justification any specialist in this
+  codebase
+
+  has. That is an argument FOR building it, but it must be made explicitly rather
+  than
+
+  assumed, and it should be built as ONE atomic tool that returns structured results,
+  not as
+
+  four composable ones that will lose to `grep | head`.
+
+
+  DoD unchanged from H8, plus: written justification against the 20-4 rule before
+
+  implementation; measured bypass rate for the new tools in a follow-up audit.'
