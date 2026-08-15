@@ -50,8 +50,8 @@
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-07-31T20:28:57+00:00",
-      "ts_accessed": "2026-08-06T17:38:39+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 3
     },
     "agent_templates_v239": {
       "key": "agent_templates_v239",
@@ -86,8 +86,8 @@
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-08-06T18:29:09+00:00",
-      "ts_accessed": "2026-08-06T18:42:10+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-08-15T05:06:19+00:00",
+      "access_count": 4
     },
     "tui_hotkeys_and_hostile_terminals": {
       "key": "tui_hotkeys_and_hostile_terminals",
@@ -103,8 +103,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-09T03:12:18+00:00",
-      "ts_accessed": "2026-08-09T03:12:18+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 1
     },
     "textual_widget_pitfalls": {
       "key": "textual_widget_pitfalls",
@@ -225,8 +225,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-13T01:50:37+00:00",
-      "ts_accessed": "2026-08-13T01:50:37+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 1
     },
     "tab_focus_ring_and_conversations_v270": {
       "key": "tab_focus_ring_and_conversations_v270",
@@ -263,8 +263,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T18:04:59+00:00",
-      "ts_accessed": "2026-08-14T18:04:59+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:04:57+00:00",
+      "access_count": 1
     },
     "tiktoken_counting_v272": {
       "key": "tiktoken_counting_v272",
@@ -300,8 +300,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T18:15:23+00:00",
-      "ts_accessed": "2026-08-14T18:15:23+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 1
     },
     "streaming_v274": {
       "key": "streaming_v274",
@@ -338,8 +338,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T18:45:56+00:00",
-      "ts_accessed": "2026-08-14T18:45:56+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 2
     },
     "permissions_v276": {
       "key": "permissions_v276",
@@ -357,8 +357,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T20:05:37+00:00",
-      "ts_accessed": "2026-08-14T20:05:37+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 3
     },
     "sandbox_v278": {
       "key": "sandbox_v278",
@@ -376,8 +376,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T20:27:17+00:00",
-      "ts_accessed": "2026-08-14T20:27:17+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 3
     },
     "positioning_hacker_tool_v283": {
       "key": "positioning_hacker_tool_v283",
@@ -394,8 +394,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T00:09:44+00:00",
-      "ts_accessed": "2026-08-15T00:09:44+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 3
     },
     "dead_flag_free_auto_failover": {
       "key": "dead_flag_free_auto_failover",
@@ -412,8 +412,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T00:09:55+00:00",
-      "ts_accessed": "2026-08-15T00:09:55+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 1
     },
     "tool_usage_audit_v283": {
       "key": "tool_usage_audit_v283",
@@ -450,8 +450,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T00:25:36+00:00",
-      "ts_accessed": "2026-08-15T00:25:36+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:06:19+00:00",
+      "access_count": 1
     },
     "bench_harness_v285": {
       "key": "bench_harness_v285",
@@ -469,8 +469,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T01:49:50+00:00",
-      "ts_accessed": "2026-08-15T01:49:50+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 3
     },
     "noninteractive_contract_v286": {
       "key": "noninteractive_contract_v286",
@@ -488,7 +488,25 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T02:15:58+00:00",
-      "ts_accessed": "2026-08-15T02:15:58+00:00",
+      "ts_accessed": "2026-08-15T05:36:56+00:00",
+      "access_count": 1
+    },
+    "toolsets_v289": {
+      "key": "toolsets_v289",
+      "value": "v289: TOOL SETS (ryu_ai/toolsets.py) + TUI defaults to Opus.\n\nSETS (tiktoken-measured schema savings vs 7,570-token full registry):\nmin 8 tools (-82%) | coding 28 (-38%) | orchestrator 34 (-33%) | readonly 16 (-72%) | max 48 (default).\n\nSELECTION PRINCIPLE (the load-bearing decision): membership in MINIMAL is chosen by SESSION BREADTH, not call volume. tool-audit.md's 4,335-call census shows the rankings disagree: save = 15th by calls but 7th by breadth; search_files = 5th by calls but 13th by breadth. A core set ranked by call-count would include search_files and DROP save -> could not commit its own work. search_files kept anyway because 24.9% of bash calls are grep (dropping it ratifies the bypass). build/run/test kept in `coding` despite ZERO recorded calls \u2014 that's a property of this pure-Python repo, not the tools; on Rust/npm they're top-10. Pruning them = overfitting to one machine.\n\nORCHESTRATOR was first drafted as CODING|agent-tools = 46/48 tools, 3.4% savings \u2014 a preset indistinguishable from max. Rebuilt from the agents.py leader tier instead: read/plan/delegate/verify, NO multi_file_edit. Now 34 tools / -33%.\n\nGOTCHAS FIXED (both caught by tests, both were real bugs):\n1. FLOOR (bash always kept) MASKED the empty-set fallback \u2014 a set of pure typos resolved to just {bash} and looked like it worked. Emptiness is now checked BEFORE floor/plugin injection.\n2. readonly must be exempt from FLOOR (NO_FLOOR set): bash is capability `exec`, injecting it makes the set a lie.\n3. Ryu(allow_user_input=False) stripped get_user_input from config.tools but NOT all_tools -> a later /toolset switch resurrected it and could hang a headless run. Now stripped from both.\n\nreadonly is DERIVED from permissions.TOOL_CAPABILITIES (not a hardcoded list) so it can't drift.\nNOT A SECURITY BOUNDARY \u2014 filters what the model is SHOWN; handler still executes if called. Enforcement stays in permissions.py/sandbox.py.\n\nCONFIG: tool_set, tool_sets (list or {extends,add,remove}), all_tools (unfiltered master, makes switching reversible), tool_set_warnings. Config.apply_tool_set() called at end of load() AFTER plugins (plugin tools always protected).\nTUI: RyuTUI.TUI_DEFAULT_MODEL=\"opus\" applied via Ryu(config_mutator=_apply_tui_config_defaults) \u2014 the only window where changing model still affects create_backend(). Precedence: config.yml > tui_settings.json > TUI default, implemented via new Config.is_field_default(). _tui_settings had to be hoisted ABOVE the Ryu() call in __init__.\n/toolset (aliases /tools,/toolsets) in the declarative commands.py registry. Settings pane got model+toolset RadioSets; toolset applies LIVE, model needs restart.\nTests: tests/test_toolsets.py (34). Full suite 819 pass, ruff clean.",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "tui",
+        "opus",
+        "config",
+        "audit"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T16:31:03+00:00",
+      "ts_accessed": "2026-08-15T16:31:03+00:00",
       "access_count": 0
     }
   }

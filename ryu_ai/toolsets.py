@@ -1,0 +1,352 @@
+"""Named tool sets — which slice of the tool space a model actually sees.
+
+Ryu ships 48 tools.  Every one of them rides in the system prompt on every
+turn (7,570 tiktoken tokens of JSON schema, measured — see ``tool-audit.md``),
+and every one of them is a branch the model can take.  That is the right
+default for a frontier model driving a self-modifying harness, and the wrong
+default for a cheap 8B local model that starts hallucinating tool names once
+the menu passes ~20 entries.
+
+A **tool set** is a named subset of ``tools.json``, selected by config or by
+the TUI settings pane, so the toolspace can be matched to the model.
+
+Selection principle (this is the load-bearing design decision)
+-------------------------------------------------------------
+Membership in :data:`MINIMAL` is chosen by **session breadth** — the fraction
+of sessions that touch a tool at least once — *not* by call volume.  The
+distinction is not academic; the audit of 4,335 real calls shows the two
+rankings disagree sharply:
+
+===========================  =============  ==============
+tool                         call-share     session-breadth
+===========================  =============  ==============
+``search_files``             5th (3.6%)     13th (29%)
+``save``                     15th (0.7%)    7th  (49%)
+``file_overview``            10th (1.4%)    4th  (66%)
+===========================  =============  ==============
+
+A tool used twice in every session is load-bearing; a tool used 200 times in
+one atypical session is not.  Ranking by call-count would put ``search_files``
+in the core and drop ``save`` — exactly backwards, since a core set without
+``save`` cannot commit its own work.
+
+Two deliberate departures from the measured data:
+
+1. ``build``/``run``/``test`` have **zero** recorded calls, because this repo
+   is pure Python with no build step.  They are kept in :data:`CODING` anyway:
+   their absence is a property of *one* environment, and on a Rust or npm
+   project they would be top-10.  Pruning them would be overfitting the tool
+   space to the machine that happened to produce the log.
+2. ``search_files`` is kept in :data:`MINIMAL` despite ranking 13th by
+   breadth, because 24.9% of all ``bash`` calls are ``grep``/``rg`` — the
+   model is *re-implementing a tool it already has*.  Dropping the real tool
+   would ratify the bypass rather than fix it.
+
+A tool set is NOT a security boundary
+-------------------------------------
+Filtering removes a tool from the schema the model is *shown*; it does not
+remove the handler.  A tool omitted from the active set still executes if
+something calls it anyway (a subagent, a ``sequence`` step, a replayed
+transcript).  This is deliberate — the alternative is a second, parallel
+enforcement path that would inevitably drift from the real one — but it means
+``tool_set: readonly`` is an attention-and-cost control, **not** a sandbox.
+For actual enforcement use ``permission_mode`` (:mod:`ryu_ai.permissions`) or
+``sandbox_mode`` (:mod:`ryu_ai.sandbox`), which gate at dispatch time inside
+``exec_tool``.  Conflating the two would hand users a safety guarantee this
+module does not provide.
+
+Sets are validated against the live tool registry at load time; an unknown
+name is a warning, never a crash.  Plugin-provided tools are **always**
+retained regardless of the active set: a user who wrote a plugin and listed
+it in ``plugins:`` has expressed intent far more explicit than a preset.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+log = logging.getLogger("ryu")
+
+# ── The core: highest session-breadth, plus the search correction ────────────
+# Eight tools. Everything here is either used in ≥49% of sessions or exists to
+# stop the model shelling out to reimplement it.
+MINIMAL: frozenset[str] = frozenset({
+    "bash",                        # 94% of sessions — the universal escape hatch
+    "str_replace_based_edit_tool",  # 83% — single-file edit + view
+    "multi_file_edit",             # 71% — batch edit
+    "file_overview",               # 66% — structure without burning context
+    "multi_file_read",             # 63% — batch read
+    "clear_context",               # 60% — the only in-band context control
+    "save",                        # 49% — commit; without it work is not durable
+    "search_files",                # the anti-`bash grep` lever (see module doc)
+})
+
+# ── Daily driver: MINIMAL + project commands, tasks, memory, context ─────────
+CODING: frozenset[str] = MINIMAL | {
+    # project commands — zero recorded calls here, kept on purpose (see doc)
+    "build", "run", "test",
+    # durable work
+    "finish", "upgrade", "apply_patch", "diff_files",
+    # planning + recall
+    "task_create", "task_list", "task_get", "task_update", "task_complete",
+    "memory",
+    # context management beyond the blunt clear_context
+    "compact", "context_status", "context_evict", "effort", "evict_file",
+    # composition + introspection
+    "sequence", "tool_help",
+}
+
+# ── Coordinator: plan, delegate, verify — deliberately NOT "coding + agents" ─
+# The obvious definition (CODING | agent tools) was measured at 46/48 tools and
+# 3.4% token savings: a preset indistinguishable from `max`, which is a preset
+# that should not exist.  So this is built the other way round, from the leader
+# tier that agents.py already validates — a coordinator reads, plans, delegates
+# and verifies; it does not grind through multi-file edits itself.  Editing is
+# still reachable via `bash` (the FLOOR guarantee), so this constrains the
+# default path without creating a dead end.
+ORCHESTRATOR: frozenset[str] = frozenset({
+    # inspect + verify
+    "bash", "multi_file_read", "file_overview", "search_files", "diff_files",
+    "build", "run", "test",
+    # plan
+    "task_create", "task_list", "task_get", "task_update", "task_complete",
+    "task_next", "task_expand", "task_notes", "task_delete", "focus_task",
+    # delegate
+    "agent_create", "agent_templates", "agent_run_template", "agent_dispatch",
+    "agent_send", "agent_list", "agent_get", "advisory",
+    "drive_start", "drive_status", "drive_close",
+    # remember + manage the window
+    "memory", "checkpoint", "clear_context", "compact", "context_status",
+})
+
+# Sets whose membership is computed from other sources of truth are resolved
+# lazily in resolve() rather than frozen here.
+DERIVED = ("readonly", "max")
+
+# Canonical name → membership (or None when derived).
+_STATIC_SETS: dict[str, frozenset[str] | None] = {
+    "min": MINIMAL,
+    "coding": CODING,
+    "orchestrator": ORCHESTRATOR,
+    "readonly": None,
+    "max": None,
+}
+
+ALIASES: dict[str, str] = {
+    "minimal": "min",
+    "core": "min",
+    "small": "min",
+    "code": "coding",
+    "default": "coding",
+    "dev": "coding",
+    "agent": "orchestrator",
+    "orchestration": "orchestrator",
+    "lead": "orchestrator",
+    "leader": "orchestrator",
+    "plan": "readonly",
+    "read-only": "readonly",
+    "ro": "readonly",
+    "all": "max",
+    "full": "max",
+    "maximal": "max",
+    "everything": "max",
+}
+
+DESCRIPTIONS: dict[str, str] = {
+    "min": "8 tools (-82% schema) — edit, read, search, shell, save. Small/local models.",
+    "coding": "28 tools (-38%) — min + build/run/test, tasks, memory, context control.",
+    "orchestrator": "34 tools (-33%) — read/plan/delegate/verify. No direct editing.",
+    "readonly": "16 tools (-72%) — inspection only. Derived from permission capabilities.",
+    "max": "All 48 tools, including plugins. The default.",
+}
+
+#: Tools that must never be filtered out — removing them leaves the harness
+#: unable to act at all.  Deliberately just ``bash``: it is the universal
+#: escape hatch (52% of all measured calls), so a set that drops it can dead-end
+#: the agent with no way to recover.
+FLOOR: frozenset[str] = frozenset({"bash"})
+
+#: Sets exempt from :data:`FLOOR`.  ``readonly`` must not be handed a shell —
+#: `bash` is classified ``exec`` and can do anything, so injecting it would
+#: make the set a lie.  Here the floor's dead-end risk is the *point*: a
+#: read-only set is chosen precisely to prevent action.
+NO_FLOOR: frozenset[str] = frozenset({"readonly"})
+
+DEFAULT_SET = "max"
+
+
+def canonical(name: str) -> str:
+    """Normalise a user-supplied set name through the alias table."""
+    key = (name or "").strip().lower().replace("_", "-")
+    key = ALIASES.get(key, key)
+    return ALIASES.get(key.replace("-", ""), key)
+
+
+def known_sets(custom: dict[str, Any] | None = None) -> list[str]:
+    """Canonical set names, built-ins first, then any user-defined ones."""
+    names = list(_STATIC_SETS)
+    for extra in (custom or {}):
+        if canonical(extra) not in names:
+            names.append(canonical(extra))
+    return names
+
+
+def _readonly_members(all_names: set[str]) -> set[str]:
+    """Every tool classified ``read`` by the permission layer.
+
+    Derived, not duplicated: ``permissions.TOOL_CAPABILITIES`` is already the
+    single source of truth for what a tool *does*, so a read-only tool set
+    that hardcoded its own list would silently drift the first time a tool
+    changed capability.  ``str_replace_based_edit_tool`` is admitted because
+    its ``view`` command is a pure read (the permission gate rejects its
+    mutating commands in plan mode).
+    """
+    from .permissions import TOOL_CAPABILITIES
+
+    members = {n for n in all_names if TOOL_CAPABILITIES.get(n) == "read"}
+    if "str_replace_based_edit_tool" in all_names:
+        members.add("str_replace_based_edit_tool")
+    return members
+
+
+def _expand_custom(
+    spec: Any,
+    all_names: set[str],
+    custom: dict[str, Any],
+    _seen: frozenset[str] = frozenset(),
+) -> set[str] | None:
+    """Expand a user-defined set spec from config YAML.
+
+    Two accepted shapes::
+
+        tool_sets:
+          tiny: [bash, multi_file_read]          # explicit list
+          mine:                                  # derived from another set
+            extends: coding
+            add: [drive_start]
+            remove: [upgrade, finish]
+
+    ``extends`` may name a built-in or another custom set; cycles are broken
+    and reported rather than blowing the stack.
+    """
+    if isinstance(spec, (list, tuple, set)):
+        return {str(x) for x in spec}
+    if not isinstance(spec, dict):
+        log.warning("tool_sets: entry must be a list or a mapping, got %s", type(spec).__name__)
+        return None
+
+    base: set[str] = set()
+    parent = spec.get("extends") or spec.get("base")
+    if parent:
+        pname = canonical(str(parent))
+        if pname in _seen:
+            log.warning("tool_sets: cyclic 'extends' at '%s' — treating as empty base", pname)
+        else:
+            resolved = _resolve_named(pname, all_names, custom, _seen | {pname})
+            base = set(resolved) if resolved is not None else set()
+    base |= {str(x) for x in (spec.get("add") or [])}
+    base -= {str(x) for x in (spec.get("remove") or spec.get("drop") or [])}
+    return base
+
+
+def _resolve_named(
+    name: str,
+    all_names: set[str],
+    custom: dict[str, Any],
+    _seen: frozenset[str] = frozenset(),
+) -> set[str] | None:
+    """Resolve one set name to members, or None if the name is unknown."""
+    if name == "max":
+        return set(all_names)
+    if name == "readonly":
+        return _readonly_members(all_names)
+    static = _STATIC_SETS.get(name)
+    if static is not None:
+        return set(static)
+    for key, spec in (custom or {}).items():
+        if canonical(key) == name:
+            return _expand_custom(spec, all_names, custom, _seen | {name})
+    return None
+
+
+def resolve(
+    name: str,
+    tools: list[dict[str, Any]],
+    custom: dict[str, Any] | None = None,
+    protected: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Filter *tools* down to the named set.
+
+    Returns ``(filtered_tools, warnings)``.  Never raises and never returns an
+    empty tool list: an unknown set name, an empty custom set, or a spec that
+    filters everything away all fall back to the full registry with a warning.
+    Silently handing a model zero tools would look like a model failure and
+    cost an afternoon of debugging — it must be loud.
+
+    *protected* names (plugin tools) bypass filtering entirely.
+    """
+    warnings: list[str] = []
+    custom = custom or {}
+    all_names = {t.get("name") for t in tools if t.get("name")}
+    all_names.discard(None)
+
+    key = canonical(name or DEFAULT_SET)
+    if key == "max":
+        return list(tools), warnings
+
+    members = _resolve_named(key, all_names, custom)
+    if members is None:
+        warnings.append(
+            f"unknown tool_set '{name}' — using '{DEFAULT_SET}'. "
+            f"Known: {', '.join(known_sets(custom))}"
+        )
+        return list(tools), warnings
+
+    # Names in the set that no longer exist in the registry: a typo or a tool
+    # that was renamed/removed. Report, don't fail.
+    missing = sorted(n for n in members if n not in all_names)
+    if missing:
+        warnings.append(
+            f"tool_set '{key}' references unregistered tool(s): {', '.join(missing)}"
+        )
+
+    members = {n for n in members if n in all_names}
+    # Emptiness is checked BEFORE the floor/plugin injections: otherwise an
+    # empty or fully-typo'd set silently resolves to just `bash` and looks
+    # like it worked, which is exactly the failure this guard exists to catch.
+    if not members:
+        warnings.append(
+            f"tool_set '{key}' resolved to zero tools — falling back to '{DEFAULT_SET}'"
+        )
+        return list(tools), warnings
+
+    if key not in NO_FLOOR:
+        members |= (FLOOR & all_names)
+    members |= (protected or set()) & all_names
+    return [t for t in tools if t.get("name") in members], warnings
+
+
+def describe(name: str, tools: list[dict[str, Any]], custom: dict[str, Any] | None = None) -> str:
+    """Human-readable summary of a set: size, description, membership."""
+    custom = custom or {}
+    key = canonical(name or DEFAULT_SET)
+    filtered, warnings = resolve(key, tools, custom)
+    names = sorted(t.get("name", "") for t in filtered)
+    desc = DESCRIPTIONS.get(key, "user-defined set")
+    lines = [
+        f"Tool set: {key}  ({len(names)}/{len(tools)} tools)",
+        f"  {desc}",
+        "",
+        "  " + "\n  ".join(_columnate(names)),
+    ]
+    if warnings:
+        lines += ["", "  ⚠ " + "\n  ⚠ ".join(warnings)]
+    return "\n".join(lines)
+
+
+def _columnate(names: list[str], per_row: int = 3, width: int = 30) -> list[str]:
+    rows = []
+    for i in range(0, len(names), per_row):
+        rows.append("".join(n.ljust(width) for n in names[i:i + per_row]).rstrip())
+    return rows

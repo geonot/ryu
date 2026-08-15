@@ -191,6 +191,12 @@ wrong answer costs more than a slow one, so the default is the strongest model
 rather than the cheapest. Interactive sessions keep whatever `~/.ryu/config.yml`
 says. Override per run with `-m`.
 
+The TUI defaults to **Opus** rather than the library default (Fable): it is the
+interactive, human-supervised surface, where reasoning quality dominates and
+per-token cost is amortised over human think-time. Precedence is explicit — a
+`model:` in `~/.ryu/config.yml` always beats the TUI default, and a model picked
+in Settings (`ctrl+,`) beats both. Headless and library callers are unchanged.
+
 ### TUI keys
 
 Press <kbd>F1</kbd> in the app for this list at any time.
@@ -202,7 +208,7 @@ Press <kbd>F1</kbd> in the app for this list at any time.
 | `ctrl+b` | Toggle the file tree |
 | `ctrl+e` | Toggle editor / conversation |
 | `ctrl+n` / `ctrl+tab` | New session / next session |
-| `ctrl+,` | Settings |
+| `ctrl+,` | Settings (model, tool set, font, layout) |
 | `alt+h` / `alt+l` | Narrower / wider right panel (aliases `f5` / `f6`) |
 | `alt+j` / `alt+k` | Previous / next open file (aliases `f7` / `f8`) |
 | `alt+r` | Minimise / restore the right column (alias `f9`) |
@@ -257,6 +263,8 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
+| `tool_set`                | `max`           | Which tool set the model sees: `min` \| `coding` \| `orchestrator` \| `readonly` \| `max` |
+| `tool_sets`               | `{}`            | User-defined tool sets (list, or `{extends, add, remove}`)  |
 | `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
 | `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
 | `sandbox_write_roots`     | `[]`            | Extra directories writable in jail mode                   |
@@ -396,6 +404,60 @@ Guarantees worth knowing:
   `Error: ...` tool result the model can read and react to.
 - **Duplicate tool names are rejected**, with the first registration winning.
 
+### Tool sets
+
+Ryu ships 48 tools. All of them ride in the system prompt on every turn —
+**7,570 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
+each is a branch the model can take. That is right for a frontier model driving
+a self-modifying harness and wrong for a small local model that starts
+inventing tool names once the menu passes ~20 entries.
+
+A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
+<name>` at runtime, or the Settings pane (`ctrl+,`):
+
+| Set            | Tools | Schema | For                                                    |
+|----------------|------:|-------:|--------------------------------------------------------|
+| `min`          |     8 |  −82%  | Small/local models; edit, read, search, shell, save     |
+| `coding`       |    28 |  −38%  | `min` + build/run/test, tasks, memory, context control  |
+| `orchestrator` |    34 |  −33%  | Read, plan, delegate, verify — no direct editing        |
+| `readonly`     |    16 |  −72%  | Inspection only; derived from permission capabilities   |
+| `max`          |    48 |    —   | Everything, including plugins (**the default**)         |
+
+Membership in `min` is selected by **session breadth** — the share of sessions
+that touch a tool at least once — not call volume. Measured over 4,335 real
+calls the two rankings disagree sharply: `save` is 15th by calls but 7th by
+breadth, `search_files` 5th by calls but 13th by breadth. A core set picked by
+call count would include `search_files` and omit `save`, i.e. it could not
+commit its own work. (`build`/`run`/`test` have zero recorded calls here only
+because this repo is pure Python; they stay in `coding` because on a Rust or
+npm project they are top-10.)
+
+Define your own, as a list or by deriving from another set:
+
+```yaml
+tool_set: mine
+tool_sets:
+  tiny: [bash, multi_file_read, multi_file_edit]
+  mine:
+    extends: coding
+    add: [drive_start, drive_status]
+    remove: [upgrade, finish]
+```
+
+Guarantees:
+
+- **`bash` is never filtered out** of an actionable set, so the agent always has
+  an escape hatch. `readonly` is the deliberate exception — `bash` is `exec`
+  capability, and injecting it would make the set a lie.
+- **Plugin tools are always kept**, whatever the set: listing a module under
+  `plugins:` is more explicit intent than a preset.
+- **An unknown, empty, or fully-typo'd set falls back to `max` with a warning**
+  rather than silently handing the model zero tools.
+- **A tool set is not a security boundary.** It changes what the model is
+  *shown*, not what the dispatcher will run; a filtered tool still executes if
+  something calls it anyway. For enforcement use `permission_mode` or
+  `sandbox_mode`, which gate inside `exec_tool`.
+
 ## Permissions
 
 Every tool call passes through a single capability gate in
@@ -478,6 +540,7 @@ Three conventions hold everywhere:
 | `/status` | system | One-screen health: backend, context, cost, tool error rate |
 | `/trace` | system | Record and inspect raw request/response envelopes |
 | `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
+| `/toolset` | system | Show or switch the active tool set (aliases `/tools`, `/toolsets`) |
 | `/reload` | system | Reinstall from source and restart in place |
 | `/help` | system | Grouped command help; `/help <topic>` for detail |
 

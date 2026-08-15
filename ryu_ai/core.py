@@ -196,7 +196,14 @@ class Ryu:
             config_mutator(self.config)
         self.allow_user_input = allow_user_input
         if not allow_user_input:
+            # Strip from the master registry too, not just the active view:
+            # all_tools is what a later /toolset switch re-filters from, so
+            # dropping it only from config.tools would let get_user_input
+            # reappear on the next set change and hang a headless run.
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
+            self.config.all_tools = [
+                t for t in self.config.all_tools if t.get("name") != "get_user_input"
+            ]
         self.api: Backend = create_backend(self.config)
         _aliases = MODEL_ALIASES.get(self.api.backend_name, {})
         if self.config.model in _aliases:
@@ -2135,6 +2142,63 @@ class Ryu:
         self.tool_executor.sandbox = SandboxPolicy.from_config(self.config)
         extra = "  (no confinement — classic behavior)" if mode == "off" else ""
         return f"Sandbox mode set to: {mode}{extra}"
+
+    def _cmd_toolset(self, arg: str) -> str:
+        """Show or switch the active tool set.
+
+        Usage:
+            /toolset                 show active set + all available
+            /toolset list            same
+            /toolset show [name]     list the members of a set
+            /toolset <name>          switch to a set
+        """
+        from . import toolsets
+
+        cfg = self.config
+        custom = cfg.tool_sets or {}
+        parts = arg.strip().split(None, 1)
+        verb = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if not verb or verb in ("list", "ls"):
+            active = toolsets.canonical(cfg.tool_set)
+            lines = [
+                f"Active tool set: {active}  "
+                f"({len(cfg.tools)}/{len(cfg.all_tools or cfg.tools)} tools)",
+                "",
+            ]
+            for name in toolsets.known_sets(custom):
+                members, _ = toolsets.resolve(name, cfg.all_tools or cfg.tools, custom)
+                mark = "→" if name == active else " "
+                desc = toolsets.DESCRIPTIONS.get(name, "user-defined set")
+                lines.append(f" {mark} {name:<14} {len(members):>3}  {desc}")
+            lines += ["", "Switch with /toolset <name>; inspect with /toolset show <name>."]
+            if cfg.tool_set_warnings:
+                lines += [""] + [f"⚠ {w}" for w in cfg.tool_set_warnings]
+            return "\n".join(lines)
+
+        if verb == "show":
+            return toolsets.describe(rest or cfg.tool_set, cfg.all_tools or cfg.tools, custom)
+
+        # Anything else is a set name to switch to.
+        name = toolsets.canonical(verb)
+        if toolsets._resolve_named(name, {t.get("name") for t in (cfg.all_tools or cfg.tools)}, custom) is None:
+            known = ", ".join(toolsets.known_sets(custom))
+            return f"Unknown tool set '{verb}'. Known: {known}"
+
+        before = len(cfg.tools)
+        warnings = cfg.apply_tool_set(name)
+        # The executor caches a name→def index sized off config.tools; the
+        # lazy rebuild only triggers on a length change, so force it here.
+        self.tool_executor._rebuild_tool_def_index()
+        after = len(cfg.tools)
+        out = [
+            f"Tool set: {name}  ({after} tools, was {before})",
+            f"  {toolsets.DESCRIPTIONS.get(name, 'user-defined set')}",
+        ]
+        if warnings:
+            out += [f"⚠ {w}" for w in warnings]
+        return "\n".join(out)
 
     def _cmd_permissions(self, arg: str) -> str:
         """Show or change the tool permission mode / grants.

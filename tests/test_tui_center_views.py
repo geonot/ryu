@@ -186,12 +186,15 @@ async def _test_all_settings_present(task_project):
         view = app.query_one("#settings-view", tui.SettingsView)
         assert set(view.collect()) == {
             "font_family", "font_size", "right_width", "right_rail",
+            "model", "tool_set",
         }
         # And each has a real widget backing it.
         view.query_one("#font-family-input")
         view.query_one("#font-size-radio")
         view.query_one("#width-value")
         view.query_one("#rail-checkbox")
+        view.query_one("#model-radio")
+        view.query_one("#toolset-radio")
 
 
 async def _test_settings_save_persists_all_keys(task_project):
@@ -203,6 +206,8 @@ async def _test_settings_save_persists_all_keys(task_project):
 
         view = app.query_one("#settings-view", tui.SettingsView)
         view._font_size = "xl"
+        view._model = "sonnet"
+        view._tool_set = "min"
         view._nudge_width(tui.RyuTUI._RIGHT_STEP)
         expected_width = view._right_width
         view.action_save_settings()
@@ -212,6 +217,8 @@ async def _test_settings_save_persists_all_keys(task_project):
         assert saved["font_size"] == "xl"
         assert saved["right_width"] == expected_width
         assert "right_rail" in saved and "font_family" in saved
+        assert saved["model"] == "sonnet"
+        assert saved["tool_set"] == "min"
         assert app._right_width == expected_width
 
 

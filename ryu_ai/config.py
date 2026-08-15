@@ -417,6 +417,22 @@ class Config:
     driver_prompt_template: str = ""
     worker_prompt_template: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
+    # ── tool sets (toolsets.py) ───────────────────────────────────────
+    # Which slice of the 48-tool space the model is shown. "max" (every
+    # registered tool) is the default because a frontier model driving a
+    # self-modifying harness needs the full surface; small/local models do
+    # better on "min" or "coding". Named sets: min | coding | orchestrator |
+    # readonly | max, plus anything defined under `tool_sets:`.
+    tool_set: str = "max"
+    # User-defined sets. Either an explicit list of tool names, or a mapping
+    # with extends/add/remove. See toolsets._expand_custom.
+    tool_sets: dict[str, Any] = field(default_factory=dict)
+    # Diagnostics from the last tool-set resolution, surfaced by
+    # validate_tool_registry alongside plugin errors.
+    tool_set_warnings: list[str] = field(default_factory=list)
+    # Full registry before tool_set filtering, so a set can be switched at
+    # runtime without re-reading tools.json from disk.
+    all_tools: list[dict[str, Any]] = field(default_factory=list)
     # Importable dotted module paths providing user-defined tools; each must
     # expose tool_definition() -> dict and handle(inp) -> str. See plugins.py.
     plugins: list[str] = field(default_factory=list)
@@ -483,11 +499,65 @@ class Config:
         result = _load(list(self.plugins or []), reserved_names=builtin_names)
 
         self.tools.extend(result.definitions)
+        # Keep the unfiltered master registry in sync, otherwise a /reload
+        # under an active tool set would resurrect the filtered-out tools on
+        # the next set switch while dropping the newly loaded plugin ones.
+        if self.all_tools:
+            self.all_tools = [t for t in self.all_tools if t.get("name") not in previous]
+            self.all_tools.extend(result.definitions)
         self.plugin_handlers = dict(result.handlers)
         self.plugin_errors = list(result.errors)
         for err in result.errors:
             log.warning("plugin load: %s", err)
         return self.plugin_errors
+
+    def is_field_default(self, field_name: str) -> bool:
+        """True if *field_name* still holds the dataclass default.
+
+        Lets a front-end apply its own default (e.g. the TUI preferring
+        ``opus``) without stomping a value the user deliberately wrote into
+        ``~/.ryu/config.yml``. Comparing against the declared default is the
+        only honest way to distinguish "unset" from "set to the same value" —
+        and the latter should still win, since the user typed it.
+        """
+        fields = getattr(self, "__dataclass_fields__", {})
+        f = fields.get(field_name)
+        if f is None:
+            return False
+        from dataclasses import MISSING
+
+        if f.default is MISSING:
+            return False
+        return getattr(self, field_name, None) == f.default
+
+    def apply_tool_set(self, name: str | None = None) -> list[str]:
+        """Filter ``self.tools`` down to the named tool set.
+
+        Called at the end of ``load()`` (after plugins, so plugin tools are
+        known and can be protected) and again by ``/toolset <name>`` at
+        runtime.  ``self.all_tools`` retains the unfiltered registry, so
+        switching sets is reversible without touching disk.
+
+        Returns the warning list (also stored on ``tool_set_warnings``).
+        """
+        from . import toolsets
+
+        if name is not None:
+            self.tool_set = name
+        # First call seeds the master registry; later calls filter from it so
+        # switching min -> max restores the tools the earlier filter dropped.
+        if not self.all_tools:
+            self.all_tools = list(self.tools)
+
+        protected = set(self.plugin_handlers or {})
+        filtered, warnings = toolsets.resolve(
+            self.tool_set, self.all_tools, self.tool_sets, protected=protected
+        )
+        self.tools = filtered
+        self.tool_set_warnings = warnings
+        for w in warnings:
+            log.warning("tool set: %s", w)
+        return warnings
 
     def get_effective_commands(self) -> dict[str, str]:
         """Return build/run/test commands, falling back to project_type preset."""
@@ -564,6 +634,11 @@ class Config:
         # treated as reserved. A bad plugin degrades to a diagnostic rather
         # than preventing startup.
         cfg.load_plugins()
+
+        # ── Tool set filtering ────────────────────────────────────────
+        # After plugins, so plugin tools are known and protected from being
+        # filtered out by a preset that predates them.
+        cfg.apply_tool_set()
 
         # Configure structured logging
         level = getattr(logging, cfg.log_level.upper(), logging.WARNING)

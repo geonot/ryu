@@ -51,6 +51,23 @@ _FONT_SIZE_PRESETS: dict[str, dict] = {
 }
 _FONT_SIZE_ORDER = ["xs", "s", "m", "l", "xl"]
 
+from ryu_ai import toolsets as _toolsets  # noqa: E402
+
+#: Model choices offered in Settings. These are tier *aliases*, resolved
+#: per-backend by MODEL_ALIASES at startup, so the same entry means the right
+#: concrete model whether the user is on claude-code, bedrock or openrouter.
+#: "" = inherit whatever config.yml says (the TUI then applies its own default).
+_MODEL_CHOICES: list[tuple[str, str]] = [
+    ("opus", "Opus — deepest reasoning (TUI default)"),
+    ("fable", "Fable — Mythos-class, 1M context"),
+    ("sonnet", "Sonnet — faster, cheaper"),
+    ("haiku", "Haiku — cheapest, quick edits"),
+    ("", "Inherit from config.yml"),
+]
+
+#: Built-in tool sets, plus "" for inherit. Order matches ascending capability.
+_TOOLSET_CHOICES: list[str] = ["", "min", "coding", "orchestrator", "readonly", "max"]
+
 
 def _load_tui_settings() -> dict:
     try:
@@ -2457,6 +2474,11 @@ class SettingsView(Vertical):
         except (TypeError, ValueError):
             self._right_width = 34
         self._right_rail = bool(current_settings.get("right_rail", False))
+        # Model + tool set. "" means "inherit from config.yml / the TUI
+        # default" and is distinct from any concrete choice, so a user who
+        # never touches these keeps whatever their config says.
+        self._model = str(current_settings.get("model", "") or "")
+        self._tool_set = str(current_settings.get("tool_set", "") or "")
         # Track which catalogue entry is highlighted (index into _MONO_FONTS)
         self._font_pick: int | None = None
         for i, (_, fc_name, _) in enumerate(_MONO_FONTS):
@@ -2501,6 +2523,42 @@ class SettingsView(Vertical):
                     id="font-family-input",
                 )
                 yield Button("⎘ Copy", id="font-copy-btn")
+
+            # ── Model ─────────────────────────────────────────────────────
+            yield Static("Model", classes="settings-section-label")
+            yield Static(
+                f"Default for the TUI is '{RyuTUI.TUI_DEFAULT_MODEL}'.  An explicit "
+                "model in ~/.ryu/config.yml always wins over this picker.  "
+                "Takes effect on restart.",
+                classes="settings-hint",
+            )
+            with RadioSet(id="model-radio"):
+                for key, label in _MODEL_CHOICES:
+                    yield RadioButton(
+                        label,
+                        value=(key == self._model),
+                        id=f"model-{key or 'inherit'}",
+                    )
+
+            # ── Tool set ──────────────────────────────────────────────────
+            yield Static("Tool Set", classes="settings-section-label")
+            yield Static(
+                "Which slice of the tool space the model sees.  Smaller sets "
+                "cut schema tokens and reduce tool-choice errors on small "
+                "models.  Not a security boundary — use /permissions for that.",
+                classes="settings-hint",
+            )
+            with RadioSet(id="toolset-radio"):
+                for key in _TOOLSET_CHOICES:
+                    label = (
+                        "Inherit from config" if not key
+                        else f"{key} — {_toolsets.DESCRIPTIONS.get(key, '')}"
+                    )
+                    yield RadioButton(
+                        label,
+                        value=(key == self._tool_set),
+                        id=f"toolset-{key or 'inherit'}",
+                    )
 
             # ── UI scale ──────────────────────────────────────────────────
             yield Static("UI Scale / Density", classes="settings-section-label")
@@ -2631,6 +2689,52 @@ class SettingsView(Vertical):
         if btn_id.startswith("size-"):
             self._font_size = btn_id[5:]
 
+    # ── Model / tool set pickers ──────────────────────────────────────
+
+    @on(RadioSet.Changed, "#model-radio")
+    def _model_changed(self, event: RadioSet.Changed) -> None:
+        btn_id = event.pressed.id or ""
+        if btn_id.startswith("model-"):
+            key = btn_id[6:]
+            self._model = "" if key == "inherit" else key
+            self._note_restart("Model")
+
+    @on(RadioSet.Changed, "#toolset-radio")
+    def _toolset_changed(self, event: RadioSet.Changed) -> None:
+        """Apply a tool-set change LIVE, then persist on Save.
+
+        Unlike the model (which is bound into the backend client at startup),
+        the tool set is just a filter over config.tools and can be swapped
+        mid-session — so it is applied immediately and the row reports the
+        resulting tool count.
+        """
+        btn_id = event.pressed.id or ""
+        if not btn_id.startswith("toolset-"):
+            return
+        key = btn_id[8:]
+        self._tool_set = "" if key == "inherit" else key
+        app = self.app
+        if not isinstance(app, RyuTUI) or not app.ryu or not self._tool_set:
+            return
+        try:
+            app.ryu.config.apply_tool_set(self._tool_set)
+            app.ryu.tool_executor._rebuild_tool_def_index()
+            n = len(app.ryu.config.tools)
+            total = len(app.ryu.config.all_tools or app.ryu.config.tools)
+            self.query_one("#settings-status", Static).update(
+                f"Tool set '{self._tool_set}' applied — {n}/{total} tools active"
+            )
+        except Exception as e:
+            self.query_one("#settings-status", Static).update(f"Tool set failed: {e}")
+
+    def _note_restart(self, what: str) -> None:
+        try:
+            self.query_one("#settings-status", Static).update(
+                f"{what} saved — takes effect on restart"
+            )
+        except Exception:
+            pass
+
     # ── Layout controls ─────────────────────────────────────────────
 
     @on(Button.Pressed, "#width-inc-btn")
@@ -2701,6 +2805,29 @@ class SettingsView(Vertical):
         self._initial["right_width"] = self._right_width
         self._initial["right_rail"] = self._right_rail
         self._font_size = settings.get("font_size", self._font_size)
+        # Model/tool-set can be changed by /model and /toolset while this view
+        # is mounted but hidden; re-seed from live config so Save does not
+        # silently revert a slash-command change.
+        self._model = str(settings.get("model", self._model) or "")
+        ryu = getattr(app, "ryu", None)
+        if ryu is not None:
+            live_set = _toolsets.canonical(ryu.config.tool_set)
+            if self._tool_set and _toolsets.canonical(self._tool_set) != live_set:
+                self._tool_set = live_set
+        self._initial["model"] = self._model
+        self._initial["tool_set"] = self._tool_set
+        for radio_id, prefix, value in (
+            ("#model-radio", "model-", self._model),
+            ("#toolset-radio", "toolset-", self._tool_set),
+        ):
+            try:
+                rs = self.query_one(radio_id, RadioSet)
+                target = f"{prefix}{value or 'inherit'}"
+                with rs.prevent(RadioSet.Changed):
+                    for btn in rs.query(RadioButton):
+                        btn.value = (btn.id == target)
+            except Exception:
+                pass
         try:
             self.query_one("#width-value", Static).update(str(self._right_width))
         except Exception:
@@ -2723,6 +2850,8 @@ class SettingsView(Vertical):
             "font_size": self._font_size,
             "right_width": self._right_width,
             "right_rail": self._right_rail,
+            "model": self._model,
+            "tool_set": self._tool_set,
         }
 
     @on(Button.Pressed, "#settings-save-btn")
@@ -4111,8 +4240,12 @@ class RyuTUI(App):
     def __init__(self) -> None:
         super().__init__()
         self._startup_error: str | None = None
+        # Loaded BEFORE Ryu(): _apply_tui_config_defaults runs as a
+        # config_mutator inside Ryu.__init__ and reads these, so they cannot
+        # wait for the assignment further down.
+        self._tui_settings: dict = _load_tui_settings()
         try:
-            self.ryu: Ryu | None = Ryu()
+            self.ryu: Ryu | None = Ryu(config_mutator=self._apply_tui_config_defaults)
             # Route gated-permission approval prompts through a modal.
             # exec_tool runs in a worker thread (asyncio.to_thread), so the
             # approver marshals to the UI thread and blocks the worker on a
@@ -4151,8 +4284,8 @@ class RyuTUI(App):
         # True when *we* railed the column because the terminal got narrow
         # (so we may un-rail it later); False when the user asked for it.
         self._auto_rail: bool = False
-        # TUI settings (font family pref + UI scale + right-column width).
-        self._tui_settings: dict = _load_tui_settings()
+        # TUI settings (font family pref + UI scale + right-column width) are
+        # loaded at the top of __init__, before Ryu() — see above.
         self._font_size: str = self._tui_settings.get("font_size", "m")
         # Current right-column width in cells (persisted across sessions).
         try:
@@ -4161,6 +4294,47 @@ class RyuTUI(App):
             saved_width = 34
         self._right_width = max(self._RIGHT_MIN_WIDTH, min(self._RIGHT_MAX_WIDTH, saved_width))
         self._rail = bool(self._tui_settings.get("right_rail", False))
+
+    # ── Config defaults owned by the TUI ──────────────────────────────────────
+
+    #: The TUI defaults to Opus rather than the library default (Fable). The
+    #: TUI is the interactive, human-supervised surface — the session where
+    #: reasoning quality dominates and per-token cost is amortised over human
+    #: think-time. Headless/library callers keep the cheaper default.
+    TUI_DEFAULT_MODEL = "opus"
+
+    def _apply_tui_config_defaults(self, cfg) -> None:
+        """Apply TUI-owned defaults to a freshly loaded Config.
+
+        Runs as ``Ryu``'s ``config_mutator``: after ``Config.load()`` but
+        before ``create_backend()``, which is the only window where changing
+        ``model``/``backend`` still affects which client is constructed.
+
+        Precedence, strongest first:
+          1. ``~/.ryu/config.yml`` / project config  (user typed it)
+          2. ``~/.ryu/tui_settings.json``            (user picked it in ⚙)
+          3. ``TUI_DEFAULT_MODEL`` / library default
+
+        Rule 1 beating rule 3 is what ``is_field_default`` buys us: we only
+        substitute Opus when the model is still the untouched dataclass
+        default. Overriding an explicit config value from a UI preset would
+        be a silent, very confusing lie.
+        """
+        settings = self._tui_settings or {}
+
+        chosen_model = str(settings.get("model", "") or "").strip()
+        if chosen_model:
+            cfg.model = chosen_model
+        elif cfg.is_field_default("model"):
+            cfg.model = self.TUI_DEFAULT_MODEL
+
+        chosen_backend = str(settings.get("backend", "") or "").strip()
+        if chosen_backend:
+            cfg.backend = chosen_backend
+
+        chosen_set = str(settings.get("tool_set", "") or "").strip()
+        if chosen_set and cfg.is_field_default("tool_set"):
+            cfg.apply_tool_set(chosen_set)
 
     def _get_version(self) -> str:
         try:

@@ -1,4 +1,46 @@
 # Changelog
+- **[288]** (2026-08-15 03:27) SWE-bench leaderboard eligibility research + --no-network flag
+
+Answers "can Ryu get ranked on SWE-bench": yes it's a real process, but the
+main leaderboard is closed to us. New doc bench/LEADERBOARD.md, verified
+against SWE-bench/experiments @ HEAD rather than recalled.
+
+THE BLOCKER, QUOTED: as of 2025-11-18 SWE-bench Verified and Multilingual
+"only accepts submissions from academic teams and research institutions with
+open source methods and peer-reviewed publications" — arXiv/technical report
+AND academic or established-research-lab affiliation. The policy explicitly
+names Augment Code, Solver AI and Honeycomb.sh as no longer eligible; Ryu is
+in that bucket. The gate is enforced: all four post-policy Verified
+submissions carry papers and institutions (UIUC/arXiv 2511.13646,
+SonarSource, OpenHands).
+
+OPEN PATHS, assessed honestly:
+- Multimodal is open to everyone, but it is JS/visual and tests what Ryu is
+  worst at; a bad score there is worse than no score.
+- Lite is not named in the restriction — eligibility [Unverified], flagged to
+  confirm by issue before spending a 300-instance run.
+- Publish the context-engineering report (cache-aware contiguous eviction
+  A/B). Recommended: it is the genuinely novel contribution, harness_ab.py
+  already measures it, and it satisfies the publication requirement on its
+  own merits rather than settling for the weakest leaderboard.
+
+COMPLIANCE AUDIT against the integrity checklist found one real gap. pass@1,
+no-test-knowledge and no-hints were already satisfied, but bash had
+unrestricted egress and could curl the upstream fix. Added --no-network,
+which implies --sandbox jail and wraps commands in bwrap --unshare-net.
+Verified BY EFFECT rather than by mechanism: curl https://github.com returns
+200 unsandboxed and exit 6 CURLE_COULDNT_RESOLVE_HOST under the flag, with a
+regression test asserting the wrapper actually carries --unshare-net.
+
+trajs/ is now the only missing submission artifact — task 19, deliberately
+low priority since the recommendation is not to chase a ranking.
+
+RECOMMENDATION recorded in §5: a leaderboard number would mostly measure
+Opus, not Ryu (the v285→v286 result already showed the same instance failing
+on sonnet and passing on opus). The 25-instance regression guard and the
+pinned-model A/B are worth more per hour than a rank.
+
+752 tests pass.
 - **[287]** (2026-08-15 02:17) Non-interactive contract: opus-5 default, step caps, exit codes, sticky cwd
 
 Completes H4 (task 3), task 18, and task 16.
