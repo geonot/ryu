@@ -65,8 +65,13 @@ _MODEL_CHOICES: list[tuple[str, str]] = [
     ("", "Inherit from config.yml"),
 ]
 
-#: Built-in tool sets, plus "" for inherit. Order matches ascending capability.
-_TOOLSET_CHOICES: list[str] = ["", "min", "coding", "orchestrator", "readonly", "max"]
+#: Built-in tool sets, plus "" for inherit. Order matches ascending capability
+#: along the min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max ladder, with the
+#: two off-ladder sets (readonly, orchestrator) placed by size.
+_TOOLSET_CHOICES: list[str] = [
+    "", "readonly", "min", "coding", "standard", "orchestrator",
+    "meta", "complete", "max",
+]
 
 
 def _load_tui_settings() -> dict:

@@ -544,6 +544,24 @@
       "ts_created": "2026-08-15T17:20:40+00:00",
       "ts_accessed": "2026-08-15T17:20:40+00:00",
       "access_count": 0
+    },
+    "toolsets_v292_ladder": {
+      "key": "toolsets_v292_ladder",
+      "value": "v292: TOOL SET LADDER + PACKAGE PAIRING. Closes the v289/v290 tool-set story.\n\nLADDER (strict subset chain, enforced by test_sets_form_a_strict_ladder):\n  min(8,-82%) < coding(26,-41%) < standard(32,-32%) < meta(37,-20%) < complete(45,-6%) < max(48)\n  off-ladder: readonly(15,-74%), orchestrator(34,-33%)\n`default` alias now points at STANDARD (was coding).\n\nTHE TWO LOAD-BEARING BOUNDARIES:\n1. upgrade/finish confined to meta+. Their own tools.json descriptions say \"after making changes to ryu itself\" \u2014 they reinstall the package. On a non-ryu project they're inert at best, destructive by accident at worst. This forced CODING to stop using the whole +vcs group and take `save` individually (+vcs = save+upgrade+finish). test_self_modification_tools_are_confined_to_meta_and_up + test_save_is_available_everywhere_even_though_upgrade_is_not pin both halves.\n2. complete != max. max is the RAW REGISTRY; complete is curated all-of-it, dropping set_system (rewrites system prompt), get_user_input (never called, absent non-interactively), update_metadata (0 calls ever, 20-4 marks for retirement). Shipping a tool in the \"recommended\"/\"complete\" sets would endorse something we intend to delete.\n\nMETA WAS NEARLY A DUD: first draft took +agents and +meta whole -> 45/48 tools, 7% savings = \"preset indistinguishable from max\", the exact flaw already rejected for orchestrator. Fixed by checking a RECENT WINDOW (since 2026-08-09, n=1,799): of 8 +agents tools only agent_create(4) and agent_dispatch(4) are used; agent_send/list/get/templates/run_template all 0, all +drives 0, tool_help 0. Rebuilt around those -> 37 tools/-20%. New guard test_every_set_is_meaningfully_smaller_than_max asserts >=15% savings for every set except max and complete (complete is exempt: near-max curated IS its purpose).\n\nPACKAGE -> TOOL SET PAIRING (the \"wire minimal to free\" ask): Package dataclass gained `tool_set`; _apply_package applies it LAST (after backend switch, so the count reflects the switched backend) and rebuilds the executor's tool-def index. DEFAULT_PACKAGES: free/local/fast -> min; kimi/glm/deepseek -> coding; fable/opus/claude-code pin NOTHING (cached frontier backends keep full surface).\nRATIONALE = COST ASYMMETRY: on cached backends the 48-tool block sits in the cached prefix (~free), so breadth wins. Free/local providers mostly ignore cache_control (backends.py:255) so it's billed EVERY turn, AND a 48-way choice degrades small-model tool selection. Picking the model should pick the surface.\n\nTests: tests/test_toolsets.py now 66. Full suite 856 pass, ruff clean. README set table + group table stay code-verified (test_readme_set_sizes_match_code now asserts the table documents EVERY set in _STATIC_SETS).",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "packages",
+        "free",
+        "ladder",
+        "meta"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T17:42:08+00:00",
+      "ts_accessed": "2026-08-15T17:42:08+00:00",
+      "access_count": 0
     }
   }
 }

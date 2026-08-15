@@ -40,6 +40,11 @@ class Package:
     geo: str | None = None
     region: str | None = None
     max_tokens: int | None = None
+    # Tool set to activate with this package. The point of pairing the two:
+    # a package already encodes "which model am I talking to", and the right
+    # tool surface is a function of exactly that. Free/local models get a
+    # small set without the user having to know they should ask.
+    tool_set: str | None = None
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> Package:
@@ -51,6 +56,7 @@ class Package:
             geo=data.get("geo"),
             region=data.get("region"),
             max_tokens=int(data["max_tokens"]) if "max_tokens" in data else None,
+            tool_set=data.get("tool_set"),
         )
 
     def summary(self) -> str:
@@ -68,6 +74,8 @@ class Package:
             parts.append(f"region={self.region}")
         if self.max_tokens:
             parts.append(f"max_tokens={self.max_tokens}")
+        if self.tool_set:
+            parts.append(f"tool_set={self.tool_set}")
         return ", ".join(parts) if parts else "(empty)"
 
 log = logging.getLogger("ryu")
@@ -294,12 +302,22 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "provider": "anthropic",
     },
     # ── cheap / free access patterns ──────────────────────────────────
+    # These carry an explicit `tool_set`. Rationale: the 48-tool registry is
+    # 7,570 tokens of schema and a 48-way decision. On a cached frontier
+    # backend that is nearly free and the breadth is worth it; on these it is
+    # billed every turn (most of these providers ignore cache_control —
+    # backends.py:255) and the decision surface itself degrades a smaller
+    # model's tool CHOICE. Pairing the tool set with the package is what makes
+    # that automatic: picking the model is picking the surface.
+    #
     # ~25x cheaper than Opus with 256K context and solid tool-calling;
-    # the default choice for long unattended drives.
+    # the default choice for long unattended drives. Capable enough for the
+    # full coding surface.
     "kimi": {
         "backend": "compat",
         "model": "kimi-k2-thinking",
         "provider": "moonshot",
+        "tool_set": "coding",
     },
     # Cheapest competent tool-caller; the GLM Coding Plan makes it
     # effectively flat-rate for a single-developer harness.
@@ -307,28 +325,36 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "backend": "compat",
         "model": "glm-4.6",
         "provider": "zai",
+        "tool_set": "coding",
     },
     "deepseek": {
         "backend": "compat",
         "model": "deepseek-chat",
         "provider": "deepseek",
+        "tool_set": "coding",
     },
-    # Sub-second first token — right for ryu's cheap inner calls.
+    # Sub-second first token — right for ryu's cheap inner calls. Small and
+    # fast means a narrow surface: `min`.
     "fast": {
         "backend": "compat",
         "model": "llama-3.3-70b-versatile",
         "provider": "groq",
+        "tool_set": "min",
     },
-    # Zero marginal cost, zero egress.
+    # Zero marginal cost, zero egress. A 14B model with 48 tools reliably
+    # invents tool names; `min` is the difference between working and not.
     "local": {
         "backend": "compat",
         "model": "qwen2.5-coder:14b",
         "provider": "ollama",
+        "tool_set": "min",
     },
-    # Ranked free OpenRouter models with automatic failover.
+    # Ranked free OpenRouter models with automatic failover. Uncached and
+    # 30B-class: the single strongest case for the smallest surface.
     "free": {
         "backend": "openrouter",
         "model": "nvidia/nemotron-3-super-120b-a12b:free",
+        "tool_set": "min",
     },
 }
 

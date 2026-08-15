@@ -161,12 +161,64 @@ def test_minimal_is_actually_small():
     assert len(toolsets.expand(toolsets.MINIMAL)) <= 10
 
 
+LADDER = ["min", "coding", "standard", "meta", "complete", "max"]
+
+
+def test_sets_form_a_strict_ladder():
+    """min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max — moving up a rung only
+    ever ADDS tools, so 'a bigger set' is never a downgrade."""
+    prev = None
+    for name in LADDER:
+        cur = _names(toolsets.resolve(name, TOOLS)[0])
+        if prev is not None:
+            assert prev <= cur, f"{name} drops tools present in the rung below: {prev - cur}"
+        prev = cur
+
+
+def test_self_modification_tools_are_confined_to_meta_and_up():
+    """`upgrade`/`finish` reinstall the package — meaningless on a project that
+    is not ryu, and destructive to reach for by accident."""
+    for name in ["min", "coding", "standard", "orchestrator"]:
+        members = _names(toolsets.resolve(name, TOOLS)[0])
+        assert "upgrade" not in members, f"{name} exposes upgrade"
+        assert "finish" not in members, f"{name} exposes finish"
+    for name in ["meta", "complete", "max"]:
+        members = _names(toolsets.resolve(name, TOOLS)[0])
+        assert {"upgrade", "finish"} <= members, f"{name} is missing upgrade/finish"
+
+
+def test_save_is_available_everywhere_even_though_upgrade_is_not():
+    """Splitting +vcs must not cost the ability to commit."""
+    for name in LADDER:
+        assert "save" in _names(toolsets.resolve(name, TOOLS)[0]), name
+
+
+def test_complete_is_curated_not_max():
+    """A preset identical to `max` would not justify existing."""
+    complete = _names(toolsets.resolve("complete", TOOLS)[0])
+    assert complete < ALL_NAMES
+    # Excluded on purpose: rewrites the system prompt / never called / retiring.
+    assert not ({"set_system", "get_user_input", "update_metadata"} & complete)
+
+
+def test_every_set_is_meaningfully_smaller_than_max():
+    """Guards against the 'preset indistinguishable from max' failure — an
+    earlier orchestrator draft was 46/48 and saved 3%. complete is exempt:
+    being near-max curated is its entire purpose."""
+    for name in toolsets.known_sets():
+        if name in ("max", "complete"):
+            continue
+        n, saved = toolsets.size_of(name, TOOLS)
+        assert saved >= 15, f"{name} saves only {saved}% — it does not earn its existence"
+
+
 # ── resolution ────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("alias,expected", [
     ("minimal", "min"), ("core", "min"), ("MIN", "min"),
     ("all", "max"), ("full", "max"), ("read-only", "readonly"),
-    ("default", "coding"), ("leader", "orchestrator"),
+    ("default", "standard"), ("leader", "orchestrator"),
+    ("std", "standard"), ("ryu", "meta"), ("harness", "meta"),
 ])
 def test_aliases_resolve(alias, expected):
     assert toolsets.canonical(alias) == expected
@@ -310,6 +362,51 @@ def test_is_field_default_distinguishes_set_from_unset():
     assert not cfg.is_field_default("model")
 
 
+# ── packages carry a tool set ─────────────────────────────────────────────────
+
+def test_free_and_local_packages_ship_a_small_tool_set():
+    """Picking a cheap/uncached model must pick a small surface automatically —
+    these models are billed per turn for schema and degrade on a 48-way choice."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    for name in ("free", "local", "fast"):
+        assert DEFAULT_PACKAGES[name].get("tool_set") == "min", name
+    for name in ("kimi", "glm", "deepseek"):
+        assert DEFAULT_PACKAGES[name].get("tool_set") == "coding", name
+
+
+def test_frontier_packages_do_not_pin_a_tool_set():
+    """Cached frontier backends should keep the full surface unless asked."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    for name in ("fable", "opus", "claude-code"):
+        assert DEFAULT_PACKAGES[name].get("tool_set") is None, name
+
+
+def test_package_tool_set_round_trips_through_from_dict():
+    from ryu_ai.config import Package
+
+    pkg = Package.from_dict("p", {"backend": "openrouter", "tool_set": "min"})
+    assert pkg.tool_set == "min"
+    assert "tool_set=min" in pkg.summary()
+
+
+def test_applying_a_package_switches_the_tool_set():
+    """The wiring that makes `/package free` also mean `/toolset min`."""
+    from ryu_ai.config import Package
+    from ryu_ai.core import Ryu
+
+    ryu = Ryu(allow_user_input=False)
+    out = ryu._apply_package(Package(name="tiny", tool_set="min"))
+    assert "tool_set" in out
+    assert len(ryu.config.tools) == len(toolsets.expand(toolsets.MINIMAL))
+    # Reversible, because all_tools kept the master registry.
+    ryu._apply_package(Package(name="big", tool_set="complete"))
+    assert len(ryu.config.tools) > len(toolsets.expand(toolsets.MINIMAL))
+    # And the executor's name→def index tracked the change.
+    assert ryu.tool_executor._get_tool_def("agent_dispatch") is not None
+
+
 # ── documentation stays in sync ───────────────────────────────────────────────
 
 def test_readme_group_sizes_match_code():
@@ -331,8 +428,14 @@ def test_readme_set_sizes_match_code():
     import re
 
     md = (Path(__file__).parent.parent / "README.md").read_text()
-    rows = re.findall(r"\| `(min|coding|orchestrator|readonly|max)`\s*\|\s*(\d+) \|", md)
-    assert len(rows) == 5
+    rows = re.findall(
+        r"\| `(min|coding|standard|orchestrator|meta|complete|readonly|max)`"
+        r"\s*\|\s*(\d+) \|",
+        md,
+    )
+    assert {r[0] for r in rows} == set(toolsets._STATIC_SETS), (
+        "README set table must document every built-in set"
+    )
     for name, count in rows:
         actual, _ = toolsets.size_of(name, TOOLS)
         assert actual == int(count), f"{name}: README says {count}, code has {actual}"

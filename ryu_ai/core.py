@@ -1179,6 +1179,21 @@ class Ryu:
             self.config.max_tokens = pkg.max_tokens
             lines.append(f"  max_tokens → {pkg.max_tokens}")
 
+        # ── Tool set ──────────────────────────────────────────────────────────────
+        # Applied last: it depends on nothing above, and putting it here means
+        # the reported tool count reflects the fully-switched backend (which can
+        # itself add or drop tools).
+        if pkg.tool_set:
+            from . import toolsets
+
+            self.config.apply_tool_set(pkg.tool_set)
+            self.tool_executor._rebuild_tool_def_index()
+            n = len(self.config.tools)
+            saved = toolsets._pct_saved(self.config.tools, self.config.all_tools or self.config.tools)
+            lines.append(f"  tool_set → {toolsets.canonical(pkg.tool_set)} ({n} tools, -{saved}% schema)")
+            for w in self.config.tool_set_warnings:
+                lines.append(f"  ⚠ {w}")
+
         # ── Show the resolved Bedrock model ID ────────────────────────────────────
         from .backends import BedrockBackend
         if isinstance(self.api, BedrockBackend):

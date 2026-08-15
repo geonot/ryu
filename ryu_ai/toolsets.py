@@ -153,12 +153,19 @@ MINIMAL: tuple[str, ...] = (
     "search_files",                 # the anti-`bash grep` lever (see module doc)
 )
 
-# Daily driver. Here whole groups carry their weight: editing, inspection,
-# project commands, durability and context management are each wanted entire.
+# Daily driver, sized for a capable model on a normal project. Whole groups
+# carry their weight for editing, inspection, project commands and context.
 # Tasks are taken partially — only the planning verbs a solo coding session
 # actually uses, which is why `+tasks` is not used here.
+#
+# `save` is taken individually rather than via `+vcs`, because that group also
+# holds `upgrade` and `finish`, whose own descriptions read "after making
+# changes to ryu itself": they reinstall the package. On any project that is
+# not ryu they are inert at best and destructive to invoke by accident. They
+# belong to `meta`, not to the general coding surface.
 CODING: tuple[str, ...] = (
-    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context",
+    "+shell", "+edit", "+inspect", "+project", "+context",
+    "save",
     "memory",
     "task_create", "task_list", "task_get", "task_update", "task_complete",
     "sequence", "tool_help",
@@ -180,6 +187,57 @@ ORCHESTRATOR: tuple[str, ...] = (
     "clear_context", "compact", "context_status",
 )
 
+# The recommended set, and what `default` aliases to. `coding` plus the full
+# task surface and checkpoints — the things a real multi-hour session reaches
+# for once the work outgrows a single file. Still no upgrade/finish: acting on
+# the harness is `meta`'s job.
+#
+# `update_metadata` is excluded despite living in +knowledge: 0 calls in the
+# entire audit log, superseded by `memory`, and already marked for retirement
+# by task 20-4. Shipping it in the *recommended* set would be endorsing a tool
+# we intend to delete.
+STANDARD: tuple[str, ...] = (
+    "+shell", "+edit", "+inspect", "+project", "+context", "+tasks",
+    "save",
+    "memory", "checkpoint",
+    "sequence", "tool_help",
+)
+
+# Ryu working on Ryu. The distinguishing tools are `upgrade` and `finish`,
+# whose own descriptions say "after making changes to ryu itself" — they
+# reinstall the package and re-enter the loop, which is meaningless on any
+# other project and destructive to reach for by accident.
+#
+# Deliberately NOT `standard + everything`. A first draft took +agents and
+# +meta whole and landed at 45/48 tools — a preset indistinguishable from
+# `max`, the same flaw already rejected for `orchestrator`. Checked against a
+# recent window of the audit log (since 2026-08-09, n=1,799): of the 8 tools in
+# +agents only agent_create (4) and agent_dispatch (4) are used at all;
+# agent_send/list/get/templates/run_template are 0, as are all of +drives and
+# tool_help. So delegation is included at the two verbs that carry it, and the
+# introspection tail is left to `complete`.
+META: tuple[str, ...] = (
+    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context", "+tasks",
+    "memory", "checkpoint",              # +knowledge minus update_metadata
+    "agent_create", "agent_dispatch", "advisory",
+    "sequence", "tool_help",             # introspecting the tool space IS meta work
+)
+
+# Everything that is genuinely usable, which is not the same as everything
+# registered. `max` is the raw registry; `complete` is the largest set you
+# would choose on purpose. It drops only what is inert or actively wrong to
+# offer: set_system (rewrites the system prompt — a deliberate, rare act, not
+# something to leave lying in the default surface), get_user_input (absent in
+# non-interactive runs anyway, and the agent has never called it), and
+# update_metadata (0 calls ever, superseded by memory — task 20-4 has it
+# marked for retirement).
+COMPLETE: tuple[str, ...] = (
+    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context",
+    "+tasks", "+agents", "+drives",
+    "memory", "checkpoint",
+    "sequence", "tool_help",
+)
+
 # Sets whose membership is computed from other sources of truth are resolved
 # lazily in resolve() rather than frozen here.
 DERIVED = ("readonly", "max")
@@ -188,7 +246,10 @@ DERIVED = ("readonly", "max")
 _STATIC_SETS: dict[str, tuple[str, ...] | None] = {
     "min": MINIMAL,
     "coding": CODING,
+    "standard": STANDARD,
     "orchestrator": ORCHESTRATOR,
+    "meta": META,
+    "complete": COMPLETE,
     "readonly": None,
     "max": None,
 }
@@ -198,8 +259,14 @@ ALIASES: dict[str, str] = {
     "core": "min",
     "small": "min",
     "code": "coding",
-    "default": "coding",
     "dev": "coding",
+    "default": "standard",
+    "std": "standard",
+    "normal": "standard",
+    "self": "meta",
+    "harness": "meta",
+    "ryu": "meta",
+    "everything-useful": "complete",
     "agent": "orchestrator",
     "orchestration": "orchestrator",
     "lead": "orchestrator",
@@ -219,9 +286,12 @@ ALIASES: dict[str, str] = {
 DESCRIPTIONS: dict[str, str] = {
     "min": "Edit, read, search, shell, save. For small/local models.",
     "coding": "min + build/run/test, tasks, memory, context control.",
+    "standard": "Recommended. Full coding surface, no harness self-modification.",
     "orchestrator": "Read, plan, delegate, verify. No direct editing.",
+    "meta": "Ryu working on Ryu: adds upgrade/finish and subagents.",
+    "complete": "Everything genuinely usable — curated, unlike max.",
     "readonly": "Inspection only. Derived from permission capabilities.",
-    "max": "Everything, including plugin tools. The default.",
+    "max": "The raw registry, including plugin tools. The default.",
 }
 
 #: Tools that must never be filtered out — removing them leaves the harness

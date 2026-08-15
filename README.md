@@ -263,7 +263,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
-| `tool_set`                | `max`           | Which tool set the model sees: `min` \| `coding` \| `orchestrator` \| `readonly` \| `max` |
+| `tool_set`                | `max`           | Which tool set the model sees: `min` \| `coding` \| `standard` \| `orchestrator` \| `meta` \| `complete` \| `readonly` \| `max` |
 | `tool_sets`               | `{}`            | User-defined tool sets from groups/tools (list, or `{extends, add, remove}`) |
 | `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
 | `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
@@ -417,11 +417,28 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `min`          |     8 |  −82%  | Small/local models; edit, read, search, shell, save     |
-| `coding`       |    28 |  −38%  | `min` + build/run/test, tasks, memory, context control  |
+| `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
+| `coding`       |    26 |  −41%  | `min` + build/run/test, tasks, memory, context control  |
+| `standard`     |    32 |  −32%  | **Recommended.** `coding` + full tasks, checkpoints      |
 | `orchestrator` |    34 |  −33%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    37 |  −20%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    45 |   −6%  | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    15 |  −74%  | Inspection only; derived from permission capabilities   |
-| `max`          |    48 |    —   | Everything, including plugins (**the default**)         |
+| `max`          |    48 |    —   | The raw registry, including plugins (**the default**)    |
+
+`min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder (enforced by
+test), so moving up a rung only ever adds tools.
+
+Two boundaries are load-bearing:
+
+- **`upgrade` and `finish` appear only from `meta` up.** Their own descriptions
+  read *"after making changes to ryu itself"* — they reinstall the package. On
+  any project that is not Ryu they are inert at best and destructive to invoke
+  by accident, so they are not in the general coding surface.
+- **`complete` is not `max`.** `max` is the raw registry; `complete` is the
+  largest set you would choose on purpose, dropping `set_system` (rewrites the
+  system prompt), `get_user_input` (absent non-interactively; never called by
+  the model), and `update_metadata` (0 calls ever, superseded by `memory`).
 
 Sizes and savings are **measured at display time** (`/toolset list`), not
 hardcoded — an earlier revision documented `readonly` as 16 tools while the code
@@ -437,6 +454,25 @@ call count would include `search_files` and omit `save`, i.e. it could not
 commit its own work. (`build`/`run`/`test` have zero recorded calls here only
 because this repo is pure Python; they stay in `coding` because on a Rust or
 npm project they are top-10.)
+
+#### Packages select a tool set
+
+A package already encodes *which model you are talking to*, and the right tool
+surface is a function of exactly that — so packages carry a `tool_set`:
+
+```
+/package free     →  model + backend + tool_set: min       (8 tools, −82%)
+/package local    →  ...                       min
+/package kimi     →  ...                       coding      (26 tools, −41%)
+```
+
+The frontier packages (`fable`, `opus`, `claude-code`) pin nothing and keep the
+full surface. The reasoning is cost asymmetry: on a cached backend the 48-tool
+block sits in the cached prefix and is nearly free, so breadth is worth it. The
+free/local/cheap providers mostly ignore `cache_control`, so the same block is
+billed *every turn* — and a 48-way choice measurably degrades a smaller model's
+tool selection. Pairing the two makes that automatic instead of expert
+knowledge. Override any time with `/toolset <name>`.
 
 #### Tool groups
 

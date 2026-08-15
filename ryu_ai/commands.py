@@ -523,8 +523,14 @@ COMMANDS: list[Command] = [
         ),
         detail=(
             "A tool set is the slice of the tool space the model is shown.\n"
-            "Built-ins: min | coding | orchestrator | readonly | max\n"
-            "(sizes and schema savings are measured live — /toolset list).\n"
+            "Built-ins, as a ladder (each adds to the one before):\n"
+            "  min < coding < standard < meta < complete < max\n"
+            "plus readonly (inspection only) and orchestrator (plan/delegate).\n"
+            "`standard` is the recommended set; `meta` adds upgrade/finish for\n"
+            "working on ryu itself. Sizes are measured live — /toolset list.\n"
+            "\n"
+            "Packages carry a tool set too: /package free also selects `min`,\n"
+            "since picking a cheap uncached model is picking a surface.\n"
             "\n"
             "Sets are composed from TOOL GROUPS and individual tools. A\n"
             "group is a named bundle of related tools, written +name:\n"
