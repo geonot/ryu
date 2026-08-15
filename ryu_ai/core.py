@@ -8,6 +8,7 @@ import logging
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -70,6 +71,85 @@ class ToolSignal:
         return self.action is ToolAction.NORMAL
 
 
+class StopReason(str, Enum):
+    """Why the agent's tool loop stopped. Maps 1:1 onto process exit codes.
+
+    The distinction that matters for scripting is *finished vs. truncated*:
+    ``END_TURN``/``FINISH`` mean the model decided it was done, whereas
+    ``MAX_TURNS``/``MAX_TOOL_CALLS`` mean we cut it off with work possibly
+    outstanding. A pipeline that cannot tell those apart will silently treat
+    partial work as complete — see bench/README.md §4 for what that costs.
+    """
+    END_TURN = "end_turn"              # model stopped on its own
+    FINISH = "finish"                  # finish/task_done tool ended the turn
+    CLEAR_CONTEXT = "clear_context"    # context wiped, loop stopped
+    COMPACT = "compact"                # handed off to compaction
+    MAX_TURNS = "max_turns"            # step cap hit — WORK MAY BE INCOMPLETE
+    MAX_TOOL_CALLS = "max_tool_calls"  # tool-call cap hit — ditto
+    API_ERROR = "api_error"            # backend raised
+    INTERRUPTED = "interrupted"        # SIGINT / KeyboardInterrupt
+
+
+#: Exit codes for non-interactive runs. 0 only when the model genuinely
+#: finished; every truncation or failure is distinguishable by a caller.
+EXIT_CODES: dict[StopReason, int] = {
+    StopReason.END_TURN: 0,
+    StopReason.FINISH: 0,
+    StopReason.CLEAR_CONTEXT: 0,
+    StopReason.COMPACT: 0,
+    StopReason.MAX_TURNS: 3,
+    StopReason.MAX_TOOL_CALLS: 3,
+    StopReason.API_ERROR: 4,
+    StopReason.INTERRUPTED: 130,
+}
+
+
+@dataclass
+class TurnResult:
+    """Outcome of one :meth:`Ryu.send_user_message` call.
+
+    Returned rather than printed so callers (``-x``, benchmarks, pipelines)
+    can branch on the outcome. Interactive callers ignore it, which keeps
+    this backward-compatible with the REPL and TUI.
+    """
+    stop_reason: StopReason = StopReason.END_TURN
+    turns: int = 0                 # model round-trips consumed
+    tool_calls: int = 0
+    tool_errors: int = 0
+    text: str = ""                 # concatenated assistant text
+    error: str = ""                # populated on API_ERROR
+    cost_usd: float = 0.0
+    duration_s: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0
+
+    @property
+    def truncated(self) -> bool:
+        """True when a cap stopped the loop, i.e. work may be unfinished."""
+        return self.stop_reason in (StopReason.MAX_TURNS, StopReason.MAX_TOOL_CALLS)
+
+    @property
+    def exit_code(self) -> int:
+        return EXIT_CODES.get(self.stop_reason, 1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stop_reason": self.stop_reason.value,
+            "exit_code": self.exit_code,
+            "ok": self.ok,
+            "truncated": self.truncated,
+            "turns": self.turns,
+            "tool_calls": self.tool_calls,
+            "tool_errors": self.tool_errors,
+            "cost_usd": round(self.cost_usd, 6),
+            "duration_s": round(self.duration_s, 2),
+            "text": self.text,
+            "error": self.error,
+        }
+
+
 # Sentinel prefix → (action, has_payload).  Order does not matter; these are
 # mutually exclusive prefixes emitted by ToolExecutor.
 _SIGNAL_PREFIXES: list[tuple[str, ToolAction]] = [
@@ -102,8 +182,18 @@ def interpret_tool_result(result: str) -> ToolSignal:
 
 
 class Ryu:
-    def __init__(self, config_path: Path | None = None, allow_user_input: bool = True):
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        allow_user_input: bool = True,
+        config_mutator: Callable[[Config], None] | None = None,
+    ):
         self.config = Config.load(config_path)
+        # Applied after load but BEFORE create_backend, because the backend is
+        # constructed from config.backend/model — mutating them afterwards
+        # would leave the client talking to the previous provider.
+        if config_mutator is not None:
+            config_mutator(self.config)
         self.allow_user_input = allow_user_input
         if not allow_user_input:
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
@@ -2558,11 +2648,48 @@ class Ryu:
         return "\n".join(lines)
 
     # ── conversation loop ─────────────────────────────────────────────
-    def send_user_message(self, text: str) -> None:
+    def send_user_message(
+        self,
+        text: str,
+        max_turns: int | None = None,
+        max_tool_calls: int | None = None,
+        quiet: bool = False,
+    ) -> TurnResult:
+        """Run one user turn to completion, returning a :class:`TurnResult`.
+
+        ``max_turns`` bounds model round-trips and ``max_tool_calls`` bounds
+        total tool executions; either stops the loop cleanly with
+        ``stop_reason=MAX_*`` rather than leaving the caller to SIGKILL the
+        process and guess. ``None`` means unbounded, which is the historical
+        behaviour and remains the default for interactive use.
+
+        The return value is additive: the REPL and TUI ignore it, so this is
+        backward-compatible with every existing caller.
+        """
+        result = TurnResult()
+        _turn_t0 = time.monotonic()
+        _cost0 = self.session_cost
+        _err0 = getattr(self.tool_executor, "_session_tool_errors", 0)
+        _texts: list[str] = []
+
+        def _emit(s: str) -> None:
+            if not quiet:
+                print(s)
+
+        def _done(reason: StopReason) -> TurnResult:
+            result.stop_reason = reason
+            result.text = "\n".join(t for t in _texts if t).strip()
+            result.duration_s = time.monotonic() - _turn_t0
+            result.cost_usd = max(0.0, self.session_cost - _cost0)
+            result.tool_errors = max(
+                0, getattr(self.tool_executor, "_session_tool_errors", 0) - _err0
+            )
+            return result
+
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:
-            print(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+            _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
         # Unconditionally enforce the tool_use ↔ tool_result pairing invariant
         # before every send. auto_evict only sanitizes when it actually evicts,
         # so a turn orphaned by a prior interruption (exception mid-loop,
@@ -2575,10 +2702,12 @@ class Ryu:
             resp = self.api.send_message(self.messages, system=augmented_system)
             self._trace_api(resp, time.monotonic() - _t0)
             self._record_cost(resp)
+            result.turns += 1
         except Exception as e:
             log.error("API error: %s", e)
-            print(f"API error: {e}")
-            return
+            _emit(f"API error: {e}")
+            result.error = str(e)
+            return _done(StopReason.API_ERROR)
 
         te = self.tool_executor
 
@@ -2591,21 +2720,35 @@ class Ryu:
                 btype = block.get("type")
                 if btype == "text":
                     text_block = block.get("text", "")
-                    print(text_block)
+                    _texts.append(text_block)
+                    _emit(text_block)
                 elif btype == "thinking":
                     log.debug("Thinking: %s", block.get("thinking", ""))
-                    print("[thinking]", block.get("thinking", ""))
+                    _emit(f"[thinking] {block.get('thinking', '')}")
                 elif btype == "tool_use":
                     tool_uses.append(block)
 
             stop_reason = resp.get("stop_reason")
             if not tool_uses:
-                break
+                return _done(StopReason.END_TURN)
             if stop_reason in ("end_turn", "stop_sequence"):
                 self.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
                 if not self.messages[-1]["content"]:
                     self.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
-                break
+                return _done(StopReason.END_TURN)
+
+            # Tool-call cap: checked BEFORE executing this batch so the cap is
+            # an upper bound on side effects, not a post-hoc observation.
+            if max_tool_calls is not None and \
+                    result.tool_calls + len(tool_uses) > max_tool_calls:
+                self.messages[-1] = {
+                    "role": "assistant",
+                    "content": [b for b in assistant_content if b.get("type") != "tool_use"]
+                    or [{"type": "text", "text": ""}],
+                }
+                _emit(f"[stop] tool-call cap reached ({max_tool_calls}); "
+                      "work may be incomplete")
+                return _done(StopReason.MAX_TOOL_CALLS)
 
             tool_results = []
             context_cleared = False
@@ -2619,10 +2762,11 @@ class Ryu:
                 if tool_name == "clear_context":
                     tool_desc = te.format_tool_call(tool_name, tool_input)
                     log.info("Tool: %s", tool_desc)
-                    print(f"[tool] {tool_desc}")
+                    _emit(f"[tool] {tool_desc}")
                     te.exec_tool(tool_use)
+                    result.tool_calls += 1
                     log.info("Context cleared")
-                    print("[result] Context cleared")
+                    _emit("[result] Context cleared")
                     context_cleared = True
                     # Stub out any remaining tool_uses so the message list stays valid
                     for pending in tool_uses[tool_idx + 1:]:
@@ -2632,17 +2776,18 @@ class Ryu:
                 if tool_name == "compact":
                     tool_desc = te.format_tool_call(tool_name, tool_input)
                     log.info("Tool: %s", tool_desc)
-                    print(f"[tool] {tool_desc}")
-                    result = te.exec_tool(tool_use)
-                    if result.startswith("__COMPACT__:"):
-                        compaction_summary = result[len("__COMPACT__:"):]
+                    _emit(f"[tool] {tool_desc}")
+                    compact_out = te.exec_tool(tool_use)
+                    result.tool_calls += 1
+                    if compact_out.startswith("__COMPACT__:"):
+                        compaction_summary = compact_out[len("__COMPACT__:"):]
                         log.info("Compacting context")
-                        print("[result] Compacting context...")
+                        _emit("[result] Compacting context...")
                         compaction_triggered = True
                     else:
-                        log.info("Compact result: %s", result)
-                        print(f"[result] {result}")
-                        tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result})
+                        log.info("Compact result: %s", compact_out)
+                        _emit(f"[result] {compact_out}")
+                        tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": compact_out})
                     # Stub out any remaining tool_uses
                     for pending in tool_uses[tool_idx + 1:]:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
@@ -2650,22 +2795,23 @@ class Ryu:
 
                 tool_desc = te.format_tool_call(tool_name, tool_input)
                 log.info("Tool: %s", tool_desc)
-                print(f"[tool] {tool_desc}")
+                _emit(f"[tool] {tool_desc}")
 
                 _tt0 = time.monotonic()
-                result = te.exec_tool(tool_use)
+                tool_out = te.exec_tool(tool_use)
+                result.tool_calls += 1
                 self._emit_trace(
                     "tool_call",
                     name=tool_name,
                     duration_s=round(time.monotonic() - _tt0, 2),
-                    result_len=len(result or ""),
-                    error=bool(result and result.startswith("Error")),
+                    result_len=len(tool_out or ""),
+                    error=bool(tool_out and tool_out.startswith("Error")),
                 )
-                sig = interpret_tool_result(result)
+                sig = interpret_tool_result(tool_out)
 
                 if sig.action is ToolAction.CLEAR_CONTEXT:
                     log.info("Context cleared")
-                    print("[result] Context cleared")
+                    _emit("[result] Context cleared")
                     context_cleared = True
                     for pending in tool_uses[tool_idx + 1:]:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
@@ -2675,7 +2821,7 @@ class Ryu:
                     self.messages = []
                     self.messages.append({"role": "user", "content": [{"type": "text", "text": sig.payload}]})
                     log.info("Context cleared and focused on task")
-                    print("[result] Context cleared and focused on task")
+                    _emit("[result] Context cleared and focused on task")
                     context_cleared = True
                     break
 
@@ -2685,17 +2831,18 @@ class Ryu:
                     # tool_use still needs a matching tool_result for protocol
                     # validity, then we end the turn.
                     log.info("Finished: %s", sig.payload)
-                    print(f"[result] Finished: {sig.payload}")
+                    _emit(f"[result] Finished: {sig.payload}")
+                    _texts.append(sig.payload)
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
                     for pending in tool_uses[tool_idx + 1:]:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: finish triggered)"})
                     self.messages.append({"role": "user", "content": tool_results})
-                    return
+                    return _done(StopReason.FINISH)
 
                 if sig.action is ToolAction.COMPACT:
                     compaction_summary = sig.payload
                     log.info("Compacting context")
-                    print("[result] Compacting context...")
+                    _emit("[result] Compacting context...")
                     compaction_triggered = True
                     for pending in tool_uses[tool_idx + 1:]:
                         tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
@@ -2703,14 +2850,14 @@ class Ryu:
 
                 # TASK_DONE and all NORMAL results: deliver the body back to
                 # the model and continue the loop.
-                body = sig.payload if sig.action is ToolAction.TASK_DONE else result
+                body = sig.payload if sig.action is ToolAction.TASK_DONE else tool_out
                 if body:
                     result_preview = te.truncate_output(body, 200)
                     log.info("Result: %s", result_preview)
-                    print(f"[result] {result_preview}")
+                    _emit(f"[result] {result_preview}")
                 else:
                     log.info("Result: %s completed", tool_name)
-                    print(f"[result] {tool_name} completed successfully")
+                    _emit(f"[result] {tool_name} completed successfully")
 
                 tool_results.append({
                     "type": "tool_result",
@@ -2719,18 +2866,25 @@ class Ryu:
                 })
 
             if context_cleared:
-                break
+                return _done(StopReason.CLEAR_CONTEXT)
 
             if compaction_triggered:
                 self._execute_compaction(compaction_summary)
-                return
+                return _done(StopReason.COMPACT)
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
 
+            # Turn cap: the loop is about to make another model round-trip.
+            # Checked here so tool_results are already appended and the
+            # message list is left in a valid, resumable state.
+            if max_turns is not None and result.turns >= max_turns:
+                _emit(f"[stop] turn cap reached ({max_turns}); work may be incomplete")
+                return _done(StopReason.MAX_TURNS)
+
             self.messages, freed = self.context_mgr.auto_evict(self.messages)
             if freed:
-                print(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+                _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
             # Same invariant guard as the initial send (see above).
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             try:
@@ -2739,10 +2893,12 @@ class Ryu:
                 resp = self.api.send_message(self.messages, system=augmented_system)
                 self._trace_api(resp, time.monotonic() - _t0)
                 self._record_cost(resp)
+                result.turns += 1
             except Exception as e:
                 log.error("API error after tool results: %s", e)
-                print(f"API error while continuing after tool results: {e}")
-                return
+                _emit(f"API error while continuing after tool results: {e}")
+                result.error = str(e)
+                return _done(StopReason.API_ERROR)
 
     # ── compaction / crashover ────────────────────────────────────────
     def _execute_compaction(self, summary: str) -> None:
@@ -2890,10 +3046,51 @@ class Ryu:
         self.messages.append({"role": "user", "content": [{"type": "text", "text": "[CRASHOVER_SUMMARY]\n" + summary_text}]})
 
 
+#: Model used for non-interactive (`-x` / `-p`) runs on the claude-code
+#: backend unless the user names one explicitly. Non-interactive runs are
+#: typically unattended and one-shot — benchmarks, pipelines, hooks — where a
+#: wrong answer costs more than a slower one, so the default is the strongest
+#: model rather than the cheapest. Interactive sessions keep the configured
+#: model, since a human is there to escalate with /model.
+NONINTERACTIVE_DEFAULT_MODELS: dict[str, str] = {
+    "claude-code": "claude-opus-5",
+}
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Ryu AI agent")
+    parser = argparse.ArgumentParser(
+        description="Ryu AI agent",
+        epilog=(
+            "Non-interactive examples:\n"
+            "  ryu-cli -p 'summarize this' < notes.md\n"
+            "  git diff | ryu-cli -p 'review these changes' --format json\n"
+            "  ryu-cli -x 'fix the failing test' --max-turns 20 --quiet\n"
+            "\nExit codes: 0 ok · 3 cap reached (work may be incomplete) · "
+            "4 api error · 130 interrupted"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
                         help="Execute a command non-interactively and exit")
+    parser.add_argument("-p", "--print", dest="print_prompt", default=None,
+                        help="Non-interactive prompt. Reads additional context from "
+                             "stdin when piped; use '-' to take the whole prompt "
+                             "from stdin.")
+    parser.add_argument("--format", "--output-format", dest="output_format",
+                        choices=["text", "json"], default="text",
+                        help="Output format for non-interactive runs (default: text)")
+    parser.add_argument("--max-turns", dest="max_turns", type=int, default=None,
+                        help="Cap model round-trips; exit 3 if hit")
+    parser.add_argument("--max-tool-calls", dest="max_tool_calls", type=int, default=None,
+                        help="Cap total tool executions; exit 3 if hit")
+    parser.add_argument("-m", "--model", dest="model", default=None,
+                        help="Override the model for this run")
+    parser.add_argument("--backend", dest="backend", default=None,
+                        help="Override the backend for this run")
+    parser.add_argument("-q", "--quiet", dest="quiet", action="store_true",
+                        help="Suppress progress chatter; print only the final text")
+    parser.add_argument("--no-tools", dest="no_tools", action="store_true",
+                        help="Disable all tools (pure generation)")
     parser.add_argument("--auto", "--drive", dest="auto_goal", nargs=argparse.REMAINDER,
                         help="Auto-driver mode: treat the prompt as a GOAL; a Driver "
                              "agent directs a Worker agent until the goal is met")
@@ -2924,6 +3121,49 @@ def main():
             from .sandbox import SandboxPolicy
             r.config.sandbox_mode = args.sandbox_mode
             r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
+        if args.no_tools:
+            r.config.tools = []
+
+    def _noninteractive_config(cfg: Config) -> None:
+        """Apply CLI overrides + the non-interactive model default.
+
+        Order matters: an explicit --model always wins, then --backend's
+        configured default, then the non-interactive default for that backend.
+        The default is only applied when the user has expressed no preference
+        on the command line, so scripted runs get the strong model without
+        overriding anyone who asked for something specific.
+        """
+        if args.backend:
+            cfg.backend = args.backend
+        if args.model:
+            cfg.model = args.model
+            return
+        default = NONINTERACTIVE_DEFAULT_MODELS.get(cfg.backend)
+        if default:
+            cfg.model = default
+
+    def _run_noninteractive(prompt: str) -> int:
+        r = Ryu(allow_user_input=False, config_mutator=_noninteractive_config)
+        _apply_permission_mode(r)
+        quiet = args.quiet or args.output_format == "json"
+        try:
+            res = r.send_user_message(
+                prompt,
+                max_turns=args.max_turns,
+                max_tool_calls=args.max_tool_calls,
+                quiet=quiet,
+            )
+        except KeyboardInterrupt:
+            res = TurnResult(stop_reason=StopReason.INTERRUPTED)
+
+        if args.output_format == "json":
+            envelope = res.to_dict()
+            envelope["model"] = r.config.model
+            envelope["backend"] = r.config.backend
+            print(json.dumps(envelope, indent=2))
+        elif quiet and res.text:
+            print(res.text)
+        return res.exit_code
 
     if args.auto_goal:
         from .autodrive import run_auto_drive
@@ -2949,11 +3189,26 @@ def main():
         print(f"\n--- auto-drive {result.status} after {result.rounds} round(s) ---")
         print(f"Transcript saved to {transcript_path}")
         sys.exit(0 if result.succeeded else 1)
-    elif args.exec_cmd:
-        prompt = " ".join(args.exec_cmd)
-        r = Ryu(allow_user_input=False)
-        _apply_permission_mode(r)
-        r.send_user_message(prompt)
+    elif args.print_prompt is not None or args.exec_cmd:
+        if args.exec_cmd:
+            prompt = " ".join(args.exec_cmd)
+        else:
+            prompt = args.print_prompt
+
+        # UNIX composability: when stdin is a pipe (not a TTY), fold it into
+        # the prompt so `git diff | ryu -p "review this"` works. `-p -` takes
+        # the entire prompt from stdin.
+        if not sys.stdin.isatty():
+            piped = sys.stdin.read()
+            if prompt.strip() == "-":
+                prompt = piped
+            elif piped.strip():
+                prompt = f"{prompt}\n\n<stdin>\n{piped}\n</stdin>"
+
+        if not prompt.strip():
+            print("Error: empty prompt", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(_run_noninteractive(prompt))
     else:
         r = Ryu()
         _apply_permission_mode(r)

@@ -1,0 +1,214 @@
+"""Non-interactive contract: step caps, exit codes, TurnResult, sticky cwd.
+
+These cover H4 (scriptable UNIX citizen), task 18 (step cap + exit-code
+contract) and task 16 (persistent shell cwd). They drive the REAL
+``send_user_message`` loop with a faked backend, so a self-edit that breaks
+the cap or the exit-code mapping fails here rather than in a benchmark run
+three hours later.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from ryu_ai.core import EXIT_CODES, NONINTERACTIVE_DEFAULT_MODELS, Ryu, StopReason, TurnResult
+
+from .eval.conftest import assistant_turn, make_eval_ryu, tool_use
+
+
+@pytest.fixture
+def eval_ryu(base_config, monkeypatch, chdir_tmp):
+    """Local copy of tests/eval's factory (that conftest is scoped to eval/)."""
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    base_config.data_root = chdir_tmp / ".ryu"
+
+    def factory(responses: list[dict[str, Any]]) -> Ryu:
+        return make_eval_ryu(base_config, responses)
+
+    factory.tmp_path = chdir_tmp
+    return factory
+
+
+def _bash(cmd: str, tid: str = "t1") -> dict:
+    return assistant_turn(tool_use("bash", tid, command=cmd))
+
+
+def _text(msg: str) -> dict:
+    return {"content": [{"type": "text", "text": msg}], "stop_reason": "end_turn"}
+
+
+# ── TurnResult / exit-code contract ──────────────────────────────────
+
+
+def test_clean_finish_exits_zero(eval_ryu):
+    ryu = eval_ryu([_text("done")])
+    res = ryu.send_user_message("hi", quiet=True)
+    assert res.stop_reason is StopReason.END_TURN
+    assert res.exit_code == 0
+    assert res.ok and not res.truncated
+    assert res.text == "done"
+    assert res.turns == 1
+
+
+def test_every_stop_reason_has_an_exit_code():
+    """A new StopReason without a code would silently map to 1."""
+    for reason in StopReason:
+        assert reason in EXIT_CODES, f"{reason} missing from EXIT_CODES"
+
+
+def test_success_reasons_are_zero_and_failures_are_not():
+    assert EXIT_CODES[StopReason.END_TURN] == 0
+    assert EXIT_CODES[StopReason.FINISH] == 0
+    # Truncation must be distinguishable from success — this is the whole
+    # point of the contract for benchmark/pipeline callers.
+    assert EXIT_CODES[StopReason.MAX_TURNS] != 0
+    assert EXIT_CODES[StopReason.MAX_TOOL_CALLS] != 0
+    assert EXIT_CODES[StopReason.API_ERROR] != 0
+    assert EXIT_CODES[StopReason.INTERRUPTED] == 130
+
+
+def test_turn_result_json_envelope_is_serialisable():
+    import json
+
+    d = TurnResult(stop_reason=StopReason.MAX_TURNS, turns=3, tool_calls=7).to_dict()
+    json.loads(json.dumps(d))
+    assert d["stop_reason"] == "max_turns"
+    assert d["exit_code"] == 3
+    assert d["truncated"] is True
+    assert d["ok"] is False
+
+
+# ── step caps ────────────────────────────────────────────────────────
+
+
+def test_max_turns_stops_loop_and_reports_truncation(eval_ryu):
+    # Backend would happily keep calling tools forever; the cap must stop it.
+    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"),
+                    _bash("echo 3", "c"), _text("never reached")])
+    res = ryu.send_user_message("go", max_turns=2, quiet=True)
+    assert res.stop_reason is StopReason.MAX_TURNS
+    assert res.truncated and res.exit_code == 3
+    assert res.turns == 2
+
+
+def test_max_tool_calls_caps_side_effects(eval_ryu):
+    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"),
+                    _bash("echo 3", "c"), _text("done")])
+    res = ryu.send_user_message("go", max_tool_calls=1, quiet=True)
+    assert res.stop_reason is StopReason.MAX_TOOL_CALLS
+    assert res.exit_code == 3
+    # The cap is enforced BEFORE executing the batch, so it bounds side
+    # effects rather than merely reporting them after the fact.
+    assert res.tool_calls <= 1
+
+
+def test_no_cap_by_default_preserves_historical_behaviour(eval_ryu):
+    ryu = eval_ryu([_bash("echo 1", "a"), _text("finished")])
+    res = ryu.send_user_message("go", quiet=True)
+    assert res.stop_reason is StopReason.END_TURN
+    assert res.tool_calls == 1
+
+
+def test_message_list_stays_protocol_valid_after_cap(eval_ryu):
+    """A capped run must leave a resumable, tool_use<->tool_result-paired list."""
+    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"), _text("x")])
+    ryu.send_user_message("go", max_turns=1, quiet=True)
+    ids = set()
+    for m in ryu.messages:
+        for blk in m.get("content", []):
+            if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                ids.add(blk["id"])
+            elif isinstance(blk, dict) and blk.get("type") == "tool_result":
+                ids.discard(blk["tool_use_id"])
+    assert not ids, f"orphaned tool_use ids after cap: {ids}"
+
+
+def test_quiet_suppresses_output(eval_ryu, capsys):
+    ryu = eval_ryu([_text("hello")])
+    ryu.send_user_message("hi", quiet=True)
+    assert capsys.readouterr().out == ""
+
+
+def test_non_quiet_still_prints(eval_ryu, capsys):
+    ryu = eval_ryu([_text("hello")])
+    ryu.send_user_message("hi")
+    assert "hello" in capsys.readouterr().out
+
+
+# ── non-interactive model default ────────────────────────────────────
+
+
+def test_claude_code_noninteractive_defaults_to_opus():
+    assert NONINTERACTIVE_DEFAULT_MODELS["claude-code"] == "claude-opus-5"
+
+
+def test_noninteractive_default_is_a_real_claude_code_alias():
+    """Guard against the default drifting to a model the backend cannot serve."""
+    from ryu_ai.config import MODEL_ALIASES
+
+    aliases = MODEL_ALIASES["claude-code"]
+    assert NONINTERACTIVE_DEFAULT_MODELS["claude-code"] in aliases.values()
+
+
+# ── sticky shell cwd (task 16) ───────────────────────────────────────
+
+
+def test_bare_cd_sets_persistent_cwd(eval_ryu, tmp_path):
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    out = te._exec_bash({"command": f"cd {sub}"})
+    assert "cwd is now" in out
+    assert te._shell_cwd == str(sub.resolve())
+    # The next command must actually run there.
+    assert str(sub.resolve()) in te._exec_bash({"command": "pwd"})
+
+
+def test_cd_prefix_persists_for_next_call(eval_ryu, tmp_path):
+    """`cd X && cmd` is the dominant real pattern (1,170 of 2,314 calls)."""
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    sub = tmp_path / "work"
+    sub.mkdir()
+    te._exec_bash({"command": f"cd {sub} && echo hi"})
+    assert te._shell_cwd == str(sub.resolve())
+    assert str(sub.resolve()) in te._exec_bash({"command": "pwd"})
+
+
+def test_explicit_cwd_becomes_sticky(eval_ryu, tmp_path):
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    sub = tmp_path / "explicit"
+    sub.mkdir()
+    te._exec_bash({"command": "pwd", "cwd": str(sub)})
+    assert te._shell_cwd == str(sub)
+
+
+def test_cd_to_missing_dir_errors_and_does_not_change_cwd(eval_ryu, tmp_path):
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    before = te._shell_cwd
+    out = te._exec_bash({"command": "cd /nonexistent_ryu_dir_xyz"})
+    assert out.startswith("Error")
+    assert te._shell_cwd == before
+
+
+def test_bad_explicit_cwd_errors(eval_ryu):
+    ryu = eval_ryu([_text("x")])
+    out = ryu.tool_executor._exec_bash({"command": "pwd", "cwd": "/nope_xyz_123"})
+    assert out.startswith("Error")
+
+
+def test_stale_sticky_cwd_falls_back(eval_ryu, tmp_path):
+    """A deleted sticky dir must not wedge every later bash call."""
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    te._exec_bash({"command": f"cd {gone}"})
+    gone.rmdir()
+    out = te._exec_bash({"command": "echo survived"})
+    assert "survived" in out

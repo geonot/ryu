@@ -1,4 +1,54 @@
 # Changelog
+- **[285]** (2026-08-15 01:50) Benchmark harness: SWE-bench generation + grading + harness A/B, verified
+
+Built bench/ and ran it end to end. One SWE-bench Verified instance has now
+been generated AND officially graded on this machine.
+
+THE UNLOCK — no Docker needed. SWE-bench's harness talks to the daemon via
+docker-py, and docker.from_env() honors $DOCKER_HOST; podman exposes a
+Docker-compatible socket. So the OFFICIAL, UNMODIFIED swebench harness
+grades against rootless podman. Verified: podman 6.1.0, docker-py connects,
+run_evaluation completed a real instance in 55s, pulling prebuilt
+swebench/sweb.eval.* images rather than building (peak disk ~9MB, auto-
+cleaned). Gotcha: podman alone gave libsubid.so.6 missing on Arch; fixed by
+syncing shadow.
+
+FILES:
+- bench/swebench_run.py  generate predictions.jsonl in official schema
+- bench/harness_ab.py    A/B harness CONFIGS with the model PINNED
+- bench/setup_podman.sh  runtime provisioning
+- bench/README.md        writeup, costs, blockers, positioning
+
+harness_ab.py is the piece that matters. SWE-bench scores model+harness
+jointly and cannot attribute; paired deltas on identical instances with a
+fixed model can. It self-validates: the --plan (read-only) arm correctly
+produces 0% patches. --repeats measures the non-determinism floor, and a
+delta below that floor is not a result.
+
+CAUGHT A BUG IN MY OWN HARNESS: `git add -A` swept Ryu's .ryu/ trace and
+audit files into the prediction patch, turning a 1-file/3-line fix into a
+reported 3 files/36 lines. extract_patch now excludes harness artifacts and
+reverts test_patch files so editing tests earns no credit.
+
+FIRST GRADED RESULT — pytest-dev__pytest-10051: patch produced (1f/13L, 12s,
+4 api calls), resolved=FALSE. FAIL_TO_PASS 0/1, and PASS_TO_PASS BROKE a
+previously-passing test. Ryu mutated reset() to use records.clear(); the gold
+patch adds a clear() method and repoints the caller. Plausible, wrong, and a
+regression. This proves patch rate is a vanity metric: 100% patch rate, 0%
+resolve rate. Notably the agent stopped after 3 tool calls without ever
+running the tests — the cheapest experiment available is an arm that mandates
+test verification before finishing.
+
+Task 14 is worse than recorded: claude-code reports input_tokens 1-3 on
+multi-thousand-token prompts and cost 0.0 always, so per-instance cost/token
+are unusable (wall-clock and call counts are fine). New task 18: ryu-cli -x
+has no step cap and always exits 0 — every published agent benchmark reports
+a step cap and Ryu currently cannot. Task 6 (H7) unblocked and rescoped.
+
+Positioning kept honest in the README: this is not for chasing a leaderboard
+number, since SWE-bench measures short single-repo tasks that are not what
+Ryu differentiates on. It is a regression guard on self-modification and a
+way to settle H1/H2 with evidence.
 - **[284]** (2026-08-15 00:25) Tool space audit: measure all 4,335 tool calls, re-scope H2
 
 Analyzed the complete tool-call census in .ryu/audit.log (114 days).

@@ -38,6 +38,7 @@ until that is fixed. Wall-clock latency IS reliable. See task 14.
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import shutil
@@ -74,6 +75,9 @@ class InstanceResult:
     repo: str
     ok: bool                      # agent ran to completion without harness error
     empty_patch: bool
+    stop_reason: str = ""         # from the agent's JSON envelope
+    truncated: bool = False       # hit a step cap -> work may be incomplete
+    exit_code: int | None = None
     patch_lines: int = 0
     files_changed: int = 0
     wall_s: float = 0.0
@@ -229,17 +233,29 @@ def run_instance(inst: dict[str, Any], root: Path, cache: Path,
     # instance gets its own memory/tasks/trace store under <work>/.ryu.
     env = dict(os.environ)
 
-    cmd = ["ryu-cli", *extra_args, "-x", prompt]
+    # --format json gives a machine-readable envelope and a real exit code, so
+    # the runner no longer has to INFER success from patch presence (the vanity
+    # metric trap documented in README §4).
+    cmd = ["ryu-cli", "--format", "json", *extra_args, "-x", prompt]
     try:
         proc = subprocess.run(
             cmd, cwd=work, env=env, timeout=timeout,
-            capture_output=True, text=True,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
         )
+        res.exit_code = proc.returncode
         res.ok = proc.returncode == 0
-        if proc.returncode != 0:
-            res.error = (proc.stderr or proc.stdout)[-500:]
+        try:
+            env_json = json.loads(proc.stdout[proc.stdout.index("{"):])
+            res.stop_reason = env_json.get("stop_reason", "")
+            res.truncated = bool(env_json.get("truncated"))
+            if env_json.get("error"):
+                res.error = str(env_json["error"])[-500:]
+        except (ValueError, KeyError):
+            if proc.returncode != 0:
+                res.error = (proc.stderr or proc.stdout)[-500:]
     except subprocess.TimeoutExpired:
         res.timed_out = True
+        res.stop_reason = "wall_timeout"
         res.error = f"agent timeout after {timeout}s"
     except Exception as e:
         res.error = f"run: {type(e).__name__}: {e}"
@@ -266,7 +282,11 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=5, help="number of instances (0=all)")
     ap.add_argument("--instance", action="append", default=[], help="specific instance_id(s)")
     ap.add_argument("--repo", default="", help="filter to a single repo, e.g. django/django")
-    ap.add_argument("--timeout", type=int, default=1200, help="per-instance agent timeout (s)")
+    ap.add_argument("--timeout", type=int, default=1200, help="per-instance wall-clock timeout (s)")
+    ap.add_argument("--max-turns", type=int, default=40,
+                    help="step cap per instance (default 40). Published agent "
+                         "benchmarks always state one; a wall-clock timeout is "
+                         "not a substitute because it is machine-dependent.")
     ap.add_argument("--run-id", default=time.strftime("run_%Y%m%dT%H%M%S"))
     ap.add_argument("--model-name", default="ryu")
     ap.add_argument("--out", default="bench/results")
@@ -312,7 +332,8 @@ def main() -> int:
         for i, inst in enumerate(rows, 1):
             iid = inst["instance_id"]
             print(f"[{i}/{len(rows)}] {iid} ... ", end="", flush=True)
-            res, patch = run_instance(inst, root, cache, args.timeout, args.ryu_arg)
+            ryu_args = [*args.ryu_arg, "--max-turns", str(args.max_turns)]
+            res, patch = run_instance(inst, root, cache, args.timeout, ryu_args)
             results.append(res)
             fp.write(json.dumps({
                 "instance_id": iid,
@@ -323,6 +344,7 @@ def main() -> int:
             fm.write(json.dumps(asdict(res)) + "\n")
             fm.flush()
             status = ("TIMEOUT" if res.timed_out else
+                      "CAPPED" if res.truncated else
                       "EMPTY" if res.empty_patch else
                       f"patch {res.files_changed}f/{res.patch_lines}L")
             print(f"{status}  {res.wall_s:.0f}s  api={res.api_calls} tools={res.tool_calls}")
@@ -344,6 +366,9 @@ def main() -> int:
         "patch_generated": nonempty,
         "patch_rate": round(nonempty / n, 3) if n else 0,
         "timeouts": timeouts,
+        "truncated_by_cap": sum(1 for r in results if r.truncated),
+        "stop_reasons": dict(sorted(collections.Counter(
+            r.stop_reason for r in results if r.stop_reason).items())),
         "harness_errors": errs,
         "wall_s_total": round(wall, 1),
         "wall_s_mean": round(wall / n, 1) if n else 0,

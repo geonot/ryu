@@ -112,6 +112,85 @@ Then launch the TUI:
 ryu
 ```
 
+## Non-interactive use (pipes, hooks, CI)
+
+Ryu is a normal UNIX citizen: it reads stdin, writes stdout, and exits with a
+meaningful code.
+
+```bash
+# One-shot prompt
+ryu-cli -p "explain this repo's layout"
+
+# Read piped context — stdin is folded into the prompt
+git diff | ryu-cli -p "review these changes" -q
+cat error.log | ryu-cli -p "what is failing here?" -q
+
+# Take the whole prompt from stdin
+echo "summarize this" | ryu-cli -p -
+
+# Machine-readable envelope
+ryu-cli -p "fix the failing test" --format json
+
+# Bound the work; exits 3 if the cap is hit
+ryu-cli -p "refactor the parser" --max-turns 20 --max-tool-calls 50
+```
+
+### Flags
+
+| Flag | Effect |
+|---|---|
+| `-p`, `--print` | Non-interactive prompt (`-` reads it from stdin) |
+| `-x`, `--exec` | Same, taking the rest of argv as the prompt |
+| `--format text\|json` | `json` emits a parseable result envelope |
+| `--max-turns N` | Cap model round-trips |
+| `--max-tool-calls N` | Cap tool executions (checked *before* running a batch) |
+| `-m`, `--model` | Override the model for this run |
+| `--backend` | Override the backend for this run |
+| `-q`, `--quiet` | Print only the final text — pipeline-friendly |
+| `--no-tools` | Pure generation, no tool access |
+| `--plan` / `--gated` / `--yolo` | Permission mode |
+| `--sandbox off\|jail\|docker` | Execution sandbox |
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| `0` | Model finished on its own |
+| `2` | Usage error (empty prompt) |
+| `3` | **Step cap reached — work may be incomplete** |
+| `4` | API error |
+| `130` | Interrupted |
+
+Code `3` is the one that matters for scripting: it distinguishes *finished*
+from *truncated*, so a pipeline never mistakes partial work for a completed
+task.
+
+### JSON envelope
+
+```json
+{
+  "stop_reason": "end_turn",
+  "exit_code": 0,
+  "ok": true,
+  "truncated": false,
+  "turns": 4,
+  "tool_calls": 6,
+  "tool_errors": 0,
+  "cost_usd": 0.0,
+  "duration_s": 18.4,
+  "text": "...",
+  "error": "",
+  "model": "claude-opus-5",
+  "backend": "claude-code"
+}
+```
+
+**Non-interactive runs default to `claude-opus-5`** on the `claude-code`
+backend. Unattended one-shot work — benchmarks, hooks, pipelines — is where a
+wrong answer costs more than a slow one, so the default is the strongest model
+rather than the cheapest. Interactive sessions keep whatever `~/.ryu/config.yml`
+says. Override per run with `-m`.
+
 ### TUI keys
 
 Press <kbd>F1</kbd> in the app for this list at any time.

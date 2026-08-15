@@ -312,7 +312,7 @@
   },
   {
     "name": "bash",
-    "description": "Execute a shell command and return stdout/stderr",
+    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered — so you do not need to re-state the directory on every call.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -322,7 +322,7 @@
         },
         "cwd": {
           "type": "string",
-          "description": "Optional working directory to run the command in. Defaults to the current project directory."
+          "description": "Optional working directory for this command. Also becomes the persistent cwd for later calls. Defaults to the persistent cwd."
         }
       },
       "required": [

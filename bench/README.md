@@ -87,7 +87,37 @@ money.
 
 ---
 
-## 4. First real result — and why it matters more than a score
+## 4a. First RESOLVED instance — and an unintended model A/B
+
+After `-x` was given a step cap, an exit-code contract, and `claude-opus-5` as
+the non-interactive default (v286), the same instance was re-run:
+
+| | sonnet-4-6 (v285) | **opus-5 (v286)** |
+|---|---|---|
+| Tool calls | 3 | **12** |
+| Ran the tests itself | ❌ no | ✅ yes (`bash pytest`) |
+| Wall | 12s | 114s |
+| Patch | mutated `reset()` | **added `clear()`, repointed caller** |
+| **Graded** | ❌ `resolved: False`, broke a passing test | ✅ **`resolved: True`** |
+| | | `FAIL_TO_PASS 1/1`, `PASS_TO_PASS 15/15` |
+
+**This is a real, officially-graded SWE-bench Verified pass**, and the patch
+matches the gold patch's approach (add a `clear()` method rather than change
+`reset()`'s semantics).
+
+Two things worth separating, because it is tempting to over-claim:
+
+1. **The model changed AND the harness changed.** n=1, two variables. This is
+   suggestive, not a measurement. It is exactly the confound `harness_ab.py`
+   exists to remove — pin the model, vary one harness knob.
+2. **The §4 hypothesis survived contact.** The sonnet run failed *after
+   stopping in 3 calls without running the tests*; the opus run passed *after
+   running them*. Whether that is model capability or verification behaviour
+   is now a directly testable arm rather than speculation.
+
+---
+
+## 4. First graded result (v285) — why patch rate is a vanity metric
 
 A single instance, `pytest-dev__pytest-10051`, fully generated and graded:
 

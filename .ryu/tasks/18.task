@@ -1,11 +1,22 @@
 title: Add step cap + exit-code contract to ryu-cli -x (benchmark blocker)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-08-14T18:49:30'
-updated_at: '2026-08-14T18:49:30'
-result: ''
+updated_at: '2026-08-14T19:15:36'
+result: 'Shipped step cap + exit-code contract. send_user_message() now takes max_turns/max_tool_calls/quiet
+  and returns a TurnResult (dataclass: stop_reason, turns, tool_calls, tool_errors,
+  text, error, cost_usd, duration_s, + ok/truncated/exit_code properties, to_dict()).
+  New StopReason enum with EXIT_CODES mapping: END_TURN/FINISH/CLEAR_CONTEXT/COMPACT=0,
+  MAX_TURNS/MAX_TOOL_CALLS=3, API_ERROR=4, INTERRUPTED=130. Return value is ADDITIVE
+  so REPL/TUI callers are unaffected. Tool-call cap is checked BEFORE executing a
+  batch so it bounds side effects rather than observing them post-hoc; turn cap is
+  checked after tool_results are appended so the message list stays protocol-valid
+  and resumable. Verified: real exit 3 on cap, 0 on clean. 18 new tests incl. a guard
+  that every StopReason has an exit code and that a capped run leaves no orphaned
+  tool_use ids. Caught a latent bug en route: the compact branch rebound the loop-local
+  `result`, which would have clobbered the TurnResult.'
 description: 'Surfaced by building bench/ (v285). Two concrete gaps that block credible
   benchmarking, both small.
 

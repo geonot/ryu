@@ -941,18 +941,62 @@ class ToolExecutor:
             pass
         return out
 
+    #: Working directory carried across bash calls. `bash` is otherwise
+    #: stateless, and the audit (tool-audit.md I4) showed the agent paying for
+    #: that: 1,170 of 2,314 recorded bash commands (50.6%) opened with a `cd`
+    #: prefix, 1,051 of them merely returning to the project root, while the
+    #: `cwd` parameter was used exactly 0 times in 2,315 calls.
+    #:
+    #: This is deliberately NOT a long-lived shell process. A persistent
+    #: process would execute outside the per-call bwrap/sandbox-exec wrapping
+    #: and outside the permission gate, converting a UX win into a sandbox
+    #: escape. Persisting only the *cwd* recovers most of the benefit while
+    #: every command still runs through the full gate/wrap path.
+    _shell_cwd: str | None = None
+
+    _CD_ONLY = _re.compile(r"^\s*cd\s+(?P<dir>[^\s;&|<>]+)\s*$")
+
+    def _resolve_bash_cwd(self, cwd_override: str | None) -> tuple[str | None, str | None]:
+        """Return (run_cwd, error). Precedence: explicit cwd > sticky > None."""
+        if cwd_override:
+            p = Path(cwd_override).expanduser()
+            if not p.is_dir():
+                return None, f"Error: cwd '{cwd_override}' does not exist or is not a directory"
+            return str(p), None
+        if self._shell_cwd and Path(self._shell_cwd).is_dir():
+            return self._shell_cwd, None
+        return None, None
+
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
         if not cmd:
             return "Error: No command provided"
         # ── Optional cwd override (improvement #3) ────────────────────
         cwd_override = inp.get("cwd")
-        run_cwd: str | None = None
+        run_cwd, cwd_err = self._resolve_bash_cwd(cwd_override)
+        if cwd_err:
+            return cwd_err
+
+        # A bare `cd <dir>` sets the sticky cwd instead of spawning a shell
+        # whose chdir would be discarded the moment it exits.
+        m = self._CD_ONLY.match(cmd)
+        if m:
+            target = Path(m.group("dir")).expanduser()
+            if not target.is_absolute():
+                target = Path(run_cwd or Path.cwd()) / target
+            try:
+                target = target.resolve()
+            except OSError as e:
+                return f"Error: cannot resolve '{m.group('dir')}': {e}"
+            if not target.is_dir():
+                return f"Error: cd: no such directory: {m.group('dir')}"
+            self._shell_cwd = str(target)
+            return f"cwd is now {target}"
+
         if cwd_override:
-            cwd_path = Path(cwd_override).expanduser()
-            if not cwd_path.is_dir():
-                return f"Error: cwd '{cwd_override}' does not exist or is not a directory"
-            run_cwd = str(cwd_path)
+            # An explicit cwd on a real command becomes the new sticky default,
+            # matching what a human shell would do.
+            self._shell_cwd = run_cwd
         danger_mode = self.config.dangerous_commands
         # Tier 2/3: in jail/docker sandbox modes the actual shell invocation
         # is wrapped (bwrap / sandbox-exec / docker run). Off mode returns
@@ -969,7 +1013,32 @@ class ToolExecutor:
                     out = self._format_bash_output(result, prefix=sandbox_notice + warning + "\n")
                     return out
         result = subprocess.run(exec_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
+        self._capture_final_cwd(cmd, run_cwd)
         return self._format_bash_output(result, prefix=sandbox_notice)
+
+    def _capture_final_cwd(self, cmd: str, run_cwd: str | None) -> None:
+        """Persist a directory change made *inside* a command.
+
+        The common shape is ``cd <dir> && <real work>`` (1,170 of 2,314
+        recorded calls open with ``cd``). Re-running the command's leading
+        ``cd`` segment in a throwaway shell and recording where it lands makes
+        the next call start there, so the agent stops re-stating the prefix.
+
+        Only a leading, literal ``cd`` is honoured: resolving arbitrary
+        mid-command chdirs would require the real shell's final state, which
+        is exactly what we are declining to keep alive.
+        """
+        m = _re.match(r"^\s*cd\s+([^\s;&|<>]+)\s*(?:&&|;)", cmd)
+        if not m:
+            return
+        target = Path(m.group(1)).expanduser()
+        if not target.is_absolute():
+            target = Path(run_cwd or Path.cwd()) / target
+        try:
+            if target.is_dir():
+                self._shell_cwd = str(target.resolve())
+        except OSError:
+            pass
 
     # ── bash output formatter ─────────────────────────────────────────
     _MAX_BASH_OUTPUT_BYTES = 20_000  # 20 KB hard cap per stream
