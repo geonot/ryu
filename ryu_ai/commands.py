@@ -514,28 +514,34 @@ COMMANDS: list[Command] = [
         group="system",
         summary="Show or switch the active tool set",
         handler="_cmd_toolset",
-        usage="[<name> | list | show [name]]",
+        usage="[<name> | list | groups | show [name]]",
         aliases=("tools", "toolsets"),
         subs=(
             Sub("list", "Show every named set with size and description", aliases=("ls", "")),
-            Sub("show", "List the members of a set", usage="show [name]"),
+            Sub("groups", "List composable tool groups and their members", aliases=("group",)),
+            Sub("show", "List the members of a set, by group", usage="show [name]"),
         ),
         detail=(
-            "A tool set is the slice of the 48-tool space the model is\n"
-            "shown. Built-ins (schema cost measured with tiktoken):\n"
-            "  min           8 tools, -82% schema — edit/read/search/shell/save\n"
-            "  coding       28 tools, -38% — min + build/run/test, tasks, memory\n"
-            "  orchestrator 34 tools, -33% — read/plan/delegate/verify\n"
-            "  readonly     16 tools, -72% — inspection only\n"
-            "  max          48 tools — everything (the default)\n"
+            "A tool set is the slice of the tool space the model is shown.\n"
+            "Built-ins: min | coding | orchestrator | readonly | max\n"
+            "(sizes and schema savings are measured live — /toolset list).\n"
+            "\n"
+            "Sets are composed from TOOL GROUPS and individual tools. A\n"
+            "group is a named bundle of related tools, written +name:\n"
+            "  +shell +edit +inspect +project +vcs +tasks\n"
+            "  +context +knowledge +agents +drives +meta\n"
+            "Groups are unpacked into individual tools when the set is\n"
+            "resolved, so a set's capabilities are exactly the capabilities\n"
+            "of its tools — a group carries no semantics of its own.\n"
             "\n"
             "Membership in `min` is chosen by session breadth, not call\n"
             "volume: a tool used twice in every session outranks one used\n"
             "200 times in a single atypical session.\n"
             "\n"
-            "`bash` can never be filtered out, and plugin tools are always\n"
-            "kept. Define your own under `tool_sets:` in config.yml, either\n"
-            "as a list or as {extends, add, remove}."
+            "`bash` can never be filtered out of an actionable set, and\n"
+            "plugin tools are always kept. Define your own under\n"
+            "`tool_sets:` in config.yml — a list of groups/tools, or\n"
+            "{extends, add, remove}, where add/remove also take groups."
         ),
     ),
     Command(

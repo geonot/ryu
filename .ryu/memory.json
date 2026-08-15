@@ -508,6 +508,24 @@
       "ts_created": "2026-08-15T16:31:03+00:00",
       "ts_accessed": "2026-08-15T16:31:03+00:00",
       "access_count": 0
+    },
+    "tool_groups_v290": {
+      "key": "tool_groups_v290",
+      "value": "v290: TOOL GROUPS \u2014 composition primitive for tool sets (ryu_ai/toolsets.py).\n\nMODEL: GROUPS: dict[str, frozenset[str]] \u2014 11 groups forming a COMPLETE, DISJOINT cover of tools.json (asserted by test_groups_cover_every_tool_exactly_once, so a newly added tool can't be silently left ungrouped): shell(1) edit(3) inspect(4) project(3) vcs(3) tasks(10) context(6) knowledge(3) agents(8) drives(3) meta(4) = 48.\n\nCONTRACT (what the user asked for): groups are an AUTHORING primitive only. expand() unpacks them into plain tool names during resolution \u2014 it is the single place group-ness disappears. Nothing downstream (model schema, permission gate, capability profile) ever sees a group, so \"a set's capabilities are exactly its individual tools' capabilities\" is true BY CONSTRUCTION, not convention. Pinned by test_capabilities_reflect_unpacked_tools_only + test_group_reference_in_a_set_never_survives_resolution.\n\nSIGIL IS `+`, NOT `@` \u2014 empirically determined with yaml.safe_load:\n  @edit -> ScannerError (@ is a YAML reserved indicator) \u2014 would force quoting everywhere\n  &edit -> parses as an ANCHOR, silently yields None \u2014 a typo'd group would VANISH\n  +edit -> plain string in BOTH flow and block style, unquoted. WINNER.\n`group:edit` accepted as explicit alt spelling. Test test_group_prefix_is_yaml_safe pins this.\nUnknown group -> warning w/ difflib did-you-mean, and is NOT passed through as a tool name (that would misattribute the error to tools.json).\n\nGroups work in bare lists, in `add:`, AND in `remove:` \u2014 `{extends: coding, remove: [+vcs]}` = \"coding but it cannot commit\" in one line.\nBuilt-in sets MINIMAL/CODING/ORCHESTRATOR are now tuple[str,...] authored WITH groups (dogfooding, asserted by test). MINIMAL stays mostly individual names on purpose: rounding it to whole groups would drag in apply_patch/diff_files the breadth data doesn't justify.\n\nDOC-DRIFT BUG CLASS (3rd instance \u2014 see instrumentation_confirms_mechanism_not_effect): hardcoded sizes in DESCRIPTIONS/README/commands.py detail drifted the moment NO_FLOOR removed bash from readonly (docs said 16, code did 15). FIX: DESCRIPTIONS is now PROSE ONLY; size_of()/_pct_saved() measure live w/ tiktoken at display time; tests test_readme_group_sizes_match_code + test_readme_set_sizes_match_code parse README tables and assert against code.\nNOTE: readonly = 15 vs full registry but 14 in a live session (allow_user_input=False strips get_user_input).\n\n/toolset gained `groups` subcommand; describe() now renders membership BY GROUP with \"(5 of 10)\" partial markers.\nTests: tests/test_toolsets.py now 52+. Full suite 839 pass, ruff clean.",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "groups",
+        "yaml",
+        "config",
+        "docs"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T16:50:55+00:00",
+      "ts_accessed": "2026-08-15T16:50:55+00:00",
+      "access_count": 0
     }
   }
 }

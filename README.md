@@ -264,7 +264,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
 | `tool_set`                | `max`           | Which tool set the model sees: `min` \| `coding` \| `orchestrator` \| `readonly` \| `max` |
-| `tool_sets`               | `{}`            | User-defined tool sets (list, or `{extends, add, remove}`)  |
+| `tool_sets`               | `{}`            | User-defined tool sets from groups/tools (list, or `{extends, add, remove}`) |
 | `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
 | `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
 | `sandbox_write_roots`     | `[]`            | Extra directories writable in jail mode                   |
@@ -420,8 +420,14 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `min`          |     8 |  −82%  | Small/local models; edit, read, search, shell, save     |
 | `coding`       |    28 |  −38%  | `min` + build/run/test, tasks, memory, context control  |
 | `orchestrator` |    34 |  −33%  | Read, plan, delegate, verify — no direct editing        |
-| `readonly`     |    16 |  −72%  | Inspection only; derived from permission capabilities   |
+| `readonly`     |    15 |  −74%  | Inspection only; derived from permission capabilities   |
 | `max`          |    48 |    —   | Everything, including plugins (**the default**)         |
+
+Sizes and savings are **measured at display time** (`/toolset list`), not
+hardcoded — an earlier revision documented `readonly` as 16 tools while the code
+said 15, so the numbers now come from the live registry. Counts above are
+against the full 48-tool registry; a running session may show one fewer, since
+non-interactive runs strip `get_user_input`.
 
 Membership in `min` is selected by **session breadth** — the share of sessions
 that touch a tool at least once — not call volume. Measured over 4,335 real
@@ -432,17 +438,58 @@ commit its own work. (`build`/`run`/`test` have zero recorded calls here only
 because this repo is pure Python; they stay in `coding` because on a Rust or
 npm project they are top-10.)
 
-Define your own, as a list or by deriving from another set:
+#### Tool groups
+
+Sets are composed from **tool groups** and individual tools. A group is a named
+bundle of related tool functions, referenced as `+name`:
+
+| Group | Tools | Contents |
+|-------|------:|----------|
+| `+shell`     |  1 | `bash` |
+| `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
+| `+inspect`   |  4 | `multi_file_read`, `file_overview`, `search_files`, `diff_files` |
+| `+project`   |  3 | `build`, `run`, `test` |
+| `+vcs`       |  3 | `save`, `upgrade`, `finish` |
+| `+tasks`     | 10 | Task tracking and planning |
+| `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
+| `+knowledge` |  3 | `memory`, `checkpoint`, `update_metadata` |
+| `+agents`    |  8 | Subagent creation, dispatch, messaging, advisories |
+| `+drives`    |  3 | Supervised background auto-drive units |
+| `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
+
+The groups form a **complete, disjoint cover** of the tool space (enforced by
+test), so every tool has exactly one home and a newly added tool cannot be
+quietly left un-grouped. Run `/toolset groups` to list them live.
+
+**Groups are unpacked into individual tools when a set is resolved.** Nothing
+downstream — the schema sent to the model, the permission gate, the capability
+profile — ever sees a group. A set's capabilities are therefore exactly the
+capabilities of its individual tools; a group carries no semantics of its own
+beyond the members it expands to.
+
+Define your own set from groups, tool names, or both:
 
 ```yaml
-tool_set: mine
+tool_set: careful
 tool_sets:
-  tiny: [bash, multi_file_read, multi_file_edit]
-  mine:
+  # groups and individual tools mix freely
+  solo: [+shell, +edit, +inspect, memory]
+
+  # derive from another set; add/remove also take groups
+  careful:
     extends: coding
-    add: [drive_start, drive_status]
-    remove: [upgrade, finish]
+    remove: [+vcs]          # coding, but it cannot commit
+    add: [+drives]
 ```
+
+The prefix is `+`, not `@`, for a YAML reason worth stating: `@` is a reserved
+indicator, so `[@edit]` raises a `ScannerError` and would force everyone to
+quote it. `&edit` is worse — YAML reads it as an anchor and silently yields
+`None`, so a typo'd group would vanish instead of failing. `+edit` parses as a
+plain string unquoted in both flow and block style. An unknown group is
+reported with a did-you-mean and is never treated as a tool name (which would
+misattribute the error to `tools.json`). `group:edit` works as an explicit
+alternative spelling.
 
 Guarantees:
 
@@ -540,7 +587,7 @@ Three conventions hold everywhere:
 | `/status` | system | One-screen health: backend, context, cost, tool error rate |
 | `/trace` | system | Record and inspect raw request/response envelopes |
 | `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
-| `/toolset` | system | Show or switch the active tool set (aliases `/tools`, `/toolsets`) |
+| `/toolset` | system | Show or switch the tool set; `groups` lists composable groups (aliases `/tools`, `/toolsets`) |
 | `/reload` | system | Reinstall from source and restart in place |
 | `/help` | system | Grouped command help; `/help <topic>` for detail |
 

@@ -1,4 +1,5 @@
 # Changelog
+- **[289]** (2026-08-15 16:31) Tool sets + TUI Opus default: named tool subsets (min/coding/orchestrator/readonly/max), /toolset command, Settings pickers
 - **[288]** (2026-08-15 03:27) SWE-bench leaderboard eligibility research + --no-network flag
 
 Answers "can Ryu get ranked on SWE-bench": yes it's a real process, but the

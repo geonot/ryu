@@ -2160,25 +2160,34 @@ class Ryu:
         verb = parts[0].lower() if parts else ""
         rest = parts[1].strip() if len(parts) > 1 else ""
 
+        registry = cfg.all_tools or cfg.tools
+
         if not verb or verb in ("list", "ls"):
             active = toolsets.canonical(cfg.tool_set)
             lines = [
                 f"Active tool set: {active}  "
-                f"({len(cfg.tools)}/{len(cfg.all_tools or cfg.tools)} tools)",
+                f"({len(cfg.tools)}/{len(registry)} tools)",
                 "",
             ]
             for name in toolsets.known_sets(custom):
-                members, _ = toolsets.resolve(name, cfg.all_tools or cfg.tools, custom)
+                n, saved = toolsets.size_of(name, registry, custom)
                 mark = "→" if name == active else " "
                 desc = toolsets.DESCRIPTIONS.get(name, "user-defined set")
-                lines.append(f" {mark} {name:<14} {len(members):>3}  {desc}")
-            lines += ["", "Switch with /toolset <name>; inspect with /toolset show <name>."]
+                lines.append(f" {mark} {name:<14} {n:>3}  -{saved:>2}%  {desc}")
+            lines += [
+                "",
+                "Switch with /toolset <name>; inspect with /toolset show <name>.",
+                "List composable groups with /toolset groups.",
+            ]
             if cfg.tool_set_warnings:
                 lines += [""] + [f"⚠ {w}" for w in cfg.tool_set_warnings]
             return "\n".join(lines)
 
+        if verb in ("groups", "group"):
+            return toolsets.describe_groups(registry)
+
         if verb == "show":
-            return toolsets.describe(rest or cfg.tool_set, cfg.all_tools or cfg.tools, custom)
+            return toolsets.describe(rest or cfg.tool_set, registry, custom)
 
         # Anything else is a set name to switch to.
         name = toolsets.canonical(verb)
@@ -2188,12 +2197,13 @@ class Ryu:
 
         before = len(cfg.tools)
         warnings = cfg.apply_tool_set(name)
+        saved = toolsets._pct_saved(cfg.tools, registry)
         # The executor caches a name→def index sized off config.tools; the
         # lazy rebuild only triggers on a length change, so force it here.
         self.tool_executor._rebuild_tool_def_index()
         after = len(cfg.tools)
         out = [
-            f"Tool set: {name}  ({after} tools, was {before})",
+            f"Tool set: {name}  ({after} tools, was {before}; -{saved}% schema)",
             f"  {toolsets.DESCRIPTIONS.get(name, 'user-defined set')}",
         ]
         if warnings:

@@ -68,64 +68,124 @@ from typing import Any
 
 log = logging.getLogger("ryu")
 
-# ── The core: highest session-breadth, plus the search correction ────────────
-# Eight tools. Everything here is either used in ≥49% of sessions or exists to
-# stop the model shelling out to reimplement it.
-MINIMAL: frozenset[str] = frozenset({
-    "bash",                        # 94% of sessions — the universal escape hatch
-    "str_replace_based_edit_tool",  # 83% — single-file edit + view
-    "multi_file_edit",             # 71% — batch edit
-    "file_overview",               # 66% — structure without burning context
-    "multi_file_read",             # 63% — batch read
-    "clear_context",               # 60% — the only in-band context control
-    "save",                        # 49% — commit; without it work is not durable
-    "search_files",                # the anti-`bash grep` lever (see module doc)
-})
-
-# ── Daily driver: MINIMAL + project commands, tasks, memory, context ─────────
-CODING: frozenset[str] = MINIMAL | {
-    # project commands — zero recorded calls here, kept on purpose (see doc)
-    "build", "run", "test",
-    # durable work
-    "finish", "upgrade", "apply_patch", "diff_files",
-    # planning + recall
-    "task_create", "task_list", "task_get", "task_update", "task_complete",
-    "memory",
-    # context management beyond the blunt clear_context
-    "compact", "context_status", "context_evict", "effort", "evict_file",
-    # composition + introspection
-    "sequence", "tool_help",
+# ── Tool groups ──────────────────────────────────────────────────────────────
+# A *group* names a set of related tool functions so sets can be composed from
+# coarse, meaningful units instead of 30-element name lists.
+#
+# Groups are purely an authoring primitive. They are **unpacked** into plain
+# tool names during resolution, and nothing downstream — the schema sent to the
+# model, the permission gate, the capability profile — ever sees a group. A
+# set's capabilities are therefore exactly the capabilities of its unpacked
+# individual tools; a group contributes no semantics of its own beyond the
+# members it expands to.
+#
+# The groups below form a complete, disjoint cover of tools.json (asserted in
+# tests), so every tool has exactly one home and a newly added tool cannot be
+# quietly left un-grouped.
+GROUPS: dict[str, frozenset[str]] = {
+    "shell": frozenset({"bash"}),
+    "edit": frozenset({
+        "multi_file_edit", "str_replace_based_edit_tool", "apply_patch",
+    }),
+    "inspect": frozenset({
+        "multi_file_read", "file_overview", "search_files", "diff_files",
+    }),
+    "project": frozenset({"build", "run", "test"}),
+    "vcs": frozenset({"save", "upgrade", "finish"}),
+    "tasks": frozenset({
+        "task_create", "task_list", "task_get", "task_update", "task_delete",
+        "task_complete", "task_next", "task_expand", "task_notes", "focus_task",
+    }),
+    "context": frozenset({
+        "clear_context", "compact", "context_status", "context_evict",
+        "evict_file", "effort",
+    }),
+    "knowledge": frozenset({"memory", "checkpoint", "update_metadata"}),
+    "agents": frozenset({
+        "agent_create", "agent_templates", "agent_run_template",
+        "agent_dispatch", "agent_send", "agent_list", "agent_get", "advisory",
+    }),
+    "drives": frozenset({"drive_start", "drive_status", "drive_close"}),
+    "meta": frozenset({"sequence", "tool_help", "set_system", "get_user_input"}),
 }
 
-# ── Coordinator: plan, delegate, verify — deliberately NOT "coding + agents" ─
-# The obvious definition (CODING | agent tools) was measured at 46/48 tools and
-# 3.4% token savings: a preset indistinguishable from `max`, which is a preset
-# that should not exist.  So this is built the other way round, from the leader
-# tier that agents.py already validates — a coordinator reads, plans, delegates
-# and verifies; it does not grind through multi-file edits itself.  Editing is
-# still reachable via `bash` (the FLOOR guarantee), so this constrains the
-# default path without creating a dead end.
-ORCHESTRATOR: frozenset[str] = frozenset({
-    # inspect + verify
-    "bash", "multi_file_read", "file_overview", "search_files", "diff_files",
-    "build", "run", "test",
-    # plan
+GROUP_DESCRIPTIONS: dict[str, str] = {
+    "shell": "Arbitrary command execution — the universal escape hatch.",
+    "edit": "Mutate files: batch edits, single-file edits, unified diffs.",
+    "inspect": "Read without mutating: batch read, structure, search, diff.",
+    "project": "Configured build / run / test commands.",
+    "vcs": "Durability: commit, reinstall, finish-and-verify.",
+    "tasks": "Hierarchical task tracking and planning.",
+    "context": "Shape the context window: clear, compact, evict, scope.",
+    "knowledge": "Persistent recall: memory store, checkpoints, metadata.",
+    "agents": "Subagent creation, dispatch, messaging, shared advisories.",
+    "drives": "Supervised background auto-drive units.",
+    "meta": "Harness self-reference: composition, tool docs, prompts, asking.",
+}
+
+#: Prefix marking a group reference inside a set definition.
+#:
+#: ``+`` and not ``@``: ``@`` is a YAML *reserved indicator*, so the natural
+#: spelling ``tools: [@edit]`` raises a ScannerError and forces every user to
+#: quote it. ``&edit`` is worse — YAML reads it as an anchor and silently
+#: yields ``None``, so a typo'd group would vanish rather than fail loudly.
+#: ``+edit`` parses as a plain string in both flow and block style, unquoted.
+GROUP_PREFIX = "+"
+
+#: Alternative explicit spelling, for readers who prefer it to the sigil.
+GROUP_NAMESPACE = "group:"
+
+
+# ── Sets, composed from groups + individual tools ────────────────────────────
+# The core: highest session-breadth, plus the search correction. Eight tools.
+# Deliberately spelled mostly as individual names — it is a hand-picked,
+# evidence-selected core, and rounding it up to whole groups would drag in
+# apply_patch and diff_files that the data does not justify. This is exactly
+# the mixed form (a group plus individual tools) that sets are meant to allow.
+MINIMAL: tuple[str, ...] = (
+    "+shell",                       # bash — 94% of sessions
+    "str_replace_based_edit_tool",  # 83% — single-file edit + view
+    "multi_file_edit",              # 71% — batch edit
+    "file_overview",                # 66% — structure without burning context
+    "multi_file_read",              # 63% — batch read
+    "clear_context",                # 60% — the only in-band context control
+    "save",                         # 49% — commit; without it work is not durable
+    "search_files",                 # the anti-`bash grep` lever (see module doc)
+)
+
+# Daily driver. Here whole groups carry their weight: editing, inspection,
+# project commands, durability and context management are each wanted entire.
+# Tasks are taken partially — only the planning verbs a solo coding session
+# actually uses, which is why `+tasks` is not used here.
+CODING: tuple[str, ...] = (
+    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context",
+    "memory",
     "task_create", "task_list", "task_get", "task_update", "task_complete",
-    "task_next", "task_expand", "task_notes", "task_delete", "focus_task",
-    # delegate
-    "agent_create", "agent_templates", "agent_run_template", "agent_dispatch",
-    "agent_send", "agent_list", "agent_get", "advisory",
-    "drive_start", "drive_status", "drive_close",
-    # remember + manage the window
-    "memory", "checkpoint", "clear_context", "compact", "context_status",
-})
+    "sequence", "tool_help",
+)
+
+# Coordinator: plan, delegate, verify — deliberately NOT "coding + agents".
+# That obvious definition measured 46/48 tools and 3.4% token savings: a preset
+# indistinguishable from `max`, which is a preset that should not exist. Built
+# the other way round instead, from the leader tier agents.py already
+# validates — a coordinator reads, plans, delegates and verifies; it does not
+# grind through multi-file edits itself. Note the absence of `+edit`. Editing
+# stays reachable through `bash` (the FLOOR guarantee), so this constrains the
+# default path without creating a dead end.
+ORCHESTRATOR: tuple[str, ...] = (
+    "+shell", "+inspect", "+project",    # verify
+    "+tasks",                            # plan
+    "+agents", "+drives",                # delegate
+    "memory", "checkpoint",              # remember
+    "clear_context", "compact", "context_status",
+)
 
 # Sets whose membership is computed from other sources of truth are resolved
 # lazily in resolve() rather than frozen here.
 DERIVED = ("readonly", "max")
 
 # Canonical name → membership (or None when derived).
-_STATIC_SETS: dict[str, frozenset[str] | None] = {
+_STATIC_SETS: dict[str, tuple[str, ...] | None] = {
     "min": MINIMAL,
     "coding": CODING,
     "orchestrator": ORCHESTRATOR,
@@ -153,12 +213,15 @@ ALIASES: dict[str, str] = {
     "everything": "max",
 }
 
+# Prose only — sizes are computed at display time by size_of(). Hardcoding
+# counts here already drifted once: `readonly` was documented as "16 tools,
+# -72%" while the NO_FLOOR fix had made it 15/-74% in the same commit.
 DESCRIPTIONS: dict[str, str] = {
-    "min": "8 tools (-82% schema) — edit, read, search, shell, save. Small/local models.",
-    "coding": "28 tools (-38%) — min + build/run/test, tasks, memory, context control.",
-    "orchestrator": "34 tools (-33%) — read/plan/delegate/verify. No direct editing.",
-    "readonly": "16 tools (-72%) — inspection only. Derived from permission capabilities.",
-    "max": "All 48 tools, including plugins. The default.",
+    "min": "Edit, read, search, shell, save. For small/local models.",
+    "coding": "min + build/run/test, tasks, memory, context control.",
+    "orchestrator": "Read, plan, delegate, verify. No direct editing.",
+    "readonly": "Inspection only. Derived from permission capabilities.",
+    "max": "Everything, including plugin tools. The default.",
 }
 
 #: Tools that must never be filtered out — removing them leaves the harness
@@ -181,6 +244,92 @@ def canonical(name: str) -> str:
     key = (name or "").strip().lower().replace("_", "-")
     key = ALIASES.get(key, key)
     return ALIASES.get(key.replace("-", ""), key)
+
+
+# ── group expansion ──────────────────────────────────────────────────────────
+
+def parse_group_ref(entry: str) -> str | None:
+    """Return the group name if *entry* is a group reference, else ``None``.
+
+    Accepts both ``+edit`` and ``group:edit``. Returns the bare name without
+    validating that the group exists — callers report unknown groups with
+    context, which produces a better message than a bare ``None`` here.
+    """
+    text = (entry or "").strip()
+    if text.startswith(GROUP_PREFIX):
+        return text[len(GROUP_PREFIX):].strip().lower().replace("-", "_")
+    if text.lower().startswith(GROUP_NAMESPACE):
+        return text[len(GROUP_NAMESPACE):].strip().lower().replace("-", "_")
+    return None
+
+
+def expand(
+    entries: Any,
+    warnings: list[str] | None = None,
+    where: str = "tool set",
+) -> set[str]:
+    """Unpack an iterable of entries into a flat set of individual tool names.
+
+    Each entry is either a group reference (``+edit`` / ``group:edit``) or a
+    plain tool name. Groups are expanded to their members; everything else
+    passes through untouched. The result contains **only** individual tool
+    names — this is the single place group-ness disappears, which is what makes
+    "a set's capabilities are its tools' capabilities" true by construction
+    rather than by convention.
+
+    Unknown groups are reported into *warnings* and skipped. They are not
+    silently treated as tool names: ``+edti`` must not become a phantom tool
+    that later reports as "unregistered", because that error blames the wrong
+    thing and sends the reader looking in tools.json.
+    """
+    out: set[str] = set()
+    for raw in entries or ():
+        entry = str(raw).strip()
+        if not entry:
+            continue
+        group = parse_group_ref(entry)
+        if group is None:
+            out.add(entry)
+            continue
+        members = GROUPS.get(group)
+        if members is None:
+            if warnings is not None:
+                near = _closest_group(group)
+                hint = f" Did you mean '{GROUP_PREFIX}{near}'?" if near else ""
+                warnings.append(
+                    f"{where} references unknown group "
+                    f"'{GROUP_PREFIX}{group}'.{hint} "
+                    f"Known groups: {', '.join(sorted(GROUPS))}"
+                )
+            continue
+        out |= members
+    return out
+
+
+def _closest_group(name: str) -> str | None:
+    import difflib
+
+    match = difflib.get_close_matches(name, sorted(GROUPS), n=1, cutoff=0.6)
+    return match[0] if match else None
+
+
+def groups_of(tool_names: set[str]) -> dict[str, set[str]]:
+    """Invert GROUPS: which group each tool belongs to, for display.
+
+    Tools in no group land under ``"ungrouped"`` so ``/toolset groups`` shows
+    the gap instead of quietly omitting them.
+    """
+    out: dict[str, set[str]] = {}
+    claimed: set[str] = set()
+    for group, members in GROUPS.items():
+        hit = members & tool_names
+        if hit:
+            out[group] = hit
+            claimed |= hit
+    leftover = tool_names - claimed
+    if leftover:
+        out["ungrouped"] = leftover
+    return out
 
 
 def known_sets(custom: dict[str, Any] | None = None) -> list[str]:
@@ -215,25 +364,34 @@ def _expand_custom(
     all_names: set[str],
     custom: dict[str, Any],
     _seen: frozenset[str] = frozenset(),
+    warnings: list[str] | None = None,
 ) -> set[str] | None:
     """Expand a user-defined set spec from config YAML.
 
     Two accepted shapes::
 
         tool_sets:
-          tiny: [bash, multi_file_read]          # explicit list
+          tiny: [+edit, bash, multi_file_read]   # groups and/or tool names
           mine:                                  # derived from another set
             extends: coding
-            add: [drive_start]
-            remove: [upgrade, finish]
+            add: [+drives]
+            remove: [+vcs, upgrade]
+
+    Group references (``+name``) are valid everywhere a tool name is: in a bare
+    list, in ``add``, and in ``remove``. ``remove: [+vcs]`` subtracts every
+    member of the group, which is the whole point of the primitive — you can
+    say "coding, but no version control" in one line.
 
     ``extends`` may name a built-in or another custom set; cycles are broken
     and reported rather than blowing the stack.
     """
     if isinstance(spec, (list, tuple, set)):
-        return {str(x) for x in spec}
+        return expand(spec, warnings, where="tool set")
     if not isinstance(spec, dict):
-        log.warning("tool_sets: entry must be a list or a mapping, got %s", type(spec).__name__)
+        msg = f"tool_sets: entry must be a list or a mapping, got {type(spec).__name__}"
+        log.warning(msg)
+        if warnings is not None:
+            warnings.append(msg)
         return None
 
     base: set[str] = set()
@@ -243,10 +401,12 @@ def _expand_custom(
         if pname in _seen:
             log.warning("tool_sets: cyclic 'extends' at '%s' — treating as empty base", pname)
         else:
-            resolved = _resolve_named(pname, all_names, custom, _seen | {pname})
+            resolved = _resolve_named(pname, all_names, custom, _seen | {pname}, warnings)
             base = set(resolved) if resolved is not None else set()
-    base |= {str(x) for x in (spec.get("add") or [])}
-    base -= {str(x) for x in (spec.get("remove") or spec.get("drop") or [])}
+    base |= expand(spec.get("add") or [], warnings, where="tool set 'add'")
+    base -= expand(
+        spec.get("remove") or spec.get("drop") or [], warnings, where="tool set 'remove'"
+    )
     return base
 
 
@@ -255,18 +415,23 @@ def _resolve_named(
     all_names: set[str],
     custom: dict[str, Any],
     _seen: frozenset[str] = frozenset(),
+    warnings: list[str] | None = None,
 ) -> set[str] | None:
-    """Resolve one set name to members, or None if the name is unknown."""
+    """Resolve one set name to individual tool names, or None if unknown.
+
+    Always returns plain tool names — group references are unpacked here, so
+    every caller downstream deals in individuals only.
+    """
     if name == "max":
         return set(all_names)
     if name == "readonly":
         return _readonly_members(all_names)
     static = _STATIC_SETS.get(name)
     if static is not None:
-        return set(static)
+        return expand(static, warnings, where=f"built-in set '{name}'")
     for key, spec in (custom or {}).items():
         if canonical(key) == name:
-            return _expand_custom(spec, all_names, custom, _seen | {name})
+            return _expand_custom(spec, all_names, custom, _seen | {name}, warnings)
     return None
 
 
@@ -295,7 +460,7 @@ def resolve(
     if key == "max":
         return list(tools), warnings
 
-    members = _resolve_named(key, all_names, custom)
+    members = _resolve_named(key, all_names, custom, warnings=warnings)
     if members is None:
         warnings.append(
             f"unknown tool_set '{name}' — using '{DEFAULT_SET}'. "
@@ -327,21 +492,80 @@ def resolve(
     return [t for t in tools if t.get("name") in members], warnings
 
 
+def size_of(
+    name: str,
+    tools: list[dict[str, Any]],
+    custom: dict[str, Any] | None = None,
+) -> tuple[int, int]:
+    """Return ``(n_tools, pct_schema_saved)`` for a set, measured not asserted.
+
+    Schema cost is real token count when ``tiktoken`` is importable, and a
+    chars/4 approximation otherwise — the same fallback the backends use.
+    """
+    sel, _ = resolve(name, tools, custom or {})
+    return len(sel), _pct_saved(sel, tools)
+
+
+def _schema_tokens(tools: list[dict[str, Any]]) -> int:
+    import json
+
+    blob = json.dumps(tools)
+    try:
+        import tiktoken
+
+        return len(tiktoken.get_encoding("cl100k_base").encode(blob))
+    except Exception:
+        return len(blob) // 4
+
+
+def _pct_saved(sel: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
+    full = _schema_tokens(tools)
+    if not full:
+        return 0
+    return round(100 * (full - _schema_tokens(sel)) / full)
+
+
 def describe(name: str, tools: list[dict[str, Any]], custom: dict[str, Any] | None = None) -> str:
     """Human-readable summary of a set: size, description, membership."""
     custom = custom or {}
     key = canonical(name or DEFAULT_SET)
     filtered, warnings = resolve(key, tools, custom)
-    names = sorted(t.get("name", "") for t in filtered)
+    names = {t.get("name", "") for t in filtered}
     desc = DESCRIPTIONS.get(key, "user-defined set")
     lines = [
-        f"Tool set: {key}  ({len(names)}/{len(tools)} tools)",
+        f"Tool set: {key}  ({len(names)}/{len(tools)} tools, "
+        f"-{_pct_saved(filtered, tools)}% schema)",
         f"  {desc}",
         "",
-        "  " + "\n  ".join(_columnate(names)),
     ]
+    # Grouped listing: the set was authored in groups, so read it back in
+    # groups. Partial groups are marked so "did I get all of +tasks?" is
+    # answerable at a glance rather than by diffing two lists.
+    for group, members in sorted(groups_of(names).items()):
+        whole = GROUPS.get(group)
+        marker = "" if whole and members == set(whole) else f"  ({len(members)} of {len(whole)})" if whole else ""
+        lines.append(f"  {GROUP_PREFIX}{group}{marker}")
+        lines += ["    " + row for row in _columnate(sorted(members))]
     if warnings:
         lines += ["", "  ⚠ " + "\n  ⚠ ".join(warnings)]
+    return "\n".join(lines)
+
+
+def describe_groups(tools: list[dict[str, Any]] | None = None) -> str:
+    """List every group, its size, and its members."""
+    known = {t.get("name") for t in tools} if tools else None
+    lines = ["Tool groups — reference in a set as +name (or group:name):", ""]
+    for group in sorted(GROUPS):
+        members = sorted(GROUPS[group])
+        if known is not None:
+            members = [m for m in members if m in known]
+        if not members:
+            continue
+        lines.append(f"  {GROUP_PREFIX}{group:<12} {len(members):>2}  {GROUP_DESCRIPTIONS.get(group, '')}")
+        lines += ["      " + row for row in _columnate(members)]
+        lines.append("")
+    lines.append("Groups are unpacked into individual tools when a set is")
+    lines.append("resolved; a set's capabilities are exactly its tools'.")
     return "\n".join(lines)
 
 

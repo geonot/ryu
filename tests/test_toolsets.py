@@ -18,6 +18,117 @@ def _names(sel):
     return {t["name"] for t in sel}
 
 
+# ── groups ────────────────────────────────────────────────────────────────────
+
+def test_groups_cover_every_tool_exactly_once():
+    """Complete, disjoint cover: a new tool cannot be silently left ungrouped,
+    and no tool can be claimed by two groups."""
+    seen: dict[str, str] = {}
+    for group, members in toolsets.GROUPS.items():
+        for tool in members:
+            assert tool not in seen, f"{tool} in both {seen[tool]} and {group}"
+            seen[tool] = group
+    assert set(seen) == ALL_NAMES, (
+        f"ungrouped: {ALL_NAMES - set(seen)}; unknown: {set(seen) - ALL_NAMES}"
+    )
+
+
+def test_every_group_has_a_description():
+    assert set(toolsets.GROUPS) == set(toolsets.GROUP_DESCRIPTIONS)
+
+
+@pytest.mark.parametrize("ref,expected", [
+    ("+edit", "edit"), ("group:edit", "edit"), ("GROUP:Edit", "edit"),
+    ("+task-s", "task_s"), ("bash", None), ("", None),
+])
+def test_parse_group_ref(ref, expected):
+    assert toolsets.parse_group_ref(ref) == expected
+
+
+def test_group_prefix_is_yaml_safe():
+    """`@` is a YAML reserved indicator and `&` parses as an anchor (silently
+    yielding None). The prefix must survive unquoted in flow AND block style."""
+    import yaml
+
+    ref = f"{toolsets.GROUP_PREFIX}edit"
+    assert yaml.safe_load(f"x: [{ref}, bash]")["x"] == [ref, "bash"]
+    assert yaml.safe_load(f"x:\n  - {ref}\n  - bash")["x"] == [ref, "bash"]
+
+
+def test_expand_unpacks_groups_and_passes_through_tools():
+    out = toolsets.expand(["+edit", "bash"])
+    assert out == toolsets.GROUPS["edit"] | {"bash"}
+
+
+def test_expand_reports_unknown_group_and_does_not_leak_it_as_a_tool():
+    """A typo'd group must not become a phantom tool name — that error would
+    blame tools.json instead of the set definition."""
+    warns: list[str] = []
+    out = toolsets.expand(["+edti", "bash"], warns)
+    assert out == {"bash"}
+    assert warns and "unknown group" in warns[0]
+    assert "+edit" in warns[0]  # did-you-mean
+
+
+def test_group_expansion_is_flat():
+    """Groups contain tools only — no nesting, so expansion is single-pass."""
+    for group, members in toolsets.GROUPS.items():
+        for tool in members:
+            assert toolsets.parse_group_ref(tool) is None, f"{group} nests {tool}"
+
+
+# ── groups compose sets ───────────────────────────────────────────────────────
+
+def test_set_can_mix_groups_and_individual_tools():
+    sel, warns = toolsets.resolve("m", TOOLS, {"m": ["+project", "bash", "memory"]})
+    assert _names(sel) == toolsets.GROUPS["project"] | {"bash", "memory"}
+    assert not warns
+
+
+def test_remove_accepts_a_group():
+    """`coding but no version control` should be one line."""
+    custom = {"m": {"extends": "coding", "remove": ["+vcs"]}}
+    sel, _ = toolsets.resolve("m", TOOLS, custom)
+    assert not (_names(sel) & toolsets.GROUPS["vcs"])
+    assert "multi_file_edit" in _names(sel)
+
+
+def test_add_accepts_a_group():
+    custom = {"m": {"extends": "min", "add": ["+drives"]}}
+    sel, _ = toolsets.resolve("m", TOOLS, custom)
+    assert toolsets.GROUPS["drives"] <= _names(sel)
+
+
+def test_builtin_sets_are_authored_with_groups():
+    """The built-ins should dogfood the primitive, not bypass it."""
+    for spec in (toolsets.MINIMAL, toolsets.CODING, toolsets.ORCHESTRATOR):
+        assert any(toolsets.parse_group_ref(e) for e in spec)
+
+
+def test_capabilities_reflect_unpacked_tools_only():
+    """The contract: a set's capability profile is its individual tools'.
+    Adding +edit must add exactly the write capabilities of its members."""
+    from ryu_ai.permissions import capability_of
+
+    base, _ = toolsets.resolve("b", TOOLS, {"b": ["+inspect"]})
+    with_edit, _ = toolsets.resolve("e", TOOLS, {"e": ["+inspect", "+edit"]})
+    caps = lambda sel: {capability_of(t["name"]) for t in sel}  # noqa: E731
+    assert "write" not in caps(base)
+    assert "write" in caps(with_edit)
+    # and nothing beyond what the group's members actually carry
+    assert caps(with_edit) - caps(base) <= {
+        capability_of(n) for n in toolsets.GROUPS["edit"]
+    }
+
+
+def test_group_reference_in_a_set_never_survives_resolution():
+    """No group token may leak into the tool list handed to the model."""
+    for name in toolsets.known_sets():
+        sel, _ = toolsets.resolve(name, TOOLS)
+        for t in sel:
+            assert toolsets.parse_group_ref(t["name"]) is None
+
+
 # ── membership ────────────────────────────────────────────────────────────────
 
 def test_every_builtin_set_references_real_tools():
@@ -28,24 +139,26 @@ def test_every_builtin_set_references_real_tools():
 
 
 def test_sets_are_ordered_by_capability():
-    assert toolsets.MINIMAL < toolsets.CODING
+    assert toolsets.expand(toolsets.MINIMAL) < toolsets.expand(toolsets.CODING)
     # ORCHESTRATOR is deliberately NOT a superset of CODING: a coordinator
     # reads/plans/delegates and does not do direct multi-file editing.
-    assert "multi_file_edit" not in toolsets.ORCHESTRATOR
-    assert "agent_dispatch" in toolsets.ORCHESTRATOR
+    orch = toolsets.expand(toolsets.ORCHESTRATOR)
+    assert "multi_file_edit" not in orch
+    assert "agent_dispatch" in orch
 
 
 def test_minimal_is_selected_by_session_breadth_not_call_volume():
     """`save` (15th by calls, 7th by breadth) must be in; the audit's core
     finding is that call-volume ranking is the wrong selector."""
-    assert "save" in toolsets.MINIMAL
-    assert "file_overview" in toolsets.MINIMAL
+    members = toolsets.expand(toolsets.MINIMAL)
+    assert "save" in members
+    assert "file_overview" in members
     # A core set that cannot commit or inspect structure is not a core set.
-    assert {"bash", "str_replace_based_edit_tool", "multi_file_edit"} <= toolsets.MINIMAL
+    assert {"bash", "str_replace_based_edit_tool", "multi_file_edit"} <= members
 
 
 def test_minimal_is_actually_small():
-    assert len(toolsets.MINIMAL) <= 10
+    assert len(toolsets.expand(toolsets.MINIMAL)) <= 10
 
 
 # ── resolution ────────────────────────────────────────────────────────────────
@@ -132,7 +245,7 @@ def test_custom_set_as_list():
 
 
 def test_custom_set_extends_add_remove():
-    custom = {"mine": {"extends": "min", "add": ["drive_start"], "remove": ["search_files"]}}
+    custom = {"mine": {"extends": "min", "add": ["drive_start"], "remove": ["search_files"]}}  # noqa: E501
     sel, _ = toolsets.resolve("mine", TOOLS, custom)
     names = _names(sel)
     assert "drive_start" in names
@@ -165,7 +278,7 @@ def test_config_applies_tool_set_from_yaml(tmp_path, monkeypatch):
     _write(tmp_path / "home" / ".ryu" / "config.yml", "tool_set: min\nlog_level: ERROR\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     cfg = Config.load(project_config_path=tmp_path / "absent.yml")
-    assert len(cfg.tools) == len(toolsets.MINIMAL)
+    assert len(cfg.tools) == len(toolsets.expand(toolsets.MINIMAL))
     # all_tools keeps the full registry so the choice is reversible.
     assert len(cfg.all_tools) == len(TOOLS)
 
@@ -177,7 +290,7 @@ def test_switching_sets_is_reversible(tmp_path, monkeypatch):
     cfg.apply_tool_set("max")
     assert len(cfg.tools) == len(TOOLS)
     cfg.apply_tool_set("min")
-    assert len(cfg.tools) == len(toolsets.MINIMAL)
+    assert len(cfg.tools) == len(toolsets.expand(toolsets.MINIMAL))
 
 
 def test_custom_tool_sets_from_yaml(tmp_path, monkeypatch):
@@ -195,6 +308,34 @@ def test_is_field_default_distinguishes_set_from_unset():
     assert cfg.is_field_default("model")
     cfg.model = "something-else"
     assert not cfg.is_field_default("model")
+
+
+# ── documentation stays in sync ───────────────────────────────────────────────
+
+def test_readme_group_sizes_match_code():
+    """Hand-written counts in README have drifted twice. Pin them."""
+    import re
+
+    md = (Path(__file__).parent.parent / "README.md").read_text()
+    rows = re.findall(r"\| `\+(\w+)`\s*\|\s*(\d+) \|", md)
+    assert rows, "group table not found in README"
+    for group, count in rows:
+        assert group in toolsets.GROUPS, f"README documents unknown group +{group}"
+        assert len(toolsets.GROUPS[group]) == int(count), (
+            f"+{group}: README says {count}, code has {len(toolsets.GROUPS[group])}"
+        )
+    assert {g for g, _ in rows} == set(toolsets.GROUPS), "README group table incomplete"
+
+
+def test_readme_set_sizes_match_code():
+    import re
+
+    md = (Path(__file__).parent.parent / "README.md").read_text()
+    rows = re.findall(r"\| `(min|coding|orchestrator|readonly|max)`\s*\|\s*(\d+) \|", md)
+    assert len(rows) == 5
+    for name, count in rows:
+        actual, _ = toolsets.size_of(name, TOOLS)
+        assert actual == int(count), f"{name}: README says {count}, code has {actual}"
 
 
 # ── TUI defaults ──────────────────────────────────────────────────────────────
@@ -240,7 +381,7 @@ def test_tui_settings_toolset_is_applied():
     cfg = Config()
     cfg.tools = list(TOOLS)
     tui_mod.RyuTUI._apply_tui_config_defaults(app, cfg)
-    assert len(cfg.tools) == len(toolsets.MINIMAL)
+    assert len(cfg.tools) == len(toolsets.expand(toolsets.MINIMAL))
 
 
 def test_every_toolset_choice_in_settings_is_resolvable():
