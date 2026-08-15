@@ -312,7 +312,7 @@
   },
   {
     "name": "bash",
-    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered — so you do not need to re-state the directory on every call.",
+    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` — so you can see where you are and do NOT need to re-state the directory on every call.",
     "input_schema": {
       "type": "object",
       "properties": {

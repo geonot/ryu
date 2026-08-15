@@ -178,6 +178,32 @@ def test_cd_prefix_persists_for_next_call(eval_ryu, tmp_path):
     assert str(sub.resolve()) in te._exec_bash({"command": "pwd"})
 
 
+def test_cwd_change_is_reported_back_to_the_model(eval_ryu, tmp_path):
+    """The sticky cwd was invisible state: it persisted correctly but was never
+    echoed, so the agent could not confirm it and re-asserted `cd` defensively
+    (96 of 121 cd-prefixed calls in the latest window were redundant)."""
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    sub = tmp_path / "reported"
+    sub.mkdir()
+    out = te._exec_bash({"command": f"cd {sub} && echo hi"})
+    assert f"[cwd: {sub.resolve()}]" in out
+    assert "hi" in out
+
+
+def test_cwd_is_not_reported_when_unchanged(eval_ryu, tmp_path):
+    """Only announce movement — a banner on every call is noise the model
+    learns to ignore, which would defeat the point."""
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    sub = tmp_path / "quiet"
+    sub.mkdir()
+    te._exec_bash({"command": f"cd {sub} && echo one"})
+    out = te._exec_bash({"command": "echo two"})
+    assert "[cwd:" not in out
+    assert out.strip() == "two"
+
+
 def test_explicit_cwd_becomes_sticky(eval_ryu, tmp_path):
     ryu = eval_ryu([_text("x")])
     te = ryu.tool_executor

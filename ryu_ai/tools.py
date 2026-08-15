@@ -1013,8 +1013,19 @@ class ToolExecutor:
                     out = self._format_bash_output(result, prefix=sandbox_notice + warning + "\n")
                     return out
         result = subprocess.run(exec_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd)
+        before = self._shell_cwd
         self._capture_final_cwd(cmd, run_cwd)
-        return self._format_bash_output(result, prefix=sandbox_notice)
+        # Report the working directory whenever it MOVES. The cwd persisted
+        # correctly before this, but was never echoed back, so it was invisible
+        # state: the model could not confirm where the next command would run
+        # and re-asserted `cd` defensively. Measured over the most recent
+        # window (since 2026-08-15), 96 of 121 `cd`-prefixed calls re-entered
+        # the directory the session was already in — 23.8% of all bash calls
+        # spent restating known state. Making the state observable is the fix;
+        # the tool description already promised persistence, and a promise the
+        # model cannot verify is one it will hedge against.
+        notice = f"[cwd: {self._shell_cwd}]\n" if self._shell_cwd != before else ""
+        return self._format_bash_output(result, prefix=sandbox_notice + notice)
 
     def _capture_final_cwd(self, cmd: str, run_cwd: str | None) -> None:
         """Persist a directory change made *inside* a command.

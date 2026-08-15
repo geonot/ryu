@@ -1,11 +1,37 @@
 title: 'Shell session state: measure what''s left after v286''s cwd fix'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-08-15T10:13:05'
-updated_at: '2026-08-15T10:18:53'
-result: ''
+updated_at: '2026-08-15T10:50:07'
+result: "CLOSED BY MEASUREMENT + a one-line fix. The DoD said \"otherwise close this\
+  \ task with the measurement as its result\" — that is what happened; no persistent-shell\
+  \ machinery was built, and none should be.\n\nMEASUREMENT (window since 2026-08-15,\
+  \ n=403 bash calls):\n  cd-prefixed      29.8%  (was 87.0% on 08-13, pre-v286)\n\
+  \  chained          75.9%\n  ONLY-trivial     20.1%  (echo/pwd/which as the whole\
+  \ command)\n\nDECOMPOSING THE RESIDUAL 29.8% was the finding: of 121 cd-prefixed\
+  \ calls, 96 (79%) re-entered the directory the session was ALREADY in. Only 25 were\
+  \ genuine directory changes. So the residual was not missing state — the state was\
+  \ correct — it was 23.8% of all bash calls spent restating state the harness already\
+  \ had.\n\nROOT CAUSE: the sticky cwd was INVISIBLE. `_capture_final_cwd` persisted\
+  \ it correctly, and the tool description promised persistence, but the result never\
+  \ echoed where the command ran. The model had no way to confirm the promise, so\
+  \ it hedged by re-asserting `cd` every time. A guarantee the model cannot verify\
+  \ is one it will pay to re-establish.\n\nFIX (tools.py `_exec_bash`): when the sticky\
+  \ cwd MOVES, prefix the result with `[cwd: <path>]`. Silent when unchanged — a banner\
+  \ on every call is noise the model learns to ignore, which would defeat the purpose.\
+  \ tools.json bash description updated to document the echo. Two regression tests\
+  \ added (reported-on-change, silent-when-unchanged).\n\nNOT BUILT, DELIBERATELY:\
+  \ persistent shell / pty. The v286 docstring's argument stands and is now stronger\
+  \ — a long-lived process executes outside the per-call bwrap/sandbox-exec wrap and\
+  \ outside the permission gate, trading a sandbox escape for a UX win. With the cd\
+  \ tax addressed at its actual cause, the remaining justification (env vars, activated\
+  \ venvs, background processes) is speculative and was never evidenced in the log.\n\
+  \nTRIVIAL-ECHO TAX (20.1%) LEFT ALONE: inspection shows these are mostly the agent\
+  \ structuring its own output (`echo \"=== section ===\"`), i.e. deliberate formatting,\
+  \ not a state workaround. No no-tradeoff fix exists; suppressing it would remove\
+  \ a legible progress signal."
 description: "Supersedes task 16. RE-SCOPED AND DOWNGRADED from high after the premise\
   \ was falsified — see the note on this task, which is required reading before starting.\n\
   \nWHAT CHANGED: I claimed the leading-`cd` tax was unfixed. It is fixed. `_capture_final_cwd`\n\
