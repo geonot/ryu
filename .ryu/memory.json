@@ -562,6 +562,24 @@
       "ts_created": "2026-08-15T17:42:08+00:00",
       "ts_accessed": "2026-08-15T17:42:08+00:00",
       "access_count": 0
+    },
+    "invisible_state_causes_defensive_restating": {
+      "key": "invisible_state_causes_defensive_restating",
+      "value": "PITFALL / DESIGN RULE (v293, found closing task 20-1): STATE THE MODEL CANNOT OBSERVE IS STATE THE MODEL WILL PAY TO RE-ESTABLISH.\n\nCASE: bash's sticky cwd. `_capture_final_cwd` persisted it correctly (v286) and tools.json explicitly promised \"a leading `cd <dir> && ...` is remembered \u2014 so you do not need to re-state the directory on every call.\" Both true. Yet in the window since 2026-08-15, 96 of 121 cd-prefixed calls (79%) re-entered the directory the session was ALREADY in \u2014 23.8% of ALL bash calls spent restating known state.\n\nWHY: the result never echoed WHERE the command ran. The model could not verify the promise, so it hedged. A documented guarantee with no observable confirmation is worth roughly nothing \u2014 the model's prior (bash is stateless) beats a sentence in a schema.\n\nFIX: prefix the bash result with `[cwd: <path>]` ONLY when the sticky cwd MOVES. Silent when unchanged \u2014 a banner on every call becomes noise the model learns to ignore, which defeats the purpose. Two tests pin both halves (reported-on-change, silent-when-unchanged).\n\nGENERALISATION \u2014 when adding any cross-call harness state (persistent cwd, env, session handles, caches, pinned context), ask: CAN THE MODEL SEE IT CHANGED? If not, it will either ignore the feature or defensively re-do the work. Prefer a minimal, change-triggered echo over both a silent guarantee and an always-on banner.\n\nRELATED: this is the inverse of instrumentation_confirms_mechanism_not_effect. There, instrumentation confirmed a mechanism ran without confirming an outcome. Here, a mechanism ran correctly but produced no observable signal at all \u2014 so it had no effect on behavior.",
+      "kind": "pitfall",
+      "tags": [
+        "tools",
+        "bash",
+        "prompt",
+        "state",
+        "observability"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T17:53:29+00:00",
+      "ts_accessed": "2026-08-15T17:53:29+00:00",
+      "access_count": 0
     }
   }
 }

@@ -1,0 +1,37 @@
+title: ToolResult substrate — structured returns replace str + sentinels
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-08-15T10:50:59'
+updated_at: '2026-08-15T10:50:59'
+result: ''
+description: "PROMOTED out of the tool-use program (was 20-2, originally task 8 /\
+  \ review.md H6). It is not a tool-SELECTION story — it is harness plumbing that\
+  \ other subsystems already depend on, and burying it under a program blocked on\
+  \ audit-log tagging would have stalled it for no reason.\n\nPROBLEM (verified in\
+  \ code, not inferred):\n1. CONTROL FLOW RIDES ON STRING PREFIXES. core.py:156-160\
+  \ maps \"__CLEAR_CONTEXT__\",\n   \"__FINISH__:\", \"__COMPACT__:\" etc. Any tool\
+  \ whose output begins with one of these can\n   hijack the loop. agents.py:893 already\
+  \ carries a defensive hack (\"control signal\n   suppressed — not available to subagents\"\
+  ) — the hazard is known and worked around\n   rather than removed. Low probability,\
+  \ unbounded blast radius.\n2. ERROR RATE IS PREFIX-MATCHED AND THEREFORE WRONG.\
+  \ tools.py `_audit_log` records\n   error = result.startswith(\"Error\"), and exec_tool\
+  \ increments _session_tool_errors the\n   same way. A tool that legitimately prints\
+  \ a line starting with \"Error\" is counted as\n   failing; one that fails while\
+  \ returning prose is counted as succeeding. EVERY error\n   metric in /stats and\
+  \ in the audit log inherits this lie — including the baselines the\n   consolidated\
+  \ task 20 will measure against.\n\nSHIP: ToolResult(body: str, status: ok|error|denied,\
+  \ action: ToolAction, metadata: dict,\nartifacts: list). exec_tool returns it; interpret_tool_result\
+  \ consumes .action instead of\nparsing prefixes; _audit_log records .status and\
+  \ .metadata instead of sniffing text.\nKeep __str__ so the wire format sent to the\
+  \ model is byte-identical — this is substrate\nonly and MUST NOT change what the\
+  \ model sees.\n\nWHY IT GOES FIRST: task 20 needs structured status to compute honest\
+  \ bypass/error rates;\ntask 9 (LSP) needs a typed place to put structured results;\
+  \ /stats needs .status. Doing\nany of them on top of strings means three incompatible\
+  \ ad-hoc encodings.\n\nDoD: interpret_tool_result consumes ToolResult; sentinel\
+  \ parsing confined to a single\ncompat shim; test_tool_signals.py updated; /stats\
+  \ error rate derived from .status, with a\nregression test asserting a tool returning\
+  \ a body starting with \"Error\" but status=ok is\nNOT counted as an error (that\
+  \ test is the proof the lie is fixed); agents.py defensive\nsentinel hack removed\
+  \ as unnecessary; eval guard green."

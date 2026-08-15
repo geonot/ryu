@@ -1,54 +1,81 @@
-title: 'TOOL-USE PROGRAM: make the tool layer earn its tokens (consolidates 5,8,15,16,17)'
+title: 'Tool selection: measure it honestly, then fix what the data indicts'
 status: pending
-atomic: false
-priority: high
-blocked_by: []
+atomic: true
+priority: medium
+blocked_by:
+- '13'
+- '21'
 created_at: '2026-08-15T10:12:46'
-updated_at: '2026-08-15T10:12:46'
+updated_at: '2026-08-15T10:51:35'
 result: ''
-description: "Umbrella for all tool-use work. Consolidates and SUPERSEDES tasks 5\
-  \ (H2 lazy schemas), 8 (H6 ToolResult), 15 (specialist cleanup), 16 (persistent\
-  \ shell), 17 (selection instrumentation).\n\n═══ THE MEASUREMENT THAT REFRAMES EVERYTHING\
-  \ ═══\nRe-analysed .ryu/audit.log (4,754 entries) fresh rather than trusting tool-audit.md's\
-  \ summary. The headline finding is NOT the Zipf distribution — it is COMPOSITION:\n\
-  \n  74.4% of all bash calls are CHAINED (&&, ||, ;, |)\n  50.0% start with `cd`\n\
-  \  Only 640 of 2,492 bash calls (25.7%) are a single segment\n  Segment histogram:\
-  \ 1:640  2:369  3:395  4:267  5:211  6:186  7:129  8:79\n\n  Of chained calls, 713\
-  \ MIX a specialist job with other steps; only 30 are purely\n  a specialist job.\
-  \ Of 639 single-segment bash calls, just 26 are a pure specialist job.\n\n=> RE-DERIVED\
-  \ BYPASS RATES (all segments of a chain classified, not just the head):\n     search\
-  \ 81.1% (bash 674 vs search_files 157)\n     test   90.2% (bash 174 vs test 19)\n\
-  \     read   71.6% (bash 532 vs multi_file_read 211)\n     list   70.6% (bash 142\
-  \ vs file_overview 59)\n     diff  100.0% (bash 23 vs diff_files 0)\n     commit\
-  \ 16.2% (bash 6 vs save 31)   <-- the ONE specialist that wins\n     lint: 115 bash\
-  \ calls, NO specialist exists\n\n═══ WHY TASK 15's PREMISE IS WRONG ═══\nTask 15\
-  \ said: \"a specialist must be strictly better or delete it,\" and proposed deleting\n\
-  search_files/diff_files to save ~600 tokens. The composition data says the specialists\n\
-  are not losing on QUALITY or on SCHEMA COST — they lose because THEY CANNOT COMPOSE.\n\
-  `grep -n X f.py | head -60` is ONE pipeline; search_files cannot pipe into head.\n\
-  `cd d && echo === && grep A && grep B` is ONE round-trip; four specialist calls\
-  \ are four.\nAt 6.4s p50 per round-trip, batching 4 steps into 1 bash call is a\
-  \ ~19s saving. The agent\nis not being lazy — IT IS BEING CORRECT. Deleting the\
-  \ specialists would ratify the bypass\nand lose permission granularity (bash is\
-  \ capability `exec`, the top class), sandbox PATH\npolicy (which gates file tools\
-  \ by path), and structured output that can be evicted\nintelligently. `save` proves\
-  \ specialists CAN win: 16% bypass, because commit is atomic,\nnot composable, and\
-  \ the tool does strictly more (VERSION bump + changelog + add+commit).\n\nRULE DERIVED:\
-  \ A specialist beats the shell only when it is ATOMIC (not a pipeline stage)\nand\
-  \ does STRICTLY MORE than the shell one-liner. Otherwise the winning move is to\
-  \ make\nthe SHELL better and cheaper, not to add more specialists.\n\n═══ THE PROGRAM\
-  \ (ordered by measured value, not by original task number) ═══\n20-1  Persistent\
-  \ shell + batch semantics. Attacks the 50% `cd` tax and 24% trivial-echo\n     \
-  \ tax directly. Highest measured value of anything here. (was task 16)\n20-2  ToolResult\
-  \ substrate. Kills sentinel hijack; gives every later item a place to put\n    \
-  \  structured status/metrics. Everything else is cleaner on top of it. (was task\
-  \ 8)\n20-3  Selection instrumentation productized from the throwaway analysis above,\
-  \ gated on\n      origin tagging so it does not train on the test suite. (was task\
-  \ 17)\n20-4  Specialist policy: apply the ATOMIC+STRICTLY-MORE rule. Do NOT mass-delete.\n\
-  \      (replaces task 15)\n20-5  Tool-set-aware schema economics — the defensible\
-  \ remnant of H2 now that tool\n      sets (v289/v290) already ship the win lazy-loading\
-  \ was chasing. (replaces task 5)\n\nDoD: bypass rates re-measured after 20-1..20-4\
-  \ and reported in review.md; no capability\nregression in the eval guard; every\
-  \ claim in this task re-verified against a FRESH audit\nlog with origin=live filtering\
-  \ (the current log contains known test-fixture pollution:\nno_such_tool x37, bash_exec_typo\
-  \ x13)."
+description: "CONSOLIDATED. Absorbs former subtasks 20-3 (telemetry), 20-4 (specialist\
+  \ policy) and 20-5 (schema economics), which were three tasks describing one indivisible\
+  \ loop: you cannot decide which specialists to fix or delete, or whether a smaller\
+  \ tool set helps a small model, without first being able to measure tool SELECTION\
+  \ honestly. Splitting them created a dependency chain where every link was blocked\
+  \ on the first.\n\nFormerly also covered 20-1 (DONE — closed by measurement, see\
+  \ its result) and 20-2\n(PROMOTED to task 21 — it is plumbing, not selection).\n\
+  \nBLOCKED BY 13 (origin/session tagging) and 21 (ToolResult). Both are hard preconditions,\n\
+  not preferences: without origin=live|test the metrics train on the test suite (the\
+  \ log\nalready holds no_such_tool x37 and bash_exec_typo x13 of fixture pollution),\
+  \ and without\nToolResult the error rate is prefix-matched and wrong.\n\n═══ PART\
+  \ 1 — BUILD THE INSTRUMENT (`ryu-toolstats` + /stats) ═══\nMANDATORY: WINDOWING,\
+  \ with a default window that is NOT all-time. This is the core\ncorrectness requirement,\
+  \ learned the hard way twice in this program:\n  - The lifetime cd-prefix rate (38.1%)\
+  \ justified re-fixing an ALREADY-FIXED problem;\n    the daily series showed 87.0%\
+  \ -> 63.1% -> 25.3% across the days v286 shipped.\n  - Task 20-1 then closed on\
+  \ a WINDOWED measurement that found the real cause.\nThe audit log is a 114-day\
+  \ longitudinal record of a harness that changed underneath it.\nEvery table must\
+  \ state its window; rate-over-time (per day, ideally per version) is worth\nmore\
+  \ than any aggregate, because the question is always \"did what we shipped move\
+  \ this?\"\n\nMETRICS:\n1. BYPASS RATE — classify EVERY SEGMENT of a bash chain,\
+  \ not just the head; 74-78% of\n   bash calls are chained, so head-only classification\
+  \ undercounts badly. Lifetime\n   baselines (RECOMPUTE BEFORE USE): search 81.1%\
+  \ | test 90.2% | read 71.6% | list 70.6%\n   | diff 100% | commit 16.2%. `commit`\
+  \ is the control group — it proves the metric moves.\n2. COMPOSITION PROFILE — segments\
+  \ per bash call, cd-prefix share, redundant-cd share.\n   The 20-1 result is the\
+  \ worked example and doubles as the acceptance test for windowing.\n3. TOOL REGRET\
+  \ — specialist immediately followed by bash doing the same job. MUST require\n \
+  \  INTENT MATCH; raw bigrams are dominated by str_replace_based_edit_tool->bash\
+  \ (243) and\n   clear_context->bash (146), which are legitimate edit-then-test /\
+  \ clear-then-resume.\n   Shipping the naive version would be the recorded\n   instrumentation_confirms_mechanism_not_effect\
+  \ trap again.\n\n═══ PART 2 — ACT ON WHAT IT SHOWS ═══\nTHE RULE, derived from the\
+  \ one specialist that wins: `save` has 16.2% bypass vs 71-100%\nfor the rest because\
+  \ it is ATOMIC (not a pipeline stage) and does STRICTLY MORE than the\nshell one-liner\
+  \ (VERSION bump + changelog + add + commit).\n  A specialist is justified iff it\
+  \ is ATOMIC and does STRICTLY MORE than the shell\n  equivalent on an axis the model\
+  \ can perceive. Otherwise make the SHELL cheaper.\nThis is why the former task 15's\
+  \ \"delete search_files to save 266 tokens\" was rejected:\nspecialists lose on\
+  \ COMPOSITION, not cost. Of 639 single-segment bash calls — where a\nspecialist\
+  \ had no composition penalty — only 26 were a pure specialist job.\n\nHARD PRECONDITION:\
+  \ DO NOT DELETE ANY TOOL ON LIFETIME AVERAGES. Recompute per tool over a\nrecent\
+  \ window immediately before acting, and cite the window in the justification.\n\n\
+  Candidates, each already de-risked by the v292 set work:\n- update_metadata — 0\
+  \ calls ever; already excluded from every curated set, survives only\n  in `max`.\
+  \ Deletion is now a low-risk cleanup rather than a behaviour change.\n- diff_files\
+  \ — 0 calls, 100% bypass, but still in +inspect. Fix-or-delete per the rule;\n \
+  \ removal must update GROUPS + README (test_readme_group_sizes_match_code will catch\
+  \ it).\n- search_files — DO NOT delete. Bypassed because `grep | head` composes.\
+  \ Either make it\n  do what the shell cannot (ranked/symbol-aware/structured hits)\
+  \ or accept minority use.\n  It is the only path-gated structured search; bash search\
+  \ defeats sandbox PATH policy.\n- build/run/test — DO NOT delete on this repo's\
+  \ data (Python has no build step; top-10 on\n  Rust/npm). `test` at 90.2% bypass\
+  \ is a composition problem, not a value problem.\n- LINT GAP — 115 bash lint calls,\
+  \ no specialist. The only evidence-backed candidate for a\n  NEW tool, and only\
+  \ if atomic + strictly-more (lint+autofix+summarize), else it will be\n  bypassed\
+  \ exactly like `test`.\n\n═══ PART 3 — SCHEMA ECONOMICS (the remnant of H2) ═══\n\
+  H2's lazy-schema ambition is DEAD as written: tool sets (v289-v292) already deliver\
+  \ more\nthan its target (min = 8 tools / -82% vs H2's goal of -62%) statically,\
+  \ with no runtime\nmiss penalty, no cache-prefix churn, and no hidden-existence\
+  \ failure mode. v292 also wired\npackages to sets, so free/local/fast auto-select\
+  \ `min` and kimi/glm/deepseek `coding`.\nWHAT REMAINS IS THE MEASUREMENT H2 NEVER\
+  \ RAN: does a smaller surface actually improve TASK\nCOMPLETION RATE on a 30B-class\
+  \ free model? Run min vs max A/B, report n and methodology.\nIf it does not move,\
+  \ the premise dies and this part closes won't-do. Only if a large gap\nremains AND\
+  \ miss-to-bash telemetry is live should argument-level lazy loading be revisited.\n\
+  \nDoD: ryu-toolstats reproduces the numbers above from the same log AND the per-day\
+  \ cd\nseries (windowing acceptance test); /stats shows bypass + composition for\
+  \ a recent window;\nregret requires intent match and is hand-validated on 20 flagged\
+  \ pairs; every tool decision\ncarries a dated window; A/B completion-rate result\
+  \ recorded with an explicit build-or-kill\ndecision on lazy loading; no capability\
+  \ regression in the eval guard."

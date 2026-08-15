@@ -3,10 +3,10 @@ status: pending
 atomic: false
 priority: low
 blocked_by:
-- 20-2
-- 20-4
+- '21'
+- '20'
 created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-15T10:15:21'
+updated_at: '2026-08-15T10:51:48'
 result: ''
 description: 'review.md §6 H8. LSP integration (definitions, references, diagnostics,
   rename).
