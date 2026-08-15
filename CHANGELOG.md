@@ -1,4 +1,56 @@
 # Changelog
+- **[287]** (2026-08-15 02:17) Non-interactive contract: opus-5 default, step caps, exit codes, sticky cwd
+
+Completes H4 (task 3), task 18, and task 16.
+
+OPUS-5 AS THE NON-INTERACTIVE DEFAULT. NONINTERACTIVE_DEFAULT_MODELS maps
+claude-code -> claude-opus-5 for -x/-p runs only; interactive sessions keep
+the configured model. Rationale: unattended one-shot work is where a wrong
+answer costs more than a slow one. Applied through a new
+Ryu(config_mutator=) hook that runs after Config.load but BEFORE
+create_backend, since the backend is constructed from config.backend/model.
+An explicit -m always wins.
+
+TASK 18 — STEP CAP + EXIT CODES. send_user_message now returns a TurnResult
+(stop_reason, turns, tool_calls, tool_errors, text, cost, duration, plus
+ok/truncated/exit_code). StopReason -> EXIT_CODES: 0 finished, 3 cap hit,
+4 api error, 130 interrupted. Code 3 is the one that matters — it separates
+"finished" from "truncated" so a pipeline never reads partial work as done.
+Cap placement is deliberate: the tool-call cap is checked BEFORE running a
+batch so it bounds side effects, while the turn cap is checked after
+tool_results are appended so the message list stays protocol-valid and
+resumable. The return value is additive, so REPL and TUI callers are
+untouched.
+
+H4 — UNIX CITIZEN. -p/--print with '-' reading the prompt from stdin, stdin
+auto-folded into the prompt when piped, --format text|json, -q, -m,
+--backend, --no-tools. README documents the flags, exit codes, and JSON
+envelope.
+
+TASK 16 — the premise was wrong and re-measuring fixed it. Only ONE bare
+`cd` exists in the whole audit, but 1,170 of 2,314 bash calls (50.6%) open
+with a `cd` prefix, 1,051 of them just returning to the project root, and
+the cwd param was used 0 times in 2,315 calls. So the win is persisting
+STATE, not a PROCESS. A long-lived shell was rejected outright: it would
+execute outside the per-call bwrap/sandbox-exec wrapping and outside the
+permission gate, turning a UX win into a sandbox escape.
+
+BUGS CAUGHT WHILE EDITING: the compact branch rebound the loop-local
+`result`, which would have clobbered the new TurnResult, and
+`body = ... else result` referenced the wrong variable. Also learned not to
+rewrite tools.json via json.dump — it escapes em-dashes and reflows
+unrelated entries; targeted edits only.
+
+FIRST OFFICIALLY-GRADED SWE-BENCH PASS: pytest-dev__pytest-10051
+resolved=True, FAIL_TO_PASS 1/1, PASS_TO_PASS 15/15. The patch matches the
+gold approach (add clear(), repoint the caller). The same instance under
+sonnet-4-6 failed in 3 calls without running the tests and broke a passing
+test; opus-5 used 12 calls and ran pytest. Two variables changed at n=1, so
+this is suggestive rather than a measurement — recorded as such in
+bench/README.md, and it is exactly the confound harness_ab.py exists to
+remove.
+
+24 new tests; 750 pass.
 - **[285]** (2026-08-15 01:50) Benchmark harness: SWE-bench generation + grading + harness A/B, verified
 
 Built bench/ and ran it end to end. One SWE-bench Verified instance has now

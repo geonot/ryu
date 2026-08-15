@@ -3111,15 +3111,23 @@ def main():
     parser.add_argument("--sandbox", dest="sandbox_mode",
                         choices=["off", "jail", "docker"], default=None,
                         help="Execution sandbox mode (default: off)")
+    parser.add_argument("--no-network", dest="no_network", action="store_true",
+                        help="Block network egress from sandboxed commands "
+                             "(implies --sandbox jail). Required for SWE-bench "
+                             "submissions, which forbid browsing to solutions.")
     args = parser.parse_args()
 
     def _apply_permission_mode(r: Ryu) -> None:
         if args.permission_mode:
             r.config.permission_mode = args.permission_mode
             r.tool_executor.permissions.mode = args.permission_mode
-        if args.sandbox_mode:
+        if args.sandbox_mode or args.no_network:
             from .sandbox import SandboxPolicy
-            r.config.sandbox_mode = args.sandbox_mode
+            # --no-network is meaningless without a wrapper to enforce it, so
+            # it implies jail rather than silently doing nothing.
+            r.config.sandbox_mode = args.sandbox_mode or "jail"
+            if args.no_network:
+                r.config.sandbox_network = False
             r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
         if args.no_tools:
             r.config.tools = []

@@ -232,6 +232,16 @@ only the second one is on the roadmap's critical path.
 
 ---
 
+## 7a. Leaderboard submission
+
+See **`bench/LEADERBOARD.md`**. Summary: SWE-bench Verified has been closed to
+non-academic submissions since 2025-11-18 (requires an arXiv/technical report
+*and* institutional affiliation), so Ryu cannot rank there today. Multimodal is
+still open to everyone but tests what Ryu is worst at.
+
+Any submission run must use `--ryu-arg=--no-network` to satisfy the
+no-solution-browsing rule.
+
 ## 8. Honest positioning
 
 Publishing a SWE-bench number is **not** the highest-value use of this

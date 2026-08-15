@@ -212,3 +212,31 @@ def test_stale_sticky_cwd_falls_back(eval_ryu, tmp_path):
     gone.rmdir()
     out = te._exec_bash({"command": "echo survived"})
     assert "survived" in out
+
+
+# ── network isolation (SWE-bench submission requirement) ─────────────
+
+
+def test_no_network_produces_unshare_net_wrapper(base_config):
+    """SWE-bench forbids browsing to solutions; --no-network must enforce it.
+
+    Asserts the EFFECT-bearing flag reaches the wrapper, not merely that a
+    config field flipped — the recurring bug class in this codebase.
+    """
+    from ryu_ai.sandbox import SandboxPolicy
+
+    base_config.sandbox_mode = "jail"
+    base_config.sandbox_network = False
+    policy = SandboxPolicy.from_config(base_config)
+    cmd, _ = policy.wrap_bash("curl https://example.com", None)
+    assert "--unshare-net" in cmd
+
+
+def test_network_allowed_by_default(base_config):
+    from ryu_ai.sandbox import SandboxPolicy
+
+    base_config.sandbox_mode = "jail"
+    base_config.sandbox_network = True
+    policy = SandboxPolicy.from_config(base_config)
+    cmd, _ = policy.wrap_bash("curl https://example.com", None)
+    assert "--unshare-net" not in cmd
