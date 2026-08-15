@@ -1,0 +1,41 @@
+title: 'Tool space cleanup: fix or delete the specialists bash beats'
+status: pending
+atomic: false
+priority: medium
+blocked_by:
+- '17'
+created_at: '2026-08-14T17:24:50'
+updated_at: '2026-08-14T17:25:22'
+result: ''
+description: "From tool-audit.md §2 + R-T4. MEASURED BYPASS RATES — the agent prefers\
+  \ bash even where a dedicated tool exists:\n  run tests : bash 314 vs `test` 19\
+  \        -> 94% bypass\n  search    : bash 638 vs `search_files` 155 -> 80% bypass\n\
+  \  list fs   : bash 45  vs `file_overview` 59 -> 43% bypass\n  read file : bash\
+  \ 91  vs `multi_file_read` 211 -> 30% bypass\n  commit    : bash 10  vs `save` 29\
+  \         -> 26% bypass\n\nbash is 51.7% of ALL tool calls and its schema is only\
+  \ 88 tokens; search_files costs 266. The agent picks the 88-token generalist over\
+  \ the 266-token specialist 4:1. WHY: composability (bash->bash is the top bigram\
+  \ at 1,604, i.e. chaining), and model priors (millions of grep/pytest examples in\
+  \ training vs zero for search_files).\n\nPRINCIPLE: a specialist must be STRICTLY\
+  \ BETTER than the shell equivalent on an axis the model can perceive (fewer round-trips,\
+  \ structure it can't get from text, safety) — or it will not be used regardless\
+  \ of schema cost.\n\nSHIP:\n1. search_files (266 tok, 80% bypassed): add what shell\
+  \ CANNOT do — ranked/semantic results, symbol-aware matching, structured hits w/\
+  \ context — OR DELETE IT and let bash grep win. Status quo (paying 266 tokens for\
+  \ a tool used 20% of the time) is the worst outcome.\n2. Collapse build/run/test\
+  \ (269 tok combined, 94% bypassed) into one project_cmd(kind=build|test|run|lint).\n\
+  3. Retire update_metadata (223 tok, 0 calls ever) into memory; retire diff_files\
+  \ (177 tok, 0 calls ever) in favor of bash git diff.\n4. DO NOT delete drive_start/drive_status/drive_close\
+  \ (0 calls) — latent, and task 12 (H1) makes autonomous drives central.\n5. DO NOT\
+  \ delete build/run on the basis of this repo's data — they are unused because PYTHON\
+  \ HAS NO BUILD STEP. On a Rust/npm project (config.py:78-90 ships presets) they'd\
+  \ be top-10. Guard against overfitting to one environment.\n\nEstimated: -600 tokens\
+  \ and -4 decision options with ZERO capability loss.\n\nCOUNTER-ARGUMENT TO WEIGH:\
+  \ bash bypass is not free — it defeats permission granularity (everything is `exec`,\
+  \ the top capability class), defeats sandbox PATH POLICY (which gates file tools\
+  \ by path; a bash write is only caught by bwrap if present), and yields unstructured\
+  \ output that can't be evicted intelligently. There is a real case for making specialists\
+  \ WIN rather than deleting them — but that requires making them better, not merely\
+  \ available.\n\nDoD: each listed tool either measurably improved (bypass rate drops\
+  \ in a follow-up audit) or removed; schema total drops ~600 tok; no capability regression\
+  \ in the eval guard."

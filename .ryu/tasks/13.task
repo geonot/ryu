@@ -1,0 +1,42 @@
+title: Redact secrets in audit.log + rotation + session/origin tagging
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-08-14T17:24:09'
+updated_at: '2026-08-14T17:24:09'
+result: ''
+description: 'URGENT, from tool-audit.md R-T1. A LIVE GITHUB PAT IS ON DISK IN PLAINTEXT
+  RIGHT NOW.
+
+
+  `.ryu/audit.log` is 4.8MB / 4,335 entries and `_audit_log` (tools.py:332-346) persists
+  FULL tool input plus a 500-char result preview with ZERO redaction, unbounded, forever.
+  `grep -a github_pat_ .ryu/audit.log` returns 4 hits of a real token captured from
+  a bash command line. Gitignored (.gitignore:42) so not committed, but plaintext
+  on disk at user-read permissions and trivially exfiltrated by any tool call that
+  reads it.
+
+
+  SHIP:
+
+  1. Redact at WRITE time (not read time) in _audit_log, over both `input` and `result_preview`:
+  github_pat_, ghp_, sk-ant-, sk-or-, sk-, AKIA[0-9A-Z]{16}, ''Bearer <tok>'', ''authorization:'',
+  -----BEGIN * KEY-----, and any env-var-looking assignment of a value >20 chars matching
+  high-entropy. Replace with ''<redacted:kind>''.
+
+  2. Rotation/size cap (e.g. 10MB or N entries, roll to audit.log.1).
+
+  3. Tag every entry with session_id and origin=test|live. Test fixtures are CURRENTLY
+  POLLUTING THE LIVE LOG (no_such_tool x34, bash_exec_typo x13 from test_tui_process_message.py:197
+  and eval/test_loop_evals.py:186) — this is the recorded data_root pitfall confirmed
+  in production data, and it means any future usage analytics would train on its own
+  test suite.
+
+  4. Consider redacting the existing file in place (or document that operators should
+  rotate the PAT).
+
+
+  DoD: a bash call containing a fake PAT produces a redacted audit entry; regression
+  test asserts no known secret pattern can round-trip into audit.log; test-origin
+  entries are distinguishable from live ones; log size bounded.'

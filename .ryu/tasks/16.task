@@ -1,0 +1,27 @@
+title: Persistent shell session (kill the cd/echo scaffolding tax)
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-08-14T17:24:50'
+updated_at: '2026-08-14T17:24:50'
+result: ''
+description: "From tool-audit.md I4 — 'negative space' analysis. Mining the 2,220\
+  \ bash invocations by INTENT rather than by name surfaced a bigger win than any\
+  \ schema optimization in the audit:\n\n  292 calls (13.2% of bash) are bare `cd`\
+  \ — the agent re-establishing working directory because BASH IS STATELESS BETWEEN\
+  \ CALLS.\n  460 calls (20.7% of bash) are trivial echo/pwd/which — largely scaffolding\
+  \ and progress-printing.\n\nTogether that is ~750 calls, ~17% of ALL 4,335 tool\
+  \ calls Ryu has ever made, spent on session-state workarounds rather than work.\
+  \ At 6.4s p50 per round-trip, a meaningful share of those are pure latency.\n\n\
+  SHIP: a persistent shell session (pty or long-lived subprocess) that preserves cwd,\
+  \ env, and shell state across bash tool calls, with an explicit reset. Must interact\
+  \ correctly with the sandbox layer (bwrap/sandbox-exec wrapping in ryu_ai/sandbox.py)\
+  \ and the permission gate — a persistent session must not become a way to escape\
+  \ per-call gating.\n\nRISKS: state leakage between unrelated tasks; a wedged session\
+  \ blocking all subsequent bash; interaction with subagents (each needs its own session,\
+  \ cf. task 7 worktree isolation); sandbox wrapper semantics differ for a long-lived\
+  \ process vs per-command wrapping.\n\nDoD: cwd persists across consecutive bash\
+  \ calls; measured reduction in cd/echo scaffolding calls on a replayed workload;\
+  \ reset mechanism; sandbox+permission gating still enforced per call; wedge detection\
+  \ with timeout+auto-reset."

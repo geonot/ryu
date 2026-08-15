@@ -414,6 +414,44 @@
       "ts_created": "2026-08-15T00:09:55+00:00",
       "ts_accessed": "2026-08-15T00:09:55+00:00",
       "access_count": 0
+    },
+    "tool_usage_audit_v283": {
+      "key": "tool_usage_audit_v283",
+      "value": "v283 TOOL AUDIT (tool-audit.md) \u2014 measured ALL 4,335 tool calls in .ryu/audit.log, 114 days. _audit_log (tools.py:332) fires on every dispatch path so it's a complete census.\n\nDISTRIBUTION: bash 51.1%, str_replace_edit 16.1%, multi_file_read 4.9%, multi_file_edit 4.2%, search_files 3.6%, clear_context 3.5%. top-6=84%, top-10=93%, top-20=98.6%. 22 tools cover 99%; 12 of 48 NEVER used. Median session touches only 8 of 48 tools.\n\nCRITICAL: rank by SESSION-BREADTH not call-volume. save is 15th by volume but 7th by breadth (49% of sessions); search_files is 5th by volume but 13th by breadth (29%). Volume-ranking builds the wrong core set.\n\nBASH EATS THE TOOL SPACE: bypass rates \u2014 test 94% (bash pytest 314 vs test 19), search 80% (bash grep 638 vs search_files 155), list 43%, read 30%, commit 26%. Cause: composability (bash->bash is top bigram, 1,604) + model priors. bash schema=88 tok, search_files=266; agent picks the cheap generalist 4:1. PRINCIPLE: a specialist must be strictly better than shell on a perceivable axis or it won't be used regardless of schema cost.\n\nTOKENS (tiktoken, NOT chars/4): 48 schemas = 7,570 tok. Raw file 9,107, minified 6,487. review.md's 9,855 chars/4 figure was a 23-34% OVERSTATEMENT \u2014 retracted. chars/4 is unsafe for structured text.\n\nECONOMICS THAT RESHAPED H2: schemas sit in the CACHED prefix -> full block = $0.23/100 turns; 12-core saves $0.16/100turns; one schema-miss costs $0.025 + 6.4s p50 latency; ~2 misses/session measured. Lazy loading as a COST play is a wash + latency regression. Real justification is H1: uncached free/local backends bill 10x and weak models degrade on a 48-option surface.\n\nDISCOVERY TRAP: hiding a schema hides EXISTENCE -> silent fallback to bash (self-concealing, no miss logged). Proof: tool_help called 0 times in 4,335 calls. => keep name+purpose INDEX resident always (~600 tok), lazy-load ARGUMENTS only.\n\nNEGATIVE SPACE (I4): 292 bare `cd` + 460 trivial echo/pwd = ~750 calls (~17% of ALL calls) are session-state scaffolding because bash is stateless. Persistent shell = bigger win than any schema optimization. -> task 16.\n\nTasks created: 13 (audit.log secret redaction \u2014 LIVE GITHUB PAT ON DISK), 14 (cache blindness), 15 (fix/delete bypassed specialists), 16 (persistent shell), 17 (instrument tool selection).",
+      "kind": "fact",
+      "tags": [
+        "tools",
+        "audit",
+        "h2",
+        "schemas",
+        "bash",
+        "measurement"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T00:25:22+00:00",
+      "ts_accessed": "2026-08-15T00:25:22+00:00",
+      "access_count": 0
+    },
+    "instrumentation_confirms_mechanism_not_effect": {
+      "key": "instrumentation_confirms_mechanism_not_effect",
+      "value": "RECURRING BUG CLASS (3 confirmed instances as of v283): Ryu's instrumentation and tests repeatedly confirm THAT A MECHANISM RAN rather than THAT AN OUTCOME OCCURRED. Every instance was invisible to a green test suite.\n\nINSTANCE 1 \u2014 free_auto_failover (task 12). Test asserts `config.free_auto_failover is True` after /free auto on. Nothing asserts failover HAPPENS. Flag is read by no send path. User is told failover is enabled; no failover code exists.\n\nINSTANCE 2 \u2014 prompt cache (task 14). memory 'cache_strategy_verified_v226' claims caching \"verified empirically end-to-end\" \u2014 it verified the REQUEST WAS CONSTRUCTED with correct cache_control markers, not that the cache was HIT. Actual measurement: 0 cache_read_tokens across 792 real api_calls, 525k fresh input. /stats has reported 0% hit-rate for the entire recorded history and nobody noticed because the construction was 'verified'.\n\nINSTANCE 3 \u2014 lazy tool schemas, PREDICTED (task 5/17). If schemas are hidden, the agent does not politely request them (tool_help: 0 calls in 4,335) \u2014 it SILENTLY FALLS BACK TO BASH. Task completes, no miss recorded, no error logged, metrics look perfect, behavior degraded. Must instrument miss-to-bash conversion or H2 will report success while regressing.\n\nTHE TEST: for any flag/optimization/metric, ask \"if this silently did nothing, which assertion would fail?\" If the answer is none, the instrumentation is confirming mechanism, not effect.\n\nMITIGATION: task 11 (H3) item 4 = audit for config fields with no reader outside config.py/tests. Extend to metrics that can only ever report a constant.",
+      "kind": "pitfall",
+      "tags": [
+        "tests",
+        "metrics",
+        "verification",
+        "bug-class",
+        "cache",
+        "audit"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T00:25:36+00:00",
+      "ts_accessed": "2026-08-15T00:25:36+00:00",
+      "access_count": 0
     }
   }
 }

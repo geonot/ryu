@@ -1,0 +1,43 @@
+title: Fix cache-hit-rate blindness (claude-code reports 0 cache reads)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-08-14T17:24:09'
+updated_at: '2026-08-14T17:24:09'
+result: ''
+description: 'From tool-audit.md R-T6 / §5. MEASURED: across 792 real api_call trace
+  events (all backend=claude-code, model=claude-sonnet-4-6), cache_read_tokens is
+  0 for EVERY SINGLE CALL. Total: fresh input 525,812 / cache_read 0 / cache_write
+  0. /stats therefore reports ''hit-rate 0%'' and has done so for the entire recorded
+  history.
+
+
+  The cache_control machinery IS correctly implemented — _with_tools_cache_breakpoint
+  (backends.py:1347-1354) marks the tool block, _with_message_cache_breakpoint places
+  the moving tail breakpoint, and core.py:2497-2506 builds the stable/volatile split.
+  core.py:389-390 reads usage[''cache_read_input_tokens''] / [''cache_creation_input_tokens''].
+
+
+  So either (a) the claude-code OAuth backend does not return cache usage fields in
+  its response envelope, and we are blind but fine, or (b) caching genuinely is not
+  happening and the project''s single strongest claimed advantage is not working in
+  production. NOT YET ROOT-CAUSED — determine which.
+
+
+  WHY THIS IS HIGH PRIORITY BEYOND METRICS: the ENTIRE economic argument in tool-audit.md
+  §3.3 (and hence H2''s scoping) assumes schemas are cached at $0.30/Mtok. If caching
+  is not actually occurring, the cost of the 7,570-token schema block is 10x what
+  was modeled and lazy loading becomes straightforwardly worth doing. This single
+  unknown swings a roadmap decision.
+
+
+  BUG CLASS: same as free_auto_failover (task 12) — the memory entry ''cache_strategy_verified_v226''
+  asserts caching was ''verified empirically end-to-end'', but it verified that the
+  REQUEST WAS CONSTRUCTED correctly, not that the cache was HIT. Instrumentation confirming
+  mechanism rather than effect. Fold into the H3 dead-flag audit.
+
+
+  DoD: root cause identified; either cache usage is surfaced and /stats shows a real
+  nonzero hit rate on a repeat turn, or the metric is explicitly marked unavailable
+  for that backend rather than silently reported as 0%; a test pins the behavior.'

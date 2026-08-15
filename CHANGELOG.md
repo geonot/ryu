@@ -1,4 +1,43 @@
 # Changelog
+- **[283]** (2026-08-15 00:10) Reposition roadmap: hacker power tool, not org platform
+
+review.md §6 rewritten around a stated objective function — "maximize
+useful autonomous work per dollar and per operator-hour, on hardware the
+operator controls, with no vendor able to revoke it."
+
+REJECTED PERMANENTLY (with honest costs stated, not hand-waved):
+- R3 MCP client+server. Server side made Ryu a dependency of its own
+  competitors; client side is dominated by plugins.py for a solo operator.
+  Cost of the cut acknowledged: ~1000s of third-party servers must be
+  hand-written. Mitigation if wrong: thin lazy client, never a server.
+- R10 team layer (shared memory, OTel, RBAC, cost attribution). Also SSO,
+  policy-as-code, audit shipping, hosted control plane.
+
+NEW ROADMAP: H1 free/local autonomy, H2 token floor <3k, H3 hygiene,
+H4 UNIX citizen, H5 worktrees, H6 structured results, H7
+self-instrumentation, H8 LSP. Tasks retargeted to match; 4 and 10 deleted;
+task 12 (H1) created; 6 blocked by 12; 9 blocked by 8.
+
+VERIFIED FINDING — free_auto_failover is a DEAD FLAG. Defined
+config.py:388, set core.py:1377, asserted test_slash_dispatch.py:153-157,
+read by NOTHING on any send path. FreebieClient (418 LOC, full waterfall)
+is never constructed outside docstrings. The user is told failover is on
+and no failover code runs. The tests certify state mutation rather than
+effect, which is why the suite concealed it — added an audit for this bug
+class to H3.
+
+RETRACTION: the earlier draft called freebie "impressive engineering,
+questionable priority." Wrong, and retracted inline at §2c and §4 rather
+than quietly edited out. Zero-marginal-cost operation is the one
+capability funded competitors are structurally barred from copying, since
+free-model routing cannibalizes metered revenue. The moat is
+incentive-incompatibility, not technical difficulty.
+
+Also: re-measured token floor (tools.json 39,420 chars ~9,855 tokens, up
+~27% during the review itself); marked R1/R2 shipped in the exec summary
+and competitive table; added an operator-axis comparison table that
+inverts the platform-team framing; recorded the retraction and the
+MCP-rejection variance as review limitations 9-11.
 - **[282]** (2026-08-14 20:28) R2: sandbox layer — off (default, no confinement) | jail (fs write jail + secret-read denial + bwrap/seatbelt bash wrapping) | docker (container exec); /sandbox command, --sandbox flag, 26 tests
 - **[278]** (2026-08-14 20:06) R1: capability-based tool permission layer — yolo (default, fully permissive) | gated (approval prompts) | plan (read-only); single choke point in exec_tool, /permissions command, CLI flags, persistent allowlists
 - **[276]** (2026-08-14 18:46) Add comprehensive v275 architecture review and competitive differentiation roadmap
