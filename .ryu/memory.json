@@ -3,19 +3,20 @@
   "entries": {
     "cache_strategy_verified_v226": {
       "key": "cache_strategy_verified_v226",
-      "value": "VERIFIED (empirically, not just by reading): prompt caching is correct end-to-end as of v226. Probe: built Ryu(), called _build_system_parts() across turns \u2014 stable prefix is BYTE-IDENTICAL across turns (2412 chars) and volatile tail is only 50 chars = 2.0% of the system prompt. Live token count correctly lives in the volatile tail (moves 1197\u21922395\u21923593 per turn) and NOT in the cached body; date is injected as %Y-%m-%d (not a timestamp) so it stays stable within a session. Four-breakpoint budget respected: identity+stable-system / tools (last tool marked) / moving message-tail marker. _with_message_cache_breakpoint marks the last content block of the LAST message so the whole prior conversation is a prefix hit. Eviction is cache-aware: AUTO_EVICT_TRIGGER=0.78, TARGET=0.55, MIN_FREE=8000, and _select_oldest_contiguous evicts a single oldest PREFIX span so the surviving suffix stays byte-identical (breakpoint just advances) rather than fragmenting the prefix. count_tokens memoised on adler32 of message JSON. Conclusion: no cache fixes needed; do not \"optimise\" this without re-running the probe.",
-      "kind": "fact",
+      "value": "SUPERSEDED / CORRECTED at v295 \u2014 this entry was WRONG in the way that matters, and is kept as the canonical example of the bug class.\n\nWHAT IT CLAIMED (v226): \"prompt caching is correct end-to-end, verified empirically.\" The probe built Ryu(), called _build_system_parts() across turns, and confirmed the stable block was byte-identical and carried cache_control.\n\nWHY THAT WAS NOT A VERIFICATION: it confirmed the REQUEST WAS CONSTRUCTED correctly. It never asserted a cache was HIT. Both are needed; only the second is the outcome. Across 1,219 recorded api_calls the reported cache_read was 0 \u2014 for the entire history of the project.\n\nWHAT WAS ACTUALLY TRUE (root-caused v295, task 14) \u2014 two independent defects:\n1. METRIC BLINDNESS. _trace_api read usage[\"cache_read_input_tokens\"], but backends normalise cache counts into resp[\"cost\"][\"cache_read\"/\"cache_write\"]; the raw `usage` echo carries only input/output. So the number was structurally unreadable, not zero. /stats reported \"hit-rate 0%\" forever. FIXED: read cost.* with usage.* preferred if present. /stats now shows a real 83%.\n2. REAL WASTE. The volatile per-turn tail (live token count + memory digest + advisories, ~1,700-2,300 tok) sat INSIDE the `system` block, i.e. inside the cached prefix. Anthropic matches the prefix strictly, so a block that changes every turn forced a ~2,300-token cache RE-WRITE every request. Measured live before/after on 4-turn loops:\n     before: read 9,480 write 2,300 per turn\n     after : read 9,805 write     0 per turn\n   = 22.6% cheaper on the fixed prefix (~866 input-equivalent tok/turn; ~173k over 200 turns).\n\nTHE FIX SHAPE (v295): _build_system_blocks() now returns ONLY the stable body (single cache_control block). New Ryu.messages_with_status() appends the volatile tail as a trailing user message flagged with backends.STATUS_MESSAGE_KEY. _with_message_cache_breakpoint anchors on the last DURABLE message (idx -2 when the tail is present) so the breakpoint never lands on content guaranteed to change. strip_internal_keys() removes the flag before the wire. The tail is advisory: if _build_system_parts raises, the send proceeds without it.\n\nRULE: when verifying a cache/optimization, assert the EFFECT (cache_read > 0 on a repeat turn), never the mechanism. Same family as instrumentation_confirms_mechanism_not_effect and audit_log_is_longitudinal_not_snapshot. Tests now in tests/test_prompt_cache.py assert the SHAPE that makes caching possible \u2014 what is stable and where the breakpoint sits relative to what changes.",
+      "kind": "pitfall",
       "tags": [
         "cache",
         "context",
-        "eviction",
-        "verified"
+        "verified",
+        "metrics",
+        "superseded"
       ],
       "confidence": 0.9,
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-07-31T02:20:05+00:00",
-      "ts_accessed": "2026-07-31T02:20:05+00:00",
+      "ts_accessed": "2026-08-15T18:37:08+00:00",
       "access_count": 0
     },
     "tui_right_rail_design": {

@@ -5732,10 +5732,14 @@ SummaryCard {{
         """
         api = self.ryu.api
         self._last_stream_had_text = False
+        # Volatile per-turn status rides at the END of the message list, not in
+        # the system prompt, so it cannot invalidate the cached prefix. Both
+        # TUI send paths funnel through here, so this one call covers them.
+        msgs = self.ryu.messages_with_status()
 
         if not getattr(api, "supports_streaming", lambda: False)():
             return await asyncio.to_thread(
-                api.send_message, self.ryu.messages, augmented_system
+                api.send_message, msgs, augmented_system
             )
 
         self._begin_stream()
@@ -5746,7 +5750,7 @@ SummaryCard {{
 
         try:
             resp = await asyncio.to_thread(
-                api.stream_message, self.ryu.messages, augmented_system, None, on_token
+                api.stream_message, msgs, augmented_system, None, on_token
             )
         except Exception:
             self._discard_stream()

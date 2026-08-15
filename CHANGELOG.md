@@ -1,4 +1,5 @@
 # Changelog
+- **[294]** (2026-08-15 17:53) Close out tool-use stories: echo cwd on change (fixes 23.8% redundant-cd tax), consolidate 20-3/4/5 into task 20, promote ToolResult to task 21
 - **[292]** (2026-08-15 17:42) Tool set ladder (standard/meta/complete) + packages carry a tool_set: free/local/fast wired to min, kimi/glm/deepseek to coding; upgrade/finish confined to meta+
 - **[291]** (2026-08-15 17:22) Consolidate tool-use tasks 5/8/15/16/17 into program 20; re-derive rates from audit log; record longitudinal-vs-snapshot pitfall
 - **[290]** (2026-08-15 16:51) Tool groups: composable named tool bundles (+shell/+edit/+inspect/...) that unpack into individual tools when a set resolves; sets mix groups and tools; live-measured sizes

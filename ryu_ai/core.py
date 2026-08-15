@@ -478,13 +478,25 @@ class Ryu:
         """Emit one api_call trace event from a backend response."""
         try:
             usage = resp.get("usage", {}) or {}
+            cost = resp.get("cost", {}) or {}
+            # Cache counts live under `cost` (normalised there by every
+            # backend's _to_ryu_response), NOT under the raw `usage` echo.
+            # Reading them from `usage` is why /stats reported a 0% hit rate
+            # across 1,219 recorded calls while caching was in fact working —
+            # the metric was structurally blind, not the cache broken.
+            # `usage` is still checked first so any backend that does surface
+            # the native Anthropic field names keeps working.
             self._emit_trace(
                 "api_call",
                 duration_s=round(duration_s, 2),
                 input_tokens=usage.get("input_tokens", 0),
                 output_tokens=usage.get("output_tokens", 0),
-                cache_read_tokens=usage.get("cache_read_input_tokens", 0),
-                cache_write_tokens=usage.get("cache_creation_input_tokens", 0),
+                cache_read_tokens=(
+                    usage.get("cache_read_input_tokens") or cost.get("cache_read", 0) or 0
+                ),
+                cache_write_tokens=(
+                    usage.get("cache_creation_input_tokens") or cost.get("cache_write", 0) or 0
+                ),
                 stop_reason=resp.get("stop_reason", ""),
                 cost=round((resp.get("cost", {}) or {}).get("total_cost", 0.0), 6),
             )
@@ -2673,17 +2685,81 @@ class Ryu:
     def _build_system_blocks(self) -> list[dict[str, Any]] | str:
         """Cache-aware system prompt as Anthropic content blocks.
 
-        Returns a two-block list ``[stable(+cache_control), volatile]`` when a
-        volatile tail exists, else just the stable string. Backends that
-        understand structured ``system`` apply the ``cache_control`` marker;
-        others fall back to flattening (see ``Backend._system_to_text``).
+        Returns ONLY the stable body, marked with a ``cache_control``
+        breakpoint. The volatile tail is deliberately *not* here — it is
+        injected into the message stream by :meth:`volatile_status_block`.
+
+        WHY (measured, v294): this used to return
+        ``[stable(+cache_control), volatile]``. The request was built
+        correctly and every breakpoint was present, yet across 1,219 recorded
+        api_calls ``cache_read`` was 0 — always. Two independent causes, both
+        fixed by moving the tail out:
+
+        1. Anthropic's cache prefix is ordered ``[tools, system, messages]``
+           and matched strictly. A 1,692-token tail that changes every turn
+           (live token count, memory digest, advisories) sat *inside*
+           ``system``, so it invalidated the prefix on every request —
+           including the 7,593-token tools block, our single largest
+           cacheable asset.
+        2. The stable block alone is ~817 tokens, under the 1024-token
+           minimum for an ephemeral breakpoint. A sub-minimum breakpoint is
+           silently ignored: no error, no cache. With ``tools`` now inside
+           the cached prefix the threshold is cleared comfortably.
+
+        Backends that understand structured ``system`` apply the marker;
+        others flatten (see ``Backend._system_to_text``).
         """
-        stable, volatile = self._build_system_parts()
-        if not volatile:
-            return stable
+        stable, _volatile = self._build_system_parts()
         return [
             {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": volatile},
+        ]
+
+    def messages_with_status(self) -> list[dict[str, Any]]:
+        """``self.messages`` with the per-turn status tail appended.
+
+        The tail (live token count, relevance-gated memory digest, cross-agent
+        advisories) legitimately changes every turn. Kept in ``system`` it sat
+        *inside* the cached prefix and forced a ~2,300-token cache re-write on
+        every single request (measured; see ``_build_system_blocks``). Appended
+        here instead it lands after the moving message-tail breakpoint, so the
+        model still sees identical information while the prefix stays stable.
+
+        Returns a shallow copy; ``self.messages`` is never mutated.
+        """
+        if not self.messages:
+            return self.messages
+        # Advisory only: the status tail is a nice-to-have, never a reason to
+        # fail a send. Building it touches memory/orchestrator/token counting,
+        # any of which can be absent (partially-constructed Ryu, stubbed test
+        # double) or transiently raise. Degrade to the plain message list.
+        try:
+            _stable, volatile = self._build_system_parts()
+        except Exception:
+            log.debug("status tail unavailable; sending without it", exc_info=True)
+            return self.messages
+        if not volatile:
+            return self.messages
+        # Never append after an assistant turn holding tool_use blocks: the
+        # very next message must carry the matching tool_results, and slipping
+        # a status message in between would break the pairing invariant the
+        # send path spends effort enforcing. In practice sends happen after a
+        # user message or a tool_result, so this is belt-and-braces.
+        last = self.messages[-1]
+        if last.get("role") == "assistant":
+            content = last.get("content")
+            if isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_use" for b in content
+            ):
+                return self.messages
+        from .backends import STATUS_MESSAGE_KEY
+
+        return [
+            *self.messages,
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": volatile}],
+                STATUS_MESSAGE_KEY: True,
+            },
         ]
 
     def _recent_context_query(self, window: int = 6) -> str:
@@ -2788,7 +2864,7 @@ class Ryu:
         try:
             augmented_system = self._build_system_blocks()
             _t0 = time.monotonic()
-            resp = self.api.send_message(self.messages, system=augmented_system)
+            resp = self.api.send_message(self.messages_with_status(), system=augmented_system)
             self._trace_api(resp, time.monotonic() - _t0)
             self._record_cost(resp)
             result.turns += 1
@@ -2979,7 +3055,7 @@ class Ryu:
             try:
                 augmented_system = self._build_system_blocks()
                 _t0 = time.monotonic()
-                resp = self.api.send_message(self.messages, system=augmented_system)
+                resp = self.api.send_message(self.messages_with_status(), system=augmented_system)
                 self._trace_api(resp, time.monotonic() - _t0)
                 self._record_cost(resp)
                 result.turns += 1

@@ -33,6 +33,34 @@ from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
 
+#: Marks the ephemeral per-turn status message appended by
+#: ``Ryu.messages_with_status``. It is a real message the model reads, but it
+#: is regenerated every turn, so cache breakpoints must be anchored *before*
+#: it. Flagged explicitly rather than detected by sniffing text: the content is
+#: user-influenced (memory digests, advisories) and a heuristic would
+#: eventually misfire on a legitimate message.
+STATUS_MESSAGE_KEY = "_ryu_status"
+
+
+def _is_status_message(msg: dict[str, Any]) -> bool:
+    """True for the ephemeral status tail (see ``STATUS_MESSAGE_KEY``)."""
+    return bool(isinstance(msg, dict) and msg.get(STATUS_MESSAGE_KEY))
+
+
+def strip_internal_keys(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop ryu-internal bookkeeping keys before a message list goes on the wire.
+
+    Providers reject unknown top-level message keys, so this must run on every
+    send path. Copies only the messages that actually carry one.
+    """
+    if not any(isinstance(m, dict) and STATUS_MESSAGE_KEY in m for m in messages):
+        return messages
+    return [
+        {k: v for k, v in m.items() if k != STATUS_MESSAGE_KEY}
+        if isinstance(m, dict) else m
+        for m in messages
+    ]
+
 
 class Backend(ABC):
     """Abstract backend that speaks Anthropic message format internally."""
@@ -1327,7 +1355,7 @@ class _AnthropicNativeBackend(Backend):
         try:
             kwargs: dict[str, Any] = {
                 "model": self._resolve_model(),
-                "messages": messages,
+                "messages": strip_internal_keys(messages),
             }
             # cache_on=False: the counting endpoint has no use for breakpoints,
             # but the subclass still gets to inject any mandatory system blocks.
@@ -1370,7 +1398,18 @@ class _AnthropicNativeBackend(Backend):
         if not messages:
             return messages
         out = list(messages)
-        last = dict(out[-1])
+        # The per-turn status block (core.messages_with_status) is appended
+        # after the real conversation and changes every turn. Marking *it*
+        # would cache content guaranteed to differ next request, re-writing
+        # the whole prefix each time — measured at ~1,977 wasted cache-write
+        # tokens/turn. Anchor on the last durable message instead, so the
+        # breakpoint covers everything stable and the status tail rides
+        # outside the cached prefix.
+        idx = -1
+        if len(out) >= 2 and _is_status_message(out[-1]):
+            idx = -2
+        last = dict(out[idx])
+        last.pop(STATUS_MESSAGE_KEY, None)
         content = last.get("content")
         if isinstance(content, list) and content:
             new_content = list(content)
@@ -1381,13 +1420,13 @@ class _AnthropicNativeBackend(Backend):
                 if tail.get("type") in ("text", "tool_result", "tool_use", "image"):
                     new_content[-1] = {**tail, "cache_control": {"type": "ephemeral"}}
                     last["content"] = new_content
-                    out[-1] = last
+                    out[idx] = last
         elif isinstance(content, str) and content:
             # Normalise a bare-string content into a single cached text block.
             last["content"] = [
                 {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
             ]
-            out[-1] = last
+            out[idx] = last
         return out
 
     def _build_request(
@@ -1401,7 +1440,11 @@ class _AnthropicNativeBackend(Backend):
         cache_on = self._cache_enabled()
         kwargs: dict[str, Any] = {
             "model": self._resolve_model(),
-            "messages": self._with_message_cache_breakpoint(messages) if cache_on else messages,
+            # strip_internal_keys last: the breakpoint logic needs the status
+            # flag to know where to anchor, but the flag must never ship.
+            "messages": strip_internal_keys(
+                self._with_message_cache_breakpoint(messages) if cache_on else messages
+            ),
             "max_tokens": self.config.max_tokens,
         }
         system_param = self._system_param(system, cache_on)

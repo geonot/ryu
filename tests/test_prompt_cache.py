@@ -1,0 +1,192 @@
+"""Prompt-cache prefix hygiene.
+
+These tests exist because the previous cache verification (memory entry
+``cache_strategy_verified_v226``) checked that the REQUEST WAS CONSTRUCTED with
+cache_control markers, and concluded caching worked. It did not: the per-turn
+status tail sat inside the ``system`` block, so ~2,300 tokens of prefix were
+re-written on every single request for the entire recorded history.
+
+The lesson encoded here: assert the SHAPE THAT MAKES CACHING POSSIBLE (what is
+stable, and where the breakpoint sits relative to what changes), not merely
+that a marker is present somewhere.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ryu_ai.backends import (
+    STATUS_MESSAGE_KEY,
+    _AnthropicNativeBackend,
+    strip_internal_keys,
+)
+
+
+def _stub_ryu(base_config, messages, parts):
+    """A Ryu whose `messages` property is real but whose deps are stubbed.
+
+    Uses a throwaway SUBCLASS rather than patching `messages` onto Ryu itself:
+    the property is defined on the class, and assigning to `type(ryu).messages`
+    mutates the real class for every other test in the session (it did — it
+    broke the whole TUI focus-ring suite).
+    """
+    from ryu_ai.core import Ryu
+
+    class _StubRyu(Ryu):
+        messages = property(lambda self: self._stub_messages)
+
+    ryu = _StubRyu.__new__(_StubRyu)
+    ryu.config = base_config
+    ryu._stub_messages = messages
+    ryu._build_system_parts = parts
+    return ryu
+
+
+def _msg(role: str, text: str, **extra: Any) -> dict[str, Any]:
+    return {"role": role, "content": [{"type": "text", "text": text}], **extra}
+
+
+def _status(text: str = "## Live Status\n- tokens: ~1") -> dict[str, Any]:
+    return _msg("user", text, **{STATUS_MESSAGE_KEY: True})
+
+
+def _cache_marked(msg: dict[str, Any]) -> bool:
+    content = msg.get("content")
+    if not isinstance(content, list) or not content:
+        return False
+    return "cache_control" in content[-1]
+
+
+# ── breakpoint placement ──────────────────────────────────────────────────────
+
+def test_breakpoint_anchors_before_the_status_tail():
+    """The status tail changes every turn. Marking it would cache content
+    guaranteed to differ next request — measured at ~1,977 wasted cache-write
+    tokens/turn."""
+    msgs = [_msg("user", "real work"), _status()]
+    out = _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    assert _cache_marked(out[-2]), "durable message should carry the breakpoint"
+    assert not _cache_marked(out[-1]), "status tail must stay outside the cached prefix"
+
+
+def test_breakpoint_marks_the_last_message_when_there_is_no_status_tail():
+    msgs = [_msg("user", "a"), _msg("assistant", "b")]
+    out = _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    assert _cache_marked(out[-1])
+
+
+def test_lone_status_message_still_gets_marked():
+    """Degenerate case: never leave a request with no breakpoint at all."""
+    out = _AnthropicNativeBackend._with_message_cache_breakpoint([_status()])
+    assert _cache_marked(out[-1])
+
+
+def test_breakpoint_does_not_mutate_the_caller_list():
+    msgs = [_msg("user", "a"), _status()]
+    _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    assert not _cache_marked(msgs[0])
+    assert not _cache_marked(msgs[1])
+
+
+# ── internal keys never reach the provider ────────────────────────────────────
+
+def test_status_key_is_stripped_before_send():
+    msgs = [_msg("user", "a"), _status()]
+    assert all(STATUS_MESSAGE_KEY not in m for m in strip_internal_keys(msgs))
+
+
+def test_strip_is_a_noop_without_internal_keys():
+    msgs = [_msg("user", "a")]
+    assert strip_internal_keys(msgs) is msgs
+
+
+# ── the metric reads from where the data actually is ──────────────────────────
+
+def test_trace_reads_cache_counts_from_cost(base_config, chdir_tmp):
+    """Backends normalise cache counts into `cost` (as cache_read/cache_write);
+    the raw `usage` echo has only input/output. Reading `usage` is why /stats
+    showed a 0% hit rate across 1,219 calls while caching was working."""
+    from ryu_ai.core import Ryu
+
+    events: list[dict[str, Any]] = []
+    ryu = Ryu.__new__(Ryu)
+    ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
+
+    Ryu._trace_api(ryu, {
+        "usage": {"input_tokens": 5, "output_tokens": 7},
+        "cost": {"cache_read": 9805, "cache_write": 14, "total_cost": 0.0},
+        "stop_reason": "end_turn",
+    }, 1.0)
+
+    assert events[0]["cache_read_tokens"] == 9805
+    assert events[0]["cache_write_tokens"] == 14
+
+
+def test_trace_still_prefers_native_usage_field_names(base_config, chdir_tmp):
+    """A backend that does surface Anthropic's native names must keep working."""
+    from ryu_ai.core import Ryu
+
+    events: list[dict[str, Any]] = []
+    ryu = Ryu.__new__(Ryu)
+    ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
+
+    Ryu._trace_api(ryu, {
+        "usage": {
+            "input_tokens": 5, "output_tokens": 7,
+            "cache_read_input_tokens": 111, "cache_creation_input_tokens": 222,
+        },
+        "cost": {"cache_read": 9805, "cache_write": 14},
+    }, 1.0)
+
+    assert events[0]["cache_read_tokens"] == 111
+    assert events[0]["cache_write_tokens"] == 222
+
+
+# ── the system block is fully stable ──────────────────────────────────────────
+
+def test_system_blocks_carry_no_volatile_content(monkeypatch, base_config, chdir_tmp):
+    """The whole bug: a block that changes each turn inside the cached prefix.
+
+    The system prompt must be byte-identical across turns even as the live
+    token count and message list change.
+    """
+    from ryu_ai.core import Ryu
+
+    ryu = Ryu.__new__(Ryu)
+    ryu.config = base_config
+    ryu._build_system_parts = lambda: ("STABLE BODY", "VOLATILE ~123")  # type: ignore[method-assign]
+
+    blocks = Ryu._build_system_blocks(ryu)
+    assert isinstance(blocks, list) and len(blocks) == 1
+    assert blocks[0]["text"] == "STABLE BODY"
+    assert blocks[0]["cache_control"] == {"type": "ephemeral"}
+    assert "VOLATILE" not in str(blocks)
+
+
+def test_status_tail_is_appended_to_messages_not_system(base_config):
+    ryu = _stub_ryu(base_config, [_msg("user", "hi")], lambda: ("STABLE", "VOLATILE ~123"))
+    out = ryu.messages_with_status()
+    assert len(out) == 2
+    assert out[-1][STATUS_MESSAGE_KEY] is True
+    assert "VOLATILE" in out[-1]["content"][0]["text"]
+    assert len(ryu.messages) == 1, "original list must be untouched"
+
+
+def test_status_tail_is_skipped_after_an_unanswered_tool_use(base_config):
+    """Slipping a status message between a tool_use and its tool_result would
+    break the pairing invariant the send path works to enforce."""
+    pending = {
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}],
+    }
+    ryu = _stub_ryu(base_config, [_msg("user", "hi"), pending], lambda: ("STABLE", "VOLATILE"))
+    assert ryu.messages_with_status() is ryu.messages, "must not append after a pending tool_use"
+
+
+def test_status_tail_failure_never_breaks_a_send(base_config):
+    """The tail is advisory. A partially-built Ryu (no .memory) must still send."""
+    def boom():
+        raise AttributeError("'Ryu' object has no attribute 'memory'")
+
+    ryu = _stub_ryu(base_config, [_msg("user", "hi")], boom)
+    assert ryu.messages_with_status() is ryu.messages
