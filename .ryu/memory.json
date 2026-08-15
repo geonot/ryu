@@ -471,6 +471,25 @@
       "ts_created": "2026-08-15T01:49:50+00:00",
       "ts_accessed": "2026-08-15T01:49:50+00:00",
       "access_count": 0
+    },
+    "noninteractive_contract_v286": {
+      "key": "noninteractive_contract_v286",
+      "value": "v286: NON-INTERACTIVE CONTRACT (H4 + task 18 + task 16 complete).\n\nTurnResult/StopReason/EXIT_CODES in core.py. send_user_message(text, max_turns=None, max_tool_calls=None, quiet=False) -> TurnResult. Return is ADDITIVE (REPL/TUI ignore it) so it's backward compatible.\nEXIT CODES: END_TURN/FINISH/CLEAR_CONTEXT/COMPACT=0, MAX_TURNS/MAX_TOOL_CALLS=3, API_ERROR=4, INTERRUPTED=130. Code 3 = \"truncated, work may be incomplete\" - the distinction pipelines need.\nCAP PLACEMENT MATTERS: tool-call cap checked BEFORE executing a batch (bounds side effects); turn cap checked AFTER tool_results appended (leaves message list protocol-valid + resumable).\n\nCLI: -p/--print ('-' = whole prompt from stdin), stdin auto-folded when piped, --format text|json, -q, -m/--model, --backend, --no-tools, --max-turns, --max-tool-calls.\n\nNONINTERACTIVE_DEFAULT_MODELS = {\"claude-code\": \"claude-opus-5\"} in core.py. Applied via new Ryu(config_mutator=...) param which runs AFTER Config.load but BEFORE create_backend (backend is built from config.backend/model - mutating after would leave the client on the old provider). Explicit -m always wins.\n\nTASK 16 PREMISE WAS WRONG, corrected by re-measuring: only 1 bare `cd` in the whole audit, but 1,170/2,314 bash calls (50.6%) open with a `cd` PREFIX, 1,051 just returning to project root; `cwd` param used 0 times in 2,315 calls. So: persist STATE, not a PROCESS. ToolExecutor._shell_cwd + _capture_final_cwd. REJECTED a long-lived shell because it would run outside per-call bwrap/sandbox-exec wrapping and outside the permission gate = sandbox escape.\n\nBUG CAUGHT: the `compact` branch in the tool loop rebound the loop-local `result`, which would have clobbered the new TurnResult. Renamed to compact_out/tool_out. Also `body = ... else result` silently referenced the wrong var.\n\nPITFALL: do NOT rewrite tools.json with json.dump(indent=2) - it escapes em-dashes to \\u2014 and reflows unrelated entries. Use targeted string edits.\n\nRESULT: first officially-graded SWE-bench PASS. pytest-dev__pytest-10051 resolved=True (FAIL_TO_PASS 1/1, PASS_TO_PASS 15/15) with opus-5 + 12 tool calls incl. running the tests. Same instance with sonnet-4-6 failed (3 calls, no tests run, broke a passing test). n=1 and TWO variables changed - suggestive, not a measurement; that confound is exactly what harness_ab.py removes. 750 tests pass.",
+      "kind": "decision",
+      "tags": [
+        "cli",
+        "h4",
+        "exit-codes",
+        "step-cap",
+        "bash-cwd",
+        "opus"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T02:15:58+00:00",
+      "ts_accessed": "2026-08-15T02:15:58+00:00",
+      "access_count": 0
     }
   }
 }
