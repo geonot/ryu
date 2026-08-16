@@ -54,35 +54,25 @@ from typing import Any, Iterable
 
 log = logging.getLogger("ryu")
 
-# ── tunables ──────────────────────────────────────────────────────────────
-# Relative importance of each memory kind. Decisions/pitfalls/conventions are
-# expensive to re-derive and broadly reusable → weighted high. Transient facts
-# and todos decay faster.
 _KIND_WEIGHT: dict[str, float] = {
-    "decision":   1.00,
-    "pitfall":    0.95,
+    "decision": 1.00,
+    "pitfall": 0.95,
     "convention": 0.90,
-    "glossary":   0.75,
+    "glossary": 0.75,
     "preference": 0.70,
-    "fact":       0.55,
-    "summary":    0.85,
-    "todo":       0.50,
+    "fact": 0.55,
+    "summary": 0.85,
+    "todo": 0.50,
 }
 _DEFAULT_KIND = "fact"
 
-# Recency half-life in days: salience from recency halves every N days.
 _RECENCY_HALFLIFE_DAYS = 14.0
-# How strongly access frequency boosts salience (log-scaled).
 _FREQ_WEIGHT = 0.25
-# Pin boost (added to salience, then clamped).
 _PIN_BOOST = 0.50
 
-# Injection defaults (overridable per-call).
 _DEFAULT_INJECT_TOKEN_BUDGET = 700
 _DEFAULT_INJECT_MAX_ENTRIES = 24
-# Rough chars-per-token for budgeting without a tokenizer dependency.
 _CHARS_PER_TOKEN = 4
-# A relevance score below this is treated as "not relevant to current work".
 _RELEVANCE_FLOOR = 1e-6
 
 _VALID_KINDS = set(_KIND_WEIGHT)
@@ -114,7 +104,6 @@ def _stem(word: str) -> str:
     w = word
     if len(w) <= 3:
         return w
-    # plural / 3rd-person
     for suf in ("sses", "ies", " ss"):
         if w.endswith(suf):
             w = w[: -len(suf)] + ("ss" if suf != "ies" else "i")
@@ -122,7 +111,6 @@ def _stem(word: str) -> str:
     else:
         if w.endswith("s") and not w.endswith(("ss", "us", "is")):
             w = w[:-1]
-    # gerund / past tense
     for suf in ("ing", "edly", "ed", "ly"):
         if w.endswith(suf) and len(w) - len(suf) >= 3:
             w = w[: -len(suf)]
@@ -142,6 +130,7 @@ def _content_tokens(text: str) -> list[str]:
 @dataclass
 class MemoryEntry:
     """A single structured memory."""
+
     key: str
     value: str
     kind: str = _DEFAULT_KIND
@@ -153,7 +142,6 @@ class MemoryEntry:
     ts_accessed: str = field(default_factory=_now_iso)
     access_count: int = 0
 
-    # ── serialization ─────────────────────────────────────────────────
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -187,7 +175,6 @@ class MemoryEntry:
             access_count=access_count,
         )
 
-    # ── derived ───────────────────────────────────────────────────────
     def age_days(self, now: datetime | None = None) -> float:
         now = now or datetime.now(timezone.utc)
         try:
@@ -214,12 +201,10 @@ class MemoryStore:
     def __init__(self, data_root: Path) -> None:
         self._path = data_root / "memory.json"
         self._entries: dict[str, MemoryEntry] = {}
-        # Lazily-built inverted index: token -> {key: term_freq}
         self._index: dict[str, dict[str, int]] = {}
         self._index_dirty = True
         self._load()
 
-    # ── persistence ───────────────────────────────────────────────────
     def _load(self) -> None:
         if not self._path.exists():
             return
@@ -230,12 +215,9 @@ class MemoryStore:
             return
         if not isinstance(raw, dict):
             return
-        # Support both the new ``{"entries": {...}}`` envelope and the legacy
-        # flat ``{key: {value, ts}}`` schema.
         items = raw.get("entries") if "entries" in raw and isinstance(raw["entries"], dict) else raw
         for key, data in items.items():
             if not isinstance(data, dict):
-                # Legacy "key": "bare string" form.
                 data = {"value": str(data)}
             self._entries[key] = MemoryEntry.from_dict(key, data)
         self._index_dirty = True
@@ -251,7 +233,6 @@ class MemoryStore:
         except OSError:
             log.debug("Failed to persist memory store", exc_info=True)
 
-    # ── inverted index (TF-IDF) ───────────────────────────────────────
     def _rebuild_index(self) -> None:
         index: dict[str, dict[str, int]] = {}
         for key, entry in self._entries.items():
@@ -293,12 +274,10 @@ class MemoryStore:
                 scores[key] = scores.get(key, 0.0) + qw * dw
         return scores
 
-    # ── salience ──────────────────────────────────────────────────────
     def _salience(self, entry: MemoryEntry, now: datetime | None = None) -> float:
         """Time-/usage-aware base importance independent of any query."""
         now = now or datetime.now(timezone.utc)
         kind_w = _KIND_WEIGHT.get(entry.kind, _KIND_WEIGHT[_DEFAULT_KIND])
-        # Exponential recency decay with a configurable half-life.
         age = entry.age_days(now)
         recency = math.pow(0.5, age / _RECENCY_HALFLIFE_DAYS)
         freq = _FREQ_WEIGHT * math.log1p(entry.access_count)
@@ -308,7 +287,6 @@ class MemoryStore:
             score += _PIN_BOOST
         return score
 
-    # ── operations ────────────────────────────────────────────────────
     def set(
         self,
         key: str,
@@ -330,10 +308,7 @@ class MemoryStore:
             value=value,
             kind=norm_kind,
             tags=list(tags) if tags is not None else (existing.tags if existing else []),
-            confidence=(
-                confidence if confidence is not None
-                else (existing.confidence if existing else 0.9)
-            ),
+            confidence=(confidence if confidence is not None else (existing.confidence if existing else 0.9)),
             source=source or (existing.source if existing else "agent"),
             pinned=pinned if pinned is not None else (existing.pinned if existing else False),
             ts_created=existing.ts_created if existing else _now_iso(),
@@ -350,7 +325,6 @@ class MemoryStore:
     def get(self, key: str, *, record_access: bool = True) -> str:
         entry = self._entries.get(key)
         if entry is None:
-            # Fuzzy fallback: maybe the agent recalls the gist, not the key.
             hits = self.search(key, limit=3, record_access=False, _as_text=False)
             if hits:
                 sugg = ", ".join(k for k, _ in hits)
@@ -466,7 +440,6 @@ class MemoryStore:
             return f"Memory cleared ({count} entries removed from store and disk)."
         return f"Memory cleared ({count} entries removed from in-memory store)."
 
-    # ── consolidation / generative capture ────────────────────────────
     def consolidate(self, *, similarity: float = 0.85) -> int:
         """Merge near-duplicate entries (Jaccard over content tokens).
 
@@ -480,7 +453,7 @@ class MemoryStore:
         for i, ka in enumerate(keys):
             if ka in dropped:
                 continue
-            for kb in keys[i + 1:]:
+            for kb in keys[i + 1 :]:
                 if kb in dropped:
                     continue
                 sa, sb = token_sets[ka], token_sets[kb]
@@ -490,7 +463,9 @@ class MemoryStore:
                 if jac < similarity:
                     continue
                 ea, eb = self._entries[ka], self._entries[kb]
-                keep, drop = (ea, eb) if (ea.confidence, ea.access_count) >= (eb.confidence, eb.access_count) else (eb, ea)
+                keep, drop = (
+                    (ea, eb) if (ea.confidence, ea.access_count) >= (eb.confidence, eb.access_count) else (eb, ea)
+                )
                 keep.tags = list(dict.fromkeys([*keep.tags, *drop.tags]))
                 keep.access_count += drop.access_count
                 keep.pinned = keep.pinned or drop.pinned
@@ -521,11 +496,11 @@ class MemoryStore:
         """
         if key is None:
             import hashlib
+
             digest = hashlib.sha1(value.strip().lower().encode()).hexdigest()[:8]
             key = f"{kind}:{digest}"
         return self.set(key, value, kind=kind, tags=tags, confidence=confidence, source=source)
 
-    # ── system-prompt injection (token-budgeted, relevance-gated) ──────
     def build_prompt_section(
         self,
         query_text: str = "",
@@ -568,10 +543,8 @@ class MemoryStore:
                 return 0.6 * norm_rel + 0.4 * sal
             return sal
 
-        # When we have a query, drop irrelevant low-salience clutter entirely.
         if rel:
-            rest = [e for e in rest if rel.get(e.key, 0.0) > _RELEVANCE_FLOOR
-                    or self._salience(e, now) >= 0.6]
+            rest = [e for e in rest if rel.get(e.key, 0.0) > _RELEVANCE_FLOOR or self._salience(e, now) >= 0.6]
         rest.sort(key=rank_key, reverse=True)
         always.sort(key=lambda e: (e.pinned, self._salience(e, now)), reverse=True)
 
@@ -599,8 +572,7 @@ class MemoryStore:
         if not chosen:
             return ""
 
-        # Group by kind for a scannable, dense layout.
-        chosen.sort(key=lambda e: (list(_KIND_WEIGHT).index(e.kind) if e.kind in _KIND_WEIGHT else 99))
+        chosen.sort(key=lambda e: list(_KIND_WEIGHT).index(e.kind) if e.kind in _KIND_WEIGHT else 99)
         lines = ["## Memory", ""]
         current_kind: str | None = None
         for e in chosen:
@@ -611,10 +583,7 @@ class MemoryStore:
         shown = len(chosen)
         if shown < total_pool:
             lines.append("")
-            lines.append(
-                f"- *(+{total_pool - shown} more memories not shown — use "
-                f"`memory search <query>` to recall)*"
-            )
+            lines.append(f"- *(+{total_pool - shown} more memories not shown — use `memory search <query>` to recall)*")
         lines.append("")
         return "\n".join(lines)
 
@@ -625,7 +594,6 @@ class MemoryStore:
         tag_str = f"  #{','.join(e.tags)}" if e.tags else ""
         return f"- {pin}**{e.key}**: {val}{tag_str}"
 
-    # ── introspection (for tests / reporting) ─────────────────────────
     def __len__(self) -> int:
         return len(self._entries)
 

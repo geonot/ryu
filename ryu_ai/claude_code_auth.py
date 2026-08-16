@@ -36,8 +36,6 @@ import httpx
 
 log = logging.getLogger("ryu")
 
-# Claude Code's public OAuth client identifier (not a secret — it is the
-# well-known client ID the CLI itself presents at the token endpoint).
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 TOKEN_URL = "https://console.anthropic.com/v1/oauth/token"
 
@@ -45,8 +43,6 @@ CREDENTIALS_PATH = Path.home() / ".claude" / ".credentials.json"
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 OAUTH_KEY = "claudeAiOauth"
 
-#: Refresh this many seconds before the token actually expires, so a long
-#: request started just under the wire does not die mid-flight.
 EXPIRY_SKEW_SECONDS = 300
 
 
@@ -69,9 +65,7 @@ class ClaudeCodeCredentials:
     scopes: list[str] = field(default_factory=list)
     subscription_type: str = ""
     rate_limit_tier: str = ""
-    #: Where this credential came from: ``env`` | ``file`` | ``keychain``.
     source: str = ""
-    #: Path the credential was read from (``file`` source only).
     path: Path | None = None
 
     @property
@@ -99,9 +93,6 @@ class ClaudeCodeCredentials:
             mins = max(0, int(self.expires_in // 60))
             bits.append(f"expires_in={mins}m")
         return ", ".join(bits)
-
-
-# ── Reading ───────────────────────────────────────────────────────────────
 
 
 def _from_oauth_blob(blob: dict[str, Any], source: str, path: Path | None = None) -> ClaudeCodeCredentials | None:
@@ -194,9 +185,6 @@ def load_credentials(
     )
 
 
-# ── Refreshing ────────────────────────────────────────────────────────────
-
-
 def refresh_credentials(
     creds: ClaudeCodeCredentials,
     *,
@@ -232,8 +220,7 @@ def refresh_credentials(
 
     if resp.status_code != 200:
         raise ClaudeCodeAuthError(
-            f"Claude Code token refresh failed (HTTP {resp.status_code}). "
-            "Run `claude` to re-authenticate."
+            f"Claude Code token refresh failed (HTTP {resp.status_code}). Run `claude` to re-authenticate."
         )
 
     try:
@@ -252,8 +239,6 @@ def refresh_credentials(
 
     refreshed = ClaudeCodeCredentials(
         access_token=access_token,
-        # The endpoint rotates the refresh token; fall back to the old one only
-        # when the response omits it entirely.
         refresh_token=str(payload.get("refresh_token") or "").strip() or creds.refresh_token,
         expires_at=int((time.time() + expires_in) * 1000) if expires_in else 0,
         scopes=creds.scopes,

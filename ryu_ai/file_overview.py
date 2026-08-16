@@ -67,9 +67,7 @@ def python_overview(path: Path, content: str, header: str) -> str:
             end = getattr(node, "end_lineno", node.lineno)
             parts.append(f"  def {node.name}({args})  L{node.lineno}-{end}")
         elif isinstance(node, ast.ClassDef):
-            bases = ", ".join(
-                getattr(b, "id", getattr(b, "attr", "?")) for b in node.bases[:3]
-            )
+            bases = ", ".join(getattr(b, "id", getattr(b, "attr", "?")) for b in node.bases[:3])
             end = getattr(node, "end_lineno", node.lineno)
             parts.append(f"  class {node.name}({bases})  L{node.lineno}-{end}")
             for item in node.body:
@@ -215,8 +213,11 @@ def dir_overview(path: Path, depth: int = 2, include_structure: bool = True) -> 
                     try:
                         tree = ast.parse(entry.read_text(), filename=str(entry))
                         classes = [n.name for n in ast.iter_child_nodes(tree) if isinstance(n, ast.ClassDef)]
-                        funcs = [n.name for n in ast.iter_child_nodes(tree)
-                                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                        funcs = [
+                            n.name
+                            for n in ast.iter_child_nodes(tree)
+                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        ]
                         syms: list[str] = []
                         if classes:
                             syms.append("cls: " + ", ".join(classes[:5]))

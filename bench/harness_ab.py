@@ -56,19 +56,26 @@ def parse_arm(spec: str) -> tuple[str, list[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="A/B harness configurations on identical instances")
-    ap.add_argument("--arm", action="append", required=True,
-                    help="NAME=--flag,--flag2 (repeatable). e.g. --arm baseline "
-                         "--arm plan=--plan --arm jail=--sandbox,jail")
+    ap.add_argument(
+        "--arm",
+        action="append",
+        required=True,
+        help="NAME=--flag,--flag2 (repeatable). e.g. --arm baseline --arm plan=--plan --arm jail=--sandbox,jail",
+    )
     ap.add_argument("--dataset", default="princeton-nlp/SWE-bench_Verified")
     ap.add_argument("--split", default="test")
     ap.add_argument("--limit", type=int, default=5)
     ap.add_argument("--repo", default="", help="pin to one repo (keeps grading to ONE image)")
     ap.add_argument("--instance", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=900)
-    ap.add_argument("--repeats", type=int, default=1,
-                    help="runs per (arm,instance). >1 measures NON-DETERMINISM, "
-                         "which is essential: a single run cannot distinguish a "
-                         "harness effect from model sampling noise.")
+    ap.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="runs per (arm,instance). >1 measures NON-DETERMINISM, "
+        "which is essential: a single run cannot distinguish a "
+        "harness effect from model sampling noise.",
+    )
     ap.add_argument("--run-id", default=time.strftime("ab_%Y%m%dT%H%M%S"))
     ap.add_argument("--out", default="bench/results")
     ap.add_argument("--cache", default=str(Path.home() / ".cache" / "ryu-bench" / "repos"))
@@ -96,11 +103,11 @@ def main() -> int:
     outdir = Path(args.out) / args.run_id
     outdir.mkdir(parents=True, exist_ok=True)
     import tempfile
+
     root = Path(tempfile.mkdtemp(prefix="ryuab_"))
     cache = Path(args.cache)
 
-    print(f"run_id={args.run_id}  arms={[a for a, _ in arms]}  "
-          f"instances={len(rows)}  repeats={args.repeats}")
+    print(f"run_id={args.run_id}  arms={[a for a, _ in arms]}  instances={len(rows)}  repeats={args.repeats}")
 
     recs: list[dict] = []
     per_arm_preds: dict[str, list[dict]] = {a: [] for a, _ in arms}
@@ -114,20 +121,23 @@ def main() -> int:
                 res, patch = run_instance(inst, root, cache, args.timeout, flags)
                 rec = {"arm": arm_name, "rep": rep, **asdict(res)}
                 recs.append(rec)
-                per_arm_preds[arm_name].append({
-                    "instance_id": iid,
-                    "model_name_or_path": f"ryu-{arm_name}",
-                    "model_patch": patch,
-                })
-                print("EMPTY" if res.empty_patch else f"{res.files_changed}f/{res.patch_lines}L",
-                      f" {res.wall_s:.0f}s api={res.api_calls}")
+                per_arm_preds[arm_name].append(
+                    {
+                        "instance_id": iid,
+                        "model_name_or_path": f"ryu-{arm_name}",
+                        "model_patch": patch,
+                    }
+                )
+                print(
+                    "EMPTY" if res.empty_patch else f"{res.files_changed}f/{res.patch_lines}L",
+                    f" {res.wall_s:.0f}s api={res.api_calls}",
+                )
 
     (outdir / "runs.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
     for arm_name, preds in per_arm_preds.items():
         p = outdir / f"predictions.{arm_name}.jsonl"
         p.write_text("\n".join(json.dumps(x) for x in preds))
 
-    # ── aggregate ────────────────────────────────────────────────────
     def agg(arm: str, key: str) -> float:
         v = [r[key] for r in recs if r["arm"] == arm]
         return round(statistics.mean(v), 2) if v else 0.0
@@ -140,12 +150,13 @@ def main() -> int:
         n = len(sub)
         pr = sum(1 for r in sub if not r["empty_patch"]) / n * 100 if n else 0
         to = sum(1 for r in sub if r["timed_out"])
-        print(f"{arm_name:<14}{pr:>7.0f}%{agg(arm_name,'wall_s'):>9}"
-              f"{agg(arm_name,'api_calls'):>7}{agg(arm_name,'tool_calls'):>7}"
-              f"{agg(arm_name,'output_tokens'):>9}{to:>9}")
+        print(
+            f"{arm_name:<14}{pr:>7.0f}%{agg(arm_name, 'wall_s'):>9}"
+            f"{agg(arm_name, 'api_calls'):>7}{agg(arm_name, 'tool_calls'):>7}"
+            f"{agg(arm_name, 'output_tokens'):>9}{to:>9}"
+        )
     print("=" * 78)
 
-    # ── per-instance matrix: where arms actually diverge ─────────────
     print("\nper-instance patch produced (repeat 0):")
     ids = [r["instance_id"] for r in rows]
     hdr = "".join(f"{a[:9]:>11}" for a, _ in arms)
@@ -153,8 +164,7 @@ def main() -> int:
     for iid in ids:
         cells = ""
         for arm_name, _ in arms:
-            m = [r for r in recs if r["arm"] == arm_name and r["instance_id"] == iid
-                 and r["rep"] == 0]
+            m = [r for r in recs if r["arm"] == arm_name and r["instance_id"] == iid and r["rep"] == 0]
             cells += f"{('-' if not m else ('no' if m[0]['empty_patch'] else 'yes')):>11}"
         print(f"{iid[:33]:<34}{cells}")
 
@@ -163,8 +173,7 @@ def main() -> int:
         flaky = 0
         for arm_name, _ in arms:
             for iid in ids:
-                outs = {r["empty_patch"] for r in recs
-                        if r["arm"] == arm_name and r["instance_id"] == iid}
+                outs = {r["empty_patch"] for r in recs if r["arm"] == arm_name and r["instance_id"] == iid}
                 if len(outs) > 1:
                     flaky += 1
                     print(f"  {arm_name:<12} {iid}")

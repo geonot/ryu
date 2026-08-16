@@ -96,10 +96,8 @@ async def _test_task_detail_opens_in_center_pane(task_project):
 
         view = app.query_one("#task-view", tui.TaskView)
         assert view.task_id == "1"
-        # Full description, not the old 400-char truncation.
         assert "description" in view.text
 
-        # Narrowing the right column must not disturb the center task view.
         text_before = view.text
         app._right_width = 26
         app._apply_right_width()
@@ -113,14 +111,25 @@ async def _test_agent_rows_reflow_on_resize(task_project):
     async with app.run_test(size=(200, 45)) as pilot:
         await pilot.pause()
         panel = app.query_one("#agent-panel", tui.AgentPanel)
-        snapshot = [{
-            "id": "a1", "name": "refactor-context-manager",
-            "status": "running", "iterations": 3, "depth": 1, "leader": False,
-        }]
-        sessions = [{
-            "id": "0", "name": "main coordination session",
-            "active": True, "messages": 12, "main": True,
-        }]
+        snapshot = [
+            {
+                "id": "a1",
+                "name": "refactor-context-manager",
+                "status": "running",
+                "iterations": 3,
+                "depth": 1,
+                "leader": False,
+            }
+        ]
+        sessions = [
+            {
+                "id": "0",
+                "name": "main coordination session",
+                "active": True,
+                "messages": 12,
+                "main": True,
+            }
+        ]
 
         app._right_width = 28
         app._apply_right_width()
@@ -181,9 +190,6 @@ def test_resize_keys_clamp_and_persist(task_project):
     asyncio.run(_test_resize_keys_clamp_and_persist(task_project))
 
 
-# ── right-column rail (minimise / restore) ────────────────────────────────
-
-
 async def _test_collapsing_last_pane_enters_rail(task_project):
     app = tui.RyuTUI()
     async with app.run_test(size=(200, 45)) as pilot:
@@ -199,7 +205,6 @@ async def _test_collapsing_last_pane_enters_rail(task_project):
         column = app.query_one("#right-panels")
         assert column.outer_size.width == app._RAIL_WIDTH
 
-        # Header labels go vertical in rail mode.
         header = app.query_one("#task-panel", tui.TaskPanel).query_one(tui.PaneHeader)
         assert "\n" in header._label_text()
 
@@ -282,7 +287,6 @@ async def _test_auto_rail_follows_terminal_width(task_project):
         assert not app._rail, "widening should restore an auto-railed column"
         assert app._right_width == 34
 
-        # An explicit user rail must NOT be undone by a later resize.
         app.action_toggle_right_column()
         await pilot.pause()
         await pilot.resize_terminal(160, 30)

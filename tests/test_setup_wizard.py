@@ -41,7 +41,8 @@ def test_build_config_includes_all_token_limits():
 
 def test_build_config_compat_key_nested_under_provider():
     data = sw.build_config(
-        "compat", "kimi-k2-thinking",
+        "compat",
+        "kimi-k2-thinking",
         {"provider": "moonshot", "compat_api_key": "mk-123"},
     )
     assert data["provider"] == "moonshot"
@@ -72,12 +73,14 @@ def test_write_config_sets_restrictive_mode(tmp_path: Path):
 def test_wizard_anthropic_aws_end_to_end(tmp_path: Path, capsys):
     path = tmp_path / "config.yml"
     rc = sw.run_wizard(
-        input_fn=scripted([
-            "2",            # backend: anthropic-aws
-            "sk-ant-test",  # api key
-            "",             # workspace id (optional)
-            "opus",         # model alias
-        ]),
+        input_fn=scripted(
+            [
+                "2",
+                "sk-ant-test",
+                "",
+                "opus",
+            ]
+        ),
         config_path=path,
         skip_verify=True,
     )
@@ -86,19 +89,20 @@ def test_wizard_anthropic_aws_end_to_end(tmp_path: Path, capsys):
     assert data["backend"] == "anthropic-aws"
     assert data["model"] == "claude-opus-4-8", "alias must be resolved"
     assert data["anthropic_api_key"] == "sk-ant-test"
-    for field in ("max_tokens", "max_context_token_count",
-                  "max_response_token_count", "max_compaction_token_count"):
+    for field in ("max_tokens", "max_context_token_count", "max_response_token_count", "max_compaction_token_count"):
         assert isinstance(data[field], int) and data[field] > 0
 
 
 def test_wizard_openrouter_end_to_end(tmp_path: Path):
     path = tmp_path / "config.yml"
     rc = sw.run_wizard(
-        input_fn=scripted([
-            "openrouter",   # backend by name
-            "sk-or-test",   # api key
-            "",             # model: accept default
-        ]),
+        input_fn=scripted(
+            [
+                "openrouter",
+                "sk-or-test",
+                "",
+            ]
+        ),
         config_path=path,
         skip_verify=True,
     )
@@ -106,7 +110,7 @@ def test_wizard_openrouter_end_to_end(tmp_path: Path):
     data = yaml.safe_load(path.read_text())
     assert data["backend"] == "openrouter"
     assert data["openrouter_api_key"] == "sk-or-test"
-    assert data["model"]  # default filled in
+    assert data["model"]
 
 
 def test_wizard_declines_overwrite(tmp_path: Path):
@@ -124,12 +128,14 @@ def test_wizard_declines_overwrite(tmp_path: Path):
 def test_wizard_required_field_reprompts(tmp_path: Path):
     path = tmp_path / "config.yml"
     rc = sw.run_wizard(
-        input_fn=scripted([
-            "3",           # openrouter
-            "",            # key: empty -> reprompt
-            "sk-or-2",     # key: provided
-            "",            # model default
-        ]),
+        input_fn=scripted(
+            [
+                "3",
+                "",
+                "sk-or-2",
+                "",
+            ]
+        ),
         config_path=path,
         skip_verify=True,
     )
@@ -148,12 +154,9 @@ def test_wizard_unknown_backend_fails_cleanly(tmp_path: Path):
 
 
 def test_verify_config_success(monkeypatch, tmp_path: Path):
-    # Point HOME at a tmp dir with a valid config, then stub the backend.
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ryu").mkdir()
-    (tmp_path / ".ryu" / "config.yml").write_text(
-        "backend: openrouter\nmodel: test-model\nopenrouter_api_key: sk-or\n"
-    )
+    (tmp_path / ".ryu" / "config.yml").write_text("backend: openrouter\nmodel: test-model\nopenrouter_api_key: sk-or\n")
     monkeypatch.chdir(tmp_path)
 
     class FakeApi:
@@ -163,6 +166,7 @@ def test_verify_config_success(monkeypatch, tmp_path: Path):
             return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
 
     import ryu_ai.backends as backends
+
     monkeypatch.setattr(backends, "create_backend", lambda cfg: FakeApi())
     ok, msg = sw.verify_config()
     assert ok, msg
@@ -172,9 +176,7 @@ def test_verify_config_success(monkeypatch, tmp_path: Path):
 def test_verify_config_failure(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ryu").mkdir()
-    (tmp_path / ".ryu" / "config.yml").write_text(
-        "backend: openrouter\nmodel: test-model\nopenrouter_api_key: sk-or\n"
-    )
+    (tmp_path / ".ryu" / "config.yml").write_text("backend: openrouter\nmodel: test-model\nopenrouter_api_key: sk-or\n")
     monkeypatch.chdir(tmp_path)
 
     class BoomApi:
@@ -184,6 +186,7 @@ def test_verify_config_failure(monkeypatch, tmp_path: Path):
             raise RuntimeError("401 invalid key")
 
     import ryu_ai.backends as backends
+
     monkeypatch.setattr(backends, "create_backend", lambda cfg: BoomApi())
     ok, msg = sw.verify_config()
     assert not ok

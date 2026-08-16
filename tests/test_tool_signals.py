@@ -74,9 +74,6 @@ def test_empty_payload():
     assert sig.payload == ""
 
 
-# ── legacy shim (third-party plugins only) ────────────────────────────────────
-
-
 @pytest.mark.parametrize("raw,action,payload", SIGNALS)
 def test_legacy_shim_still_parses_prefixes(raw, action, payload):
     """Plugins written against the pre-v297 string contract keep working; the

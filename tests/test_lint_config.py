@@ -49,7 +49,6 @@ def test_select_is_explicit() -> None:
     """`select` must be enumerated, never left to the ruff default."""
     select = _ruff_cfg().get("lint", {}).get("select")
     assert select, "[tool.ruff.lint] select must be set explicitly"
-    # The correctness core: pyflakes + the non-stylistic pycodestyle errors.
     for required in ("F", "E4", "E7", "E9"):
         assert required in select, f"ruleset must keep {required} (real bugs)"
 
@@ -80,9 +79,7 @@ def test_venv_dirs_are_excluded() -> None:
 def test_tests_may_import_after_importorskip() -> None:
     """pytest.importorskip() forces a module-level import below the top."""
     ignores = _ruff_cfg().get("lint", {}).get("per-file-ignores", {})
-    assert "E402" in ignores.get("tests/*", []), (
-        "tests/* needs E402 ignored for the importorskip() pattern"
-    )
+    assert "E402" in ignores.get("tests/*", []), "tests/* needs E402 ignored for the importorskip() pattern"
 
 
 @pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff not installed")
@@ -96,7 +93,5 @@ def test_repo_is_ruff_clean() -> None:
         timeout=120,
     )
     assert proc.returncode == 0, (
-        "`ruff check .` must pass -- the finish tool gates commits on it.\n"
-        + (proc.stdout or "")
-        + (proc.stderr or "")
+        "`ruff check .` must pass -- the finish tool gates commits on it.\n" + (proc.stdout or "") + (proc.stderr or "")
     )

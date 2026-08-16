@@ -33,8 +33,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-# ── data model ────────────────────────────────────────────────────────────
-
 
 @dataclass(frozen=True)
 class Sub:
@@ -50,23 +48,21 @@ class Sub:
 class Command:
     """One slash command namespace."""
 
-    name: str               # canonical, no leading slash
-    group: str              # help section
-    summary: str            # one line, shown in grouped help
-    handler: str            # Ryu method name
-    usage: str = ""         # argument shape, shown in detail help
+    name: str
+    group: str
+    summary: str
+    handler: str
+    usage: str = ""
     aliases: tuple[str, ...] = ()
     subs: tuple[Sub, ...] = ()
-    detail: str = ""        # long-form prose for `/help <cmd>`
-    wants_progress: bool = False   # handler accepts progress_callback=
-    frontier: bool = False         # flagged ✦ in help — newer/experimental
+    detail: str = ""
+    wants_progress: bool = False
+    frontier: bool = False
 
     @property
     def slash(self) -> str:
         return "/" + self.name
 
-
-# ── group ordering / titles ───────────────────────────────────────────────
 
 GROUPS: list[tuple[str, str]] = [
     ("session", "Sessions & conversation"),
@@ -79,10 +75,7 @@ GROUPS: list[tuple[str, str]] = [
 ]
 
 
-# ── the registry ──────────────────────────────────────────────────────────
-
 COMMANDS: list[Command] = [
-    # ── sessions ─────────────────────────────────────────────────────
     Command(
         name="session",
         group="session",
@@ -113,8 +106,7 @@ COMMANDS: list[Command] = [
         aliases=("conversation", "conv", "convo", "history"),
         subs=(
             Sub("list", "Show saved conversations with date + summary", aliases=("ls",)),
-            Sub("restore", "Load a conversation by id", "restore <id>",
-                ("load", "open", "go")),
+            Sub("restore", "Load a conversation by id", "restore <id>", ("load", "open", "go")),
             Sub("save", "Archive the current conversation", "save [name]", ("new",)),
             Sub("rename", "Name a conversation", "rename <id> <name>", ("mv",)),
             Sub("delete", "Delete a conversation", "delete <id>", ("rm", "del")),
@@ -131,7 +123,6 @@ COMMANDS: list[Command] = [
             "nothing is lost. In the TUI, alt+c opens the conversation picker."
         ),
     ),
-    # ── context ──────────────────────────────────────────────────────
     Command(
         name="context",
         group="context",
@@ -153,7 +144,6 @@ COMMANDS: list[Command] = [
             "strip the files you are actively editing."
         ),
     ),
-    # ── models & routing ─────────────────────────────────────────────
     Command(
         name="model",
         group="model",
@@ -186,9 +176,7 @@ COMMANDS: list[Command] = [
         handler="_cmd_backend",
         usage="[<name> | list]",
         aliases=("b", "backends"),
-        subs=(
-            Sub("list", "All available backends and their auth status", aliases=("ls", "")),
-        ),
+        subs=(Sub("list", "All available backends and their auth status", aliases=("ls", "")),),
         detail=(
             "Backends: anthropic-aws, claude-code (Pro/Max OAuth), bedrock,\n"
             "google, openrouter, and `compat` — a generic OpenAI-compatible\n"
@@ -205,9 +193,7 @@ COMMANDS: list[Command] = [
         handler="_cmd_provider",
         usage="[<name> | list]",
         aliases=("p",),
-        subs=(
-            Sub("list", "Providers, endpoints, env vars, and key status", aliases=("ls", "")),
-        ),
+        subs=(Sub("list", "Providers, endpoints, env vars, and key status", aliases=("ls", "")),),
         detail=(
             "For Bedrock this is the model-ID vendor prefix (anthropic, meta…).\n"
             "For the `compat` backend this selects the base URL + API-key env\n"
@@ -272,7 +258,6 @@ COMMANDS: list[Command] = [
             "accept enum levels. `off` disables thinking entirely."
         ),
     ),
-    # ── free & cheap ─────────────────────────────────────────────────
     Command(
         name="free",
         group="free",
@@ -304,7 +289,6 @@ COMMANDS: list[Command] = [
             "runs on free tiers."
         ),
     ),
-    # ── agents ───────────────────────────────────────────────────────
     Command(
         name="drive",
         group="agent",
@@ -394,7 +378,6 @@ COMMANDS: list[Command] = [
             "config key, else the top-3 free ranked models."
         ),
     ),
-    # ── project & memory ─────────────────────────────────────────────
     Command(
         name="project",
         group="project",
@@ -443,7 +426,6 @@ COMMANDS: list[Command] = [
             "supports tool use."
         ),
     ),
-    # ── system ───────────────────────────────────────────────────────
     Command(
         name="stats",
         group="project",
@@ -599,10 +581,6 @@ COMMANDS: list[Command] = [
 ]
 
 
-# ── alias expansion: legacy/plural spellings → canonical invocation ───────
-# The value is prepended to whatever argument the user typed, so
-# `/models free` becomes `/model list free` → `/free list`… see NORMALISERS.
-
 ALIAS_EXPANSIONS: dict[str, str] = {
     "models": "model list",
     "backends": "backend list",
@@ -618,8 +596,6 @@ ALIAS_EXPANSIONS: dict[str, str] = {
     "agent": "agents",
 }
 
-# Cross-namespace redirects applied after expansion, so overlapping concepts
-# collapse onto their owning namespace instead of being implemented twice.
 NORMALISERS: list[tuple[tuple[str, ...], str]] = [
     (("model", "list", "free"), "free list"),
     (("model", "free"), "free list"),
@@ -627,9 +603,6 @@ NORMALISERS: list[tuple[tuple[str, ...], str]] = [
     (("model", "cheap"), "free cheap"),
     (("model", "list", "price"), "free cheap"),
 ]
-
-
-# ── indexes ───────────────────────────────────────────────────────────────
 
 
 def _build_index() -> dict[str, Command]:
@@ -657,16 +630,13 @@ def is_command(text: str) -> bool:
     return text.strip().startswith("/")
 
 
-# ── resolution ────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Resolution:
     """The outcome of parsing a slash line."""
 
     command: Command | None = None
     arg: str = ""
-    token: str = ""                       # what the user actually typed
+    token: str = ""
     suggestions: list[str] = field(default_factory=list)
 
     @property
@@ -689,7 +659,6 @@ def resolve(text: str) -> Resolution:
     token = parts[0].lower()
     rest = parts[1:]
 
-    # 1. alias expansion on the head token
     head = token
     if head in ALIAS_EXPANSIONS:
         expanded = ALIAS_EXPANSIONS[head].split()
@@ -697,10 +666,9 @@ def resolve(text: str) -> Resolution:
     else:
         words = [head] + rest
 
-    # 2. cross-namespace normalisation on the (cmd, sub, …) prefix
     for prefix, replacement in NORMALISERS:
         if tuple(w.lower() for w in words[: len(prefix)]) == prefix:
-            words = replacement.split() + words[len(prefix):]
+            words = replacement.split() + words[len(prefix) :]
             break
 
     cmd = _INDEX.get(words[0].lower())
@@ -750,9 +718,6 @@ def suggest(token: str, limit: int = 3, cutoff: float = 0.5) -> list[str]:
     return ["/" + n for n, _ in ranked[:limit]]
 
 
-# ── completion (TUI) ──────────────────────────────────────────────────────
-
-
 def completions(prefix: str, limit: int = 12) -> list[tuple[str, str]]:
     """Completion candidates for a partial slash line.
 
@@ -793,8 +758,6 @@ def completions(prefix: str, limit: int = 12) -> list[tuple[str, str]]:
             out.append((f"/{cmd.name} {sub.name} ", sub.summary))
     return out[:limit]
 
-
-# ── help rendering ────────────────────────────────────────────────────────
 
 _GROUP_TITLES = dict(GROUPS)
 

@@ -41,13 +41,8 @@ from typing import Any, Callable, Protocol
 
 log = logging.getLogger("ryu")
 
-# Sentinels the Driver uses to end the conversation.  Matched case-insensitively
-# anywhere in the Driver's reply.
 _ACHIEVED = re.compile(r"\[\[\s*GOAL\s+ACHIEVED\s*\]\]", re.IGNORECASE)
 _UNREACHABLE = re.compile(r"\[\[\s*GOAL\s+UNREACHABLE\s*\]\]", re.IGNORECASE)
-# Non-terminal sentinel: the Driver pushes a progress/result note up to the
-# leader without ending the loop. Everything after the marker (to end of line
-# or message) is captured as the pushed report.
 _REPORT = re.compile(r"\[\[\s*REPORT\s+TO\s+LEADER\s*\]\]\s*(.*)", re.IGNORECASE | re.DOTALL)
 
 
@@ -73,7 +68,7 @@ class DriveTurn:
     """One exchange in the auto-drive conversation."""
 
     round: int
-    speaker: str            # "driver" | "worker"
+    speaker: str
     text: str
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
@@ -83,7 +78,7 @@ class DriveResult:
     """Outcome of an auto-drive run."""
 
     goal: str
-    status: str             # "achieved" | "unreachable" | "max_rounds"
+    status: str
     rounds: int
     transcript: list[DriveTurn]
     final_driver_message: str = ""
@@ -94,8 +89,7 @@ class DriveResult:
         return self.status == "achieved"
 
     def render(self, max_chars: int = 0) -> str:
-        lines = [f"# Auto-drive transcript — status: {self.status} ({self.rounds} rounds)",
-                 f"## Goal\n{self.goal}\n"]
+        lines = [f"# Auto-drive transcript — status: {self.status} ({self.rounds} rounds)", f"## Goal\n{self.goal}\n"]
         for t in self.transcript:
             label = "DRIVER" if t.speaker == "driver" else "WORKER"
             lines.append(f"### [{label}] round {t.round}\n{t.text}\n")
@@ -191,12 +185,9 @@ class AutoDriver:
         self.on_report = on_report
         self._record_cost = record_cost
 
-        # Each side keeps its own conversation. The peer's last message is fed
-        # in as the next "user" turn, so each agent sees a coherent dialogue.
         self._driver_msgs: list[dict[str, Any]] = []
         self._worker_msgs: list[dict[str, Any]] = []
 
-    # ── public API ────────────────────────────────────────────────────
     def run(self, goal: str) -> DriveResult:
         goal = (goal or "").strip()
         transcript: list[DriveTurn] = []
@@ -204,20 +195,15 @@ class AutoDriver:
         last_worker_text = ""
         last_driver_text = ""
 
-        # Seed the Driver with the goal as its first user turn.
-        self._driver_msgs.append(
-            {"role": "user", "content": [{"type": "text", "text": _driver_label(goal)}]}
-        )
+        self._driver_msgs.append({"role": "user", "content": [{"type": "text", "text": _driver_label(goal)}]})
 
         for rnd in range(1, self.max_rounds + 1):
-            # 1) Driver speaks.
             driver_text = self._driver_says()
             last_driver_text = driver_text
             turn = DriveTurn(rnd, "driver", driver_text)
             transcript.append(turn)
             self._emit(turn)
 
-            # Non-terminal push to the supervising leader.
             report = extract_leader_report(driver_text)
             if report is not None and self.on_report is not None:
                 try:
@@ -232,19 +218,24 @@ class AutoDriver:
                 status = "unreachable"
                 break
 
-            # 2) Worker responds to the Driver's directive.
             worker_text = self._worker_says(driver_text)
             last_worker_text = worker_text
             turn = DriveTurn(rnd, "worker", worker_text)
             transcript.append(turn)
             self._emit(turn)
 
-            # 3) Feed the Worker's reply back to the Driver for the next round.
             self._driver_msgs.append(
-                {"role": "user", "content": [{"type": "text", "text":
-                    f"WORKER reply (round {rnd}):\n{worker_text}\n\n"
-                    "Evaluate against the goal, then issue your next directive "
-                    "or declare completion."}]}
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"WORKER reply (round {rnd}):\n{worker_text}\n\n"
+                            "Evaluate against the goal, then issue your next directive "
+                            "or declare completion.",
+                        }
+                    ],
+                }
             )
 
         return DriveResult(
@@ -256,18 +247,14 @@ class AutoDriver:
             final_worker_message=last_worker_text,
         )
 
-    # ── internals ─────────────────────────────────────────────────────
     def _driver_says(self) -> str:
-        resp = self.backend.send_message(
-            self._driver_msgs, system=self.driver_system, tools_override=[]
-        )
+        resp = self.backend.send_message(self._driver_msgs, system=self.driver_system, tools_override=[])
         self._cost(resp)
         text = _extract_text(resp) or "(driver produced no text)"
         self._driver_msgs.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
         return text
 
     def _worker_says(self, driver_directive: str) -> str:
-        # Real executor path: let the Worker actually run tools.
         if self.worker_agent is not None:
             try:
                 text = self.worker_agent.run_worker_turn(driver_directive)
@@ -276,13 +263,8 @@ class AutoDriver:
                 log.exception("worker_agent turn failed")
                 return f"(worker error: {e})"
 
-        # Pure-conversation path.
-        self._worker_msgs.append(
-            {"role": "user", "content": [{"type": "text", "text": driver_directive}]}
-        )
-        resp = self.backend.send_message(
-            self._worker_msgs, system=self.worker_system, tools_override=[]
-        )
+        self._worker_msgs.append({"role": "user", "content": [{"type": "text", "text": driver_directive}]})
+        resp = self.backend.send_message(self._worker_msgs, system=self.worker_system, tools_override=[])
         self._cost(resp)
         text = _extract_text(resp) or "(worker produced no text)"
         self._worker_msgs.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
@@ -327,14 +309,11 @@ class _SubAgentWorker:
                 {"name": "autovv-worker", "system_prompt": self._worker_system},
                 caller_id=None,
             )
-            # handle_tool returns "Created agent aN ...": parse the id.
             m = re.search(r"\bagent\s+(a\d+)\b", created)
             if not m:
                 return f"(failed to create worker agent: {created})"
             self._agent_id = m.group(1)
-        return self._orch.handle_tool(
-            "agent_send", {"agent_id": self._agent_id, "message": directive}, caller_id=None
-        )
+        return self._orch.handle_tool("agent_send", {"agent_id": self._agent_id, "message": directive}, caller_id=None)
 
 
 def run_auto_drive(
@@ -358,8 +337,6 @@ def run_auto_drive(
         on_turn: per-turn UI callback.
         transcript_path: if given, the full transcript is written here.
     """
-    # Prefer operator-editable prompt templates from config; fall back to the
-    # built-in defaults when a project ships no override.
     cfg = getattr(ryu, "config", None)
     driver_system = (getattr(cfg, "driver_prompt_template", "") or "").strip() or None
     worker_system = (getattr(cfg, "worker_prompt_template", "") or "").strip() or None

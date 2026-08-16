@@ -29,21 +29,15 @@ class Provider:
     default_model: str
     label: str = ""
     aliases: dict[str, str] = field(default_factory=dict)
-    # Rough $/1M tokens for the default model — routing hint, not billing.
     price_in: float = 0.0
     price_out: float = 0.0
     tools: bool = True
     needs_key: bool = True
-    # How to get access cheaply/freely, shown by `/provider list`.
     access: str = ""
     notes: str = ""
 
 
 PROVIDERS: dict[str, Provider] = {
-    # ── Moonshot / Kimi ───────────────────────────────────────────────
-    # Kimi's selling point for a harness like ryu is long-context agentic
-    # coding at roughly an order of magnitude under Claude pricing, with
-    # native tool-calling that actually holds up over multi-step loops.
     "moonshot": Provider(
         name="moonshot",
         label="Moonshot AI (Kimi)",
@@ -77,7 +71,6 @@ PROVIDERS: dict[str, Provider] = {
         price_out=2.50,
         access="Same keys as `moonshot`, mainland-China routing.",
     ),
-    # ── DeepSeek ──────────────────────────────────────────────────────
     "deepseek": Provider(
         name="deepseek",
         label="DeepSeek",
@@ -93,7 +86,6 @@ PROVIDERS: dict[str, Provider] = {
             "competent tool-caller available."
         ),
     ),
-    # ── Z.ai / GLM ────────────────────────────────────────────────────
     "zai": Provider(
         name="zai",
         label="Z.ai (GLM)",
@@ -110,7 +102,6 @@ PROVIDERS: dict[str, Provider] = {
             "have historically been free."
         ),
     ),
-    # ── Fast-inference silicon ────────────────────────────────────────
     "groq": Provider(
         name="groq",
         label="Groq",
@@ -170,7 +161,6 @@ PROVIDERS: dict[str, Provider] = {
         price_out=1.70,
         access="Signup credit; broad open-weight catalogue.",
     ),
-    # ── Other frontier labs ───────────────────────────────────────────
     "xai": Provider(
         name="xai",
         label="xAI (Grok)",
@@ -200,7 +190,6 @@ PROVIDERS: dict[str, Provider] = {
         price_in=2.5,
         price_out=10.0,
     ),
-    # ── Local / self-hosted: the actually-free option ─────────────────
     "ollama": Provider(
         name="ollama",
         label="Ollama (local)",
@@ -240,7 +229,6 @@ PROVIDERS: dict[str, Provider] = {
     ),
 }
 
-# Convenience spellings.
 PROVIDER_ALIASES: dict[str, str] = {
     "kimi": "moonshot",
     "moonshotai": "moonshot",
@@ -282,6 +270,7 @@ def format_provider_table(active: str = "", key_lookup=None) -> str:
     import os
 
     if key_lookup is None:
+
         def key_lookup(env: str) -> bool:
             return bool(os.environ.get(env, ""))
 

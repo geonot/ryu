@@ -42,17 +42,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-# Payload keys that live in the per-conversation file rather than the index.
 _HEAVY = ("messages", "scrollback")
 
-# Bound on persisted render records — mirrors the old scrollback cap so a
-# runaway session cannot produce an unopenable archive entry.
 MAX_RECORDS = 400
 
 
 def _now() -> str:
-    # Millisecond precision: two saves inside the same second must not tie,
-    # or "newest first" ordering becomes arbitrary.
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
@@ -154,7 +149,6 @@ def derive_summary(messages: list[dict[str, Any]], scrollback: list[Any]) -> str
             if isinstance(rec, dict) and rec.get("kind") == "message" and rec.get("role") == "user":
                 text = str(rec.get("content", ""))
                 break
-    # Tool-result envelopes and steering markers make for useless summaries.
     text = re.sub(r"\s+", " ", str(text)).strip()
     text = re.sub(r"^\[(steering|progress)\]\s*", "", text)
     if len(text) > 72:
@@ -175,7 +169,6 @@ class ConversationStore:
         self.root = Path(root)
         self.index_path = self.root / "index.json"
 
-    # ── storage plumbing ────────────────────────────────────────────────
     def _ensure_dir(self) -> bool:
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -194,7 +187,6 @@ class ConversationStore:
         out: dict[str, ConversationMeta] = {}
         for entry in raw.get("conversations", []):
             try:
-                # Tolerate forward/backward schema drift: keep only known fields.
                 allowed = {k: entry[k] for k in ConversationMeta.__annotations__ if k in entry}
                 meta = ConversationMeta(**allowed)
                 out[meta.id] = meta
@@ -210,7 +202,7 @@ class ConversationStore:
         tmp = self.index_path.with_suffix(".json.tmp")
         try:
             tmp.write_text(json.dumps(payload, indent=2, default=str))
-            tmp.replace(self.index_path)  # atomic: never leave a torn index
+            tmp.replace(self.index_path)
         except Exception:
             try:
                 tmp.unlink()
@@ -225,7 +217,6 @@ class ConversationStore:
                 used.add(int(key))
             except (TypeError, ValueError):
                 continue
-        # Orphaned payloads (index lost, files present) must not be overwritten.
         try:
             for path in self.root.glob("*.json"):
                 if path.name == "index.json":
@@ -241,7 +232,6 @@ class ConversationStore:
             n += 1
         return str(n)
 
-    # ── public API ──────────────────────────────────────────────────────
     def list(self) -> list[ConversationMeta]:
         """All conversations, newest first. Reads only the index."""
         return sorted(self._read_index().values(), key=_sort_key, reverse=True)
@@ -303,8 +293,6 @@ class ConversationStore:
         try:
             path = self._payload_path(meta.id)
             tmp = path.with_suffix(".json.tmp")
-            # default=str so live widget backrefs / non-JSON values degrade to
-            # text instead of aborting the whole write.
             tmp.write_text(json.dumps(payload, default=str))
             tmp.replace(path)
         except Exception:
@@ -322,11 +310,7 @@ class ConversationStore:
         except Exception:
             return None
         try:
-            allowed = {
-                k: raw.get("meta", {})[k]
-                for k in ConversationMeta.__annotations__
-                if k in raw.get("meta", {})
-            }
+            allowed = {k: raw.get("meta", {})[k] for k in ConversationMeta.__annotations__ if k in raw.get("meta", {})}
             loaded_meta = ConversationMeta(**allowed)
         except Exception:
             loaded_meta = meta or ConversationMeta(id=target, created_at=_now(), updated_at=_now())
@@ -362,7 +346,6 @@ class ConversationStore:
         entries = self.list()
         return entries[0] if entries else None
 
-    # ── migration ───────────────────────────────────────────────────────
     def import_legacy_scrollback(self, legacy_dir: Path) -> str | None:
         """Fold a pre-archive ``scrollback/session_0.json`` into the store.
 
@@ -372,10 +355,6 @@ class ConversationStore:
         path = Path(legacy_dir) / "session_0.json"
         if not path.exists():
             return None
-        # Idempotence guard. Renaming the source is not sufficient on its own:
-        # an older Ryu build still running in another terminal rewrites
-        # session_0.json on its 30s autosave timer, which would otherwise make
-        # every startup import "new" history and pile up duplicates.
         marker = Path(legacy_dir) / ".imported"
         if marker.exists():
             return None

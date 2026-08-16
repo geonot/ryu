@@ -61,9 +61,6 @@ def _google() -> GoogleBackend:
     return GoogleBackend.__new__(GoogleBackend)
 
 
-# ── the tiktoken path ─────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("make", [_openrouter, _google], ids=["openrouter", "google"])
 def test_estimate_matches_tiktoken_exactly(make) -> None:
     """Both backends must return the encoder's count, not the heuristic."""
@@ -101,9 +98,6 @@ def test_encoder_is_cached_across_calls() -> None:
 
 def test_empty_messages_count_is_small() -> None:
     assert _openrouter().count_tokens_estimate([]) < 10
-
-
-# ── the fallback path ─────────────────────────────────────────────────────
 
 
 @pytest.fixture

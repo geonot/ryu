@@ -12,7 +12,6 @@ import pytest
 
 from ryu_ai.redact import has_secret, redact, redact_obj
 
-# Realistic shapes. None of these are real credentials.
 SECRETS = [
     ("github_pat", "git push https://github_pat_11BL2CGTA0kABCDEFGH1234567890abcdefXYZ@github.com/a/b"),
     ("github_token", "gh_auth ghp_ABCDEFGHIJKLMNOP1234567890abcd"),
@@ -28,17 +27,15 @@ SECRETS = [
     ("jwt", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K"),
 ]
 
-# Things that merely LOOK secret-ish and must survive: the audit trail is
-# useless if ordinary work gets shredded.
 INNOCENT = [
     "git commit -m 'fix the token parser'",
     "ls -la /home/user/project",
     "def redact(text: str) -> str: return text",
     "grep -rn 'password' --include=*.py .",
-    "abcdef1234567890abcdef1234567890abcdef12",     # a git sha
-    "550e8400-e29b-41d4-a716-446655440000",          # a uuid
+    "abcdef1234567890abcdef1234567890abcdef12",
+    "550e8400-e29b-41d4-a716-446655440000",
     "https://example.com/path?q=search&page=2",
-    "SECRET_KEY_NAME",                               # a bare name, no value
+    "SECRET_KEY_NAME",
 ]
 
 
@@ -46,7 +43,6 @@ INNOCENT = [
 def test_known_credential_shapes_are_redacted(label, text):
     out = redact(text)
     assert "<redacted:" in out, f"{label} not redacted: {out}"
-    # The literal secret must be gone, but surrounding context should remain.
     assert has_secret(text)
     assert not has_secret(out)
 
@@ -92,8 +88,6 @@ def test_redact_preserves_non_string_scalars():
     assert redact_obj({"n": 1, "b": True, "z": None}) == {"n": 1, "b": True, "z": None}
 
 
-# ── the audit log itself ──────────────────────────────────────────────────────
-
 def _last_entry(path):
     return json.loads(path.read_text().strip().splitlines()[-1])
 
@@ -116,7 +110,6 @@ def test_secrets_never_reach_the_audit_log(tmp_path):
     raw = (tmp_path / "audit.log").read_text()
     assert pat not in raw, "credential round-tripped into the audit log"
     assert "<redacted:github_pat>" in raw
-    # ...in the result preview too, not just the input.
     entry = _last_entry(tmp_path / "audit.log")
     assert pat not in entry["result_preview"]
 
@@ -126,9 +119,8 @@ def test_audit_entries_carry_session_and_origin(tmp_path):
     te = _executor(tmp_path)
     te.exec_tool({"name": "bash", "input": {"command": "echo hi"}})
     entry = _last_entry(tmp_path / "audit.log")
-    assert entry["origin"] == "test"          # we are under pytest
+    assert entry["origin"] == "test"
     assert entry["session"]
-    # Same executor => same session id across calls.
     te.exec_tool({"name": "bash", "input": {"command": "echo hi2"}})
     assert _last_entry(tmp_path / "audit.log")["session"] == entry["session"]
 

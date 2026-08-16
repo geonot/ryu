@@ -13,7 +13,6 @@ import json
 from ryu_ai.memory import MemoryStore, _content_tokens, _stem
 from ryu_ai.metadata import MetadataStore
 
-# ── stemming / tokenization ─────────────────────────────────────────────────
 
 class TestStemming:
     def test_plurals_and_gerunds_unify(self):
@@ -26,8 +25,6 @@ class TestStemming:
         assert "the" not in toks and "is" not in toks and "a" not in toks
         assert "system" in toks
 
-
-# ── structured entries + salience ───────────────────────────────────────────
 
 class TestStructuredMemory:
     def test_kind_and_tags_persist(self, tmp_path):
@@ -47,21 +44,18 @@ class TestStructuredMemory:
         ms = MemoryStore(tmp_path)
         ms.set("trivia", "the mascot is a dragon", kind="fact", confidence=0.5)
         ms.set("arch", "services talk over gRPC not REST", kind="decision", confidence=0.95)
-        section = ms.build_prompt_section()  # no query → pure salience
-        # decision should appear before the fact
+        section = ms.build_prompt_section()
         assert section.index("arch") < section.index("trivia")
 
     def test_set_preserves_unspecified_fields(self, tmp_path):
         ms = MemoryStore(tmp_path)
         ms.set("k", "v1", kind="pitfall", tags=["a"])
-        ms.set("k", "v2")  # update value only
+        ms.set("k", "v2")
         e = ms.entry("k")
         assert e.value == "v2"
         assert e.kind == "pitfall"
         assert e.tags == ["a"]
 
-
-# ── relevance search ─────────────────────────────────────────────────────────
 
 class TestRelevanceSearch:
     def test_search_finds_lexical_match(self, tmp_path):
@@ -86,15 +80,12 @@ class TestRelevanceSearch:
         assert ms.entry("auth").access_count > before
 
 
-# ── token-budgeted injection ─────────────────────────────────────────────────
-
 class TestBudgetedInjection:
     def test_budget_limits_entries(self, tmp_path):
         ms = MemoryStore(tmp_path)
         for i in range(40):
             ms.set(f"fact{i}", f"some moderately long factual statement number {i} " * 3, kind="fact")
         section = ms.build_prompt_section(token_budget=120)
-        # Should be far fewer than 40 lines given the tiny budget.
         body_lines = [ln for ln in section.splitlines() if ln.startswith("- ")]
         assert 0 < len(body_lines) < 40
 
@@ -120,14 +111,16 @@ class TestBudgetedInjection:
         assert ms.build_prompt_section("anything") == ""
 
 
-# ── backward compatibility ───────────────────────────────────────────────────
-
 class TestBackwardCompat:
     def test_loads_legacy_flat_schema(self, tmp_path):
         path = tmp_path / "memory.json"
-        path.write_text(json.dumps({
-            "style": {"value": "concise python", "ts": "2024-01-01T00:00:00+00:00"},
-        }))
+        path.write_text(
+            json.dumps(
+                {
+                    "style": {"value": "concise python", "ts": "2024-01-01T00:00:00+00:00"},
+                }
+            )
+        )
         ms = MemoryStore(tmp_path)
         assert ms.entry("style") is not None
         assert "concise python" in ms.get("style")
@@ -146,8 +139,6 @@ class TestBackwardCompat:
         assert e.kind == "convention" and e.tags == ["t"]
 
 
-# ── consolidation / capture ──────────────────────────────────────────────────
-
 class TestConsolidation:
     def test_consolidate_merges_near_duplicates(self, tmp_path):
         ms = MemoryStore(tmp_path)
@@ -164,14 +155,10 @@ class TestConsolidation:
         assert len(ms) == 1
 
 
-# ── metadata store ───────────────────────────────────────────────────────────
-
 class TestMetadataStore:
     def test_legacy_flat_load_and_categorize(self, tmp_path):
         (tmp_path / ".ryu").mkdir()
-        (tmp_path / ".ryu" / "metadata.json").write_text(
-            json.dumps({"name": "ryu", "language": "python"})
-        )
+        (tmp_path / ".ryu" / "metadata.json").write_text(json.dumps({"name": "ryu", "language": "python"}))
         m = MetadataStore(tmp_path)
         section = m.build_prompt_section()
         assert "identity" in section and "name=ryu" in section

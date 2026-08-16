@@ -22,7 +22,6 @@ from ryu_ai.backends import (
 )
 
 
-# ── Anthropic -> OpenAI message conversion ────────────────────────────────
 def test_openai_format_plain_user_and_assistant():
     messages = [
         {"role": "user", "content": [{"type": "text", "text": "hi"}]},
@@ -47,7 +46,6 @@ def test_openai_format_tool_use_becomes_tool_calls():
     assistant = out[0]
     assert assistant["tool_calls"][0]["id"] == "tc1"
     assert assistant["tool_calls"][0]["function"]["name"] == "bash"
-    # arguments are JSON-encoded
     assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"command": "ls"}
 
 
@@ -72,7 +70,6 @@ def test_openai_format_tools_schema():
     assert out[0]["function"]["parameters"] == {"type": "object"}
 
 
-# ── OpenAI response -> ryu format ─────────────────────────────────────────
 def _fake_openai_response(content=None, tool_calls=None, finish_reason="stop", usage=None):
     msg = SimpleNamespace(content=content, tool_calls=tool_calls)
     choice = SimpleNamespace(message=msg, finish_reason=finish_reason)
@@ -114,13 +111,8 @@ def test_openai_response_malformed_tool_args_default_empty():
     assert out["content"][0]["input"] == {}
 
 
-# ── Anthropic -> Bedrock Converse conversion ──────────────────────────────
 def test_to_bedrock_messages_text():
-    # _DummyBedrock binds the conversion methods without running __init__
-    # (which would require boto3 + AWS credentials).
-    out = _DummyBedrock()._to_bedrock_messages(
-        [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
-    )
+    out = _DummyBedrock()._to_bedrock_messages([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
     assert out == [{"role": "user", "content": [{"text": "hi"}]}]
 
 
@@ -138,10 +130,8 @@ def test_to_bedrock_tool_use_and_result_roundtrip():
         },
     ]
     out = bed._to_bedrock_messages(anthropic_msgs)
-    # assistant toolUse
     assert out[1]["content"][0]["toolUse"]["toolUseId"] == "t1"
     assert out[1]["content"][0]["toolUse"]["name"] == "bash"
-    # user toolResult
     assert out[2]["content"][0]["toolResult"]["toolUseId"] == "t1"
 
 
@@ -152,10 +142,7 @@ def test_validate_bedrock_tool_pairs_drops_orphan_use():
         {"role": "user", "content": [{"text": "no matching result"}]},
     ]
     out = bed._validate_bedrock_tool_pairs(bedrock_msgs)
-    assert all(
-        not any("toolUse" in b for b in m.get("content", []))
-        for m in out
-    )
+    assert all(not any("toolUse" in b for b in m.get("content", [])) for m in out)
 
 
 class _DummyBedrock:
@@ -165,7 +152,6 @@ class _DummyBedrock:
     _validate_bedrock_tool_pairs = BedrockBackend._validate_bedrock_tool_pairs
 
 
-# ── AnthropicAWS response -> ryu format (usage + cost) ────────────────────
 class _DummyAnthropicAWS:
     """Bind _to_ryu_response without constructing the SDK-backed backend
     (which requires the optional ``anthropic`` package + API key + workspace)."""
@@ -197,24 +183,19 @@ def test_anthropic_aws_usage_extracted():
         cache_read_input_tokens=0,
         cache_creation_input_tokens=0,
     )
-    resp = _fake_anthropic_response(
-        [SimpleNamespace(type="text", text="x")], usage=usage
-    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-4-6")
     assert out["usage"] == {"input_tokens": 1000, "output_tokens": 200}
 
 
 def test_anthropic_aws_cost_computed_from_pricing():
-    # sonnet: input $3/M, output $15/M  ->  1M in + 1M out = $3 + $15 = $18
     usage = SimpleNamespace(
         input_tokens=1_000_000,
         output_tokens=1_000_000,
         cache_read_input_tokens=0,
         cache_creation_input_tokens=0,
     )
-    resp = _fake_anthropic_response(
-        [SimpleNamespace(type="text", text="x")], usage=usage
-    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-4-6")
     assert out["cost"]["total_cost"] == 18.0
     assert out["cost"]["input_cost"] == 3.0
@@ -223,11 +204,12 @@ def test_anthropic_aws_cost_computed_from_pricing():
 
 def test_anthropic_aws_pricing_key_strips_geo_prefix():
     usage = SimpleNamespace(
-        input_tokens=1_000_000, output_tokens=0,
-        cache_read_input_tokens=0, cache_creation_input_tokens=0,
+        input_tokens=1_000_000,
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
     )
     resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
-    # model carries a geo/provider prefix that must be stripped for pricing lookup
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "us.anthropic/claude-sonnet-4-6")
     assert out["cost"]["input_cost"] == 3.0
 
@@ -235,14 +217,9 @@ def test_anthropic_aws_pricing_key_strips_geo_prefix():
 def test_anthropic_aws_count_tokens_uses_native_api():
     """count_tokens delegates to client.messages.count_tokens and returns
     input_tokens; failures fall back to None (advisory, never fatal)."""
-    aws = object.__new__(AnthropicAWSBackend)  # skip SDK-dependent __init__
+    aws = object.__new__(AnthropicAWSBackend)
     aws.config = SimpleNamespace(model="claude-sonnet-4-6", tools=[])
-    aws.client = SimpleNamespace(
-        messages=SimpleNamespace(
-            count_tokens=lambda **kw: SimpleNamespace(input_tokens=777)
-        )
-    )
-    # bind _resolve_model (pure)
+    aws.client = SimpleNamespace(messages=SimpleNamespace(count_tokens=lambda **kw: SimpleNamespace(input_tokens=777)))
     aws._resolve_model = AnthropicAWSBackend._resolve_model.__get__(aws)
     n = AnthropicAWSBackend.count_tokens(aws, [{"role": "user", "content": "hi"}])
     assert n == 777
@@ -267,16 +244,17 @@ def test_anthropic_aws_count_tokens_empty_is_zero():
 
 def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
     usage = SimpleNamespace(
-        input_tokens=10, output_tokens=5,
-        cache_read_input_tokens=0, cache_creation_input_tokens=0,
+        input_tokens=10,
+        output_tokens=5,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
     )
     resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "totally-unknown-model")
     assert out["usage"] == {"input_tokens": 10, "output_tokens": 5}
-    assert "cost" not in out  # no pricing entry -> no cost block
+    assert "cost" not in out
 
 
-# ── prompt-cache breakpoints ──────────────────────────────────────────────
 def test_system_to_text_flattens_structured_blocks():
     blocks = [
         {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
@@ -295,7 +273,6 @@ def test_split_system_separates_stable_and_volatile():
     stable, volatile = AnthropicAWSBackend._split_system(blocks)
     assert stable == "stable"
     assert volatile == "volatile"
-    # plain string is entirely stable
     assert AnthropicAWSBackend._split_system("all") == ("all", "")
 
 
@@ -305,7 +282,6 @@ def test_tools_cache_breakpoint_marks_last_tool_only():
     assert "cache_control" not in out[0]
     assert "cache_control" not in out[1]
     assert out[-1]["cache_control"] == {"type": "ephemeral"}
-    # original list is not mutated
     assert "cache_control" not in tools[-1]
 
 
@@ -313,15 +289,16 @@ def test_message_cache_breakpoint_marks_last_block_of_last_message():
     messages = [
         {"role": "user", "content": [{"type": "text", "text": "hi"}]},
         {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
-        {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "t1", "content": "done"},
-        ]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "done"},
+            ],
+        },
     ]
     out = AnthropicAWSBackend._with_message_cache_breakpoint(messages)
-    # only the final block of the final message is marked
     assert out[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in out[0]["content"][0]
-    # original not mutated
     assert "cache_control" not in messages[-1]["content"][-1]
 
 
@@ -334,7 +311,6 @@ def test_message_cache_breakpoint_normalises_string_content():
     assert block["cache_control"] == {"type": "ephemeral"}
 
 
-# ── ClaudeCode (Pro/Max subscription) backend ─────────────────────────────
 def _claude_code_stub(subscription_type="max"):
     """A ClaudeCodeBackend with no SDK/network/credentials behind it.
 
@@ -350,7 +326,7 @@ def _claude_code_stub(subscription_type="max"):
 def test_claude_code_resolves_aliases_from_its_own_table():
     be = _claude_code_stub()
     assert be._resolve_model() == "claude-opus-5"
-    be.config.model = "claude-sonnet-4-6"  # raw ids pass through untouched
+    be.config.model = "claude-sonnet-4-6"
     assert be._resolve_model() == "claude-sonnet-4-6"
 
 
@@ -363,8 +339,6 @@ def test_claude_code_prepends_identity_block():
         cache_on=True,
     )
     assert blocks[0] == {"type": "text", "text": ClaudeCodeBackend.IDENTITY}
-    # identity carries no breakpoint of its own — the following stable block's
-    # breakpoint already covers it, keeping us inside the 4-breakpoint budget
     assert "cache_control" not in blocks[0]
     assert blocks[1]["text"] == "RYU PROMPT"
     assert blocks[1]["cache_control"] == {"type": "ephemeral"}
@@ -372,9 +346,7 @@ def test_claude_code_prepends_identity_block():
 
 def test_claude_code_identity_present_even_without_a_system_prompt():
     be = _claude_code_stub()
-    assert be._system_param(None, cache_on=True) == [
-        {"type": "text", "text": ClaudeCodeBackend.IDENTITY}
-    ]
+    assert be._system_param(None, cache_on=True) == [{"type": "text", "text": ClaudeCodeBackend.IDENTITY}]
 
 
 def test_claude_code_strips_cache_markers_when_caching_disabled():
@@ -399,15 +371,16 @@ def test_claude_code_reports_usage_at_zero_cost():
     """Subscription usage is flat-rate: tokens are reported, cost is not."""
     be = _claude_code_stub()
     usage = SimpleNamespace(
-        input_tokens=100, output_tokens=20,
-        cache_read_input_tokens=900, cache_creation_input_tokens=5,
+        input_tokens=100,
+        output_tokens=20,
+        cache_read_input_tokens=900,
+        cache_creation_input_tokens=5,
     )
     resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
     out = be._to_ryu_response(resp, "claude-opus-5")
     assert out["usage"] == {"input_tokens": 100, "output_tokens": 20}
     assert out["cost"]["total_cost"] == 0.0
     assert out["cost"]["billing"] == "claude-max"
-    # cache counts still surface — they drive how fast the plan window burns
     assert out["cost"]["cache_read"] == 900
     assert out["cost"]["cache_write"] == 5
 
@@ -426,6 +399,7 @@ def test_claude_code_rate_limit_wait_reads_retry_after():
 
 def test_claude_code_rate_limit_wait_reads_unified_reset():
     import time as _t
+
     exc = _rate_limit_error({"anthropic-ratelimit-unified-reset": str(int(_t.time()) + 300)})
     wait = ClaudeCodeBackend._rate_limit_wait(exc)
     assert 250 < wait <= 300
@@ -439,7 +413,6 @@ def test_claude_code_rate_limit_wait_none_without_headers():
 def test_claude_code_retries_a_short_rate_limit():
     be = _claude_code_stub()
     assert be._should_retry_rate_limit(_rate_limit_error({"retry-after": "5"}), 0) is True
-    # unknown reset -> assume transient and retry
     assert be._should_retry_rate_limit(_rate_limit_error({}), 0) is True
 
 

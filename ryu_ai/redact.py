@@ -30,50 +30,39 @@ from __future__ import annotations
 import re
 from typing import Any
 
-#: (label, compiled pattern). Order matters only for readability; every
-#: pattern is applied. Patterns match the SECRET ITSELF so surrounding context
-#: (the command that used it) survives in the log.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    # ── version-control / CI tokens ───────────────────────────────────
     ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
     ("github_token", re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}")),
     ("gitlab_token", re.compile(r"glpat-[A-Za-z0-9_\-]{16,}")),
-    # ── model providers ───────────────────────────────────────────────
-    # sk-ant-… before the generic sk-… so the specific label wins.
     ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{16,}")),
     ("openrouter_key", re.compile(r"sk-or-v?\d*-?[A-Za-z0-9_\-]{16,}")),
     ("openai_key", re.compile(r"sk-(?:proj-)?[A-Za-z0-9_\-]{20,}")),
     ("google_key", re.compile(r"AIza[A-Za-z0-9_\-]{30,}")),
     ("hf_token", re.compile(r"hf_[A-Za-z0-9]{20,}")),
-    # ── cloud ─────────────────────────────────────────────────────────
     ("aws_access_key", re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}")),
     ("slack_token", re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}")),
     ("stripe_key", re.compile(r"[sr]k_(?:live|test)_[A-Za-z0-9]{16,}")),
     ("npm_token", re.compile(r"npm_[A-Za-z0-9]{30,}")),
-    # ── generic shapes ────────────────────────────────────────────────
     ("jwt", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    ("private_key", re.compile(
-        r"-----BEGIN[ A-Z]*PRIVATE KEY-----.*?-----END[ A-Z]*PRIVATE KEY-----",
-        re.DOTALL,
-    )),
-    # `Authorization: Bearer <tok>` / `-H "authorization: token <tok>"`.
-    # Keeps the header name, drops the credential.
-    ("auth_header", re.compile(
-        r"(?i)(authorization\s*[:=]\s*)(?:bearer|token|basic)?\s*[A-Za-z0-9_\-\.=/+]{16,}"
-    )),
-    # KEY=value / KEY: value where the NAME says secret. Value may be quoted.
-    # The negative lookahead stops the marker we just wrote from matching as a
-    # value on a second pass — without it, redaction is not idempotent and
-    # `has_secret()` reports a false positive on an already-clean file.
-    ("env_secret", re.compile(
-        r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)[A-Z0-9_]*)"
-        r"(\s*[:=]\s*)"
-        r"(?!\"?<redacted:)"
-        r"(\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
-    )),
+    (
+        "private_key",
+        re.compile(
+            r"-----BEGIN[ A-Z]*PRIVATE KEY-----.*?-----END[ A-Z]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+    ),
+    ("auth_header", re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|token|basic)?\s*[A-Za-z0-9_\-\.=/+]{16,}")),
+    (
+        "env_secret",
+        re.compile(
+            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)[A-Z0-9_]*)"
+            r"(\s*[:=]\s*)"
+            r"(?!\"?<redacted:)"
+            r"(\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
+        ),
+    ),
 ]
 
-#: Substituted when redaction itself fails — fail closed, never leak.
 _FAILSAFE = "<redacted:error>"
 
 

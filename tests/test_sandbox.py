@@ -28,13 +28,9 @@ def _policy(tmp_path, mode="jail", **kw) -> SandboxPolicy:
     )
 
 
-# ── path extraction ───────────────────────────────────────────────────────
-
 def test_write_paths_edit_tool_mutating_vs_view():
-    assert write_paths_of("str_replace_based_edit_tool",
-                          {"command": "create", "path": "/x"}) == ["/x"]
-    assert write_paths_of("str_replace_based_edit_tool",
-                          {"command": "view", "path": "/x"}) == []
+    assert write_paths_of("str_replace_based_edit_tool", {"command": "create", "path": "/x"}) == ["/x"]
+    assert write_paths_of("str_replace_based_edit_tool", {"command": "view", "path": "/x"}) == []
 
 
 def test_write_paths_multi_file_edit():
@@ -52,18 +48,13 @@ def test_write_paths_apply_patch_targets():
 
 
 def test_read_paths_multi_file_read_and_view():
-    assert read_paths_of("multi_file_read",
-                         {"files": [{"path": "/a"}, {"path": "/b"}]}) == ["/a", "/b"]
-    assert read_paths_of("str_replace_based_edit_tool",
-                         {"command": "view", "path": "/a"}) == ["/a"]
+    assert read_paths_of("multi_file_read", {"files": [{"path": "/a"}, {"path": "/b"}]}) == ["/a", "/b"]
+    assert read_paths_of("str_replace_based_edit_tool", {"command": "view", "path": "/a"}) == ["/a"]
 
-
-# ── write jail ────────────────────────────────────────────────────────────
 
 def test_off_mode_is_a_total_noop(tmp_path):
     sb = _policy(tmp_path, mode="off")
-    assert sb.gate("str_replace_based_edit_tool",
-                   {"command": "create", "path": "/etc/passwd"}) is None
+    assert sb.gate("str_replace_based_edit_tool", {"command": "create", "path": "/etc/passwd"}) is None
     assert sb.wrap_bash("rm -rf /") == ("rm -rf /", "")
 
 
@@ -71,17 +62,14 @@ def test_jail_allows_writes_inside_project_and_data_root(tmp_path):
     sb = _policy(tmp_path)
     assert sb.write_allowed(str(tmp_path / "src" / "x.py"))
     assert sb.write_allowed(str(tmp_path / ".ryu" / "tasks" / "1.task"))
-    assert sb.gate("multi_file_edit",
-                   {"edits": [{"path": str(tmp_path / "a.py")}]}) is None
+    assert sb.gate("multi_file_edit", {"edits": [{"path": str(tmp_path / "a.py")}]}) is None
 
 
 def test_jail_denies_writes_outside_project(tmp_path):
     sb = _policy(tmp_path)
-    denial = sb.gate("str_replace_based_edit_tool",
-                     {"command": "create", "path": "/etc/cron.d/evil"})
+    denial = sb.gate("str_replace_based_edit_tool", {"command": "create", "path": "/etc/cron.d/evil"})
     assert denial is not None and "sandbox denied write" in denial
-    denial = sb.gate("multi_file_edit",
-                     {"edits": [{"path": str(Path.home() / ".bashrc")}]})
+    denial = sb.gate("multi_file_edit", {"edits": [{"path": str(Path.home() / ".bashrc")}]})
     assert denial is not None
 
 
@@ -114,38 +102,27 @@ def test_apply_patch_targets_are_jailed(tmp_path):
     assert denial is not None
 
 
-# ── secret read denial ────────────────────────────────────────────────────
-
 def test_jail_denies_secret_reads(tmp_path):
     sb = _policy(tmp_path)
     home = Path.home()
-    for secret in (home / ".ssh" / "id_rsa",
-                   home / ".aws" / "credentials",
-                   home / ".kube" / "config"):
+    for secret in (home / ".ssh" / "id_rsa", home / ".aws" / "credentials", home / ".kube" / "config"):
         denial = sb.gate("multi_file_read", {"files": [{"path": str(secret)}]})
         assert denial is not None and "secret" in denial, secret
 
 
 def test_jail_allows_normal_reads(tmp_path):
     sb = _policy(tmp_path)
-    assert sb.gate("multi_file_read",
-                   {"files": [{"path": str(tmp_path / "README.md")}]}) is None
-    # reads OUTSIDE the project are fine (only writes are jailed) as long
-    # as they are not secrets
-    assert sb.gate("multi_file_read",
-                   {"files": [{"path": "/etc/hostname"}]}) is None
+    assert sb.gate("multi_file_read", {"files": [{"path": str(tmp_path / "README.md")}]}) is None
+    assert sb.gate("multi_file_read", {"files": [{"path": "/etc/hostname"}]}) is None
 
 
 def test_read_tools_all_covered(tmp_path):
     sb = _policy(tmp_path)
     secret = str(Path.home() / ".ssh" / "id_ed25519")
-    assert sb.gate("str_replace_based_edit_tool",
-                   {"command": "view", "path": secret}) is not None
+    assert sb.gate("str_replace_based_edit_tool", {"command": "view", "path": secret}) is not None
     assert sb.gate("file_overview", {"path": secret}) is not None
     assert sb.gate("diff_files", {"path_a": secret}) is not None
 
-
-# ── tier 2: bash wrapping ─────────────────────────────────────────────────
 
 def test_bwrap_command_shape(tmp_path):
     sb = _policy(tmp_path)
@@ -172,6 +149,7 @@ def test_seatbelt_profile_confines_writes(tmp_path):
 
 def test_wrap_bash_degrades_loudly_without_wrapper(tmp_path, monkeypatch):
     import ryu_ai.sandbox as sbmod
+
     monkeypatch.setattr(sbmod.shutil, "which", lambda name: None)
     sb = _policy(tmp_path)
     cmd, notice = sb.wrap_bash("echo hi")
@@ -181,14 +159,12 @@ def test_wrap_bash_degrades_loudly_without_wrapper(tmp_path, monkeypatch):
 
 def test_wrap_bash_prefers_bwrap(tmp_path, monkeypatch):
     import ryu_ai.sandbox as sbmod
-    monkeypatch.setattr(sbmod.shutil, "which",
-                        lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
+
+    monkeypatch.setattr(sbmod.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
     sb = _policy(tmp_path)
     cmd, notice = sb.wrap_bash("echo hi")
     assert cmd.startswith("bwrap ") and notice == ""
 
-
-# ── tier 3: docker ────────────────────────────────────────────────────────
 
 def test_docker_command_shape(tmp_path):
     sb = _policy(tmp_path, mode="docker", docker_image="alpine:3")
@@ -207,13 +183,11 @@ def test_docker_network_none(tmp_path):
     assert "--network none" in cmd
 
 
-# ── config + choke point integration ──────────────────────────────────────
-
 def test_from_config_defaults_off():
     sb = SandboxPolicy.from_config(SimpleNamespace())
     assert sb.mode == "off"
     sb2 = SandboxPolicy.from_config(SimpleNamespace(sandbox_mode="chroot"))
-    assert sb2.mode == "off"  # unknown mode degrades to off
+    assert sb2.mode == "off"
 
 
 def _make_executor(tmp_path, sandbox_mode: str):
@@ -240,12 +214,13 @@ def test_exec_tool_jail_denies_outside_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     te = _make_executor(tmp_path, "jail")
     te.sandbox.project_root = tmp_path
-    out = te.exec_tool({
-        "name": "str_replace_based_edit_tool",
-        "input": {"command": "create", "path": "/tmp/escape-attempt.txt",
-                  "file_text": "x"},
-        "id": "t1",
-    })
+    out = te.exec_tool(
+        {
+            "name": "str_replace_based_edit_tool",
+            "input": {"command": "create", "path": "/tmp/escape-attempt.txt", "file_text": "x"},
+            "id": "t1",
+        }
+    )
     assert "sandbox denied write" in out
     assert te._session_tool_errors == 1
 
@@ -254,12 +229,13 @@ def test_exec_tool_jail_allows_inside_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     te = _make_executor(tmp_path, "jail")
     te.sandbox.project_root = tmp_path
-    out = te.exec_tool({
-        "name": "str_replace_based_edit_tool",
-        "input": {"command": "create", "path": str(tmp_path / "ok.txt"),
-                  "file_text": "fine"},
-        "id": "t1",
-    })
+    out = te.exec_tool(
+        {
+            "name": "str_replace_based_edit_tool",
+            "input": {"command": "create", "path": str(tmp_path / "ok.txt"), "file_text": "fine"},
+            "id": "t1",
+        }
+    )
     assert "File created" in out
 
 
@@ -267,11 +243,13 @@ def test_exec_tool_off_mode_unchanged(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     te = _make_executor(tmp_path, "off")
     outside = tmp_path.parent / "outside-write.txt"
-    out = te.exec_tool({
-        "name": "str_replace_based_edit_tool",
-        "input": {"command": "create", "path": str(outside), "file_text": "y"},
-        "id": "t1",
-    })
+    out = te.exec_tool(
+        {
+            "name": "str_replace_based_edit_tool",
+            "input": {"command": "create", "path": str(outside), "file_text": "y"},
+            "id": "t1",
+        }
+    )
     assert "File created" in out
     outside.unlink()
 

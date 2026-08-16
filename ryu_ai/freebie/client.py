@@ -40,10 +40,8 @@ log = logging.getLogger("ryu.freebie")
 
 OR_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-# HTTP status codes that indicate a transient upstream issue — rotate immediately.
 _TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 
-# Timeout for a single completion request (seconds).
 _DEFAULT_TIMEOUT = 120.0
 
 
@@ -89,8 +87,6 @@ class FreebieClient:
         self._store = store or FreeModelStore()
         self._store.load()
 
-    # ── Public API ────────────────────────────────────────────────────────────
-
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -111,7 +107,6 @@ class FreebieClient:
         """
         ranked = self._store.get_ranked(tools_required=bool(tools) or self.tools_required)
         if not ranked:
-            # Try loading in case store was empty on init
             self._store.load()
             ranked = self._store.get_ranked(tools_required=bool(tools) or self.tools_required)
         if not ranked:
@@ -138,7 +133,6 @@ class FreebieClient:
                 self._store.mark_session_failure(model.id)
                 continue
             except Exception as exc:
-                # Hard / unexpected error — surface it immediately
                 log.warning("freebie: hard error from %s: %s", model.id, exc)
                 raise
 
@@ -176,7 +170,7 @@ class FreebieClient:
                     max_tokens=max_tokens,
                     temperature=temperature,
                 )
-                return  # stream completed successfully
+                return
             except _TransientError as exc:
                 log.info("freebie stream: %s transient failure (%s), advancing", model.id, exc)
                 self._store.mark_session_failure(model.id)
@@ -185,8 +179,6 @@ class FreebieClient:
                 raise
 
         raise FreebieExhaustedError(tried)
-
-    # ── Store / session management ────────────────────────────────────────────
 
     def reset_session(self) -> None:
         """Clear the session blacklist (e.g. to retry after a quiet period)."""
@@ -207,8 +199,6 @@ class FreebieClient:
             lines.append(f"  Next model: {ranked[0].id} (score {ranked[0].composite_score:.1f})")
         return "\n".join(lines)
 
-    # ── Internal HTTP calls ───────────────────────────────────────────────────
-
     def _build_messages(
         self,
         messages: list[dict[str, Any]],
@@ -224,7 +214,6 @@ class FreebieClient:
             if isinstance(content, str):
                 out.append({"role": role, "content": content})
                 continue
-            # Handle Anthropic block arrays
             if isinstance(content, list):
                 text_parts: list[str] = []
                 tool_results: list[dict[str, Any]] = []
@@ -233,13 +222,15 @@ class FreebieClient:
                     if bt == "text":
                         text_parts.append(block.get("text", ""))
                     elif bt == "tool_result":
-                        tool_results.append({
-                            "role": "tool",
-                            "tool_call_id": block.get("tool_use_id", ""),
-                            "content": block.get("content", ""),
-                        })
+                        tool_results.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": block.get("tool_use_id", ""),
+                                "content": block.get("content", ""),
+                            }
+                        )
                     elif bt == "tool_use":
-                        pass  # handled via assistant tool_calls
+                        pass
                 if tool_results:
                     out.extend(tool_results)
                 if text_parts:
@@ -298,7 +289,6 @@ class FreebieClient:
         except Exception as exc:
             raise _TransientError(f"Invalid JSON response: {exc}") from exc
 
-        # OpenRouter sometimes returns HTTP 200 with an error object
         if "error" in data:
             err = data["error"]
             code = err.get("code", 0)
@@ -319,7 +309,6 @@ class FreebieClient:
         message = choice.get("message", {})
         content = message.get("content", "") or ""
 
-        # Handle tool calls
         tool_calls_raw = message.get("tool_calls") or []
         tool_calls_out: list[dict[str, Any]] = []
         for tc in tool_calls_raw:
@@ -327,11 +316,13 @@ class FreebieClient:
                 args = json.loads(tc.get("function", {}).get("arguments", "{}"))
             except (json.JSONDecodeError, TypeError):
                 args = {}
-            tool_calls_out.append({
-                "id": tc.get("id", ""),
-                "name": tc.get("function", {}).get("name", ""),
-                "input": args,
-            })
+            tool_calls_out.append(
+                {
+                    "id": tc.get("id", ""),
+                    "name": tc.get("function", {}).get("name", ""),
+                    "input": args,
+                }
+            )
 
         return {
             "content": content,
@@ -388,18 +379,12 @@ class FreebieClient:
                         if code in (429, 500, 502, 503, 504) or "rate" in msg.lower():
                             raise _TransientError(f"Stream error {code}: {msg}")
                         raise RuntimeError(f"Stream error {code}: {msg}")
-                    delta = (
-                        chunk.get("choices", [{}])[0]
-                        .get("delta", {})
-                        .get("content", "") or ""
-                    )
+                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "") or ""
                     if delta:
                         yield delta, model_id
         except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
             raise _TransientError(str(exc)) from exc
 
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
 
 class _TransientError(Exception):
     """Internal signal: this model should be skipped, try the next one."""
@@ -412,7 +397,6 @@ def _check_status(resp: httpx.Response) -> None:
     if resp.status_code == 401:
         raise RuntimeError("OpenRouter: invalid API key (HTTP 401)")
     if resp.status_code == 400:
-        # Could be a model-specific issue; treat as transient so we try next
         raise _TransientError(f"HTTP 400: {resp.text[:200]}")
     if resp.status_code != 200:
         raise _TransientError(f"HTTP {resp.status_code}")

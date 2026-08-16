@@ -366,6 +366,7 @@ importable module exposing two module-level callables:
 ```python
 # my_tools/web_search.py
 
+
 def tool_definition() -> dict:
     return {
         "name": "web_search",

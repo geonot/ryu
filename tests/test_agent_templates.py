@@ -37,16 +37,12 @@ def _write_template(root: Path, name: str, body: str) -> Path:
     return f
 
 
-# ── built-ins ─────────────────────────────────────────────────────────────
-
-
 def test_ten_builtins_present(tmp_path):
     templates = load_templates(project_root=tmp_path)
     builtin = {n for n, t in templates.items() if t.source == "built-in"}
     assert len(builtin) == 10
     assert "code-reviewer" in builtin
     assert "coordinator" in builtin
-    # Everything advertised in the module table survives the overlay pass.
     assert builtin == set(BUILTIN_TEMPLATES)
 
 
@@ -63,13 +59,10 @@ def test_builtins_have_prompt_and_description():
         assert t.source == "built-in"
 
 
-# ── lookup ────────────────────────────────────────────────────────────────
-
-
 def test_get_template_is_case_insensitive(tmp_path):
     lower = get_template("code-reviewer", project_root=tmp_path)
     upper = get_template("CODE-REVIEWER", project_root=tmp_path)
-    mixed = get_template("  Code-Reviewer  ", project_root=tmp_path)  # + strip
+    mixed = get_template("  Code-Reviewer  ", project_root=tmp_path)
     assert lower is not None
     assert upper == lower
     assert mixed == lower
@@ -80,23 +73,17 @@ def test_get_template_unknown_returns_none(tmp_path):
     assert get_template("", project_root=tmp_path) is None
 
 
-# ── overlay resolution ────────────────────────────────────────────────────
-
-
 def test_project_yaml_overrides_builtin(tmp_path):
     _write_template(
         tmp_path,
         "code-reviewer",
-        "description: our stricter reviewer\n"
-        "system_prompt: |\n"
-        "  CUSTOM PROJECT REVIEW RULES\n",
+        "description: our stricter reviewer\nsystem_prompt: |\n  CUSTOM PROJECT REVIEW RULES\n",
     )
     t = get_template("code-reviewer", project_root=tmp_path)
     assert t is not None
     assert t.source == "project"
     assert t.system_prompt == "CUSTOM PROJECT REVIEW RULES"
     assert t.description == "our stricter reviewer"
-    # Built-ins not shadowed by a file are untouched.
     assert get_template("test-writer", project_root=tmp_path).source == "built-in"
 
 
@@ -123,9 +110,7 @@ def test_yaml_can_add_new_leader_template(tmp_path):
     _write_template(
         tmp_path,
         "release-captain",
-        "description: runs the release train\n"
-        "leader: true\n"
-        "system_prompt: You captain releases.\n",
+        "description: runs the release train\nleader: true\nsystem_prompt: You captain releases.\n",
     )
     t = get_template("release-captain", project_root=tmp_path)
     assert t is not None and t.leader is True and t.source == "project"
@@ -134,19 +119,15 @@ def test_yaml_can_add_new_leader_template(tmp_path):
 def test_yaml_without_system_prompt_is_skipped(tmp_path):
     _write_template(tmp_path, "code-reviewer", "description: prompt missing\n")
     t = get_template("code-reviewer", project_root=tmp_path)
-    # Falls back to the built-in — a broken file must not delete a template.
     assert t.source == "built-in"
-
-
-# ── listing ───────────────────────────────────────────────────────────────
 
 
 def test_format_template_table_lists_names(tmp_path):
     out = format_template_table(project_root=tmp_path)
     for name in BUILTIN_TEMPLATES:
         assert name in out
-    assert "leader" in out  # coordinator's tier column
-    assert "agent_create" in out  # usage footer
+    assert "leader" in out
+    assert "agent_create" in out
 
 
 def test_format_template_table_includes_overlay(tmp_path):

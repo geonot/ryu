@@ -38,17 +38,11 @@ class Session:
 
     id: str
     name: str
-    context_mgr: Any                      # ContextManager (own eviction/token state)
+    context_mgr: Any
     messages: list[dict[str, Any]] = field(default_factory=list)
     system_mode: str = "code"
     undo_history: dict[str, list[str]] = field(default_factory=dict)
-    # Opaque front-end scrollback snapshot. The TUI stores a list of render
-    # records here when switching away, and replays them when switching back.
-    # Core never inspects this — it only persists/relocates it.
     scrollback: list[Any] = field(default_factory=list)
-    # Memo for the token estimate: (signature, tokens). The estimate walks the
-    # whole conversation (json.dumps of every message), which the UI polls on a
-    # timer — without this a long session pays that cost on every tick.
     _token_memo: tuple[Any, int] | None = field(default=None, repr=False, compare=False)
 
     def _token_signature(self) -> tuple:
@@ -62,8 +56,6 @@ class Session:
         if not msgs:
             return (0, 0)
         last = msgs[-1]
-        # Messages are dicts by contract, but stay defensive: a non-dict tail
-        # simply yields a distinct signature rather than raising in a UI poll.
         content = last.get("content", "") if isinstance(last, dict) else last
         return (len(msgs), len(str(content)))
 
@@ -106,7 +98,6 @@ class SessionManager:
         self._sessions[self.MAIN_ID] = main
         self._order.append(self.MAIN_ID)
 
-    # ── active session ─────────────────────────────────────────────────
     @property
     def active(self) -> Session:
         return self._sessions[self._active_id]
@@ -131,7 +122,6 @@ class SessionManager:
         self._active_id = session_id
         return True
 
-    # ── lifecycle ──────────────────────────────────────────────────────
     def create(self, context_mgr: Any, name: str | None = None) -> Session:
         """Register a new session with a fresh ContextManager."""
         sid = str(self._next_id)
@@ -159,7 +149,6 @@ class SessionManager:
         del self._sessions[session_id]
         self._order.remove(session_id)
         if self._active_id == session_id:
-            # Fall back to the prior session in display order, else main.
             fallback = self._order[idx - 1] if idx > 0 else self.MAIN_ID
             self._active_id = fallback if fallback in self._sessions else self.MAIN_ID
         return True, f"Closed session '{session_id}'."
@@ -171,7 +160,6 @@ class SessionManager:
         sess.name = name
         return True
 
-    # ── views ──────────────────────────────────────────────────────────
     def ordered(self) -> list[Session]:
         return [self._sessions[sid] for sid in self._order]
 

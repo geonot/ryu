@@ -24,7 +24,6 @@ def _msgs(text="hello world"):
     return [{"role": "user", "content": [{"type": "text", "text": text}]}]
 
 
-# ── ids and round-trip ────────────────────────────────────────────────────
 def test_save_assigns_sequential_ids(tmp_path):
     s = _store(tmp_path)
     assert s.save(_msgs("first"), []) == "1"
@@ -57,7 +56,6 @@ def test_saving_with_existing_id_updates_in_place(tmp_path):
     assert s.load(cid).meta.message_count == 3
 
 
-# ── listing / metadata ────────────────────────────────────────────────────
 def test_list_is_newest_first(tmp_path):
     s = _store(tmp_path)
     a = s.save(_msgs("older"), [])
@@ -83,10 +81,9 @@ def test_metadata_has_display_fields(tmp_path):
     assert meta.id == cid
     assert meta.summary == "do a thing"
     assert meta.age().endswith(("s", "m", "h", "d"))
-    assert len(meta.when()) >= 10  # YYYY-MM-DD HH:MM
+    assert len(meta.when()) >= 10
 
 
-# ── summaries ─────────────────────────────────────────────────────────────
 def test_summary_prefers_first_user_turn(tmp_path):
     msgs = [
         {"role": "user", "content": [{"type": "text", "text": "the real intent"}]},
@@ -108,7 +105,6 @@ def test_summary_strips_steering_marker_and_truncates():
     assert len(out) <= 72
 
 
-# ── resolution ────────────────────────────────────────────────────────────
 def test_resolve_by_id_and_unique_name_prefix(tmp_path):
     s = _store(tmp_path)
     cid = s.save(_msgs("x"), [], name="parser-work")
@@ -124,7 +120,6 @@ def test_resolve_ambiguous_prefix_returns_none(tmp_path):
     assert s.resolve("alpha") is None
 
 
-# ── mutation ──────────────────────────────────────────────────────────────
 def test_rename_and_delete(tmp_path):
     s = _store(tmp_path)
     cid = s.save(_msgs("x"), [])
@@ -143,11 +138,10 @@ def test_deleted_id_is_not_reused_while_payload_orphaned(tmp_path):
     """A payload whose index entry vanished must not be overwritten."""
     s = _store(tmp_path)
     s.save(_msgs("keep"), [])
-    (s.root / "index.json").unlink()  # index lost, payload 1.json survives
+    (s.root / "index.json").unlink()
     assert s.save(_msgs("new"), []) == "2"
 
 
-# ── resilience ────────────────────────────────────────────────────────────
 def test_corrupt_index_degrades_to_empty(tmp_path):
     s = _store(tmp_path)
     s.save(_msgs("x"), [])
@@ -180,29 +174,25 @@ def test_index_entry_tolerates_unknown_fields(tmp_path):
 
 def test_scrollback_is_bounded(tmp_path):
     from ryu_ai.conversations import MAX_RECORDS
+
     s = _store(tmp_path)
     big = [{"kind": "message", "role": "user", "content": str(i)} for i in range(MAX_RECORDS + 250)]
     cid = s.save(_msgs("x"), big)
     records = s.load(cid).scrollback
     assert len(records) == MAX_RECORDS
-    # keeps the TAIL (most recent), not the head
     assert records[-1]["content"] == str(MAX_RECORDS + 249)
 
 
-# ── legacy migration ──────────────────────────────────────────────────────
 def test_legacy_scrollback_imported_once(tmp_path):
     s = _store(tmp_path)
     legacy = tmp_path / "scrollback"
     legacy.mkdir()
     (legacy / "session_0.json").write_text(
-        json.dumps({"name": "main", "records": [
-            {"kind": "message", "role": "user", "content": "old work"}
-        ]})
+        json.dumps({"name": "main", "records": [{"kind": "message", "role": "user", "content": "old work"}]})
     )
     cid = s.import_legacy_scrollback(legacy)
     assert cid is not None
     assert s.load(cid).scrollback[0]["content"] == "old work"
-    # second call is a no-op: the source was renamed
     assert s.import_legacy_scrollback(legacy) is None
     assert len(s.list()) == 1
 
@@ -219,7 +209,7 @@ def test_legacy_import_is_idempotent_if_source_reappears(tmp_path):
     blob = json.dumps({"records": [{"kind": "message", "role": "user", "content": "x"}]})
     (legacy / "session_0.json").write_text(blob)
     assert s.import_legacy_scrollback(legacy) is not None
-    (legacy / "session_0.json").write_text(blob)  # old build writes it again
+    (legacy / "session_0.json").write_text(blob)
     assert s.import_legacy_scrollback(legacy) is None
     assert len(s.list()) == 1
 

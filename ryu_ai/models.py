@@ -18,11 +18,12 @@ log = logging.getLogger("ryu")
 @dataclass
 class OpenRouterModel:
     """Metadata for a single OpenRouter model."""
+
     id: str
     name: str
     context_length: int = 0
     max_completion_tokens: int = 0
-    prompt_price: float = 0.0   # $/token
+    prompt_price: float = 0.0
     completion_price: float = 0.0
     modality: str = "text->text"
     supports_tools: bool = False
@@ -33,8 +34,9 @@ class OpenRouterModelRegistry:
 
     Cache lives at ``~/.ryu/openrouter_models.json`` with a 24-hour TTL.
     """
+
     CACHE_FILE = Path.home() / ".ryu" / "openrouter_models.json"
-    CACHE_TTL = 86400  # 24 hours in seconds
+    CACHE_TTL = 86400
     API_URL = "https://openrouter.ai/api/v1/models"
 
     _PREFERRED_ALIASES: list[tuple[str, str]] = [
@@ -58,7 +60,6 @@ class OpenRouterModelRegistry:
         self.aliases: dict[str, str] = {}
         self._loaded = False
 
-    # ── public API ────────────────────────────────────────────────────
     def load(self) -> None:
         if self._loaded:
             return
@@ -89,15 +90,11 @@ class OpenRouterModelRegistry:
 
     def search(self, query: str) -> list[OpenRouterModel]:
         q = query.lower()
-        return [
-            m for m in self.models.values()
-            if q in m.id.lower() or q in m.name.lower()
-        ]
+        return [m for m in self.models.values() if q in m.id.lower() or q in m.name.lower()]
 
     def free_models(self) -> list[OpenRouterModel]:
         return sorted(
-            [m for m in self.models.values()
-             if m.prompt_price == 0 and m.completion_price == 0],
+            [m for m in self.models.values() if m.prompt_price == 0 and m.completion_price == 0],
             key=lambda m: (-m.context_length, m.id),
         )
 
@@ -121,7 +118,6 @@ class OpenRouterModelRegistry:
             return pool[:limit]
         return []
 
-    # ── cache I/O ─────────────────────────────────────────────────────
     def _read_cache(self) -> list[dict] | None:
         if not self.CACHE_FILE.exists():
             return None
@@ -142,7 +138,6 @@ class OpenRouterModelRegistry:
         except Exception as e:
             log.warning("Failed to write OpenRouter model cache: %s", e)
 
-    # ── API fetch ─────────────────────────────────────────────────────
     def _fetch(self) -> list[dict] | None:
         try:
             resp = httpx.get(self.API_URL, timeout=15)
@@ -154,7 +149,6 @@ class OpenRouterModelRegistry:
             log.warning("Failed to fetch OpenRouter models: %s", e)
         return None
 
-    # ── parsing ───────────────────────────────────────────────────────
     def _parse(self, raw: list[dict]) -> None:
         self.models.clear()
         for m in raw:
@@ -186,10 +180,9 @@ class OpenRouterModelRegistry:
                 continue
             has_colon = ":" in preferred
             candidates = [
-                m for m in self.models.values()
-                if m.id.startswith(preferred)
-                and (has_colon or ":" not in m.id)
-                and m.id not in used_ids
+                m
+                for m in self.models.values()
+                if m.id.startswith(preferred) and (has_colon or ":" not in m.id) and m.id not in used_ids
             ]
             if candidates:
                 best = min(candidates, key=lambda c: (len(c.id), -c.context_length))
@@ -212,7 +205,6 @@ class OpenRouterModelRegistry:
         return f"{m.id}  ctx:{ctx_k} out:{out_k} {price} [{tools}]{marker}"
 
 
-# Singleton registry – loaded lazily when the openrouter backend is used
 _openrouter_registry: OpenRouterModelRegistry | None = None
 
 

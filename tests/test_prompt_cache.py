@@ -57,8 +57,6 @@ def _cache_marked(msg: dict[str, Any]) -> bool:
     return "cache_control" in content[-1]
 
 
-# ── breakpoint placement ──────────────────────────────────────────────────────
-
 def test_breakpoint_anchors_before_the_status_tail():
     """The status tail changes every turn. Marking it would cache content
     guaranteed to differ next request — measured at ~1,977 wasted cache-write
@@ -88,8 +86,6 @@ def test_breakpoint_does_not_mutate_the_caller_list():
     assert not _cache_marked(msgs[1])
 
 
-# ── internal keys never reach the provider ────────────────────────────────────
-
 def test_status_key_is_stripped_before_send():
     msgs = [_msg("user", "a"), _status()]
     assert all(STATUS_MESSAGE_KEY not in m for m in strip_internal_keys(msgs))
@@ -99,8 +95,6 @@ def test_strip_is_a_noop_without_internal_keys():
     msgs = [_msg("user", "a")]
     assert strip_internal_keys(msgs) is msgs
 
-
-# ── the metric reads from where the data actually is ──────────────────────────
 
 def test_trace_reads_cache_counts_from_cost(base_config, chdir_tmp):
     """Backends normalise cache counts into `cost` (as cache_read/cache_write);
@@ -112,11 +106,15 @@ def test_trace_reads_cache_counts_from_cost(base_config, chdir_tmp):
     ryu = Ryu.__new__(Ryu)
     ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
 
-    Ryu._trace_api(ryu, {
-        "usage": {"input_tokens": 5, "output_tokens": 7},
-        "cost": {"cache_read": 9805, "cache_write": 14, "total_cost": 0.0},
-        "stop_reason": "end_turn",
-    }, 1.0)
+    Ryu._trace_api(
+        ryu,
+        {
+            "usage": {"input_tokens": 5, "output_tokens": 7},
+            "cost": {"cache_read": 9805, "cache_write": 14, "total_cost": 0.0},
+            "stop_reason": "end_turn",
+        },
+        1.0,
+    )
 
     assert events[0]["cache_read_tokens"] == 9805
     assert events[0]["cache_write_tokens"] == 14
@@ -130,19 +128,23 @@ def test_trace_still_prefers_native_usage_field_names(base_config, chdir_tmp):
     ryu = Ryu.__new__(Ryu)
     ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
 
-    Ryu._trace_api(ryu, {
-        "usage": {
-            "input_tokens": 5, "output_tokens": 7,
-            "cache_read_input_tokens": 111, "cache_creation_input_tokens": 222,
+    Ryu._trace_api(
+        ryu,
+        {
+            "usage": {
+                "input_tokens": 5,
+                "output_tokens": 7,
+                "cache_read_input_tokens": 111,
+                "cache_creation_input_tokens": 222,
+            },
+            "cost": {"cache_read": 9805, "cache_write": 14},
         },
-        "cost": {"cache_read": 9805, "cache_write": 14},
-    }, 1.0)
+        1.0,
+    )
 
     assert events[0]["cache_read_tokens"] == 111
     assert events[0]["cache_write_tokens"] == 222
 
-
-# ── the system block is fully stable ──────────────────────────────────────────
 
 def test_system_blocks_carry_no_volatile_content(monkeypatch, base_config, chdir_tmp):
     """The whole bug: a block that changes each turn inside the cached prefix.
@@ -185,6 +187,7 @@ def test_status_tail_is_skipped_after_an_unanswered_tool_use(base_config):
 
 def test_status_tail_failure_never_breaks_a_send(base_config):
     """The tail is advisory. A partially-built Ryu (no .memory) must still send."""
+
     def boom():
         raise AttributeError("'Ryu' object has no attribute 'memory'")
 

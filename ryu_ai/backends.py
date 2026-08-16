@@ -33,12 +33,6 @@ from .models import get_openrouter_registry
 
 log = logging.getLogger("ryu")
 
-#: Marks the ephemeral per-turn status message appended by
-#: ``Ryu.messages_with_status``. It is a real message the model reads, but it
-#: is regenerated every turn, so cache breakpoints must be anchored *before*
-#: it. Flagged explicitly rather than detected by sniffing text: the content is
-#: user-influenced (memory digests, advisories) and a heuristic would
-#: eventually misfire on a legitimate message.
 STATUS_MESSAGE_KEY = "_ryu_status"
 
 
@@ -55,11 +49,7 @@ def strip_internal_keys(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     if not any(isinstance(m, dict) and STATUS_MESSAGE_KEY in m for m in messages):
         return messages
-    return [
-        {k: v for k, v in m.items() if k != STATUS_MESSAGE_KEY}
-        if isinstance(m, dict) else m
-        for m in messages
-    ]
+    return [{k: v for k, v in m.items() if k != STATUS_MESSAGE_KEY} if isinstance(m, dict) else m for m in messages]
 
 
 class Backend(ABC):
@@ -104,11 +94,7 @@ class Backend(ABC):
         """
         resp = self.send_message(messages, system, tools_override)
         if on_token is not None:
-            text = "".join(
-                b.get("text", "")
-                for b in resp.get("content", [])
-                if b.get("type") == "text"
-            )
+            text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
             if text:
                 on_token(text)
         return resp
@@ -149,11 +135,6 @@ class Backend(ABC):
         """
         return None
 
-    # ── Local tokenizer (optional tiktoken dependency) ────────────────────
-    #
-    # Shared by backends that have no provider-side counting endpoint.
-    # Cached per-process: get_encoding() reads a BPE merge table and is far
-    # too slow to call on every eviction-scoring pass.
     _tiktoken_encoder: Any = None
     _tiktoken_failed: bool = False
 
@@ -175,7 +156,7 @@ class Backend(ABC):
 
             Backend._tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
             return Backend._tiktoken_encoder
-        except Exception as e:  # ImportError, or network fetch of the BPE file
+        except Exception as e:
             log.debug("tiktoken unavailable, using char heuristic: %s", e)
             Backend._tiktoken_failed = True
             return None
@@ -192,16 +173,12 @@ class Backend(ABC):
         Under-counting is the dangerous direction: it causes real context
         overflow rather than merely premature eviction.
         """
-        # NB: call the BASE implementation explicitly, never
-        # self.count_tokens_estimate(). Subclasses override that method to
-        # delegate here, so dispatching dynamically would recurse forever
-        # whenever tiktoken is unavailable.
         enc = self._get_tiktoken_encoder()
         if enc is None:
             return Backend.count_tokens_estimate(self, messages)
         try:
             return len(enc.encode(json.dumps(messages)))
-        except Exception as e:  # never let counting break the agent loop
+        except Exception as e:
             log.debug("tiktoken encode failed, using char heuristic: %s", e)
             return Backend.count_tokens_estimate(self, messages)
 
@@ -222,11 +199,7 @@ class Backend(ABC):
         if system is None or isinstance(system, str):
             return system
         if isinstance(system, list):
-            parts = [
-                b.get("text", "")
-                for b in system
-                if isinstance(b, dict) and b.get("type") == "text"
-            ]
+            parts = [b.get("text", "") for b in system if isinstance(b, dict) and b.get("type") == "text"]
             joined = "\n\n".join(p for p in parts if p)
             return joined or None
         return str(system)
@@ -258,7 +231,6 @@ class Backend(ABC):
                         seen_breakpoint = True
                 else:
                     volatile.append(text)
-            # No explicit breakpoint → first block stable, rest volatile.
             if not seen_breakpoint and len(stable) > 1:
                 volatile = stable[1:]
                 stable = stable[:1]
@@ -274,13 +246,7 @@ class Backend(ABC):
         return bool(getattr(self.config, "prompt_cache", True))
 
 
-# ── Shared OpenAI-format conversion helpers (used by OpenRouter and Google) ──
-
-def _openai_format_messages(
-    messages: list[dict[str, Any]], system: Any = None
-) -> list[dict[str, Any]]:
-    # ``system`` may arrive as structured cache-aware blocks; flatten to text
-    # (these providers don't honour Anthropic cache_control markers anyway).
+def _openai_format_messages(messages: list[dict[str, Any]], system: Any = None) -> list[dict[str, Any]]:
     system = Backend._system_to_text(system)
     out: list[dict[str, Any]] = []
     if system:
@@ -298,11 +264,13 @@ def _openai_format_messages(
                 if btype == "text":
                     text_parts.append(block.get("text", ""))
                 elif btype == "tool_result":
-                    out.append({
-                        "role": "tool",
-                        "tool_call_id": block.get("tool_use_id", ""),
-                        "content": block.get("content", ""),
-                    })
+                    out.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": block.get("tool_use_id", ""),
+                            "content": block.get("content", ""),
+                        }
+                    )
             if text_parts:
                 out.append({"role": "user", "content": "\n".join(text_parts)})
         elif role == "assistant":
@@ -316,14 +284,16 @@ def _openai_format_messages(
                 if btype == "text":
                     text_parts_a.append(block.get("text", ""))
                 elif btype == "tool_use":
-                    tool_calls.append({
-                        "id": block.get("id", ""),
-                        "type": "function",
-                        "function": {
-                            "name": block.get("name", ""),
-                            "arguments": json.dumps(block.get("input", {})),
-                        },
-                    })
+                    tool_calls.append(
+                        {
+                            "id": block.get("id", ""),
+                            "type": "function",
+                            "function": {
+                                "name": block.get("name", ""),
+                                "arguments": json.dumps(block.get("input", {})),
+                            },
+                        }
+                    )
             oai_msg: dict[str, Any] = {
                 "role": "assistant",
                 "content": "\n".join(text_parts_a) if text_parts_a else "",
@@ -351,7 +321,6 @@ def _openai_format_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _openai_format_response(resp: Any) -> dict[str, Any]:
     choice = resp.choices[0]
     message = choice.message
-    # OpenRouter (and some other providers) surface errors as HTTP 200 with finish_reason="error"
     if choice.finish_reason == "error":
         raise Exception(message.content or "API returned error response (finish_reason=error)")
     content: list[dict[str, Any]] = []
@@ -364,12 +333,14 @@ def _openai_format_response(resp: Any) -> dict[str, Any]:
                 input_data = json.loads(args) if args else {}
             except (json.JSONDecodeError, AttributeError, TypeError):
                 input_data = {}
-            content.append({
-                "type": "tool_use",
-                "id": tc.id,
-                "name": tc.function.name,
-                "input": input_data,
-            })
+            content.append(
+                {
+                    "type": "tool_use",
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "input": input_data,
+                }
+            )
     _STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
     stop_reason = _STOP_MAP.get(choice.finish_reason, "end_turn")
     result: dict[str, Any] = {
@@ -413,11 +384,11 @@ class OpenRouterBackend(Backend):
         self.config = config
         try:
             import openai as _openai
+
             self._openai = _openai
         except ImportError:
             raise ImportError(
-                "The 'openai' package is required for the OpenRouter backend.\n"
-                "Install it with: pip install openai"
+                "The 'openai' package is required for the OpenRouter backend.\nInstall it with: pip install openai"
             ) from None
         api_key = config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
         if not api_key:
@@ -428,7 +399,12 @@ class OpenRouterBackend(Backend):
         self.client = _openai.OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=api_key,
-            timeout=httpx.Timeout(connect=config.api_connect_timeout, read=config.api_read_timeout, write=config.api_write_timeout, pool=30.0),
+            timeout=httpx.Timeout(
+                connect=config.api_connect_timeout,
+                read=config.api_read_timeout,
+                write=config.api_write_timeout,
+                pool=30.0,
+            ),
         )
         self.registry = get_openrouter_registry()
         self.registry.load()
@@ -463,20 +439,36 @@ class OpenRouterBackend(Backend):
             except self._openai.RateLimitError as e:
                 last_err = e
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
-                log.warning("OpenRouter 429 rate limited, retrying in %ds (attempt %d/%d)", sleep_time, attempt + 1, self.MAX_RETRIES)
+                log.warning(
+                    "OpenRouter 429 rate limited, retrying in %ds (attempt %d/%d)",
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
+                )
                 time.sleep(sleep_time)
             except self._openai.APIStatusError as e:
                 if e.status_code in (502, 503):
                     last_err = e
                     sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
-                    log.warning("OpenRouter %d, retrying in %ds (attempt %d/%d)", e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES)
+                    log.warning(
+                        "OpenRouter %d, retrying in %ds (attempt %d/%d)",
+                        e.status_code,
+                        sleep_time,
+                        attempt + 1,
+                        self.MAX_RETRIES,
+                    )
                     time.sleep(sleep_time)
                 else:
                     raise
             except (self._openai.APIConnectionError, self._openai.APITimeoutError) as e:
                 last_err = e
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
-                log.warning("OpenRouter connection error, retrying in %ds (attempt %d/%d)", sleep_time, attempt + 1, self.MAX_RETRIES)
+                log.warning(
+                    "OpenRouter connection error, retrying in %ds (attempt %d/%d)",
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
+                )
                 time.sleep(sleep_time)
         if last_err is not None:
             raise last_err
@@ -551,14 +543,18 @@ class GoogleBackend(Backend):
             import openai as _openai
         except ImportError:
             raise ImportError(
-                "The 'openai' package is required for the Google backend.\n"
-                "Install it with: pip install openai"
+                "The 'openai' package is required for the Google backend.\nInstall it with: pip install openai"
             ) from None
         api_key = self._api_keys[self._current_key_index]
         self.client = _openai.OpenAI(
             api_key=api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            timeout=httpx.Timeout(connect=self.config.api_connect_timeout, read=self.config.api_read_timeout, write=self.config.api_write_timeout, pool=30.0),
+            timeout=httpx.Timeout(
+                connect=self.config.api_connect_timeout,
+                read=self.config.api_read_timeout,
+                write=self.config.api_write_timeout,
+                pool=30.0,
+            ),
         )
 
     def _rotate_key(self) -> str:
@@ -590,10 +586,10 @@ class GoogleBackend(Backend):
             except Exception as e:
                 error_str = str(e).lower()
                 is_429 = (
-                    getattr(e, 'status_code', None) == 429 or
-                    "429" in error_str or
-                    "rate limit" in error_str or
-                    "resource exhausted" in error_str
+                    getattr(e, "status_code", None) == 429
+                    or "429" in error_str
+                    or "rate limit" in error_str
+                    or "resource exhausted" in error_str
                 )
                 if not is_429:
                     raise
@@ -609,12 +605,13 @@ class GoogleBackend(Backend):
                     new_key = self._rotate_key()
                     log.warning(
                         "Google API 429 (key ...%s), rotating to %s, retry %d/%d",
-                        old_key_suffix, new_key, retries_429, max_429_total
+                        old_key_suffix,
+                        new_key,
+                        retries_429,
+                        max_429_total,
                     )
                 except Exception as rotation_error:
-                    raise Exception(
-                        f"Google API 429 rate limit: {e}. Failed to rotate key: {rotation_error}"
-                    ) from e
+                    raise Exception(f"Google API 429 rate limit: {e}. Failed to rotate key: {rotation_error}") from e
 
                 time.sleep(self.RETRY_429_SLEEP)
 
@@ -637,7 +634,6 @@ class GoogleBackend(Backend):
         resp = self.client.chat.completions.create(**kwargs)
         return _openai_format_response(resp)
 
-    # Keep named aliases for callers that reference these directly
     @staticmethod
     def _to_gemini_messages(messages: list[dict[str, Any]], system: str | None) -> list[dict[str, Any]]:
         return _openai_format_messages(messages, system)
@@ -649,8 +645,6 @@ class GoogleBackend(Backend):
     @staticmethod
     def _to_anthropic_response(resp: Any) -> dict[str, Any]:
         return _openai_format_response(resp)
-
-
 
 
 class CompatBackend(Backend):
@@ -677,21 +671,19 @@ class CompatBackend(Backend):
         self.config = config
         try:
             import openai as _openai
+
             self._openai = _openai
         except ImportError:
             raise ImportError(
-                "The 'openai' package is required for the compat backend.\n"
-                "Install it with: pip install openai"
+                "The 'openai' package is required for the compat backend.\nInstall it with: pip install openai"
             ) from None
 
         provider_name = (config.provider or "moonshot").strip().lower()
         provider = get_provider(provider_name)
         if provider is None:
             from .providers import provider_names
-            raise ValueError(
-                f"Unknown compat provider '{provider_name}'. "
-                f"Available: {', '.join(provider_names())}"
-            )
+
+            raise ValueError(f"Unknown compat provider '{provider_name}'. Available: {', '.join(provider_names())}")
         self.provider = provider
 
         api_key = self._find_key(provider)
@@ -702,8 +694,6 @@ class CompatBackend(Backend):
                 f"in ~/.ryu/config.yml."
             )
 
-        # Local servers accept any non-empty token; sending "local" keeps the
-        # OpenAI SDK happy without pretending a credential exists.
         self.client = _openai.OpenAI(
             base_url=provider.base_url,
             api_key=api_key or "local",
@@ -714,7 +704,6 @@ class CompatBackend(Backend):
                 pool=30.0,
             ),
         )
-        # Expand provider-local aliases once, at construction.
         self.config.model = resolve_model(provider, config.model)
         MODEL_ALIASES.setdefault("compat", {}).update(provider.aliases)
 
@@ -757,9 +746,6 @@ class CompatBackend(Backend):
             kwargs["tools"] = oai_tools
         effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
         if effort and effort != "off":
-            # OpenRouter-style nested form is the most widely accepted; vendors
-            # that reject it error loudly rather than silently ignoring, which
-            # is what we want.
             kwargs["reasoning_effort"] = effort
 
         last_err: Exception | None = None
@@ -772,7 +758,10 @@ class CompatBackend(Backend):
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
                     "%s 429 rate limited, retrying in %ds (attempt %d/%d)",
-                    self.provider.name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    self.provider.name,
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
             except self._openai.APIStatusError as e:
@@ -781,7 +770,11 @@ class CompatBackend(Backend):
                     sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                     log.warning(
                         "%s %d, retrying in %ds (attempt %d/%d)",
-                        self.provider.name, e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
+                        self.provider.name,
+                        e.status_code,
+                        sleep_time,
+                        attempt + 1,
+                        self.MAX_RETRIES,
                     )
                     time.sleep(sleep_time)
                 else:
@@ -791,7 +784,10 @@ class CompatBackend(Backend):
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
                     "%s connection error, retrying in %ds (attempt %d/%d)",
-                    self.provider.name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    self.provider.name,
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
         if last_err is not None:
@@ -823,16 +819,17 @@ class BedrockBackend(Backend):
             import botocore
         except ImportError:
             raise ImportError(
-                "The 'boto3' package is required for the Bedrock backend.\n"
-                "Install it with: pip install boto3"
+                "The 'boto3' package is required for the Bedrock backend.\nInstall it with: pip install boto3"
             ) from None
 
         self._boto3 = boto3
         self._botocore = botocore
 
-        bearer_token = (config.bedrock_api_key or
-                        os.environ.get("BEDROCK_API_KEY", "") or
-                        os.environ.get("AWS_BEARER_TOKEN_BEDROCK", ""))
+        bearer_token = (
+            config.bedrock_api_key
+            or os.environ.get("BEDROCK_API_KEY", "")
+            or os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
+        )
 
         if bearer_token:
             os.environ["AWS_BEARER_TOKEN_BEDROCK"] = bearer_token
@@ -849,10 +846,6 @@ class BedrockBackend(Backend):
         if session_token:
             self._session_base["aws_session_token"] = session_token
 
-        # boto3 defers credential resolution to the first API call, which
-        # surfaces as an opaque "Unable to locate credentials" mid-chat.
-        # Probe the default chain now so a missing credential fails at
-        # construction with instructions, like every other backend.
         if not bearer_token and "aws_access_key_id" not in self._session_base:
             if boto3.Session().get_credentials() is None:
                 raise ValueError(
@@ -873,9 +866,9 @@ class BedrockBackend(Backend):
         self._geos: list[str] = list(BEDROCK_GEOGRAPHIES)
         self._geo_idx: int = self._geos.index(self._geo)
 
-        primary_region = (config.aws_region or
-                          os.environ.get("AWS_DEFAULT_REGION",
-                                         os.environ.get("AWS_REGION", ""))) or BEDROCK_DEFAULT_REGION
+        primary_region = (
+            config.aws_region or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", ""))
+        ) or BEDROCK_DEFAULT_REGION
         self._regions: list[str] = list(config.bedrock_regions) if config.bedrock_regions else list(BEDROCK_REGIONS)
         if primary_region not in self._regions:
             self._regions.insert(0, primary_region)
@@ -917,9 +910,11 @@ class BedrockBackend(Backend):
         self._clients.pop(value, None)
 
     def _get_endpoint_url(self, region: str) -> str:
-        custom = (self.config.bedrock_endpoint_url or
-                  os.environ.get("BEDROCK_ENDPOINT_URL", "") or
-                  os.environ.get("AWS_BEDROCK_ENDPOINT", ""))
+        custom = (
+            self.config.bedrock_endpoint_url
+            or os.environ.get("BEDROCK_ENDPOINT_URL", "")
+            or os.environ.get("AWS_BEDROCK_ENDPOINT", "")
+        )
         if custom:
             return custom
         return f"https://bedrock-runtime.{region}.amazonaws.com"
@@ -982,8 +977,12 @@ class BedrockBackend(Backend):
                     new_region, new_geo, new_model_id = self._rotate_on_throttle()
                     log.warning(
                         "Bedrock throttled (%s), rotating to region=%s geo=%s model=%s (attempt %d/%d)",
-                        error_code, new_region, new_geo, new_model_id,
-                        throttle_rotations, self.MAX_THROTTLE_ROTATIONS,
+                        error_code,
+                        new_region,
+                        new_geo,
+                        new_model_id,
+                        throttle_rotations,
+                        self.MAX_THROTTLE_ROTATIONS,
                     )
                     time.sleep(self.RETRY_THROTTLE_SLEEP)
                 else:
@@ -993,7 +992,12 @@ class BedrockBackend(Backend):
                 if retries_conn >= self.MAX_CONNECTION_RETRIES:
                     raise Exception(f"Bedrock connection failed after {retries_conn} retries: {e}") from e
                 sleep_time = self.RETRY_BACKOFF[min(retries_conn - 1, len(self.RETRY_BACKOFF) - 1)]
-                log.warning("Bedrock connection error, retry %d/%d, sleeping %ds", retries_conn, self.MAX_CONNECTION_RETRIES, sleep_time)
+                log.warning(
+                    "Bedrock connection error, retry %d/%d, sleeping %ds",
+                    retries_conn,
+                    self.MAX_CONNECTION_RETRIES,
+                    sleep_time,
+                )
                 time.sleep(sleep_time)
 
     def _send_message_impl(
@@ -1018,10 +1022,6 @@ class BedrockBackend(Backend):
                 "maxTokens": self.config.max_tokens,
             },
         }
-        # Bedrock Converse supports prompt caching via a `cachePoint` block
-        # appended after the stable system text. We mark the stable system
-        # prefix so it is reused across turns (the volatile tail, when present,
-        # is flattened in after the cache point and reprocessed cheaply).
         system_stable, system_volatile = self._split_system(system)
         if system_stable or system_volatile:
             sys_blocks: list[dict[str, Any]] = []
@@ -1040,7 +1040,7 @@ class BedrockBackend(Backend):
 
     def _to_bedrock_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Convert Anthropic-format messages to Bedrock Converse format.
-        
+
         Bedrock Converse uses essentially the same format as Anthropic's API,
         which makes conversion straightforward.
         """
@@ -1048,7 +1048,7 @@ class BedrockBackend(Backend):
         for msg in messages:
             role = msg.get("role")
             content = msg.get("content", [])
-            
+
             if role == "user":
                 if isinstance(content, str):
                     out.append({"role": "user", "content": [{"text": content}]})
@@ -1059,15 +1059,17 @@ class BedrockBackend(Backend):
                         if btype == "text":
                             bedrock_content.append({"text": block.get("text", "")})
                         elif btype == "tool_result":
-                            bedrock_content.append({
-                                "toolResult": {
-                                    "toolUseId": block.get("tool_use_id", ""),
-                                    "content": [{"text": block.get("content", "")}],
+                            bedrock_content.append(
+                                {
+                                    "toolResult": {
+                                        "toolUseId": block.get("tool_use_id", ""),
+                                        "content": [{"text": block.get("content", "")}],
+                                    }
                                 }
-                            })
+                            )
                     if bedrock_content:
                         out.append({"role": "user", "content": bedrock_content})
-            
+
             elif role == "assistant":
                 if isinstance(content, str):
                     out.append({"role": "assistant", "content": [{"text": content}]})
@@ -1080,13 +1082,15 @@ class BedrockBackend(Backend):
                             if text:
                                 bedrock_content.append({"text": text})
                         elif btype == "tool_use":
-                            bedrock_content.append({
-                                "toolUse": {
-                                    "toolUseId": block.get("id", ""),
-                                    "name": block.get("name", ""),
-                                    "input": block.get("input", {}),
+                            bedrock_content.append(
+                                {
+                                    "toolUse": {
+                                        "toolUseId": block.get("id", ""),
+                                        "name": block.get("name", ""),
+                                        "input": block.get("input", {}),
+                                    }
                                 }
-                            })
+                            )
                     if bedrock_content:
                         out.append({"role": "assistant", "content": bedrock_content})
         return out
@@ -1116,27 +1120,22 @@ class BedrockBackend(Backend):
                 continue
 
             if role == "assistant":
-                use_ids = [
-                    b["toolUse"]["toolUseId"]
-                    for b in content
-                    if isinstance(b, dict) and "toolUse" in b
-                ]
+                use_ids = [b["toolUse"]["toolUseId"] for b in content if isinstance(b, dict) and "toolUse" in b]
                 if use_ids:
                     next_msg = messages[i + 1] if i + 1 < len(messages) else None
                     next_content = next_msg.get("content", []) if next_msg else []
                     if not isinstance(next_content, list):
                         next_content = []
                     result_ids = {
-                        b["toolResult"]["toolUseId"]
-                        for b in next_content
-                        if isinstance(b, dict) and "toolResult" in b
+                        b["toolResult"]["toolUseId"] for b in next_content if isinstance(b, dict) and "toolResult" in b
                     }
                     missing = [uid for uid in use_ids if uid not in result_ids]
                     if missing:
                         log.warning(
                             "BedrockBackend: dropping assistant turn — %d toolUse id(s) have "
                             "no matching toolResult in next message: %s",
-                            len(missing), ", ".join(missing),
+                            len(missing),
+                            ", ".join(missing),
                         )
                         i += 2 if next_msg and next_msg.get("role") == "user" else 1
                         continue
@@ -1146,14 +1145,15 @@ class BedrockBackend(Backend):
                 prev_content = prev_msg.get("content", []) if prev_msg else []
                 if not isinstance(prev_content, list):
                     prev_content = []
-                live_use_ids = {
-                    b["toolUse"]["toolUseId"]
-                    for b in prev_content
-                    if isinstance(b, dict) and "toolUse" in b
-                } if prev_msg and prev_msg.get("role") == "assistant" else set()
+                live_use_ids = (
+                    {b["toolUse"]["toolUseId"] for b in prev_content if isinstance(b, dict) and "toolUse" in b}
+                    if prev_msg and prev_msg.get("role") == "assistant"
+                    else set()
+                )
 
                 orphaned = [
-                    b for b in content
+                    b
+                    for b in content
                     if isinstance(b, dict)
                     and "toolResult" in b
                     and b["toolResult"].get("toolUseId") not in live_use_ids
@@ -1163,7 +1163,8 @@ class BedrockBackend(Backend):
                     log.warning(
                         "BedrockBackend: stripping %d orphaned toolResult block(s) from user "
                         "turn — no matching toolUse in preceding assistant turn: %s",
-                        len(orphaned), ", ".join(str(x) for x in orphan_ids),
+                        len(orphaned),
+                        ", ".join(str(x) for x in orphan_ids),
                     )
                     clean_content = [b for b in content if b not in orphaned]
                     if not clean_content:
@@ -1180,15 +1181,17 @@ class BedrockBackend(Backend):
         """Convert tool definitions to Bedrock Converse toolConfig format."""
         bedrock_tools = []
         for t in tools:
-            bedrock_tools.append({
-                "toolSpec": {
-                    "name": t.get("name", ""),
-                    "description": t.get("description", ""),
-                    "inputSchema": {
-                        "json": t.get("input_schema", {}),
-                    },
+            bedrock_tools.append(
+                {
+                    "toolSpec": {
+                        "name": t.get("name", ""),
+                        "description": t.get("description", ""),
+                        "inputSchema": {
+                            "json": t.get("input_schema", {}),
+                        },
+                    }
                 }
-            })
+            )
         return bedrock_tools
 
     def _to_anthropic_response(self, response: dict[str, Any], model_id: str) -> dict[str, Any]:
@@ -1197,19 +1200,21 @@ class BedrockBackend(Backend):
         output = response.get("output", {})
         message = output.get("message", {})
         response_content = message.get("content", [])
-        
+
         for block in response_content:
             if "text" in block:
                 content.append({"type": "text", "text": block["text"]})
             elif "toolUse" in block:
                 tool_use = block["toolUse"]
-                content.append({
-                    "type": "tool_use",
-                    "id": tool_use.get("toolUseId", ""),
-                    "name": tool_use.get("name", ""),
-                    "input": tool_use.get("input", {}),
-                })
-        
+                content.append(
+                    {
+                        "type": "tool_use",
+                        "id": tool_use.get("toolUseId", ""),
+                        "name": tool_use.get("name", ""),
+                        "input": tool_use.get("input", {}),
+                    }
+                )
+
         stop_reason_map = {
             "end_turn": "end_turn",
             "tool_use": "tool_use",
@@ -1217,18 +1222,17 @@ class BedrockBackend(Backend):
             "stop_sequence": "end_turn",
         }
         stop_reason = stop_reason_map.get(response.get("stopReason", "end_turn"), "end_turn")
-        
+
         result: dict[str, Any] = {
             "content": content if content else [{"type": "text", "text": ""}],
             "stop_reason": stop_reason,
         }
 
-        # ── Cost accounting ──
         usage = response.get("usage", {})
         pricing_key = model_id
         for pfx in ("us", "global"):
             if model_id.startswith(pfx + "."):
-                pricing_key = model_id[len(pfx) + 1:]
+                pricing_key = model_id[len(pfx) + 1 :]
                 break
         pricing = BEDROCK_PRICING.get(pricing_key, {})
         if usage and pricing:
@@ -1237,7 +1241,6 @@ class BedrockBackend(Backend):
             cache_read = usage.get("cacheReadInputTokens", 0)
             cache_write = usage.get("cacheWriteInputTokens", 0)
 
-            # Rates are $/1M tokens
             input_rate = pricing.get("input", 0) / 1_000_000
             output_rate = pricing.get("output", 0) / 1_000_000
             cache_read_rate = pricing.get("cache_read", 0) / 1_000_000
@@ -1265,7 +1268,6 @@ class BedrockBackend(Backend):
                 "output_rate_per_m": pricing.get("output", 0),
             }
 
-        # Store latency if available
         metrics = response.get("metrics", {})
         if metrics.get("latencyMs") is not None:
             result["latency_ms"] = metrics["latencyMs"]
@@ -1293,7 +1295,6 @@ class _AnthropicNativeBackend(Backend):
     MAX_RETRIES = 3
     RETRY_BACKOFF = [2, 5, 15]
 
-    # Populated by subclass __init__.
     config: Config
     client: Any
     _anthropic: Any
@@ -1315,7 +1316,6 @@ class _AnthropicNativeBackend(Backend):
         aliases = MODEL_ALIASES.get(self.backend_name, {})
         return aliases.get(model, model)
 
-    # ── request-shaping hooks ─────────────────────────────────────────
     def _prepare_request(self) -> None:
         """Run before each send attempt (credential refresh, etc.). No-op here."""
 
@@ -1357,8 +1357,6 @@ class _AnthropicNativeBackend(Backend):
                 "model": self._resolve_model(),
                 "messages": strip_internal_keys(messages),
             }
-            # cache_on=False: the counting endpoint has no use for breakpoints,
-            # but the subclass still gets to inject any mandatory system blocks.
             sys_param = self._system_param(system, False)
             if sys_param:
                 kwargs["system"] = sys_param
@@ -1398,13 +1396,6 @@ class _AnthropicNativeBackend(Backend):
         if not messages:
             return messages
         out = list(messages)
-        # The per-turn status block (core.messages_with_status) is appended
-        # after the real conversation and changes every turn. Marking *it*
-        # would cache content guaranteed to differ next request, re-writing
-        # the whole prefix each time — measured at ~1,977 wasted cache-write
-        # tokens/turn. Anchor on the last durable message instead, so the
-        # breakpoint covers everything stable and the status tail rides
-        # outside the cached prefix.
         idx = -1
         if len(out) >= 2 and _is_status_message(out[-1]):
             idx = -2
@@ -1415,17 +1406,12 @@ class _AnthropicNativeBackend(Backend):
             new_content = list(content)
             tail = new_content[-1]
             if isinstance(tail, dict):
-                # tool_result/text blocks accept cache_control; skip anything
-                # exotic to stay protocol-safe.
                 if tail.get("type") in ("text", "tool_result", "tool_use", "image"):
                     new_content[-1] = {**tail, "cache_control": {"type": "ephemeral"}}
                     last["content"] = new_content
                     out[idx] = last
         elif isinstance(content, str) and content:
-            # Normalise a bare-string content into a single cached text block.
-            last["content"] = [
-                {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
-            ]
+            last["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
             out[idx] = last
         return out
 
@@ -1440,11 +1426,7 @@ class _AnthropicNativeBackend(Backend):
         cache_on = self._cache_enabled()
         kwargs: dict[str, Any] = {
             "model": self._resolve_model(),
-            # strip_internal_keys last: the breakpoint logic needs the status
-            # flag to know where to anchor, but the flag must never ship.
-            "messages": strip_internal_keys(
-                self._with_message_cache_breakpoint(messages) if cache_on else messages
-            ),
+            "messages": strip_internal_keys(self._with_message_cache_breakpoint(messages) if cache_on else messages),
             "max_tokens": self.config.max_tokens,
         }
         system_param = self._system_param(system, cache_on)
@@ -1462,9 +1444,7 @@ class _AnthropicNativeBackend(Backend):
     ) -> dict[str, Any]:
         """Blocking send. Delegates to the shared retry driver."""
         return self._with_retries(
-            lambda kwargs: self._to_ryu_response(
-                self.client.messages.create(**kwargs), kwargs["model"]
-            ),
+            lambda kwargs: self._to_ryu_response(self.client.messages.create(**kwargs), kwargs["model"]),
             messages,
             system,
             tools_override,
@@ -1524,8 +1504,6 @@ class _AnthropicNativeBackend(Backend):
         last_err: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
             try:
-                # Rebuilt per attempt so a credential refresh in _prepare_request
-                # (which may swap self.client) is picked up on the retry.
                 self._prepare_request()
                 kwargs = self._build_request(messages, system, tools_override)
                 return perform(kwargs)
@@ -1541,7 +1519,10 @@ class _AnthropicNativeBackend(Backend):
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
                     "%s 429 rate limited, retrying in %ds (attempt %d/%d)",
-                    name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    name,
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
             except self._anthropic.APIStatusError as e:
@@ -1550,7 +1531,11 @@ class _AnthropicNativeBackend(Backend):
                     sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                     log.warning(
                         "%s %d, retrying in %ds (attempt %d/%d)",
-                        name, e.status_code, sleep_time, attempt + 1, self.MAX_RETRIES,
+                        name,
+                        e.status_code,
+                        sleep_time,
+                        attempt + 1,
+                        self.MAX_RETRIES,
                     )
                     time.sleep(sleep_time)
                 else:
@@ -1560,7 +1545,10 @@ class _AnthropicNativeBackend(Backend):
                 sleep_time = self.RETRY_BACKOFF[min(attempt, len(self.RETRY_BACKOFF) - 1)]
                 log.warning(
                     "%s connection error, retrying in %ds (attempt %d/%d)",
-                    name, sleep_time, attempt + 1, self.MAX_RETRIES,
+                    name,
+                    sleep_time,
+                    attempt + 1,
+                    self.MAX_RETRIES,
                 )
                 time.sleep(sleep_time)
         if last_err is not None:
@@ -1575,12 +1563,14 @@ class _AnthropicNativeBackend(Backend):
             if btype == "text":
                 content.append({"type": "text", "text": block.text})
             elif btype == "tool_use":
-                content.append({
-                    "type": "tool_use",
-                    "id": block.id,
-                    "name": block.name,
-                    "input": block.input,
-                })
+                content.append(
+                    {
+                        "type": "tool_use",
+                        "id": block.id,
+                        "name": block.name,
+                        "input": block.input,
+                    }
+                )
 
         _STOP_MAP = {
             "end_turn": "end_turn",
@@ -1595,46 +1585,44 @@ class _AnthropicNativeBackend(Backend):
             "stop_reason": stop_reason,
         }
 
-        # ── Usage & cost accounting ───────────────────────────────────────
         usage = getattr(resp, "usage", None)
         if usage:
-            input_tokens  = getattr(usage, "input_tokens", 0) or 0
+            input_tokens = getattr(usage, "input_tokens", 0) or 0
             output_tokens = getattr(usage, "output_tokens", 0) or 0
-            cache_read    = getattr(usage, "cache_read_input_tokens", 0) or 0
-            cache_write   = getattr(usage, "cache_creation_input_tokens", 0) or 0
+            cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+            cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
 
             result["usage"] = {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
             }
 
-            # Strip any geo/workspace prefix for pricing lookup
-            pricing_key = model.split("/")[-1]  # e.g. 'claude-sonnet-4-6'
+            pricing_key = model.split("/")[-1]
             pricing = ANTHROPIC_AWS_PRICING.get(pricing_key, {})
             if pricing:
-                input_rate       = pricing.get("input", 0) / 1_000_000
-                output_rate      = pricing.get("output", 0) / 1_000_000
-                cache_read_rate  = pricing.get("cache_read", 0) / 1_000_000
+                input_rate = pricing.get("input", 0) / 1_000_000
+                output_rate = pricing.get("output", 0) / 1_000_000
+                cache_read_rate = pricing.get("cache_read", 0) / 1_000_000
                 cache_write_rate = pricing.get("cache_write", 0) / 1_000_000
 
-                input_cost       = input_tokens  * input_rate
-                output_cost      = output_tokens * output_rate
-                cache_read_cost  = cache_read    * cache_read_rate
-                cache_write_cost = cache_write   * cache_write_rate
-                total_cost       = input_cost + output_cost + cache_read_cost + cache_write_cost
+                input_cost = input_tokens * input_rate
+                output_cost = output_tokens * output_rate
+                cache_read_cost = cache_read * cache_read_rate
+                cache_write_cost = cache_write * cache_write_rate
+                total_cost = input_cost + output_cost + cache_read_cost + cache_write_cost
 
                 result["cost"] = {
-                    "model":            model,
-                    "input_tokens":     input_tokens,
-                    "output_tokens":    output_tokens,
-                    "cache_read":       cache_read,
-                    "cache_write":      cache_write,
-                    "input_cost":       round(input_cost, 6),
-                    "output_cost":      round(output_cost, 6),
-                    "cache_read_cost":  round(cache_read_cost, 6),
+                    "model": model,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cache_read": cache_read,
+                    "cache_write": cache_write,
+                    "input_cost": round(input_cost, 6),
+                    "output_cost": round(output_cost, 6),
+                    "cache_read_cost": round(cache_read_cost, 6),
                     "cache_write_cost": round(cache_write_cost, 6),
-                    "total_cost":       round(total_cost, 6),
-                    "input_rate_per_m":  pricing.get("input", 0),
+                    "total_cost": round(total_cost, 6),
+                    "input_rate_per_m": pricing.get("input", 0),
                     "output_rate_per_m": pricing.get("output", 0),
                 }
 
@@ -1661,20 +1649,14 @@ class AnthropicAWSBackend(_AnthropicNativeBackend):
         self.config = config
         self._anthropic = self._import_anthropic("anthropic-aws")
 
-        api_key = (
-            config.anthropic_api_key
-            or os.environ.get("ANTHROPIC_API_KEY", "")
-        )
+        api_key = config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         if not api_key:
             raise ValueError(
                 "Anthropic API key not configured for anthropic-aws backend.\n"
                 "Set 'anthropic_api_key' in ~/.ryu/config.yml or export ANTHROPIC_API_KEY."
             )
 
-        workspace_id = (
-            config.anthropic_workspace_id
-            or os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
-        )
+        workspace_id = config.anthropic_workspace_id or os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
         if not workspace_id:
             raise ValueError(
                 "Anthropic workspace ID not configured for anthropic-aws backend.\n"
@@ -1724,11 +1706,8 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
     ``anthropic-aws`` / ``bedrock`` backends remain the metered alternative.
     """
 
-    #: Required first system block — the API rejects OAuth tokens without it.
     IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
     OAUTH_BETA = "oauth-2025-04-20"
-    #: A 429 whose reset is further out than this is a spent usage window, not
-    #: a transient burst — fail fast with the reset time instead of retrying.
     MAX_RATE_LIMIT_WAIT = 120
 
     def __init__(self, config: Config):
@@ -1787,7 +1766,6 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
         """The plan backing this credential (``pro``/``max``/…), if known."""
         return self._creds.subscription_type
 
-    # ── credential lifecycle ──────────────────────────────────────────
     def _prepare_request(self) -> None:
         """Refresh the access token when it is expired or close to it."""
         if not self._creds.stale:
@@ -1795,9 +1773,7 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
         from .claude_code_auth import ClaudeCodeAuthError, ensure_fresh
 
         try:
-            self._creds = ensure_fresh(
-                self._creds, write_back=self._write_back, path=self._creds_path
-            )
+            self._creds = ensure_fresh(self._creds, write_back=self._write_back, path=self._creds_path)
         except ClaudeCodeAuthError as e:
             raise RuntimeError(str(e)) from e
         self._build_client()
@@ -1815,8 +1791,6 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
             refresh_credentials,
         )
 
-        # The CLI may have rotated the token underneath us; a re-read is free
-        # and avoids burning a refresh-token rotation.
         latest = None
         if self._creds.source == "file":
             latest = read_credentials_file(self._creds_path or self._creds.path)
@@ -1835,7 +1809,6 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
         self._build_client()
         return True
 
-    # ── request shaping ───────────────────────────────────────────────
     def _system_param(self, system: Any, cache_on: bool) -> Any:
         """Prepend the mandatory Claude Code identity block to the system prompt.
 
@@ -1856,7 +1829,6 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
                 blocks.append(block if cache_on else {"type": "text", "text": block["text"]})
         return blocks
 
-    # ── rate limits ───────────────────────────────────────────────────
     @staticmethod
     def _rate_limit_wait(exc: Any) -> float | None:
         """Seconds until the limit resets, from the response headers, or None."""
@@ -1889,7 +1861,6 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
             ) from exc
         return True
 
-    # ── response ──────────────────────────────────────────────────────
     def send_message(
         self,
         messages: list[dict[str, Any]],
@@ -1937,4 +1908,5 @@ def create_backend(config: Config) -> Backend:
         return CompatBackend(config)
     else:
         from .config import BACKEND_NAMES
+
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")

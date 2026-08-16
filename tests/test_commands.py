@@ -13,8 +13,6 @@ import pytest
 from ryu_ai import commands as cmdreg
 from ryu_ai.core import Ryu
 
-# ── registry integrity ────────────────────────────────────────────────────
-
 
 def test_every_command_has_a_handler_on_ryu():
     """Help can no longer document a command that does not dispatch.
@@ -46,9 +44,7 @@ def test_every_command_belongs_to_a_declared_group():
 def test_alias_expansions_point_at_real_commands():
     for alias, expansion in cmdreg.ALIAS_EXPANSIONS.items():
         head = expansion.split()[0]
-        assert cmdreg.get(head) is not None, (
-            f"alias '{alias}' expands to unknown command '{head}'"
-        )
+        assert cmdreg.get(head) is not None, f"alias '{alias}' expands to unknown command '{head}'"
 
 
 def test_normalisers_point_at_real_commands():
@@ -81,13 +77,9 @@ def test_every_handler_accepts_an_argument_string():
     for cmd in cmdreg.COMMANDS:
         fn = getattr(Ryu, cmd.handler)
         params = list(inspect.signature(fn).parameters.values())
-        # drop `self` for plain functions; staticmethods have none
         if params and params[0].name == "self":
             params = params[1:]
-        positional = [
-            p for p in params
-            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-        ]
+        positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
         if not positional and not any(p.kind == p.VAR_POSITIONAL for p in params):
             bad.append(f"{cmd.name} -> {cmd.handler}")
     assert not bad, f"handlers that cannot accept an argument string: {bad}"
@@ -101,36 +93,27 @@ def test_wants_progress_handlers_accept_progress_callback():
             continue
         sig = inspect.signature(getattr(Ryu, cmd.handler))
         assert "progress_callback" in sig.parameters, (
-            f"/{cmd.name} declares wants_progress but {cmd.handler} has no "
-            "progress_callback parameter"
+            f"/{cmd.name} declares wants_progress but {cmd.handler} has no progress_callback parameter"
         )
-
-
-# ── resolution ────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
     "line,expected_cmd,expected_arg",
     [
-        # plurals fold onto the singular namespace
         ("/models", "model", "list"),
         ("/backends", "backend", "list"),
         ("/packages", "package", "list"),
         ("/sessions", "session", "list"),
-        # legacy spellings survive
         ("/freebie", "free", "status"),
         ("/clear", "context", "clear"),
         ("/geo us", "route", "geo us"),
         ("/region list", "route", "region list"),
-        # cross-namespace normalisation: free/cheap belong to /free
         ("/models free", "free", "list"),
         ("/model free", "free", "list"),
         ("/models cheap", "free", "cheap"),
-        # short aliases
         ("/s new scratch", "session", "new scratch"),
         ("/m opus", "model", "opus"),
         ("/f refresh", "free", "refresh"),
-        # arguments survive intact
         ("/free refresh force", "free", "refresh force"),
         ("/drive --rounds 5 build the thing", "drive", "--rounds 5 build the thing"),
     ],
@@ -159,9 +142,6 @@ def test_unknown_command_with_no_near_match_suggests_nothing_absurd():
     assert res.suggestions == []
 
 
-# ── subcommand resolution ─────────────────────────────────────────────────
-
-
 def test_resolve_sub_folds_aliases():
     cmd = cmdreg.get("session")
     assert cmdreg.resolve_sub(cmd, "ls") == ("list", "")
@@ -179,9 +159,6 @@ def test_resolve_sub_passes_through_non_subcommands():
 
 def test_resolve_sub_on_empty_arg():
     assert cmdreg.resolve_sub(cmdreg.get("free"), "") == ("", "")
-
-
-# ── completion ────────────────────────────────────────────────────────────
 
 
 def test_completion_of_command_prefix():
@@ -205,9 +182,6 @@ def test_completion_of_bare_slash_lists_everything():
     assert "/free" in names and "/model" in names and "/help" in names
 
 
-# ── help ──────────────────────────────────────────────────────────────────
-
-
 def test_help_overview_is_grouped_and_mentions_every_command():
     text = cmdreg.help_text()
     for cmd in cmdreg.COMMANDS:
@@ -218,7 +192,7 @@ def test_help_detail_includes_usage_and_aliases():
     text = cmdreg.help_text("free")
     assert "/free" in text
     assert "refresh" in text
-    assert "/freebie" in text  # alias is advertised
+    assert "/freebie" in text
 
 
 def test_help_for_unknown_topic_suggests():

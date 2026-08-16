@@ -60,7 +60,6 @@ class SessionTracer:
         except Exception:
             log.debug("trace emit failed", exc_info=True)
 
-    # ── read-back helpers (for /trace and /stats) ─────────────────────
     def read_events(self, limit: int = 0) -> list[dict[str, Any]]:
         if self.path is None or not self.path.exists():
             return []
@@ -140,9 +139,7 @@ class SessionTracer:
                 "  Top tools     : " + ", ".join(f"{n}×{c}" for n, c in top),
             ]
             slow = sorted(by_time.items(), key=lambda kv: -kv[1])[:5]
-            lines.append(
-                "  Time in tools : " + ", ".join(f"{n} {s:.1f}s" for n, s in slow)
-            )
+            lines.append("  Time in tools : " + ", ".join(f"{n} {s:.1f}s" for n, s in slow))
         other = [e for e in events if e.get("kind") not in ("api_call", "tool_call", "session_start")]
         if other:
             kinds: dict[str, int] = {}

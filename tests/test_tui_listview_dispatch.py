@@ -48,9 +48,6 @@ def task_project(tmp_path, monkeypatch):
     return tmp_path
 
 
-# ── 1. one click → exactly one dispatch ──────────────────────────────────────
-
-
 async def _test_click_dispatches_once(task_project, monkeypatch):
     app = tui.RyuTUI()
     async with app.run_test(size=(160, 45)) as pilot:
@@ -136,13 +133,9 @@ async def _test_stale_click_is_dropped(task_project):
         lv = app.query_one("#task-list", ListView)
         from textual.widgets import ListItem
 
-        orphan = ListItem()  # never mounted → not in lv._nodes
-        # Must not raise ValueError: list.index(x): x not in list
+        orphan = ListItem()
         lv._on_list_item__child_clicked(ListItem._ChildClicked(orphan))
         await pilot.pause()
-
-
-# ── 2. the poll tick must be cheap ───────────────────────────────────────────
 
 
 def test_unchanged_refresh_does_not_reparse(task_project, monkeypatch):
@@ -160,33 +153,36 @@ def test_unchanged_refresh_does_not_reparse(task_project, monkeypatch):
     class _FakeList:
         index = None
 
-        def clear(self): pass
-        def append(self, item): pass
-        def __len__(self): return 0
+        def clear(self):
+            pass
+
+        def append(self, item):
+            pass
+
+        def __len__(self):
+            return 0
 
     monkeypatch.setattr(
-        tui.TaskPanel, "query_one",
+        tui.TaskPanel,
+        "query_one",
         lambda self, *a, **k: _FakeList(),
     )
     monkeypatch.setattr(tui, "_pane_content_width", lambda w, fallback=34: 31)
 
-    panel.refresh_tasks()          # cold: parses
+    panel.refresh_tasks()
     first = parses["n"]
     assert first == 30, f"expected 30 parses on the cold path, got {first}"
 
-    for _ in range(10):            # warm: must not parse again
+    for _ in range(10):
         panel.refresh_tasks()
-    assert parses["n"] == first, (
-        f"unchanged poll tick re-parsed {parses['n'] - first} task files"
-    )
+    assert parses["n"] == first, f"unchanged poll tick re-parsed {parses['n'] - first} task files"
 
 
 def test_fingerprint_changes_when_task_changes(task_project):
     tm = TaskManager()
     before = tm.tasks_fingerprint()
     tm.get_tasks_dir().joinpath("1.task").write_text(
-        "title: 'Renamed'\nstatus: complete\npriority: high\natomic: true\n"
-        "blocked_by: []\ndescription: 'x'\n"
+        "title: 'Renamed'\nstatus: complete\npriority: high\natomic: true\nblocked_by: []\ndescription: 'x'\n"
     )
     assert tm.tasks_fingerprint() != before, "fingerprint missed an edit"
 
@@ -217,10 +213,7 @@ def test_malformed_task_still_recovers(task_project):
     bad.write_text("title: 'Broken\nstatus: pending\ndescription: 'x'\n")
     task = tm.parse_task_file(bad)
     assert task["id"] == "1"
-    assert task.get("status")  # defaults filled in, no exception
-
-
-# ── 3. session token estimate is memoized ────────────────────────────────────
+    assert task.get("status")
 
 
 def test_session_summary_memoizes_token_count():
@@ -253,7 +246,6 @@ def test_session_summary_recomputes_on_change():
     s.messages.append({"role": "assistant", "content": "yo"})
     assert s.summary(counting_estimate)["tokens"] == 2, "append not detected"
 
-    # Streaming tool output mutates the final block in place.
     s.messages[-1]["content"] = "yo, much longer output"
     s.summary(counting_estimate)
     assert calls["n"] == 3, "in-place mutation of the last message not detected"
@@ -266,23 +258,24 @@ def test_refresh_tasks_steady_state_is_fast(task_project, monkeypatch):
     class _FakeList:
         index = None
 
-        def clear(self): pass
-        def append(self, item): pass
-        def __len__(self): return 0
+        def clear(self):
+            pass
+
+        def append(self, item):
+            pass
+
+        def __len__(self):
+            return 0
 
     monkeypatch.setattr(tui.TaskPanel, "query_one", lambda self, *a, **k: _FakeList())
     monkeypatch.setattr(tui, "_pane_content_width", lambda w, fallback=34: 31)
 
-    panel.refresh_tasks()  # warm
+    panel.refresh_tasks()
     start = time.perf_counter()
     for _ in range(20):
         panel.refresh_tasks()
     per_call_ms = (time.perf_counter() - start) / 20 * 1000
-    # Pre-fix this was ~25 ms with 30 tasks. Generous bound for slow CI.
     assert per_call_ms < 5.0, f"poll tick costs {per_call_ms:.2f} ms/call"
-
-
-# ── async test wiring ────────────────────────────────────────────────────────
 
 
 def test_click_dispatches_once(task_project, monkeypatch):

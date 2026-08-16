@@ -35,8 +35,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("path", nargs="?", default=".ryu/audit.log")
     ap.add_argument("--dry-run", action="store_true", help="report, change nothing")
-    ap.add_argument("--keep-backup", action="store_true",
-                    help="keep the unredacted original as <name>.preredact.bak")
+    ap.add_argument("--keep-backup", action="store_true", help="keep the unredacted original as <name>.preredact.bak")
     args = ap.parse_args()
 
     path = Path(args.path)
@@ -56,7 +55,6 @@ def main() -> int:
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
-                    # Never drop data we cannot parse; redact it as raw text.
                     malformed += 1
                     safe = redact(line)
                     changed += safe != line
@@ -69,8 +67,10 @@ def main() -> int:
 
         if args.dry_run:
             os.unlink(tmp_name)
-            print(f"[dry-run] {path}: {total} entries, {changed} would be redacted"
-                  f"{f', {malformed} malformed' if malformed else ''}")
+            print(
+                f"[dry-run] {path}: {total} entries, {changed} would be redacted"
+                f"{f', {malformed} malformed' if malformed else ''}"
+            )
             return 0
 
         if args.keep_backup:
@@ -82,13 +82,14 @@ def main() -> int:
             os.unlink(tmp_name)
         raise
 
-    print(f"{path}: {total} entries, {changed} redacted"
-          f"{f', {malformed} malformed' if malformed else ''}")
+    print(f"{path}: {total} entries, {changed} redacted{f', {malformed} malformed' if malformed else ''}")
     leftover = has_secret(path.read_text(errors="replace"))
     print("verification:", "FAILED — secrets remain" if leftover else "clean")
     if changed:
-        print("\nNOTE: redaction is not rotation. Treat any credential that "
-              "appeared in this log as disclosed and rotate it.")
+        print(
+            "\nNOTE: redaction is not rotation. Treat any credential that "
+            "appeared in this log as disclosed and rotate it."
+        )
     return 1 if leftover else 0
 
 

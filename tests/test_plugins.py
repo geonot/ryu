@@ -22,7 +22,7 @@ from ryu_ai.config import Config
 from ryu_ai.plugins import load_plugins
 from ryu_ai.tools import ToolExecutor
 
-GOOD_PLUGIN = '''
+GOOD_PLUGIN = """
 def tool_definition():
     return {
         "name": "greet",
@@ -37,7 +37,7 @@ def tool_definition():
 
 def handle(inp):
     return "hello, " + inp["who"] + "!"
-'''
+"""
 
 
 @pytest.fixture
@@ -58,13 +58,8 @@ def _write(plugin_dir: Path, name: str, body: str) -> str:
 
 def _executor(cfg: Config, tmp_path: Path) -> ToolExecutor:
     cfg.data_root = tmp_path / ".ryu"
-    agent = SimpleNamespace(
-        config=cfg, api=None, messages=[], context_mgr=None, _undo_history={}
-    )
+    agent = SimpleNamespace(config=cfg, api=None, messages=[], context_mgr=None, _undo_history={})
     return ToolExecutor(agent)
-
-
-# ── loading ───────────────────────────────────────────────────────────────
 
 
 def test_loads_valid_plugin(plugin_dir):
@@ -195,9 +190,6 @@ def test_non_string_return_is_coerced(plugin_dir):
     assert res.handlers["counter"]({}) == "42"
 
 
-# ── config integration ────────────────────────────────────────────────────
-
-
 def test_config_load_plugins_appends_tools(plugin_dir):
     mod = _write(plugin_dir, "p_cfg", GOOD_PLUGIN)
     cfg = Config()
@@ -224,9 +216,6 @@ def test_config_records_errors_without_raising(plugin_dir):
     cfg.plugins = ["does.not.exist"]
     errors = cfg.load_plugins()
     assert errors and errors == cfg.plugin_errors
-
-
-# ── executor integration ──────────────────────────────────────────────────
 
 
 def test_validate_tool_registry_surfaces_plugin_errors(plugin_dir, tmp_path):

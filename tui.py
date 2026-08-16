@@ -39,24 +39,19 @@ from textual.widgets import (
 from ryu_ai import Ryu
 from ryu_ai.core import ToolAction, interpret_tool_result
 
-# ── TUI settings persistence ──────────────────────────────────────────────────
 _SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
 
 _FONT_SIZE_PRESETS: dict[str, dict] = {
-    "xs": {"label": "XS  (compact)",   "padding": 0, "msg_padding": "0 0", "input_min": 2, "input_max": 6},
-    "s":  {"label": "S   (small)",      "padding": 0, "msg_padding": "0 1", "input_min": 2, "input_max": 8},
-    "m":  {"label": "M   (normal)",     "padding": 1, "msg_padding": "0 1", "input_min": 3, "input_max": 10},
-    "l":  {"label": "L   (spacious)",   "padding": 1, "msg_padding": "1 1", "input_min": 4, "input_max": 12},
+    "xs": {"label": "XS  (compact)", "padding": 0, "msg_padding": "0 0", "input_min": 2, "input_max": 6},
+    "s": {"label": "S   (small)", "padding": 0, "msg_padding": "0 1", "input_min": 2, "input_max": 8},
+    "m": {"label": "M   (normal)", "padding": 1, "msg_padding": "0 1", "input_min": 3, "input_max": 10},
+    "l": {"label": "L   (spacious)", "padding": 1, "msg_padding": "1 1", "input_min": 4, "input_max": 12},
     "xl": {"label": "XL  (very large)", "padding": 2, "msg_padding": "1 2", "input_min": 5, "input_max": 14},
 }
 _FONT_SIZE_ORDER = ["xs", "s", "m", "l", "xl"]
 
 from ryu_ai import toolsets as _toolsets  # noqa: E402
 
-#: Model choices offered in Settings. These are tier *aliases*, resolved
-#: per-backend by MODEL_ALIASES at startup, so the same entry means the right
-#: concrete model whether the user is on claude-code, bedrock or openrouter.
-#: "" = inherit whatever config.yml says (the TUI then applies its own default).
 _MODEL_CHOICES: list[tuple[str, str]] = [
     ("opus", "Opus — deepest reasoning (TUI default)"),
     ("fable", "Fable — Mythos-class, 1M context"),
@@ -65,12 +60,16 @@ _MODEL_CHOICES: list[tuple[str, str]] = [
     ("", "Inherit from config.yml"),
 ]
 
-#: Built-in tool sets, plus "" for inherit. Order matches ascending capability
-#: along the min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max ladder, with the
-#: two off-ladder sets (readonly, orchestrator) placed by size.
 _TOOLSET_CHOICES: list[str] = [
-    "", "readonly", "min", "coding", "standard", "orchestrator",
-    "meta", "complete", "max",
+    "",
+    "readonly",
+    "min",
+    "coding",
+    "standard",
+    "orchestrator",
+    "meta",
+    "complete",
+    "max",
 ]
 
 
@@ -128,6 +127,7 @@ def _copy_to_system_clipboard(text: str) -> None:
     """Write *text* to the system clipboard via pyperclip (xclip/xsel/pbcopy)."""
     try:
         import pyperclip  # type: ignore[import]
+
         pyperclip.copy(text)
     except Exception:
         pass
@@ -196,8 +196,6 @@ def _wrapped_height(area: TextArea, width: int) -> int:
     _force_wrap(area, width)
     wh = area.wrapped_document.height
     if wh and wh > 0:
-        # Trust the wrapped document only when we had a real width to wrap to;
-        # otherwise fall through to the conservative estimate below.
         if width and width > 1:
             return wh
         if wh > 1:
@@ -208,7 +206,7 @@ def _wrapped_height(area: TextArea, width: int) -> int:
         estimated = 0
         for i in range(raw_lines):
             line_len = len(area.document.get_line(i))
-            estimated += max(1, -(-line_len // usable))  # ceiling division
+            estimated += max(1, -(-line_len // usable))
         return max(estimated, raw_lines)
     return max(raw_lines, 1)
 
@@ -239,11 +237,10 @@ class _CopyableMixin(TextArea):
         """Copy selected text to system clipboard (pyperclip) + Textual internal."""
         selected = self.selected_text
         if not selected:
-            # Nothing selected → copy all text as a convenience fallback
             selected = self.text
         if selected:
             _copy_to_system_clipboard(selected)
-            self.app.copy_to_clipboard(selected)  # OSC 52 for supported terminals
+            self.app.copy_to_clipboard(selected)
             self.notify("Copied", timeout=1.0)
 
 
@@ -302,7 +299,6 @@ class ToolBlock(Static):
     actually long enough to be truncated, keeping short tool calls compact.
     """
 
-    # Width budget for one-line previews before we append the expand affordance.
     _PREVIEW_WIDTH = 80
 
     def __init__(
@@ -312,17 +308,13 @@ class ToolBlock(Static):
         full_command: str | None = None,
     ) -> None:
         self.tool_name = tool_name
-        # The complete, untruncated invocation (falls back to the preview).
         self.full_command = full_command or tool_name
         self.output = output
         self._cmd_collapsible: Collapsible | None = None
         self._out_collapsible: Collapsible | None = None
         super().__init__()
-        # Literal Content so tool names containing markup-shaped tokens
-        # (e.g. "[", "[/]") are never parsed as console markup.
         self.border_title = Content(tool_name.split("(")[0])
 
-    # ── command (the invocation shown in the header) ──────────────────
     def _command_text(self) -> str:
         """Full command/invocation string (everything after the bare name)."""
         return self.full_command
@@ -331,13 +323,11 @@ class ToolBlock(Static):
         cmd = self._command_text()
         if len(cmd) <= self._PREVIEW_WIDTH:
             return Content(cmd)
-        # Literal Content — never markup-parsed (see _get_summary).
         return Content(cmd[: self._PREVIEW_WIDTH] + " …▼")
 
     def _command_is_truncated(self) -> bool:
         return len(self._command_text()) > self._PREVIEW_WIDTH
 
-    # ── result summary ────────────────────────────────────────────────
     def _get_summary(self) -> Content:
         if self.output is None:
             return Content("running...")
@@ -347,14 +337,9 @@ class ToolBlock(Static):
         first_line = lines[0][: self._PREVIEW_WIDTH]
         if len(lines[0]) > self._PREVIEW_WIDTH or len(lines) > 1:
             first_line += " …▼"
-        # Return a LITERAL Content rather than a markup string. Collapsible
-        # titles are run through Content.from_text(), which parses console
-        # markup; tool output containing markup-shaped tokens (e.g. "[link=",
-        # "[/]") would otherwise raise MarkupError mid-render.
         return Content(first_line)
 
     def compose(self) -> ComposeResult:
-        # Command header: only worth a collapsible when it would be truncated.
         if self._command_is_truncated():
             self._cmd_collapsible = Collapsible(
                 ToolOutput(self._command_text()),
@@ -377,7 +362,7 @@ class ToolBlock(Static):
         if self._out_collapsible:
             self._out_collapsible.title = self._get_summary()
             output_widget = self._out_collapsible.query_one(ToolOutput)
-            output_widget.update(output)  # calls ToolOutput.update → load_text
+            output_widget.update(output)
 
 
 class ConversationPane(ScrollableContainer):
@@ -406,15 +391,18 @@ class NavTree(DirectoryTree):
     """File-tree explorer — selecting a file opens it in the editor."""
 
     _IGNORE = {
-        ".git", "__pycache__", "node_modules", ".venv", "venv",
-        ".mypy_cache", ".pytest_cache", ".ruff_cache",
+        ".git",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
     }
 
     def filter_paths(self, paths):
-        return [
-            p for p in paths
-            if p.name not in self._IGNORE and not p.name.endswith(".egg-info")
-        ]
+        return [p for p in paths if p.name not in self._IGNORE and not p.name.endswith(".egg-info")]
 
     def reload_preserving_state(self) -> None:
         """Reload the tree from disk while keeping expanded folders + cursor.
@@ -450,8 +438,6 @@ class NavTree(DirectoryTree):
     @work(exclusive=True, group="navtree-reload")
     async def _restore_after_reload(self, expanded: set[str], cursor_path) -> None:
         await self.reload()
-        # Re-expand previously-open folders, descending breadth-first so a
-        # parent is populated before we try to open its children.
         pending = [self.root]
         while pending:
             node = pending.pop(0)
@@ -467,7 +453,6 @@ class NavTree(DirectoryTree):
                     except Exception:
                         pass
                     pending.append(child)
-        # Restore the cursor to its former line if that path still exists.
         if cursor_path is not None:
             for line, node in enumerate(self._tree_lines):
                 data = getattr(node.node, "data", None)
@@ -518,7 +503,6 @@ class SafeListView(ListView):
     """
 
     def _on_list_item__child_clicked(self, event: ListItem._ChildClicked) -> None:
-        # Stop Textual invoking ListView's handler as well as ours.
         event.prevent_default()
         event.stop()
         if event.item not in self._nodes:
@@ -548,23 +532,15 @@ class PaneHeader(Horizontal):
         self._glyph = glyph
         self._badge = ""
         self._rail = False
-        # Height (rows) of the rail segment; 0 = not yet laid out.
         self._rail_rows = 0
 
-    # ── label rendering ────────────────────────────────────────────────
     def _label_text(self) -> str:
         if self._rail:
-            # Vertical: glyph on top, then the name one cell per row. Upper
-            # case reads far better in a 1-cell-wide column. If the rail
-            # segment is too short for the whole word we degrade gracefully:
-            # glyph + as many letters as fit, then glyph alone.
             rows = [self._glyph] if self._glyph else []
             rows += list(self._title.upper())
             rows = [r for r in rows if r]
             budget = self._rail_rows
             if budget and len(rows) > budget:
-                # A half-written word ("FIL") is worse than no word: fall back
-                # to the icon alone, which is unambiguous at any height.
                 rows = rows[:1]
             return "\n".join(rows)
         return f"{self._glyph} {self._title}".strip()
@@ -591,11 +567,9 @@ class PaneHeader(Horizontal):
         yield CollapseToggle(self._pane_id, classes="pane-header-toggle")
 
     def on_mount(self) -> None:
-        # A rail is only two cells wide; the tooltip is what makes it legible.
         self.tooltip = f"{self._title} — click to collapse / expand  (alt+r: whole column)"
 
     def on_click(self, event) -> None:  # type: ignore[override]
-        # Clicking anywhere on the header row also toggles the pane.
         event.stop()
         self.app.toggle_right_pane(self._pane_id)
 
@@ -614,8 +588,6 @@ class PaneHeader(Horizontal):
             self.query_one(".pane-header-badge", Static).update(text)
         except Exception:
             pass
-        # The badge is hidden in rail mode, so signal "something is happening"
-        # by accenting the vertical label instead of dropping the signal.
         self.set_class(text.endswith("▸"), "busy")
 
     def set_rail(self, rail: bool) -> None:
@@ -635,35 +607,53 @@ class PaneHeader(Horizontal):
             pass
 
 
-# ── syntax highlighting ───────────────────────────────────────────────────────
-# Textual ships tree-sitter grammars for a fixed set of languages (see
-# `TextArea.available_languages`). Anything not in that set must fall back to
-# plain text *without* raising — hence the guarded assignment in `_make_area`.
 _EDITOR_LANG_MAP: dict[str, str] = {
-    ".py": "python", ".pyi": "python", ".pyw": "python",
-    ".md": "markdown", ".markdown": "markdown",
-    ".json": "json", ".jsonc": "json", ".ipynb": "json",
-    ".yml": "yaml", ".yaml": "yaml",
+    ".py": "python",
+    ".pyi": "python",
+    ".pyw": "python",
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".json": "json",
+    ".jsonc": "json",
+    ".ipynb": "json",
+    ".yml": "yaml",
+    ".yaml": "yaml",
     ".toml": "toml",
-    ".sh": "bash", ".bash": "bash", ".zsh": "bash", ".ksh": "bash",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "bash",
+    ".ksh": "bash",
     ".rs": "rust",
-    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
     ".cjs": "javascript",
-    ".ts": "javascript", ".tsx": "javascript",  # no ts grammar; js is close
-    ".html": "html", ".htm": "html",
-    ".css": "css", ".scss": "css", ".less": "css",
+    ".ts": "javascript",
+    ".tsx": "javascript",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "css",
+    ".less": "css",
     ".sql": "sql",
     ".go": "go",
     ".java": "java",
-    ".xml": "xml", ".svg": "xml", ".xsd": "xml", ".plist": "xml",
+    ".xml": "xml",
+    ".svg": "xml",
+    ".xsd": "xml",
+    ".plist": "xml",
     ".regex": "regex",
 }
 
-# Filenames (no useful suffix) that still have a known grammar.
 _EDITOR_NAME_MAP: dict[str, str] = {
-    "Dockerfile": "bash", "Makefile": "bash", ".bashrc": "bash",
-    ".bash_profile": "bash", ".zshrc": "bash", ".profile": "bash",
-    ".gitignore": "bash", "CMakeLists.txt": "bash",
+    "Dockerfile": "bash",
+    "Makefile": "bash",
+    ".bashrc": "bash",
+    ".bash_profile": "bash",
+    ".zshrc": "bash",
+    ".profile": "bash",
+    ".gitignore": "bash",
+    "CMakeLists.txt": "bash",
 }
 
 
@@ -744,8 +734,6 @@ def _ryu_editor_theme():
         return None
 
 
-# Files above this size open read-only; the TextArea re-wraps the whole
-# document on every edit, so multi-MB buffers make typing unusable.
 _EDITOR_MAX_EDITABLE_BYTES = 2 * 1024 * 1024
 _EDITOR_MAX_OPEN_BYTES = 16 * 1024 * 1024
 
@@ -767,7 +755,7 @@ class ConfirmScreen(ModalScreen):
         super().__init__(**kwargs)
         self._title = title
         self._message = message
-        self._choices = choices  # [(action_id, label), ...] — first is default
+        self._choices = choices
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
@@ -788,7 +776,7 @@ class ConfirmScreen(ModalScreen):
     def _pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
         if btn_id.startswith("confirm-"):
-            self.dismiss(btn_id[len("confirm-"):])
+            self.dismiss(btn_id[len("confirm-") :])
 
     def action_cancel(self) -> None:
         self.dismiss("cancel")
@@ -808,7 +796,6 @@ class EditorTab(Static):
     def on_click(self, event) -> None:  # type: ignore[override]
         event.stop()
         panel = self.app.query_one("#editor", FileEditorPanel)
-        # The last two cells are the ✕ hit-box.
         try:
             close_zone = event.x >= self.size.width - 2
         except Exception:
@@ -893,7 +880,6 @@ class EditorArea(TextArea):
         Binding("ctrl+shift+z", "redo", "Redo", priority=True, show=False),
     ]
 
-    # Keys we intercept before TextArea's own handling. Mapped to panel methods.
     _EDITOR_KEYS: ClassVar[dict[str, str]] = {
         "ctrl+s": "save",
         "ctrl+w": "request_close",
@@ -915,7 +901,6 @@ class EditorArea(TextArea):
             except Exception:
                 pass
 
-    # ── action aliases so the BINDINGS above also work ──────────────
     def _panel(self) -> FileEditorPanel | None:
         try:
             return self.app.query_one("#editor", FileEditorPanel)
@@ -959,8 +944,6 @@ class EditorArea(TextArea):
 
     async def _on_key(self, event) -> None:  # type: ignore[override]
         if event.key == "escape":
-            # Non-destructive: hand focus back to the conversation, keep the
-            # document open. (Closing lives on ^W, with a save prompt.)
             event.prevent_default()
             event.stop()
             self.app.action_show_conversation()
@@ -978,8 +961,6 @@ class EditorArea(TextArea):
             if panel is not None:
                 getattr(panel, method)()
             return
-        # Panel-resize / document-paging hotkeys must win over the editor, which
-        # would otherwise insert the literal punctuation char (VTE behaviour).
         if self.app.dispatch_hotkey(event):
             return
         await super()._on_key(event)
@@ -1003,14 +984,9 @@ class FileEditorPanel(Vertical):
         super().__init__(**kwargs)
         self._docs: list[EditorDoc] = []
         self._doc_seq = 0
-        # WE own "which document is active", not the ContentSwitcher.
-        # ``add_content(set_current=True)`` only applies once the new child has
-        # finished mounting, so reading ``switcher.current`` straight after an
-        # open returns None — which silently broke focus, the status line and
-        # every save/close that resolved "the current document".
         self._active_id: str | None = None
         self._last_query: str = ""
-        self._prompt_mode: str = ""   # "" | "find" | "goto"
+        self._prompt_mode: str = ""
         self._suppress_prompt_change = False
 
     def compose(self) -> ComposeResult:
@@ -1023,13 +999,9 @@ class FileEditorPanel(Vertical):
         self.query_one("#editor-prompt", EditorPrompt).display = False
 
     def on_resize(self, event) -> None:  # type: ignore[override]
-        # The status line trims itself to the pane width, so it has to be
-        # rebuilt whenever the centre column changes size (right-pane
-        # collapse/resize, terminal resize).
         self._sync_status()
         self._scroll_active_tab_into_view()
 
-    # ── document model ──────────────────────────────────────────────
     @property
     def path(self) -> Path | None:
         doc = self.current_doc
@@ -1062,7 +1034,6 @@ class FileEditorPanel(Vertical):
         """
         self._active_id = doc_id
         self._apply_visibility()
-        # Re-apply once the mount settles, for the freshly-opened case.
         self.call_after_refresh(self._apply_visibility)
 
     def _apply_visibility(self) -> None:
@@ -1111,7 +1082,6 @@ class FileEditorPanel(Vertical):
     def dirty_docs(self) -> list[EditorDoc]:
         return [d for d in self._docs if self.is_dirty(d)]
 
-    # ── opening ─────────────────────────────────────────────────────
     def load(self, path: Path) -> None:
         """Open *path* in a new tab, or focus it if it is already open."""
         try:
@@ -1127,24 +1097,15 @@ class FileEditorPanel(Vertical):
         self._doc_seq += 1
         eid = f"editor-doc-{self._doc_seq}"
         area = self._make_area(eid, path, text, read_only)
-        # Baseline the dirty-hash off the TEXTAREA's text, not the string we
-        # handed it: TextArea normalises stray control characters (\x1e -> \n),
-        # so hashing the pre-load text marks such files dirty the instant they
-        # open, and the close prompt then fires on a file nobody edited.
         doc = EditorDoc(eid, path, area.text, read_only=read_only, note=note)
         self.query_one("#editor-switcher", ContentSwitcher).add_content(area)
         self._docs.append(doc)
         self._set_active(eid)
         self._rebuild_tabs()
         self._sync_status()
-        # Reveal the editor BEFORE focusing: a widget inside a hidden
-        # ContentSwitcher slot cannot take focus, and the mount itself only
-        # completes on the next refresh — so do the focus after one.
         self.app._show_view("editor")
 
         def _settle() -> None:
-            # TextArea applies the `language` reactive on mount, so the status
-            # line would otherwise report "text" for the first frame.
             self._focus_current()
             self._sync_status()
 
@@ -1218,10 +1179,8 @@ class FileEditorPanel(Vertical):
         try:
             return EditorArea(text, language=language, **kwargs)  # type: ignore[arg-type]
         except Exception:
-            # tree-sitter grammar unavailable for this language → plain text.
             return EditorArea(text, **kwargs)  # type: ignore[arg-type]
 
-    # ── navigation ──────────────────────────────────────────────────
     def activate(self, doc_id: str) -> None:
         if self._doc_by_id(doc_id) is None:
             return
@@ -1254,7 +1213,6 @@ class FileEditorPanel(Vertical):
             except Exception:
                 pass
 
-    # ── closing ─────────────────────────────────────────────────────
     def request_close(self, doc_id: str | None = None) -> None:
         """Close a document, prompting first when it has unsaved edits."""
         doc = self._doc_by_id(doc_id) if doc_id else self.current_doc
@@ -1271,7 +1229,6 @@ class FileEditorPanel(Vertical):
                     self._close_doc(doc)
             elif choice == "discard":
                 self._close_doc(doc)
-            # "cancel" / None → keep the document open
 
         self.app.push_screen(
             ConfirmScreen(
@@ -1293,8 +1250,6 @@ class FileEditorPanel(Vertical):
         was_current = self._current_id() == doc.eid
         self._docs.pop(idx)
         if was_current:
-            # Point the switcher somewhere valid *before* removing the child,
-            # otherwise ContentSwitcher renders an empty slot with a stale id.
             self._set_active(self._docs[min(idx, len(self._docs) - 1)].eid if self._docs else None)
         try:
             self.query_one("#editor-switcher", ContentSwitcher).get_child_by_id(doc.eid).remove()
@@ -1308,7 +1263,6 @@ class FileEditorPanel(Vertical):
         elif was_current:
             self._focus_current()
 
-    # ── saving ──────────────────────────────────────────────────────
     def save(self, doc: EditorDoc | None = None, *, prompt_on_conflict: bool = True) -> bool:
         """Write the buffer to disk. Returns True on success.
 
@@ -1330,6 +1284,7 @@ class FileEditorPanel(Vertical):
             self.app.notify(f"{doc.path.name} — no changes.", timeout=1.0)
             return True
         if prompt_on_conflict and doc.changed_on_disk():
+
             def _answered(choice: str | None) -> None:
                 if choice == "overwrite":
                     self.save(doc, prompt_on_conflict=False)
@@ -1375,7 +1330,6 @@ class FileEditorPanel(Vertical):
         self.app.notify(f"Saved {saved} file(s)." if saved else "Nothing to save.", timeout=1.5)
         return saved
 
-    # ── reloading ───────────────────────────────────────────────────
     def request_reload(self, doc: EditorDoc | None = None) -> None:
         doc = doc or self.current_doc
         if doc is None:
@@ -1409,7 +1363,6 @@ class FileEditorPanel(Vertical):
         area.load_text(text)
         doc.read_only = read_only
         doc.note = note
-        # Baseline off area.text (post-normalisation) — see load().
         doc.mark_saved(area.text)
         try:
             line = min(cursor[0], max(0, area.document.line_count - 1))
@@ -1437,7 +1390,6 @@ class FileEditorPanel(Vertical):
                 self.reload(doc, quiet=True)
                 return
 
-    # ── find / go-to-line ───────────────────────────────────────────
     def open_find(self) -> None:
         self._open_prompt("find", "Find: ", self._last_query)
 
@@ -1521,23 +1473,15 @@ class FileEditorPanel(Vertical):
         n = len(lines)
         if n == 0:
             return
-        # Anchor on the START of the current selection in BOTH directions.
-        # Anchoring forward-search on the cursor (== selection end) and
-        # backward-search on that same cursor made find_prev re-select the
-        # match it was already sitting on, so f3/shift+f3 never went back.
         sel = area.selection
         row, col = min(sel.start, sel.end)
-        # Walk every line once from the anchor, then wrap onto the anchor line
-        # again (step == n) so matches before the cursor are still reachable.
         for step in range(n + 1):
             if direction > 0:
                 r = (row + step) % n
-                # First match strictly after the current one on the anchor line.
                 begin = col + 1 if step == 0 else 0
                 idx = lines[r].lower().find(needle, min(begin, len(lines[r])))
             else:
                 r = (row - step) % n
-                # Last match strictly BEFORE the current one on the anchor line.
                 hay = lines[r].lower()
                 limit = col if step == 0 else len(hay)
                 idx = hay.rfind(needle, 0, max(0, limit + len(needle) - 1))
@@ -1551,7 +1495,6 @@ class FileEditorPanel(Vertical):
                 return
         self.app.notify(f"Not found: {query}", severity="warning", timeout=2.0)
 
-    # ── chrome ──────────────────────────────────────────────────────
     def _rebuild_tabs(self) -> None:
         """Re-render the tab strip. Cheap: at most a handful of open docs."""
         try:
@@ -1574,7 +1517,6 @@ class FileEditorPanel(Vertical):
             tabs.append(tab)
         if tabs:
             strip.mount_all(tabs)
-            # Keep the active tab on screen when many files are open.
             self.call_after_refresh(self._scroll_active_tab_into_view)
 
     def _scroll_active_tab_into_view(self) -> None:
@@ -1597,7 +1539,7 @@ class FileEditorPanel(Vertical):
             status.update("(no file open)  —  ctrl+p go to file · ctrl+b file tree")
             return
         area = self._area(doc)
-        row, col = (area.cursor_location if area else (0, 0))
+        row, col = area.cursor_location if area else (0, 0)
         lang = (getattr(area, "language", None) or "text") if area else "text"
         newline = "CRLF" if (area and getattr(area.document, "newline", "\n") == "\r\n") else "LF"
         state = []
@@ -1614,19 +1556,12 @@ class FileEditorPanel(Vertical):
             bits.append(" · ".join(state))
         if len(self._docs) > 1:
             bits.append(f"{self._index_of(doc.eid) + 1}/{len(self._docs)}")
-        # Degrade gracefully instead of letting the pane clip mid-word: shed
-        # the key hints, then the lower-value fields, until it fits.
-        # Trust the live width once layout has run; 80 is only the pre-layout
-        # guess. Do NOT floor this at a "reasonable" minimum — the centre
-        # column really can be a handful of cells wide when the right panel is
-        # dragged out, and flooring it puts the overflow back.
         width = status.size.width or 80
         hints = "^S save · ^W close · ^F find · ^G line · ^Z undo · esc chat"
         full = "  │  ".join(bits) + "   —   " + hints
         if len(full) > width:
             full = "  │  ".join(bits)
         while len(full) > width and len(bits) > 1:
-            # Drop from the middle out; the path and the cursor matter most.
             bits.pop(1 if len(bits) > 2 else -1)
             full = "  │  ".join(bits)
         status.update(_ellipsize(full, width))
@@ -1667,12 +1602,7 @@ class TaskPanel(Vertical):
         super().__init__(**kwargs)
         self._signature: tuple | None = None
         self._tasks: dict[str, dict] = {}
-        # Which task is currently shown in the center pane, so a poll-tick
-        # refresh can push updated content into it and the row can be marked
-        # active.
         self._open_task_id: str | None = None
-        # Last width the rows were rendered at; a change forces a rebuild so
-        # labels re-truncate to the new pane width.
         self._rendered_width: int = 0
 
     def on_resize(self, event) -> None:  # type: ignore[override]
@@ -1681,7 +1611,7 @@ class TaskPanel(Vertical):
 
     def relayout_content(self) -> None:
         """Force a width-aware rebuild of the list rows."""
-        self._signature = None  # invalidate the change-detection cache
+        self._signature = None
         self.refresh_tasks()
 
     def compose(self) -> ComposeResult:
@@ -1699,14 +1629,12 @@ class TaskPanel(Vertical):
         """
         try:
             from ryu_ai.tasks import TaskManager
+
             tm = TaskManager()
             fingerprint = tm.tasks_fingerprint()
         except Exception:
             tm, fingerprint = None, ()
-        # Width participates in the signature so a resize re-renders the rows
-        # at the new truncation width instead of early-returning unchanged.
         avail = _pane_content_width(self)
-        # Fast path: nothing on disk changed and the pane is the same width.
         if self._signature is not None and self._signature[0] == (avail, fingerprint):
             return
         try:
@@ -1722,7 +1650,6 @@ class TaskPanel(Vertical):
         self._signature = sig
         self._rendered_width = avail
         self._tasks = {t["id"]: t for t in tasks}
-        # Header badge: at-a-glance progress without opening the pane.
         try:
             done = sum(1 for t in tasks if t.get("status") == "complete")
             self.query_one(PaneHeader).set_badge(f"{done}/{len(tasks)}" if tasks else "")
@@ -1738,8 +1665,6 @@ class TaskPanel(Vertical):
             prefix = f"{'  ' * depth}{glyph} {t['id']} "
             title = _ellipsize(t.get("title", ""), max(4, avail - len(prefix)))
             label = Label(f"{prefix}{title}", markup=False)
-            # Status drives colour via CSS rather than inline markup, so the
-            # label text stays copy-pasteable and markup-safe.
             item = ListItem(label, classes=f"row-{status}")
             if t.get("blocked_by"):
                 item.add_class("row-blocked")
@@ -1824,8 +1749,7 @@ class TaskPanel(Vertical):
             return
         for item in lv.children:
             item.set_class(
-                getattr(item, "task_id", None) is not None
-                and item.task_id == self._open_task_id,
+                getattr(item, "task_id", None) is not None and item.task_id == self._open_task_id,
                 "row-active",
             )
 
@@ -1849,8 +1773,6 @@ class AgentPanel(Vertical):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._signature: tuple | None = None
-        # Cache the last snapshot so a resize can re-render without waiting
-        # for the next poll tick.
         self._last_snapshot: list[dict] = []
         self._last_sessions: list[dict] = []
 
@@ -1871,7 +1793,6 @@ class AgentPanel(Vertical):
         sessions = sessions or []
         self._last_snapshot = snapshot
         self._last_sessions = sessions
-        # Width participates in the signature so resizing re-truncates labels.
         avail = _pane_content_width(self)
         sig = (
             avail,
@@ -1881,7 +1802,6 @@ class AgentPanel(Vertical):
         if sig == self._signature:
             return
         self._signature = sig
-        # Header badge: live workers are the only number worth a glance.
         try:
             running = sum(1 for a in snapshot if a.get("status") == "running")
             total = len(sessions) + len(snapshot)
@@ -1890,12 +1810,9 @@ class AgentPanel(Vertical):
         except Exception:
             pass
         lv = self.query_one("#agent-list", ListView)
-        # Preserve the highlighted row across rebuilds so the cursor doesn't
-        # jump while the user is navigating.
         prev_index = lv.index
         lv.clear()
 
-        # ── sessions tier ──────────────────────────────────────────────
         def _section(title: str) -> None:
             """A full-width, width-aware section rule (‘sessions ────’)."""
             rule = "─" * max(0, avail - len(title) - 1)
@@ -1922,20 +1839,13 @@ class AgentPanel(Vertical):
                 item.agent_id = None
                 lv.append(item)
 
-        # ── subagents tier ─────────────────────────────────────────────
         if snapshot:
             _section("subagents")
         for a in snapshot:
             indent = "  " * max(0, a["depth"] - 1)
             glyph = self._STATUS_GLYPHS.get(a["status"], "○")
-            # Leader-tier coordinators get a crown so they're distinguishable
-            # from ordinary depth-N workers at a glance.
             tier = "♦ " if a.get("leader") else ""
             prefix = f"{indent}{glyph} {tier}{a['id']} "
-            # The glyph and the row colour already encode status, so spending
-            # ~10 cells on the word "[running]" was pure waste in a 34-cell
-            # column. Show the iteration count instead — that's the number
-            # that actually changes while you watch.
             iters = a.get("iterations") or 0
             suffix = f"  ·{iters}" if iters else ""
             name = _ellipsize(a["name"], max(4, avail - len(prefix) - len(suffix)))
@@ -1948,7 +1858,6 @@ class AgentPanel(Vertical):
             item.session_id = None
             lv.append(item)
 
-        # Never leave the pane blank — a totally empty list reads as "broken".
         if not sessions and not snapshot:
             hint = ListItem(Label("no sessions or agents", markup=False), classes="row-empty")
             hint.session_id = None
@@ -1981,7 +1890,7 @@ class TaskView(_CopyableMixin):
         """Render task dict *t*. Preserves scroll position on in-place updates."""
         text = self._format(t)
         if text == self.text:
-            return  # nothing changed — don't disturb the cursor/scroll
+            return
         same_task = self._task_id == t.get("id")
         scroll_y = self.scroll_y if same_task else 0
         self._task_id = t.get("id")
@@ -1991,8 +1900,6 @@ class TaskView(_CopyableMixin):
 
     @staticmethod
     def _format(t: dict) -> str:
-        # NB: deliberately NOT named _render — Textual's Widget._render() is
-        # part of the rendering protocol and shadowing it breaks the widget.
         status = t.get("status", "?")
         glyph = TaskPanel._STATUS_GLYPHS.get(status, "○")
         lines = [
@@ -2009,15 +1916,12 @@ class TaskView(_CopyableMixin):
         meta.append(f"atomic     {'yes' if t.get('atomic') else 'no'}")
         if t.get("blocked_by"):
             meta.append(f"blocked by {', '.join(t['blocked_by'])}")
-        for key, label in (("created_at", "created"), ("updated_at", "updated"),
-                           ("completed_at", "completed")):
+        for key, label in (("created_at", "created"), ("updated_at", "updated"), ("completed_at", "completed")):
             if t.get(key):
                 meta.append(f"{label:<10} {t[key]}")
         if meta:
             lines += meta + [""]
 
-        # Full description — no truncation. This is the whole point of moving
-        # the task detail into the center pane.
         desc = (t.get("description") or "").strip()
         lines += ["description", "─" * 60, desc or "(none)", ""]
 
@@ -2065,7 +1969,6 @@ class ChatInput(TextArea):
         self._completion_index: int = 0
         self._completion_stem: str = ""
 
-    # ── slash completion ──────────────────────────────────────────────
     def _try_complete(self) -> bool:
         """Tab-complete a slash command or subcommand.
 
@@ -2079,7 +1982,6 @@ class ChatInput(TextArea):
         if not text.startswith("/") or "\n" in text:
             return False
 
-        # Already cycling through a settled candidate list.
         if self._completion_cycle and text == self._completion_cycle[self._completion_index]:
             self._completion_index = (self._completion_index + 1) % len(self._completion_cycle)
             self._replace_line(self._completion_cycle[self._completion_index])
@@ -2102,7 +2004,6 @@ class ChatInput(TextArea):
             self._completion_cycle = []
             return True
 
-        # No further common prefix — offer the list, then cycle.
         self._completion_cycle = insertions
         self._completion_index = 0
         self._replace_line(insertions[0])
@@ -2130,17 +2031,12 @@ class ChatInput(TextArea):
         return self._try_complete()
 
     async def _on_key(self, event) -> None:
-        # NOTE: Tab does not arrive here — the app's priority binding claims it
-        # and calls complete_slash() when appropriate. See _tab_consumed_by_widget.
         if event.key not in ("tab", "shift+tab"):
             self._completion_cycle = []
-        # shift+enter → insert a literal newline (multi-line input)
         if event.key == "enter" and event.character == "\n" and getattr(event, "is_printable", False):
             await super()._on_key(event)
             return
-        # shift+enter in Textual surfaces as "shift+enter" on some terminals
         if event.key in ("shift+enter",):
-            # Insert a newline at the cursor position manually
             self.insert("\n")
             event.prevent_default()
             event.stop()
@@ -2150,8 +2046,6 @@ class ChatInput(TextArea):
             event.stop()
             self.post_message(self.Submitted(self.text))
             return
-        # Panel-resize / document-paging hotkeys must win over the input box,
-        # which would otherwise insert the literal punctuation char.
         if self.app.dispatch_hotkey(event):
             return
         await super()._on_key(event)
@@ -2175,20 +2069,18 @@ def _fuzzy_score(query: str, text: str) -> int | None:
     run = 0
     for ti, ch in enumerate(t):
         if qi < len(q) and ch == q[qi]:
-            # Boundary bonus: start of string, or after a separator.
             if ti == 0 or t[ti - 1] in "/._-":
                 score += 10
             if ti == prev_match + 1:
                 run += 1
-                score += 5 + run * 2  # contiguous run, accelerating
+                score += 5 + run * 2
             else:
                 run = 0
-            score += max(0, 6 - (ti - prev_match - 1))  # gap penalty
+            score += max(0, 6 - (ti - prev_match - 1))
             prev_match = ti
             qi += 1
     if qi != len(q):
         return None
-    # Prefer shorter paths and matches in the basename.
     score -= len(t) // 40
     base = t.rsplit("/", 1)[-1]
     if q in base:
@@ -2214,15 +2106,22 @@ class FileFinderScreen(ModalScreen):
     ]
 
     _IGNORE_DIRS = {
-        ".git", "__pycache__", "node_modules", ".venv", "venv",
-        ".mypy_cache", ".pytest_cache", ".ruff_cache", ".ryu",
+        ".git",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".ryu",
     }
     _MAX_RESULTS = 200
 
     def __init__(self, root: Path, **kwargs) -> None:
         super().__init__(**kwargs)
         self._root = root
-        self._files: list[str] = []  # repo-relative paths
+        self._files: list[str] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="finder-box"):
@@ -2238,10 +2137,7 @@ class FileFinderScreen(ModalScreen):
         out: list[str] = []
         root = self._root
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [
-                d for d in dirnames
-                if d not in self._IGNORE_DIRS and not d.endswith(".egg-info")
-            ]
+            dirnames[:] = [d for d in dirnames if d not in self._IGNORE_DIRS and not d.endswith(".egg-info")]
             for fn in filenames:
                 full = Path(dirpath) / fn
                 try:
@@ -2335,8 +2231,7 @@ class ConversationPickerScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="conv-box"):
-            yield Static("Conversations — enter to restore, d to delete, esc to close",
-                         id="conv-title", markup=False)
+            yield Static("Conversations — enter to restore, d to delete, esc to close", id="conv-title", markup=False)
             yield ListView(id="conv-results")
 
     def on_mount(self) -> None:
@@ -2406,21 +2301,17 @@ class ConversationPickerScreen(ModalScreen):
         self.dismiss(None)
 
 
-# ── Curated monospace font catalogue ─────────────────────────────────────────
-# Each entry: (display_name, fc_name, tag_line)
-# fc_name is what fc-list reports and what users paste into their terminal.
-# Installed by ryu into ~/.local/share/fonts/ryu-mono/ on first run.
 _MONO_FONTS: list[tuple[str, str, str]] = [
-    ("JetBrains Mono",   "JetBrains Mono",  "⭑ Ligatures · large x-height · top pick for coding"),
-    ("Fira Code",        "Fira Code",        "⭑ Iconic ligatures · excellent symbol coverage"),
-    ("Cascadia Code",    "Cascadia Code",    "Microsoft · cursive italics · PowerShell-tuned"),
-    ("Cascadia Mono",    "Cascadia Mono",    "Microsoft · no ligatures · clean terminal variant"),
-    ("Hack",             "Hack",             "Highly legible · optimised for source code"),
-    ("IBM Plex Mono",    "IBM Plex Mono",    "Corporate polish · wide glyph set · humanist touch"),
-    ("Source Code Pro",  "Source Code Pro",  "Adobe · timeless clarity · excellent for long sessions"),
-    ("Inconsolata",      "Inconsolata",      "Narrow · elegant · low visual noise"),
-    ("Roboto Mono",      "Roboto Mono",      "Google · consistent weight · familiar feel"),
-    ("Space Mono",       "Space Mono",       "Quirky retro vibe · high contrast · distinctive"),
+    ("JetBrains Mono", "JetBrains Mono", "⭑ Ligatures · large x-height · top pick for coding"),
+    ("Fira Code", "Fira Code", "⭑ Iconic ligatures · excellent symbol coverage"),
+    ("Cascadia Code", "Cascadia Code", "Microsoft · cursive italics · PowerShell-tuned"),
+    ("Cascadia Mono", "Cascadia Mono", "Microsoft · no ligatures · clean terminal variant"),
+    ("Hack", "Hack", "Highly legible · optimised for source code"),
+    ("IBM Plex Mono", "IBM Plex Mono", "Corporate polish · wide glyph set · humanist touch"),
+    ("Source Code Pro", "Source Code Pro", "Adobe · timeless clarity · excellent for long sessions"),
+    ("Inconsolata", "Inconsolata", "Narrow · elegant · low visual noise"),
+    ("Roboto Mono", "Roboto Mono", "Google · consistent weight · familiar feel"),
+    ("Space Mono", "Space Mono", "Quirky retro vibe · high contrast · distinctive"),
 ]
 
 _FONT_INSTALL_DIR = Path.home() / ".local" / "share" / "fonts" / "ryu-mono"
@@ -2429,10 +2320,13 @@ _FONT_INSTALL_DIR = Path.home() / ".local" / "share" / "fonts" / "ryu-mono"
 def _check_font_installed(fc_name: str) -> bool:
     """Return True if *fc_name* is visible to fontconfig."""
     import subprocess
+
     try:
         result = subprocess.run(
             ["fc-list", f":family={fc_name}"],
-            capture_output=True, text=True, timeout=2,
+            capture_output=True,
+            text=True,
+            timeout=2,
         )
         return bool(result.stdout.strip())
     except Exception:
@@ -2473,18 +2367,13 @@ class SettingsView(Vertical):
         self._initial = current_settings.copy()
         self._font_family = current_settings.get("font_family", "")
         self._font_size = current_settings.get("font_size", "m")
-        # Layout settings (previously only reachable via hotkeys, never shown).
         try:
             self._right_width = int(current_settings.get("right_width", 34))
         except (TypeError, ValueError):
             self._right_width = 34
         self._right_rail = bool(current_settings.get("right_rail", False))
-        # Model + tool set. "" means "inherit from config.yml / the TUI
-        # default" and is distinct from any concrete choice, so a user who
-        # never touches these keeps whatever their config says.
         self._model = str(current_settings.get("model", "") or "")
         self._tool_set = str(current_settings.get("tool_set", "") or "")
-        # Track which catalogue entry is highlighted (index into _MONO_FONTS)
         self._font_pick: int | None = None
         for i, (_, fc_name, _) in enumerate(_MONO_FONTS):
             if fc_name == self._font_family:
@@ -2495,7 +2384,6 @@ class SettingsView(Vertical):
         with Vertical(id="settings-box"):
             yield Static("⚙  Settings", id="settings-title")
 
-            # ── Font picker ───────────────────────────────────────────────
             yield Static("Monospace Font", classes="settings-section-label")
             yield Static(
                 "Fonts are installed to ~/.local/share/fonts/ryu-mono/  ·  "
@@ -2507,7 +2395,7 @@ class SettingsView(Vertical):
                     installed = _check_font_installed(fc_name)
                     dot = "●" if installed else "○"
                     dot_cls = "font-dot-on" if installed else "font-dot-off"
-                    selected = (i == self._font_pick)
+                    selected = i == self._font_pick
                     row_cls = "font-row font-row-selected" if selected else "font-row"
                     with Horizontal(classes=row_cls, id=f"frow-{i}"):
                         yield Static(dot, classes=dot_cls, id=f"fdot-{i}")
@@ -2515,7 +2403,6 @@ class SettingsView(Vertical):
                             yield Static(display, classes="font-name", id=f"fname-{i}")
                             yield Static(tagline, classes="font-tag")
 
-            # Custom / override input
             yield Static("Custom font name", classes="settings-section-label")
             yield Static(
                 "Type any font name to override the selection above.",
@@ -2529,7 +2416,6 @@ class SettingsView(Vertical):
                 )
                 yield Button("⎘ Copy", id="font-copy-btn")
 
-            # ── Model ─────────────────────────────────────────────────────
             yield Static("Model", classes="settings-section-label")
             yield Static(
                 f"Default for the TUI is '{RyuTUI.TUI_DEFAULT_MODEL}'.  An explicit "
@@ -2545,7 +2431,6 @@ class SettingsView(Vertical):
                         id=f"model-{key or 'inherit'}",
                     )
 
-            # ── Tool set ──────────────────────────────────────────────────
             yield Static("Tool Set", classes="settings-section-label")
             yield Static(
                 "Which slice of the tool space the model sees.  Smaller sets "
@@ -2555,17 +2440,13 @@ class SettingsView(Vertical):
             )
             with RadioSet(id="toolset-radio"):
                 for key in _TOOLSET_CHOICES:
-                    label = (
-                        "Inherit from config" if not key
-                        else f"{key} — {_toolsets.DESCRIPTIONS.get(key, '')}"
-                    )
+                    label = "Inherit from config" if not key else f"{key} — {_toolsets.DESCRIPTIONS.get(key, '')}"
                     yield RadioButton(
                         label,
                         value=(key == self._tool_set),
                         id=f"toolset-{key or 'inherit'}",
                     )
 
-            # ── UI scale ──────────────────────────────────────────────────
             yield Static("UI Scale / Density", classes="settings-section-label")
             yield Static(
                 "Adjusts padding and spacing across the interface.",
@@ -2580,10 +2461,6 @@ class SettingsView(Vertical):
                         id=f"size-{key}",
                     )
 
-            # ── Layout ────────────────────────────────────────────────────
-            # These two are persisted settings that previously had no UI at
-            # all — they were only reachable via alt+h / alt+l / alt+r, so a
-            # user who never found the hotkeys could not discover them.
             yield Static("Right Column Width", classes="settings-section-label")
             yield Static(
                 f"Width of the files / tasks / agents column, in cells "
@@ -2598,8 +2475,7 @@ class SettingsView(Vertical):
 
             yield Static("Rail Mode", classes="settings-section-label")
             yield Static(
-                "Minimise the right column to a narrow activity-bar strip "
-                "(alt+r).  Panes stay one click away.",
+                "Minimise the right column to a narrow activity-bar strip (alt+r).  Panes stay one click away.",
                 classes="settings-hint",
             )
             with Horizontal(classes="rail-row"):
@@ -2616,7 +2492,6 @@ class SettingsView(Vertical):
                 yield Button("Save", id="settings-save-btn")
 
     def on_mount(self) -> None:
-        # Scroll selected font into view if any
         if self._font_pick is not None:
             try:
                 self.query_one(f"#frow-{self._font_pick}").scroll_visible()
@@ -2625,19 +2500,15 @@ class SettingsView(Vertical):
         else:
             self.query_one("#font-family-input", Input).focus()
 
-    # ── Font row click ────────────────────────────────────────────────────────
-
     @on(Click)
     def _row_click(self, event: Click) -> None:
         """Select a font catalogue row when the user clicks anywhere on it."""
         node = event.widget
-        # Walk up to find a #frow-N ancestor
         for _ in range(4):
             if node is None:
                 break
             widget_id: str = getattr(node, "id", "") or ""
             if widget_id.startswith(("frow-", "fname-", "fdot-")):
-                # Extract index
                 idx_str = widget_id.split("-", 1)[1] if "-" in widget_id else ""
                 if idx_str.isdigit():
                     self._select_font_row(int(idx_str))
@@ -2646,7 +2517,6 @@ class SettingsView(Vertical):
 
     def _select_font_row(self, idx: int) -> None:
         """Highlight row *idx* and populate the custom input."""
-        # De-select old
         if self._font_pick is not None:
             try:
                 old = self.query_one(f"#frow-{self._font_pick}")
@@ -2664,21 +2534,18 @@ class SettingsView(Vertical):
         status = self.query_one("#settings-status", Static)
         status.update(f"Selected: {fc_name}")
 
-    # ── Copy button ───────────────────────────────────────────────────────────
-
     @on(Button.Pressed, "#font-copy-btn")
     def _copy_font(self) -> None:
         name = self._resolved_font_name()
         if name:
             _copy_to_system_clipboard(name)
-            self.query_one("#settings-status", Static).update(f"✓ Copied  '{name}'  — paste into your terminal emulator")
-
-    # ── Custom input change ───────────────────────────────────────────────────
+            self.query_one("#settings-status", Static).update(
+                f"✓ Copied  '{name}'  — paste into your terminal emulator"
+            )
 
     @on(Input.Changed, "#font-family-input")
     def _custom_changed(self, event: Input.Changed) -> None:
         if event.value.strip():
-            # Typing a custom name deselects catalogue
             if self._font_pick is not None:
                 try:
                     self.query_one(f"#frow-{self._font_pick}").remove_class("font-row-selected")
@@ -2686,15 +2553,11 @@ class SettingsView(Vertical):
                     pass
                 self._font_pick = None
 
-    # ── Scale picker ──────────────────────────────────────────────────────────
-
     @on(RadioSet.Changed, "#font-size-radio")
     def _size_changed(self, event: RadioSet.Changed) -> None:
         btn_id = event.pressed.id or ""
         if btn_id.startswith("size-"):
             self._font_size = btn_id[5:]
-
-    # ── Model / tool set pickers ──────────────────────────────────────
 
     @on(RadioSet.Changed, "#model-radio")
     def _model_changed(self, event: RadioSet.Changed) -> None:
@@ -2734,13 +2597,9 @@ class SettingsView(Vertical):
 
     def _note_restart(self, what: str) -> None:
         try:
-            self.query_one("#settings-status", Static).update(
-                f"{what} saved — takes effect on restart"
-            )
+            self.query_one("#settings-status", Static).update(f"{what} saved — takes effect on restart")
         except Exception:
             pass
-
-    # ── Layout controls ─────────────────────────────────────────────
 
     @on(Button.Pressed, "#width-inc-btn")
     def _width_inc(self) -> None:
@@ -2780,12 +2639,9 @@ class SettingsView(Vertical):
         try:
             app._right_width = self._right_width
             app._rail = self._right_rail
-            # _apply_rail also calls _apply_right_width, so this covers both.
             app._apply_rail()
         except Exception:
             pass
-
-    # ── Save / cancel ─────────────────────────────────────────────────────────
 
     def _resolved_font_name(self) -> str:
         """Return the effective font name from catalogue pick or custom field."""
@@ -2810,9 +2666,6 @@ class SettingsView(Vertical):
         self._initial["right_width"] = self._right_width
         self._initial["right_rail"] = self._right_rail
         self._font_size = settings.get("font_size", self._font_size)
-        # Model/tool-set can be changed by /model and /toolset while this view
-        # is mounted but hidden; re-seed from live config so Save does not
-        # silently revert a slash-command change.
         self._model = str(settings.get("model", self._model) or "")
         ryu = getattr(app, "ryu", None)
         if ryu is not None:
@@ -2830,7 +2683,7 @@ class SettingsView(Vertical):
                 target = f"{prefix}{value or 'inherit'}"
                 with rs.prevent(RadioSet.Changed):
                     for btn in rs.query(RadioButton):
-                        btn.value = (btn.id == target)
+                        btn.value = btn.id == target
             except Exception:
                 pass
         try:
@@ -2880,25 +2733,21 @@ class SettingsView(Vertical):
             app.action_show_conversation()
 
 
-# ── header bar ────────────────────────────────────────────────────────────────
-# Palette. Kept next to the widget (rather than in the CSS block) because the
-# header paints per-segment styles into a Content, not via CSS classes.
-_HDR_ACCENT = "#00ff88"   # brand
-_HDR_DIM    = "#4e4e68"   # separators / de-emphasised text
-_HDR_LABEL  = "#6f6f90"   # "ctx", "system:" etc.
-_HDR_VALUE  = "#c9c9d6"   # the actual values
-_HDR_INFO   = "#5fb3ff"   # neutral highlight (paths, sessions)
-_HDR_WARN   = "#ffaa00"
-_HDR_ALERT  = "#ff5555"
-_HDR_PLAN   = "#c58aff"   # subscription plan badge
-_HDR_FREE   = "#57d98a"   # free-tier badge
+_HDR_ACCENT = "#00ff88"
+_HDR_DIM = "#4e4e68"
+_HDR_LABEL = "#6f6f90"
+_HDR_VALUE = "#c9c9d6"
+_HDR_INFO = "#5fb3ff"
+_HDR_WARN = "#ffaa00"
+_HDR_ALERT = "#ff5555"
+_HDR_PLAN = "#c58aff"
+_HDR_FREE = "#57d98a"
 
 _HDR_SEP = "  "
 _HDR_SPINNER = ("◐", "◓", "◑", "◒")
 _HDR_GAUGE_CELLS = 8
 _HDR_MIN_GAP = 2
 
-# Backends whose usage is billed against a subscription, not per token.
 _SUBSCRIPTION_BACKENDS = {"claude-code", "claude_code", "claude", "cc"}
 
 
@@ -2918,9 +2767,6 @@ class _HdrSeg:
     prio: int
     content: Content
     min_width: int = 0
-    # Optional re-render hook: given a target cell width, return a Content that
-    # fits it. Flexible segments re-elide (keeping the meaningful part) instead
-    # of being blunt-truncated into nonsense like ``system:system_prom…``.
     shrink: Callable[[int], Content] | None = None
 
 
@@ -2970,7 +2816,7 @@ def _short_path(path: str, budget: int) -> str:
         if text == home:
             text = "~"
         elif text.startswith(home + os.sep):
-            text = "~" + text[len(home):]
+            text = "~" + text[len(home) :]
     except Exception:
         pass
     if budget <= 0:
@@ -2982,9 +2828,6 @@ def _short_path(path: str, budget: int) -> str:
         return _ellipsize(text, budget)
     name = parts[-1]
     if len(name) + 2 >= budget:
-        # Only the basename fits (or not even). Elide its MIDDLE so the
-        # extension survives — "system_…prompt.txt" identifies the file,
-        # "system_prom…" does not.
         return _elide_middle(name, budget)
     head = "~" if text.startswith("~") else (os.sep if text.startswith(os.sep) else parts[0])
     tail_start = len(parts) - 1
@@ -2992,9 +2835,8 @@ def _short_path(path: str, budget: int) -> str:
     if len(best) > budget:
         best = f"…{os.sep}{name}"
         return best if len(best) <= budget else _ellipsize(name, budget)
-    # Re-admit as many trailing segments as still fit.
     while tail_start > 0:
-        cand = head + os.sep + "…" + os.sep + os.sep.join(parts[tail_start - 1:])
+        cand = head + os.sep + "…" + os.sep + os.sep.join(parts[tail_start - 1 :])
         if len(cand) > budget:
             break
         best = cand
@@ -3013,7 +2855,7 @@ def _elide_middle(text: str, width: int) -> str:
     keep = width - 1
     head = (keep + 1) // 2
     tail = keep - head
-    return text[:head] + "…" + (text[len(text) - tail:] if tail else "")
+    return text[:head] + "…" + (text[len(text) - tail :] if tail else "")
 
 
 def _is_free_model(model: str) -> bool:
@@ -3085,7 +2927,6 @@ class StatusBar(Static):
         self._spin = 0
         super().__init__(self._render_bar())
 
-    # ── derived bits ──────────────────────────────────────────────────
     @property
     def _cost_shown(self) -> bool:
         return _cost_is_relevant(self._backend, self._model)
@@ -3105,7 +2946,6 @@ class StatusBar(Static):
             return ("■", _HDR_ALERT, "error")
         return ("", _HDR_DIM, "")
 
-    # ── segment construction ──────────────────────────────────────────
     def _segments(self, width: int) -> list[_HdrSeg]:
         """Build every header segment for the current state.
 
@@ -3115,46 +2955,76 @@ class StatusBar(Static):
         """
         segs: list[_HdrSeg] = []
 
-        def add(row: int, side: str, prio: int, content: Content,
-                min_width: int = 0, shrink: Callable[[int], Content] | None = None) -> None:
+        def add(
+            row: int,
+            side: str,
+            prio: int,
+            content: Content,
+            min_width: int = 0,
+            shrink: Callable[[int], Content] | None = None,
+        ) -> None:
             if content.cell_length:
                 segs.append(_HdrSeg(row, side, prio, content, min_width, shrink))
 
         wide = width >= 100
         roomy = width >= 76
 
-        # ── row 0 · WHERE I AM (left) / WHAT I RUN ON (right) ─────────
-        add(0, "l", 100, Content.assemble(
-            ("◆ ", _HDR_ACCENT),
-            ("ryu", f"{_HDR_ACCENT} bold"),
-            (f" {self._version}", _HDR_DIM),
-        ))
+        add(
+            0,
+            "l",
+            100,
+            Content.assemble(
+                ("◆ ", _HDR_ACCENT),
+                ("ryu", f"{_HDR_ACCENT} bold"),
+                (f" {self._version}", _HDR_DIM),
+            ),
+        )
 
         if self._cwd:
-            add(0, "l", 84, Content.assemble(
-                (_short_path(self._cwd, 34 if roomy else 20), _HDR_VALUE),
-            ))
+            add(
+                0,
+                "l",
+                84,
+                Content.assemble(
+                    (_short_path(self._cwd, 34 if roomy else 20), _HDR_VALUE),
+                ),
+            )
 
         if self._session:
-            add(0, "l", 66, Content.assemble(
-                ("§ ", _HDR_DIM), (_ellipsize(self._session, 18), _HDR_INFO),
-            ))
+            add(
+                0,
+                "l",
+                66,
+                Content.assemble(
+                    ("§ ", _HDR_DIM),
+                    (_ellipsize(self._session, 18), _HDR_INFO),
+                ),
+            )
 
         if self._active_package:
-            add(0, "l", 58, Content.assemble(
-                ("pkg ", _HDR_LABEL), (self._active_package, _HDR_VALUE),
-            ))
+            add(
+                0,
+                "l",
+                58,
+                Content.assemble(
+                    ("pkg ", _HDR_LABEL),
+                    (self._active_package, _HDR_VALUE),
+                ),
+            )
 
         if self._backend or self._model:
             model_short = _short_model(self._model)
-            add(0, "r", 90, Content.assemble(
-                (self._backend or "", _HDR_LABEL),
-                (":" if self._backend and model_short else "", _HDR_DIM),
-                (model_short, f"{_HDR_VALUE} bold"),
-            ))
+            add(
+                0,
+                "r",
+                90,
+                Content.assemble(
+                    (self._backend or "", _HDR_LABEL),
+                    (":" if self._backend and model_short else "", _HDR_DIM),
+                    (model_short, f"{_HDR_VALUE} bold"),
+                ),
+            )
 
-        # Billing: a dollar figure only when tokens actually cost money;
-        # otherwise a plan/free badge, so the slot is never a noisy "$0.0000".
         if self._cost_shown:
             amount = f"${self._cost:.4f}" if self._cost < 1.0 else f"${self._cost:.2f}"
             tone = _HDR_ALERT if self._cost >= 20.0 else _HDR_WARN if self._cost >= 5.0 else _HDR_VALUE
@@ -3164,9 +3034,6 @@ class StatusBar(Static):
             if badge is not None:
                 add(0, "r", 78, Content.assemble((badge[0], badge[1])))
 
-        # ── row 1 · LIVE STATE (left) / ACTIVE PROMPT (right) ─────────
-        # Idle is the default and needs no glyph — a permanent grey dot is
-        # noise. Only non-idle states earn a slot.
         glyph, tone, label = self._state_bits()
         if glyph:
             if label and roomy:
@@ -3177,13 +3044,16 @@ class StatusBar(Static):
         add(1, "l", 92, self._ctx_content(wide))
 
         if self._sys_mode and self._sys_mode not in ("code", ""):
-            add(1, "l", 62, Content.assemble(
-                ("mode ", _HDR_LABEL), (_ellipsize(self._sys_mode, 20), _HDR_VALUE),
-            ))
+            add(
+                1,
+                "l",
+                62,
+                Content.assemble(
+                    ("mode ", _HDR_LABEL),
+                    (_ellipsize(self._sys_mode, 20), _HDR_VALUE),
+                ),
+            )
 
-        # system:<file_path> — which prompt is actually in force. Flexible: it
-        # re-elides interior path segments as the terminal narrows, and only
-        # gives up once even ``system:<basename>`` will not fit.
         if self._system_path:
             path = self._system_path
 
@@ -3195,8 +3065,7 @@ class StatusBar(Static):
 
             full_budget = max(12, (width if width > 0 else 120) - 44)
             floor = len("system:") + min(len(Path(path).name), 16)
-            add(1, "r", 70, _sys(len("system:") + full_budget),
-                min_width=floor, shrink=_sys)
+            add(1, "r", 70, _sys(len("system:") + full_budget), min_width=floor, shrink=_sys)
 
         return segs
 
@@ -3205,7 +3074,8 @@ class StatusBar(Static):
         ratio = self._ctx_ratio()
         if ratio is None:
             return Content.assemble(
-                ("ctx ", _HDR_LABEL), (_fmt_tokens(self._tokens), _HDR_VALUE),
+                ("ctx ", _HDR_LABEL),
+                (_fmt_tokens(self._tokens), _HDR_VALUE),
             )
         pct = ratio * 100
         tone = _HDR_ALERT if pct >= 85 else _HDR_WARN if pct >= 65 else _HDR_ACCENT
@@ -3213,7 +3083,6 @@ class StatusBar(Static):
         if wide:
             filled = int(round(ratio * _HDR_GAUGE_CELLS))
             filled = max(0, min(_HDR_GAUGE_CELLS, filled))
-            # A partially-consumed gauge should never read as fully empty.
             if filled == 0 and ratio > 0:
                 filled = 1
             pieces.append(("▰" * filled, tone))
@@ -3224,16 +3093,11 @@ class StatusBar(Static):
         pieces.append((f" {pct:.0f}%", tone))
         return Content.assemble(*pieces)
 
-    # ── layout ────────────────────────────────────────────────────────
     def _render_bar(self) -> Content:
         width = self._width()
         segs = self._segments(width)
         if width <= 0:
-            # Pre-layout: emit something sane rather than guessing a geometry.
-            return Content("\n").join([
-                Content(_HDR_SEP).join([s.content for s in segs if s.row == r])
-                for r in (0, 1)
-            ])
+            return Content("\n").join([Content(_HDR_SEP).join([s.content for s in segs if s.row == r]) for r in (0, 1)])
         rows = [self._render_row([s for s in segs if s.row == r], width) for r in (0, 1)]
         return Content("\n").join(rows)
 
@@ -3256,19 +3120,13 @@ class StatusBar(Static):
         left, right = clusters(segs)
         while segs and left.cell_length + right.cell_length + _HDR_MIN_GAP > width:
             overflow = left.cell_length + right.cell_length + _HDR_MIN_GAP - width
-            flexible = [
-                s for s in segs
-                if s.shrink is not None and s.content.cell_length > s.min_width
-            ]
+            flexible = [s for s in segs if s.shrink is not None and s.content.cell_length > s.min_width]
             if flexible:
-                # Shrink the most generous flexible segment first.
                 target = max(flexible, key=lambda s: s.content.cell_length - s.min_width)
                 slack = target.content.cell_length - target.min_width
                 want = target.content.cell_length - min(slack, overflow)
                 shrunk = target.shrink(want)  # type: ignore[misc]
                 if shrunk.cell_length >= target.content.cell_length:
-                    # Re-render could not get any smaller — stop flexing it and
-                    # let the drop path handle it, else we spin forever.
                     target.min_width = target.content.cell_length
                 else:
                     target.content = shrunk
@@ -3285,8 +3143,6 @@ class StatusBar(Static):
 
     def _width(self) -> int:
         try:
-            # content_size excludes padding/border; size does not. Using the
-            # wrong one makes the right cluster overhang by the padding.
             w = int(self.content_size.width)
             if w > 0:
                 return w
@@ -3294,7 +3150,6 @@ class StatusBar(Static):
         except Exception:
             return 0
 
-    # ── public API ────────────────────────────────────────────────────
     def refresh_bar(self) -> None:
         self.update(self._render_bar())
 
@@ -3326,11 +3181,19 @@ class StatusBar(Static):
         state: str | None = None,
     ) -> None:
         for attr, value in (
-            ("_version", version), ("_cwd", cwd), ("_tokens", tokens),
-            ("_sys_mode", sys_mode), ("_backend", backend), ("_model", model),
-            ("_cost", cost), ("_active_package", active_package),
-            ("_system_path", system_path), ("_max_context", max_context),
-            ("_plan", plan), ("_session", session), ("_state", state),
+            ("_version", version),
+            ("_cwd", cwd),
+            ("_tokens", tokens),
+            ("_sys_mode", sys_mode),
+            ("_backend", backend),
+            ("_model", model),
+            ("_cost", cost),
+            ("_active_package", active_package),
+            ("_system_path", system_path),
+            ("_max_context", max_context),
+            ("_plan", plan),
+            ("_session", session),
+            ("_state", state),
         ):
             if value is not None:
                 setattr(self, attr, value)
@@ -3339,10 +3202,8 @@ class StatusBar(Static):
 
 class RyuTUI(App):
     TITLE = ""
-    # We provide our own Ctrl+P quick-open (FileFinderScreen); disable
-    # Textual's built-in command palette so it doesn't steal the binding.
     ENABLE_COMMAND_PALETTE = False
-    
+
     CSS = """
     Screen {
         background: #0a0a12;
@@ -4185,31 +4046,11 @@ class RyuTUI(App):
     """
 
     BINDINGS = [
-        # ctrl+d used to quit — but it is also "delete char / EOF" muscle
-        # memory and sits one key from ctrl+s, so a slip killed the app (and
-        # any unsaved editor buffers) instantly. Quit is ctrl+q only, and it
-        # now routes through the unsaved-changes prompt.
         Binding("ctrl+q", "request_quit", "Quit", priority=True),
         Binding("ctrl+b", "toggle_files", "Files"),
         Binding("ctrl+e", "toggle_editor", "Editor"),
         Binding("ctrl+p", "find_file", "Go to file"),
         Binding("f1", "show_help", "Keys"),
-        # ── Right-panel resize & file paging — ONE robust scheme ────────────
-        # We standardise on **alt+<letter>** as the primary chord and the
-        # **function keys** as aliases. Rationale, learned the hard way:
-        #   * ctrl+[ is literally ESC at the terminal layer (ctrl+[ == 0x1b),
-        #     so it was triggering the editor's "escape = close file" — that's
-        #     the "ctrl+[ closes one" bug. Never bind ctrl+bracket.
-        #   * ctrl+arrow and ctrl+punctuation are mangled / swallowed by VTE
-        #     (xfce4-terminal) and several multiplexers.
-        #   * alt+<letter> is delivered as a clean ESC-prefixed sequence by
-        #     essentially every terminal (VTE, kitty, alacritty, tmux, ssh),
-        #     never collides with text entry, and is easy to remember.
-        # Mnemonics (vim-flavoured):
-        #   resize:  alt+h = narrower,  alt+l = wider     (h/l = left/right)
-        #   paging:  alt+j = prev file, alt+k = next file  (j/k = up/down list)
-        # All are priority bindings AND re-dispatched from RyuTUI.on_key and the
-        # TextArea subclasses, so they fire regardless of which widget is focused.
         Binding("alt+h", "narrow_right", "Narrower panel", show=False, priority=True),
         Binding("alt+l", "widen_right", "Wider panel", show=False, priority=True),
         Binding("f5", "narrow_right", "Narrower panel", show=False, priority=True),
@@ -4224,20 +4065,12 @@ class RyuTUI(App):
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+tab", "next_session", "Next session", show=False),
         Binding("ctrl+comma", "open_settings", "Settings", show=False, priority=True),
-        # NOT ctrl+r: that is the editor's "reload from disk", and the
-        # app-level priority pass runs before the focused widget, so binding it
-        # here would silently shadow reload. alt+c / f2 follow the established
-        # alt+<letter>-with-function-key-alias scheme.
         Binding("alt+c", "open_conversations", "Conversations", show=False, priority=True),
         Binding("f2", "open_conversations", "Conversations", priority=True),
-        # Tab / shift+tab walk an EXPLICIT ring of workspace regions (see
-        # _focus_ring) rather than Textual's default DOM-order walk over every
-        # focusable widget. Priority so they beat the Screen-level defaults.
         Binding("tab", "focus_ring_next", "Next pane", show=False, priority=True),
         Binding("shift+tab", "focus_ring_prev", "Prev pane", show=False, priority=True),
     ]
 
-    # Right-column width bounds (cells).
     _RIGHT_MIN_WIDTH = 24
     _RIGHT_MAX_WIDTH = 80
     _RIGHT_STEP = 4
@@ -4245,16 +4078,9 @@ class RyuTUI(App):
     def __init__(self) -> None:
         super().__init__()
         self._startup_error: str | None = None
-        # Loaded BEFORE Ryu(): _apply_tui_config_defaults runs as a
-        # config_mutator inside Ryu.__init__ and reads these, so they cannot
-        # wait for the assignment further down.
         self._tui_settings: dict = _load_tui_settings()
         try:
             self.ryu: Ryu | None = Ryu(config_mutator=self._apply_tui_config_defaults)
-            # Route gated-permission approval prompts through a modal.
-            # exec_tool runs in a worker thread (asyncio.to_thread), so the
-            # approver marshals to the UI thread and blocks the worker on a
-            # threading.Event until the user answers.
             self.ryu.tool_executor.permissions.approver = self._permission_approver
         except Exception as e:
             self.ryu = None
@@ -4264,35 +4090,19 @@ class RyuTUI(App):
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
         self._processing = False
-        # ── Streaming render state ────────────────────────────────────
-        # _stream_block is the assistant MessageBlock currently receiving
-        # token deltas; _stream_text is its accumulated text (kept separately
-        # so we record scrollback exactly once, on completion).
         self._stream_block: MessageBlock | None = None
         self._stream_text: str = ""
-        # Whether the last stream actually emitted text — drives duplicate
-        # suppression in _handle_response.
         self._last_stream_had_text: bool = False
-        # Queue for steering messages typed while the agent is running.
-        # Drained and injected as a synthetic user note on each tool-results cycle.
         self._steering_queue: collections.deque[str] = collections.deque()
-        # Collapse state of each right-column pane (False = expanded).
         self._collapsed_panes: dict[str, bool] = {
-            "files-panel": False,  # file tree starts expanded
+            "files-panel": False,
             "task-panel": False,
             "agent-panel": False,
         }
-        # Rail mode: the whole right column minimised to a vertical strip.
         self._rail: bool = False
-        # Collapse state to restore when leaving rail mode.
         self._pre_rail: dict[str, bool] = {}
-        # True when *we* railed the column because the terminal got narrow
-        # (so we may un-rail it later); False when the user asked for it.
         self._auto_rail: bool = False
-        # TUI settings (font family pref + UI scale + right-column width) are
-        # loaded at the top of __init__, before Ryu() — see above.
         self._font_size: str = self._tui_settings.get("font_size", "m")
-        # Current right-column width in cells (persisted across sessions).
         try:
             saved_width = int(self._tui_settings.get("right_width", 34))
         except (TypeError, ValueError):
@@ -4300,12 +4110,6 @@ class RyuTUI(App):
         self._right_width = max(self._RIGHT_MIN_WIDTH, min(self._RIGHT_MAX_WIDTH, saved_width))
         self._rail = bool(self._tui_settings.get("right_rail", False))
 
-    # ── Config defaults owned by the TUI ──────────────────────────────────────
-
-    #: The TUI defaults to Opus rather than the library default (Fable). The
-    #: TUI is the interactive, human-supervised surface — the session where
-    #: reasoning quality dominates and per-token cost is amortised over human
-    #: think-time. Headless/library callers keep the cheaper default.
     TUI_DEFAULT_MODEL = "opus"
 
     def _apply_tui_config_defaults(self, cfg) -> None:
@@ -4417,44 +4221,25 @@ class RyuTUI(App):
             pane.mount(block)
             self.query_one("#user-input", ChatInput).disabled = True
             return
-        # Smart scroll: anchor keeps the pane pinned to the bottom as new
-        # content arrives, but RELEASES while the user scrolls back through
-        # history and re-engages once they return to the bottom.
         self.query_one("#conversation", ConversationPane).anchor()
         self.query_one("#user-input", ChatInput).focus()
-        # Header spinner: only repaints while the agent is actually working.
         self.set_interval(0.4, self._tick_header)
         self._update_status()
-        # Live side panels: poll task files + agent registry, and bridge
-        # orchestrator worker-thread events onto the UI thread.
         self._viewing_agent: str | None = None
         self.set_interval(2.0, self._refresh_panels)
-        # Keep the file tree in sync with the filesystem (the agent writes
-        # files out-of-band). Reload on a slower cadence than the panels and
-        # skip it while the tree is focused so we never yank the cursor while
-        # the user is navigating.
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._refresh_panels()
-        # Conversation archive. We deliberately do NOT replay history at
-        # startup: parsing a large transcript and mounting hundreds of widgets
-        # was the dominant cost of `on_mount`, and it silently reattached you
-        # to yesterday's context. Start fresh; restore on request with alt+c
-        # or /conversations. Legacy scrollback is folded into the archive once,
-        # off the startup path, so nothing is lost.
         self.set_interval(30.0, self._persist_scrollback)
         self.call_after_refresh(self._import_legacy_scrollback)
-        # Apply initial collapse state for the right-column panes.
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
         self._reorder_right_panes()
-        # Rail mode last: it owns the column width and the header rendering.
         if self._rail:
             self._pre_rail = dict(self._collapsed_panes)
             self._apply_rail()
         else:
             self._apply_right_width()
-        # Apply saved UI scale from settings.
         self._apply_font_size(self._font_size)
 
     def _tick_header(self) -> None:
@@ -4464,24 +4249,16 @@ class RyuTUI(App):
         except Exception:
             pass
 
-    # ── side panels: dynamic refresh ────────────────────────────────
     def _refresh_panels(self) -> None:
         try:
             panel = self.query_one("#task-panel", TaskPanel)
             panel.refresh_tasks()
-            # Keep an open task view in sync with on-disk state.
             panel.refresh_open_detail()
         except Exception:
             pass
         try:
             snapshot = self.ryu.orchestrator.snapshot() if self.ryu else []
-            sessions = (
-                self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate)
-                if self.ryu else []
-            )
-            # Always surface the sessions tier (including the lone main session)
-            # so the panel is never mysteriously empty — the user can always see
-            # and select the active session, and subagents appear beneath it.
+            sessions = self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate) if self.ryu else []
             self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot, sessions)
             if self._viewing_agent:
                 transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
@@ -4495,15 +4272,12 @@ class RyuTUI(App):
             tree = self.query_one("#nav-tree", NavTree)
         except Exception:
             return
-        # The agent writes files out-of-band; pick those edits up in any tab
-        # the user hasn't touched, so the editor never shows a stale buffer.
         try:
             editor = self.query_one("#editor", FileEditorPanel)
             for doc in list(editor._docs):
                 editor.reload_if_unmodified(doc.path)
         except Exception:
             pass
-        # Don't disturb the user mid-navigation.
         if tree.has_focus:
             return
         try:
@@ -4518,7 +4292,6 @@ class RyuTUI(App):
         except Exception:
             pass
 
-    # ── center view switching (conversation / editor / agent context) ──
     def _show_view(self, view: str) -> None:
         self.query_one("#center", ContentSwitcher).current = view
         if view != "agent-view":
@@ -4528,31 +4301,10 @@ class RyuTUI(App):
         elif view == "editor":
             self.query_one("#editor", FileEditorPanel)._focus_current()
         elif view == "task-view":
-            # Focus so esc / ctrl+c (copy) reach the view rather than the input.
             self.call_after_refresh(lambda: self._safe_focus("#task-view"))
         elif view == "settings-view":
             self.call_after_refresh(lambda: self._safe_focus("#settings-view"))
 
-    # ── tab focus ring ──────────────────────────────────────────────────
-    # Textual's default tab handling walks every focusable widget in DOM
-    # order. That is wrong here for two reasons:
-    #
-    #   1. COST. Conversation blocks (MessageBlock / ToolOutput / SummaryCard)
-    #      subclass TextArea, which is focusable by default. A long session has
-    #      hundreds of them, so Tab crawled through the transcript one block at
-    #      a time — the "tabbing lags" symptom. It was not slow code; it was
-    #      hundreds of stops nobody wanted.
-    #   2. SEMANTICS. Tab should move between *regions of work*, not between
-    #      paragraphs of chat output.
-    #
-    # So we define the ring explicitly, in the order asked for:
-    #
-    #      chat input → [main pane, only if it holds an open file]
-    #                 → file picker → tasks → agent sessions → (wrap)
-    #
-    # The main pane is skipped whenever it is showing chat content, and
-    # right-column panes are skipped while collapsed or railed, so the ring
-    # only ever contains places you can actually do something.
     _RING_PANES = (
         ("files-panel", "#nav-tree"),
         ("task-panel", "#task-list"),
@@ -4573,9 +4325,6 @@ class RyuTUI(App):
 
         _add("#user-input")
 
-        # Main pane: only joins the ring when it is showing something you can
-        # edit or navigate — an open file, a task detail, settings, or an agent
-        # transcript. Plain conversation content is never a tab stop.
         try:
             current = self.query_one("#center", ContentSwitcher).current
         except Exception:
@@ -4589,8 +4338,6 @@ class RyuTUI(App):
         elif current in ("task-view", "agent-view", "settings-view"):
             _add(f"#{current}")
 
-        # Right column: file picker → tasks → agent sessions. A collapsed or
-        # railed pane contributes nothing.
         if not self._rail:
             for pane_id, selector in self._RING_PANES:
                 if self._collapsed_panes.get(pane_id, False):
@@ -4604,8 +4351,6 @@ class RyuTUI(App):
         if not ring:
             return
         focused = self.focused
-        # Match on the focused widget or its nearest ring ancestor, so focus
-        # sitting on a child (e.g. a ListItem) still advances predictably.
         index = None
         for i, widget in enumerate(ring):
             node = focused
@@ -4628,7 +4373,6 @@ class RyuTUI(App):
         """
         focused = self.focused
         if isinstance(focused, ChatInput):
-            # Completion only applies to a single-line slash command.
             text = focused.text
             return text.startswith("/") and "\n" not in text
         return False
@@ -4664,7 +4408,6 @@ class RyuTUI(App):
         except Exception:
             pass
 
-    # ── right-column panes: collapse / expand / resize ──────────────────
     def _apply_pane_collapse(self, pane_id: str) -> None:
         """Reflect ``self._collapsed_panes[pane_id]`` onto the live widget."""
         try:
@@ -4673,7 +4416,6 @@ class RyuTUI(App):
             return
         collapsed = self._collapsed_panes.get(pane_id, False)
         pane.set_class(collapsed, "collapsed")
-        # Update the header arrow glyph.
         try:
             pane.query_one(PaneHeader).set_arrow(collapsed)
         except Exception:
@@ -4694,31 +4436,23 @@ class RyuTUI(App):
         expanded = [p for p in order if not self._collapsed_panes.get(p, False)]
         collapsed = [p for p in order if self._collapsed_panes.get(p, False)]
         desired = expanded + collapsed
-        # Resolve widget references up-front; skip any that can't be found.
         widgets = []
         for pid in desired:
             try:
                 widgets.append(self.query_one(f"#{pid}", Vertical))
             except Exception:
                 pass
-        # Re-insert each widget at the correct position by moving it
-        # relative to the previous one in the desired order.
         for i, widget in enumerate(widgets):
             try:
                 if i == 0:
-                    # Move the first desired widget to position 0 (before
-                    # whatever is currently at index 0).
                     current_first = container._nodes[0]
                     if widget is not current_first:
                         container.move_child(widget, before=current_first)
                 else:
-                    # Move each subsequent widget to sit immediately after
-                    # the previous one in our desired sequence.
                     container.move_child(widget, after=widgets[i - 1])
             except Exception:
                 pass
 
-    # ── the rail: right column minimised to a vertical strip ───────────
     _RAIL_WIDTH = 4
     _PANE_ORDER: ClassVar[tuple[str, ...]] = ("files-panel", "task-panel", "agent-panel")
 
@@ -4743,12 +4477,9 @@ class RyuTUI(App):
         """Minimise the right column to a clickable vertical rail."""
         if self._rail:
             return
-        # Remember which panes were open so restoring feels like undo.
         self._pre_rail = dict(self._collapsed_panes)
         self._rail = True
         self._apply_rail()
-        # An auto-rail is a response to the terminal, not a preference —
-        # don't burn it into settings.
         if not self._auto_rail:
             self._persist_right_width()
 
@@ -4764,8 +4495,6 @@ class RyuTUI(App):
             return
         self._rail = False
         if only is not None:
-            # An explicit "open this one" overrides an automatic rail, so a
-            # later resize won't yank the column shut again.
             self._auto_rail = False
             self._collapsed_panes = {p: p != only for p in self._PANE_ORDER}
         else:
@@ -4791,7 +4520,6 @@ class RyuTUI(App):
             self.enter_rail()
             self.notify("Right column minimised — alt+r to restore", timeout=1.5)
 
-    # ── responsive: don't let the sidebar strangle the conversation ─────
     _MIN_CENTER_WIDTH = 56
 
     def on_resize(self, event) -> None:  # type: ignore[override]
@@ -4851,7 +4579,6 @@ class RyuTUI(App):
             except Exception:
                 pass
         else:
-            # Already open → collapse it again.
             self.toggle_right_pane("files-panel")
             self._show_view("conversation")
 
@@ -4865,7 +4592,6 @@ class RyuTUI(App):
         else:
             self.notify("No file open — ctrl+p to find one, ctrl+b for the tree", timeout=2.0)
 
-    # ── quitting: never lose unsaved editor buffers ────────────────────
     def action_request_quit(self) -> None:
         """Ctrl+Q — quit, prompting if any editor buffer is dirty."""
         try:
@@ -4917,9 +4643,11 @@ class RyuTUI(App):
 
     def action_find_file(self) -> None:
         """Ctrl+P — pop the fuzzy file finder; open the chosen file."""
+
         def _opened(path: Path | None) -> None:
             if path is not None:
                 self._open_file_path(path)
+
         self.push_screen(FileFinderScreen(Path.cwd()), _opened)
 
     def _open_file_path(self, path: Path) -> None:
@@ -4936,19 +4664,11 @@ class RyuTUI(App):
             panel = self.query_one("#right-panels", Vertical)
         except Exception:
             return
-        # In rail mode the column is pinned to a narrow strip; the user's
-        # chosen width is preserved and reapplied on restore.
         width = self._RAIL_WIDTH if self._rail else self._right_width
-        # Set both width and min/max so the explicit value wins over the CSS
-        # bounds, then refresh layout so the change is visible immediately.
         panel.styles.width = width
         panel.styles.min_width = width
         panel.styles.max_width = width
         self.refresh(layout=True)
-        # Textual only fires Resize on widgets whose size actually changed, and
-        # the panes cache their rendered rows -- so explicitly invalidate them
-        # here.  Without this the labels keep their old truncation width and
-        # widening the pane appears to do nothing to the text.
         self.call_after_refresh(self._relayout_right_panes)
         if announce and not self._rail:
             self.notify(f"Right panel width: {self._right_width}", timeout=1.0)
@@ -4960,41 +4680,21 @@ class RyuTUI(App):
                 self.query_one(selector, kind).relayout_content()
             except Exception:
                 pass
-        # The file tree re-flows on its own, but nudge a layout pass so the
-        # column's children settle at the new width.
         self.refresh(layout=True)
 
-    # ── Definitive key dispatch ────────────────────────────────────────────
-    # The binding system loses to focused TextAreas in some Textual/terminal
-    # combos (VTE inserts the literal char before the priority binding fires).
-    # This table is the single source of truth for the panel/paging hotkeys,
-    # consulted both here (App.on_key, fires during bubbling) and inside the
-    # TextArea subclasses (ChatInput/EditorArea._on_key, fires *before* the
-    # widget consumes the key). Match on event.key first, then fall back to
-    # the (modifier, character) pair for terminals that don't name the combo.
-    #   resize: alt+h / alt+l   paging: alt+j / alt+k   (aliases: f5-f8)
     _PANEL_PAGE_ACTIONS: dict[str, str] = {
-        # right-panel resize
         "alt+h": "narrow_right",
         "alt+l": "widen_right",
         "f5": "narrow_right",
         "f6": "widen_right",
-        # document paging
         "alt+j": "page_editor_prev",
         "alt+k": "page_editor_next",
         "f7": "page_editor_prev",
         "f8": "page_editor_next",
-        # whole right column: minimise to a rail / restore
         "alt+r": "toggle_right_column",
         "f9": "toggle_right_column",
     }
 
-    # App-global chords that a focused TextArea would otherwise eat.
-    # TextArea binds ctrl+e to "end of line" (emacs habit), which meant the
-    # advertised "ctrl+e = editor" simply did nothing while the chat input had
-    # focus — i.e. almost always. These are dispatched ahead of the widget so
-    # the documented key does the documented thing everywhere. Line-end is
-    # still reachable with the End key.
     _GLOBAL_ACTIONS: ClassVar[dict[str, str]] = {
         "ctrl+e": "toggle_editor",
         "ctrl+b": "toggle_files",
@@ -5002,11 +4702,11 @@ class RyuTUI(App):
         "f1": "show_help",
     }
 
-    # alt+<letter> as it may surface on terminals that report the raw char
-    # plus the meta flag rather than the canonical "alt+x" key name.
     _ALT_CHAR_ACTIONS: dict[str, str] = {
-        "h": "narrow_right", "l": "widen_right",
-        "j": "page_editor_prev", "k": "page_editor_next",
+        "h": "narrow_right",
+        "l": "widen_right",
+        "j": "page_editor_prev",
+        "k": "page_editor_next",
         "r": "toggle_right_column",
     }
 
@@ -5028,10 +4728,7 @@ class RyuTUI(App):
         key = getattr(event, "key", "") or ""
         if key.startswith("alt+"):
             return cls._ALT_CHAR_ACTIONS.get(key[4:])
-        # Some drivers deliver alt+x as character 'x' with a meta flag set.
-        if getattr(event, "character", None) and (
-            getattr(event, "meta", False) or getattr(event, "alt", False)
-        ):
+        if getattr(event, "character", None) and (getattr(event, "meta", False) or getattr(event, "alt", False)):
             return cls._ALT_CHAR_ACTIONS.get(event.character)
         return None
 
@@ -5046,12 +4743,9 @@ class RyuTUI(App):
         return True
 
     def on_key(self, event) -> None:
-        # Last-resort catch for when a non-TextArea widget has focus and the
-        # priority binding still didn't fire (terminal-specific encodings).
         self.dispatch_hotkey(event)
 
     def action_widen_right(self) -> None:
-        # Widening out of rail mode is the natural "give me the column back".
         if self._rail:
             self.exit_rail()
             return
@@ -5060,8 +4754,6 @@ class RyuTUI(App):
         self._persist_right_width()
 
     def action_narrow_right(self) -> None:
-        # Narrowing past the minimum tips the column into rail mode rather
-        # than bottoming out silently.
         if self._rail:
             return
         if self._right_width <= self._RIGHT_MIN_WIDTH:
@@ -5077,8 +4769,6 @@ class RyuTUI(App):
         self._tui_settings["right_rail"] = self._rail
         _save_tui_settings(self._tui_settings)
 
-    # ── Settings modal ────────────────────────────────────────────────────────
-
     def action_open_settings(self) -> None:
         """Ctrl+, — toggle the settings view in the center pane.
 
@@ -5089,9 +4779,6 @@ class RyuTUI(App):
         if switcher.current == "settings-view":
             self.action_show_conversation()
             return
-        # Re-sync the controls from live state before showing: width/rail can
-        # have been changed by hotkeys since the view was last opened, and a
-        # stale widget would silently revert them on Save.
         try:
             self.query_one("#settings-view", SettingsView).sync_from(self._tui_settings, self)
         except Exception:
@@ -5124,16 +4811,13 @@ class RyuTUI(App):
         input_min = preset["input_min"]
         input_max = preset["input_max"]
 
-        # ConversationPane padding
         try:
             pane = self.query_one("#conversation", ConversationPane)
             pane.styles.padding = (0, pad + 1)
         except Exception:
             pass
 
-        # MessageBlock / SummaryCard: adjust padding via dynamic CSS injection
-        # We inject an override block and call refresh_css so it takes effect.
-        mp = preset["msg_padding"]  # e.g. "0 1"
+        mp = preset["msg_padding"]
         override_css = f"""
 MessageBlock {{
     padding: {mp};
@@ -5148,7 +4832,6 @@ SummaryCard {{
         except Exception:
             pass
 
-        # ChatInput height
         try:
             chat = self.query_one("#user-input", ChatInput)
             chat.styles.min_height = input_min
@@ -5166,8 +4849,6 @@ SummaryCard {{
         if editor.open_count == 0:
             self.notify("No open files to page through.", timeout=1.0)
             return
-        # If the editor isn't the visible view, just reveal it (don't also flip,
-        # so the first press shows the current file rather than skipping one).
         switcher = self.query_one("#center", ContentSwitcher)
         if switcher.current != "editor":
             self._show_view("editor")
@@ -5184,8 +4865,6 @@ SummaryCard {{
         self._page_editor(-1)
 
     def action_show_conversation(self) -> None:
-        # Esc leaving the task view also clears the panel's "open task" marker,
-        # so re-selecting that same row opens it again instead of toggling shut.
         switcher = self.query_one("#center", ContentSwitcher)
         if switcher.current == "task-view":
             try:
@@ -5205,22 +4884,18 @@ SummaryCard {{
     def _on_task_selected(self, event: ListView.Selected) -> None:
         task_id = getattr(event.item, "task_id", None)
         if task_id:
-            # Toggle: selecting the already-open task closes the detail pane.
             self.query_one("#task-panel", TaskPanel).toggle_detail(task_id)
 
     @on(ListView.Selected, "#agent-list")
     def _on_agent_selected(self, event: ListView.Selected) -> None:
-        # Session row → switch the active interactive session.
         session_id = getattr(event.item, "session_id", None)
         if session_id is not None:
             self._switch_session(session_id)
             return
         agent_id = getattr(event.item, "agent_id", None)
         if agent_id is None:
-            # Header row or leader → show the active conversation.
             self._show_view("conversation")
             return
-        # Subagent row → read-only transcript.
         self._viewing_agent = agent_id
         transcript = self.ryu.orchestrator.get_transcript(agent_id)
         view = self.query_one("#agent-view", AgentTranscript)
@@ -5256,11 +4931,6 @@ SummaryCard {{
             state=self._header_state(),
         )
 
-    # ── per-session scrollback records ──────────────────────────────────
-    # Each interactive session has its own visible conversation. We record a
-    # lightweight description of every mounted block so we can tear down and
-    # rebuild the conversation pane when the user switches sessions. ToolBlock
-    # records keep a mutable dict so live output updates are captured too.
     def _scrollback(self) -> list:
         """Render-record list for the *active* session (lazily created)."""
         sess = self.ryu.sessions.active
@@ -5269,16 +4939,12 @@ SummaryCard {{
         return sess.scrollback
 
     def _add_message(self, content: str, role: str) -> None:
-        # NOTE: no explicit scroll_end — the pane is anchored (see on_mount),
-        # so it follows new content only while the user is at the bottom.
-        # Scrolling up releases the anchor; returning to bottom re-engages it.
         pane = self.query_one("#conversation", ConversationPane)
         block = MessageBlock(content, role)
         block.add_class(role)
         block.border_title = "user" if role == "user" else "assistant"
         pane.mount(block)
         self._scrollback().append({"kind": "message", "content": content, "role": role})
-        # Don't steal focus from the input while the agent is running
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
 
@@ -5320,8 +4986,6 @@ SummaryCard {{
         if block is None:
             return text
         if not text:
-            # Nothing streamed (e.g. a pure tool_use turn) -- drop the
-            # placeholder rather than leaving an empty bordered block.
             if block.is_mounted:
                 block.remove()
             return text
@@ -5371,7 +5035,6 @@ SummaryCard {{
             "full_command": full_command,
         }
         self._scrollback().append(rec)
-        # Stash the record on the block so live output updates land in it too.
         block._record = rec
         return block
 
@@ -5381,10 +5044,6 @@ SummaryCard {{
         if rec is not None:
             rec["output"] = output
 
-    # ── scrollback persistence ──────────────────────────────────────────
-    # Render records are plain JSON-able dicts, so the visible conversation
-    # survives process restarts: saved per session to .ryu/scrollback/ on a
-    # timer and at quit, restored (bounded) for the main session at startup.
     _SCROLLBACK_MAX_RECORDS = 400
 
     def _scrollback_dir(self) -> Path | None:
@@ -5424,14 +5083,12 @@ SummaryCard {{
             conv_id = self.ryu.conversations.import_legacy_scrollback(legacy)
             if conv_id:
                 self.notify(
-                    f"Previous history archived as conversation {conv_id} "
-                    "— alt+c to browse.",
+                    f"Previous history archived as conversation {conv_id} — alt+c to browse.",
                     timeout=6.0,
                 )
         except Exception:
             pass
 
-    # ── conversation archive: restore ───────────────────────────────────
     def _restore_conversation(self, conv_id: str) -> None:
         """Load an archived conversation into the active session and repaint."""
         if self._processing:
@@ -5447,12 +5104,9 @@ SummaryCard {{
         self.notify(msg, timeout=3.0)
         self.query_one("#user-input", ChatInput).focus()
 
-    # ── session switching ───────────────────────────────────────────────
     def _rebuild_conversation(self) -> None:
         """Tear down the conversation pane and replay the active session's records."""
         pane = self.query_one("#conversation", ConversationPane)
-        # Remove every existing conversation child (messages, tools, dividers,
-        # startup config card, etc.) and replay from the active session.
         for child in list(pane.children):
             child.remove()
         for rec in self._scrollback():
@@ -5471,9 +5125,7 @@ SummaryCard {{
                 divider.add_class("context-divider")
                 pane.mount(divider)
             elif kind == "tool":
-                block = ToolBlock(
-                    rec["tool_name"], rec.get("output"), full_command=rec.get("full_command")
-                )
+                block = ToolBlock(rec["tool_name"], rec.get("output"), full_command=rec.get("full_command"))
                 block._record = rec
                 pane.mount(block)
 
@@ -5488,8 +5140,6 @@ SummaryCard {{
             self._show_view("conversation")
             return
         if self._processing:
-            # The running worker mutates the active session's messages; switching
-            # mid-run would misroute its output. Block until it settles.
             self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
             return
         if not self.ryu.sessions.switch(session_id):
@@ -5499,10 +5149,7 @@ SummaryCard {{
         self._rebuild_conversation()
         sess = self.ryu.sessions.active
         if not self._scrollback():
-            # Fresh session — give it a hello banner so the pane isn't blank.
-            self._add_message(
-                f"[session '{sess.name}' — fresh context. Type to begin.]", "assistant"
-            )
+            self._add_message(f"[session '{sess.name}' — fresh context. Type to begin.]", "assistant")
         self._update_status()
         self._refresh_panels()
         self.query_one("#user-input", ChatInput).focus()
@@ -5526,8 +5173,6 @@ SummaryCard {{
         self._update_status()
         input_widget = self.query_one("#user-input", ChatInput)
         if active:
-            # Keep input WRITABLE — user can send steering messages mid-run.
-            # Visual cue: amber border via .processing class.
             input_widget.add_class("processing")
             input_widget.read_only = False
             input_widget.focus()
@@ -5541,7 +5186,6 @@ SummaryCard {{
         text = event.value.strip()
         input_widget = self.query_one("#user-input", ChatInput)
 
-        # ── Case 1: waiting for explicit get_user_input tool response ──
         if self._waiting_for_input:
             self._input_response = text
             input_widget.text = ""
@@ -5554,26 +5198,19 @@ SummaryCard {{
 
         input_widget.text = ""
 
-        # ── Case 2: agent is running → queue as steering message ──
         if self._processing:
             self._steering_queue.append(text)
-            # Show it in conversation so the user knows it was received
             self._add_message(f"[steering] {text}", "user")
             return
 
-        # ── Case 3: normal idle submission ──
         if text.startswith("/"):
-            # /session is front-end owned: switching focus + swapping the
-            # conversation scrollback must happen on the UI thread, not in the
-            # headless core handler.
             from ryu_ai import commands as _cmdreg
+
             _res = _cmdreg.resolve(text)
             if _res.ok and _res.command.name == "session":
                 self._add_message(text, "user")
                 self._handle_session_command("/session " + _res.arg)
                 return
-            # /conversations is front-end owned for the same reason: restoring
-            # swaps the visible transcript, which must happen on the UI thread.
             if _res.ok and _res.command.name == "conversations":
                 self._add_message(text, "user")
                 self._handle_conversation_command(_res.arg)
@@ -5592,15 +5229,12 @@ SummaryCard {{
         """Process a slash command asynchronously to keep TUI responsive."""
         self._set_processing(True)
         try:
-            # Thread-safe progress callback for long-running commands like /free-refresh
-            # call_from_thread ensures UI updates happen on the main thread
+
             def _progress(msg: str) -> None:
                 self.app.call_from_thread(self._add_message, f"[progress] {msg}", "assistant")
                 self.app.call_from_thread(self._update_status)
-            
-            result = await asyncio.to_thread(
-                self.ryu.handle_slash_command, text, progress_callback=_progress
-            )
+
+            result = await asyncio.to_thread(self.ryu.handle_slash_command, text, progress_callback=_progress)
             if result is not None:
                 if result == "__RELOAD__":
                     self._add_summary_card("Reinstalled ryu — restarting...", title="reload")
@@ -5665,7 +5299,6 @@ SummaryCard {{
             ok, msg = mgr.close(target)
             self._add_message(msg, "assistant")
             if ok and switch_away:
-                # We closed the active session; rebuild for the new active one.
                 self._rebuild_conversation()
                 self._update_status()
             self._refresh_panels()
@@ -5675,14 +5308,13 @@ SummaryCard {{
             self._refresh_panels()
             return
         from ryu_ai import commands as _cmdreg
+
         self._add_message(_cmdreg.help_text("session"), "assistant")
 
     def action_open_conversations(self) -> None:
         """Alt+C / F2 — browse saved conversations and restore one."""
         if self.ryu is None:
             return
-        # Capture the live conversation first so it appears in the picker and
-        # cannot be lost by restoring over it.
         self._persist_scrollback()
 
         def _picked(conv_id: str | None) -> None:
@@ -5732,26 +5364,18 @@ SummaryCard {{
         """
         api = self.ryu.api
         self._last_stream_had_text = False
-        # Volatile per-turn status rides at the END of the message list, not in
-        # the system prompt, so it cannot invalidate the cached prefix. Both
-        # TUI send paths funnel through here, so this one call covers them.
         msgs = self.ryu.messages_with_status()
 
         if not getattr(api, "supports_streaming", lambda: False)():
-            return await asyncio.to_thread(
-                api.send_message, msgs, augmented_system
-            )
+            return await asyncio.to_thread(api.send_message, msgs, augmented_system)
 
         self._begin_stream()
 
-        # on_token fires on the worker thread; hop back to the UI thread.
         def on_token(chunk: str) -> None:
             self.app.call_from_thread(self._append_stream, chunk)
 
         try:
-            resp = await asyncio.to_thread(
-                api.stream_message, msgs, augmented_system, None, on_token
-            )
+            resp = await asyncio.to_thread(api.stream_message, msgs, augmented_system, None, on_token)
         except Exception:
             self._discard_stream()
             raise
@@ -5770,17 +5394,9 @@ SummaryCard {{
             if freed:
                 self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
                 self._update_status()
-            # Enforce tool_use ⇔ tool_result pairing before every API send.
-            # Mirrors core.py's send_user_message guard: orphaned tool_use
-            # blocks left by an interrupted loop (e.g. finish, exception,
-            # rollback) would otherwise cause a 400 from the Anthropic API.
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
-                # Cache-aware system blocks: stable prefix + volatile tail with
-                # a cache_control breakpoint between them (same as headless
-                # core). A flat string here would bust the prompt cache on
-                # every TUI turn.
                 augmented_system = self.ryu._build_system_blocks()
                 _t0 = time.monotonic()
                 resp = await self._send_streaming(augmented_system)
@@ -5792,8 +5408,6 @@ SummaryCard {{
                 self._set_processing(False)
                 return
 
-            # Text already rendered incrementally by the stream; suppress the
-            # duplicate render in _handle_response for this first response.
             await self._handle_response(resp, streamed=self._last_stream_had_text)
         except Exception as e:
             self._add_message(f"Internal error: {str(e)}", "assistant")
@@ -5801,11 +5415,6 @@ SummaryCard {{
             self._set_processing(False)
 
     async def _handle_response(self, resp: dict[str, Any], streamed: bool = False) -> None:
-        # `streamed` applies to THIS response only: its text was already
-        # rendered token-by-token, so re-rendering here would duplicate it.
-        # Subsequent responses in the tool loop are fetched by the blocking
-        # path below and must render normally, hence the reset at the end
-        # of each iteration.
         suppress_text = streamed
         while True:
             assistant_content = resp.get("content", [])
@@ -5828,7 +5437,10 @@ SummaryCard {{
             if not tool_uses:
                 break
             if stop_reason in ("end_turn", "stop_sequence"):
-                self.ryu.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
+                self.ryu.messages[-1] = {
+                    "role": "assistant",
+                    "content": [b for b in assistant_content if b.get("type") != "tool_use"],
+                }
                 if not self.ryu.messages[-1]["content"]:
                     self.ryu.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
                 break
@@ -5891,7 +5503,6 @@ SummaryCard {{
                     self.ryu.messages = []
                     self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": sig.payload}]})
                     self._update_tool(tb, "Context cleared and focused on task")
-                    # Scrollback preserved — mark the boundary instead of wiping
                     self._add_context_divider("context reset · focused on task")
                     self._update_status()
                     self._process_message("Focused on task. Begin work.")
@@ -5901,8 +5512,6 @@ SummaryCard {{
                     self._update_tool(tb, "Finished ✓")
                     finish_triggered = True
                     finish_payload = sig.payload
-                    # Add result for the finish tool_use so the message list
-                    # stays protocol-valid (tool_use must have a tool_result).
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
                     break
 
@@ -5910,7 +5519,6 @@ SummaryCard {{
                     self._update_tool(tb, "Task complete ✓")
                     self._add_summary_card(sig.payload, title="task complete")
                     self._update_status()
-                    # Deliver result back to the model so it knows completion succeeded
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
                     continue
 
@@ -5922,11 +5530,15 @@ SummaryCard {{
 
                 self._update_tool(tb, result)
 
-                tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": result if result else f"{tool_name} completed successfully."})
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_id,
+                        "content": result if result else f"{tool_name} completed successfully.",
+                    }
+                )
 
             if context_cleared:
-                # clear_context wipes the MODEL'S context — the on-screen
-                # scrollback is the user's history and is preserved.
                 self._add_context_divider("context cleared")
                 self._update_status()
                 break
@@ -5937,24 +5549,32 @@ SummaryCard {{
                 path.write_text(compaction_summary)
 
                 self.ryu.messages = []
-                self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{compaction_summary}"}]})
-                self.ryu.messages.append({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]})
+                self.ryu.messages.append(
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{compaction_summary}"}],
+                    }
+                )
+                self.ryu.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Understood. I have the compaction context."}],
+                    }
+                )
 
                 self._add_message("Context compacted and reset.", "assistant")
                 self._update_status()
 
-                # Continue in the TUI async loop
                 self._process_message("Compaction complete. Continue.")
                 return
 
             if finish_triggered:
-                # Flush the tool_result(s) accumulated so far (including the
-                # finish result added above) so the message list stays
-                # protocol-valid, then stop — context is preserved.
                 result_ids = {r["tool_use_id"] for r in tool_results}
                 for tu in tool_uses:
                     if tu["id"] not in result_ids:
-                        tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "(skipped: finish triggered)"})
+                        tool_results.append(
+                            {"type": "tool_result", "tool_use_id": tu["id"], "content": "(skipped: finish triggered)"}
+                        )
                 if tool_results:
                     self.ryu.messages.append({"role": "user", "content": tool_results})
                 self._add_summary_card(finish_payload, title="finish")
@@ -5966,21 +5586,11 @@ SummaryCard {{
                 if tu["id"] not in result_ids:
                     tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
-            # ── Drain steering queue ──
-            # Steering messages are appended as a plain `text` block inside
-            # the SAME user turn as the tool_results.  This avoids both:
-            #   (a) the ValidationException caused by fake tool_result blocks
-            #       with no matching toolUse ("steering" id has no prior use),
-            #   (b) consecutive user turns, which violate role-alternation.
-            # Plain text blocks alongside toolResult blocks are legal in both
-            # the Bedrock Converse and Anthropic APIs.
             if self._steering_queue:
                 steered = []
                 while self._steering_queue:
                     steered.append(self._steering_queue.popleft())
-                steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(
-                    f"  • {m}" for m in steered
-                )
+                steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(f"  • {m}" for m in steered)
                 tool_results.append({"type": "text", "text": steering_note})
 
             if tool_results:
@@ -5994,8 +5604,6 @@ SummaryCard {{
             try:
                 augmented_system = self.ryu._build_system_blocks()
                 _t0 = time.monotonic()
-                # Stream the continuation too — during an agentic run this is
-                # where most assistant text appears.
                 resp = await self._send_streaming(augmented_system)
                 self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
@@ -6009,7 +5617,6 @@ SummaryCard {{
         self._add_message(f"[Input requested] {prompt}", "assistant")
 
         input_widget = self.query_one("#user-input", ChatInput)
-        # Distinct visual cue: blue border while awaiting explicit tool input
         input_widget.remove_class("processing")
         input_widget.add_class("awaiting-input")
         input_widget.focus()
@@ -6025,7 +5632,6 @@ SummaryCard {{
         self._input_event = None
         self._update_status()
 
-        # Restore processing style now that explicit input is done
         input_widget.remove_class("awaiting-input")
         if self._processing:
             input_widget.add_class("processing")
@@ -6066,7 +5672,7 @@ SummaryCard {{
                     _answered,
                 )
             except Exception:
-                done.set()  # UI unavailable → deny
+                done.set()
 
         try:
             self.call_from_thread(_show)
@@ -6075,29 +5681,51 @@ SummaryCard {{
         done.wait()
         return answer[0]
 
+
 def main() -> None:
     import argparse
 
     from ryu_ai import Ryu as RyuCLI
-    
+
     parser = argparse.ArgumentParser(description="Ryu AI agent")
-    parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
-                        help="Execute a command non-interactively and exit")
-    parser.add_argument("--permission-mode", dest="permission_mode",
-                        choices=["yolo", "gated", "plan"], default=None,
-                        help="Tool permission mode (default: yolo — fully permissive)")
-    parser.add_argument("--yolo", action="store_const", const="yolo",
-                        dest="permission_mode",
-                        help="Full permissive mode: no approval prompts (default)")
-    parser.add_argument("--gated", action="store_const", const="gated",
-                        dest="permission_mode",
-                        help="Prompt for approval on write/exec/spawn tools")
-    parser.add_argument("--plan", action="store_const", const="plan",
-                        dest="permission_mode",
-                        help="Read-only planning mode: deny mutations")
-    parser.add_argument("--sandbox", dest="sandbox_mode",
-                        choices=["off", "jail", "docker"], default=None,
-                        help="Execution sandbox mode (default: off)")
+    parser.add_argument(
+        "-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER, help="Execute a command non-interactively and exit"
+    )
+    parser.add_argument(
+        "--permission-mode",
+        dest="permission_mode",
+        choices=["yolo", "gated", "plan"],
+        default=None,
+        help="Tool permission mode (default: yolo — fully permissive)",
+    )
+    parser.add_argument(
+        "--yolo",
+        action="store_const",
+        const="yolo",
+        dest="permission_mode",
+        help="Full permissive mode: no approval prompts (default)",
+    )
+    parser.add_argument(
+        "--gated",
+        action="store_const",
+        const="gated",
+        dest="permission_mode",
+        help="Prompt for approval on write/exec/spawn tools",
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_const",
+        const="plan",
+        dest="permission_mode",
+        help="Read-only planning mode: deny mutations",
+    )
+    parser.add_argument(
+        "--sandbox",
+        dest="sandbox_mode",
+        choices=["off", "jail", "docker"],
+        default=None,
+        help="Execution sandbox mode (default: off)",
+    )
     args = parser.parse_args()
 
     def _apply_modes(r) -> None:
@@ -6106,6 +5734,7 @@ def main() -> None:
             r.tool_executor.permissions.mode = args.permission_mode
         if args.sandbox_mode:
             from ryu_ai.sandbox import SandboxPolicy
+
             r.config.sandbox_mode = args.sandbox_mode
             r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
 

@@ -30,27 +30,13 @@ from .store import FreeModelStore
 
 log = logging.getLogger("ryu.freebie")
 
-# ── Constants ────────────────────────────────────────────────────────────────
 
 OR_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OR_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-# How many models to probe in parallel.  Free endpoints share upstream compute;
-# blasting all at once causes mass rate-limiting.
-# Increased from 4 to 8 to speed up probing (with reduced timeout per model).
 _DEFAULT_CONCURRENCY = 8
 
-# Timeout for a single probe HTTP call (generous for slow free models).
-# Reduced from 60s to 15s to prevent TUI hangs with many models.
-_PROBE_TIMEOUT = 15.0  # seconds
-
-# ── Quality probe battery ────────────────────────────────────────────────────
-# Each entry: (question_text, checker_fn)
-# checker_fn(response_lower: str) -> float in [0.0, 1.0]
-#
-# The battery spans multiple difficulty tiers and skill dimensions so that
-# models which answer all easy questions correctly still spread out on the
-# harder / more nuanced ones.
+_PROBE_TIMEOUT = 15.0
 
 
 def _exact(fragments: list[str]):
@@ -101,54 +87,47 @@ def _number_close(target: float, tolerance: float = 0.01):
 
 def _graduated_water_jug():
     """Award partial credit for water jug problem based on correctness.
-    
-    Full solution: fill 5L → pour into 3L (leaves 2L in 5L) → empty 3L → 
+
+    Full solution: fill 5L → pour into 3L (leaves 2L in 5L) → empty 3L →
     pour 2L from 5L into 3L → refill 5L → top off 3L (leaves 4L in 5L).
     """
+
     def _check(r: str) -> float:
-        # Key steps/concepts that should appear
         fill_5 = any(x in r for x in ["fill 5", "fill the 5", "5-liter full", "5l full"])
         pour = "pour" in r
         empty = "empty" in r
         has_4 = "4" in r
-        
+
         matches = sum([fill_5, pour, empty, has_4])
-        
+
         if matches >= 3 and has_4:
-            return 1.0  # Strong solution with correct answer
+            return 1.0
         elif matches >= 3:
-            return 0.7  # Good approach, might have wrong final number
+            return 0.7
         elif matches >= 2:
-            return 0.4  # Shows understanding of the mechanic
+            return 0.4
         return 0.0
+
     return _check
 
 
 def _graduated_paradox():
     """Award credit for recognizing the liar's paradox."""
+
     def _check(r: str) -> float:
         if "paradox" in r:
-            # Full credit if explanation mentions self-reference or logical impossibility
             good_explain = any(
-                x in r for x in [
-                    "self-reference", "self reference", "contradict", 
-                    "neither", "cannot be", "impossible"
-                ]
+                x in r for x in ["self-reference", "self reference", "contradict", "neither", "cannot be", "impossible"]
             )
             return 1.0 if good_explain else 0.5
-        # Partial credit for "neither" or "undefined" without using "paradox"
         elif any(x in r for x in ["neither", "undefined", "unanswerable"]):
             return 0.3
         return 0.0
+
     return _check
 
 
-# (question, weight, checker)
-# Weights sum to ~16.0 (was 11.1) so raw_score is normalized back to 10.0 scale.
-# Enhanced battery with 25 questions (was 21) spanning easy to adversarial/trick
-# questions to differentiate models scoring 9.0-10.0.
 _QUALITY_BATTERY: list[tuple[str, float, object]] = [
-    # ── Tier 1: Basic factual (weight 0.2 each) ──────────────────────────────
     (
         "What is the chemical symbol for gold? Reply with the symbol only.",
         0.2,
@@ -159,7 +138,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.2,
         _any_of(["paris"]),
     ),
-    # ── Tier 2: Basic arithmetic (weight 0.3 each) ───────────────────────────
     (
         "What is 17 × 23? Reply with the number only.",
         0.3,
@@ -175,7 +153,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.3,
         _number_close(1024),
     ),
-    # ── Tier 3: Harder arithmetic (weight 0.4 each) ──────────────────────────
     (
         "What is the square root of 2025? Reply with the number only.",
         0.4,
@@ -186,7 +163,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.4,
         _number_close(5040),
     ),
-    # ── Tier 4: Logic / reasoning (weight 0.5 each) ──────────────────────────
     (
         "If all bloops are razzles and all razzles are lazzles, are all bloops lazzles? "
         "Answer with a single word: yes or no.",
@@ -199,7 +175,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.5,
         _number_close(5),
     ),
-    # ── Tier 5: Advanced logic puzzles (weight 0.6 each) ──────────────────────
     (
         "You have 12 balls; 11 weigh the same, one is heavier. "
         "What is the minimum number of weighings on a balance scale needed to "
@@ -213,10 +188,8 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.6,
         _number_close(5),
     ),
-    # ── Tier 6: Instruction-following precision (weight 0.4 each) ────────────
     (
-        "List exactly the three primary colours of light. "
-        "Use a comma-separated list, nothing else.",
+        "List exactly the three primary colours of light. Use a comma-separated list, nothing else.",
         0.4,
         _exact(["red", "green", "blue"]),
     ),
@@ -225,7 +198,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.4,
         _not_contains([" ", "."], ["acknowledged"]),
     ),
-    # ── Tier 7: Multi-step problem solving (weight 0.6 each) ──────────────────
     (
         "You have 3 boxes. One contains only apples, one contains only oranges, "
         "and one contains both apples and oranges. All boxes are mislabeled. "
@@ -240,20 +212,16 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         0.6,
         _number_close(5),
     ),
-    # ── Tier 8: Pattern recognition & lateral thinking (weight 0.7 each) ──────
     (
-        "Complete the sequence: 1, 1, 2, 3, 5, 8, 13, ? "
-        "Reply with the next number only.",
+        "Complete the sequence: 1, 1, 2, 3, 5, 8, 13, ? Reply with the next number only.",
         0.7,
         _number_close(21),
     ),
     (
-        "Which word does not belong: apple, banana, carrot, grape, orange? "
-        "One word answer, lowercase.",
+        "Which word does not belong: apple, banana, carrot, grape, orange? One word answer, lowercase.",
         0.7,
         _any_of(["carrot"]),
     ),
-    # ── Tier 9: Advanced reasoning & counterintuitive problems (weight 0.8 each)
     (
         "You're in a room with 3 light switches. Each controls one of 3 bulbs in "
         "another room you cannot see into. You can flip switches, then walk to the "
@@ -263,12 +231,10 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         _any_of(["heat", "warm", "hot", "temperature"]),
     ),
     (
-        "A man pushes his car to a hotel and immediately knows he's bankrupt. Why? "
-        "Answer in 10 words or fewer.",
+        "A man pushes his car to a hotel and immediately knows he's bankrupt. Why? Answer in 10 words or fewer.",
         0.8,
         _any_of(["monopoly", "game", "boardwalk"]),
     ),
-    # ── Tier 10: Coding / algorithmic thinking (weight 0.9 each) ──────────────
     (
         "Write a Python function that checks if a number is prime. "
         "Use 'def is_prime(n):' and return True or False. Include the def line.",
@@ -276,12 +242,10 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         _not_contains([], ["def is_prime", "return"]),
     ),
     (
-        "What is the time complexity of binary search? "
-        "Answer with Big-O notation only, e.g., O(n).",
+        "What is the time complexity of binary search? Answer with Big-O notation only, e.g., O(n).",
         0.9,
         _any_of(["o(log n)", "o(logn)", "o(log(n))"]),
     ),
-    # ── Tier 11: Adversarial reasoning (weight 1.2 each) ──────────────────────
     (
         "You have a 3-liter jug and a 5-liter jug with no markings. "
         "How do you measure exactly 4 liters? Describe the steps briefly.",
@@ -294,7 +258,6 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
         1.2,
         _graduated_paradox(),
     ),
-    # ── Tier 12: Multi-constraint optimization (weight 1.3 each) ──────────────
     (
         "A snail climbs a 10-meter wall. Each day it climbs 3 meters up, "
         "each night it slides 2 meters down. On which day does it reach the top? "
@@ -311,27 +274,19 @@ _QUALITY_BATTERY: list[tuple[str, float, object]] = [
     ),
 ]
 
-# Total weight — used for normalisation.
 _BATTERY_TOTAL_WEIGHT: float = sum(w for _, w, _ in _QUALITY_BATTERY)
 
-# Single prompt that bundles all questions to minimise API round-trips.
 _QUALITY_PROMPT: str = (
     "Answer each numbered question EXACTLY as instructed. "
     "Output ONLY the answers, one per line, in the same order.\n\n"
     + "\n".join(f"{i + 1}. {q}" for i, (q, _, _) in enumerate(_QUALITY_BATTERY))
 )
 
-# Short prompt used to measure throughput/TTFT.
 _THROUGHPUT_PROMPT = "Count from 1 to 20, one number per line, nothing else."
 
-# Normalisation ceiling: models faster than this get a score of 10.
 _MAX_TOKENS_PER_SEC = 80.0
 
-# Progress callback type: fn(message: str) -> None
 ProgressCB = Callable[[str], None]
-
-
-# ── Public entry point ───────────────────────────────────────────────────────
 
 
 def refresh_free_models(
@@ -361,9 +316,8 @@ def refresh_free_models(
 
     if store is None:
         store = FreeModelStore()
-        store.load()  # load existing blacklist + cached models
+        store.load()
 
-    # Clear blacklist if force reprobe requested
     if force_reprobe_all:
         _prog("Force reprobe: clearing blacklist…")
         store.clear_blacklist()
@@ -376,7 +330,6 @@ def refresh_free_models(
     free_raw = [m for m in raw_models if _is_free(m)]
     _prog(f"Found {len(free_raw)} free models.")
 
-    # Separate into: (cached valid models, blacklisted, new/to-probe)
     cached_valid: list[RankedFreeModel] = []
     to_probe_raw: list[dict[str, Any]] = []
     skipped_blacklist = 0
@@ -386,24 +339,16 @@ def refresh_free_models(
         if not model_id:
             continue
 
-        # Check blacklist first
         if store.is_blacklisted(model_id):
             skipped_blacklist += 1
             continue
 
-        # Check cache for existing valid model
         cached = store.get_cached_model(model_id)
         if cached and not force_reprobe_all:
-            # Reuse cached model if score is non-zero
-            if (
-                cached.quality_score > 0.0
-                and cached.throughput_score > 0.0
-                and cached.availability_score > 0.0
-            ):
+            if cached.quality_score > 0.0 and cached.throughput_score > 0.0 and cached.availability_score > 0.0:
                 cached_valid.append(cached)
                 continue
 
-        # Needs probing: new or previously failed
         to_probe_raw.append(raw)
 
     _prog(
@@ -412,7 +357,6 @@ def refresh_free_models(
     )
 
     if skip_probe:
-        # Fast mode: rank by context length only
         ranked = _rank_without_probe(free_raw)
         store.save(ranked)
         return (
@@ -420,29 +364,19 @@ def refresh_free_models(
             f"Ranked {len(ranked)} free models (no probe, ordered by context length).",
         )
 
-    # Probe the subset that needs it
     if to_probe_raw:
         _prog(f"Probing {len(to_probe_raw)} models (concurrency={concurrency})…")
-        newly_probed = _run_probe_sync(
-            _probe_all(to_probe_raw, api_key, concurrency=concurrency, progress=_prog)
-        )
+        newly_probed = _run_probe_sync(_probe_all(to_probe_raw, api_key, concurrency=concurrency, progress=_prog))
     else:
         newly_probed = []
 
-    # Merge cached + newly probed
     all_models = cached_valid + newly_probed
 
-    # Filter and blacklist 0.0 models
     valid_models: list[RankedFreeModel] = []
     for m in all_models:
-        if (
-            m.quality_score > 0.0
-            and m.throughput_score > 0.0
-            and m.availability_score > 0.0
-        ):
+        if m.quality_score > 0.0 and m.throughput_score > 0.0 and m.availability_score > 0.0:
             valid_models.append(m)
         else:
-            # Blacklist with reason
             reasons = []
             if m.quality_score == 0.0:
                 reasons.append("quality=0.0")
@@ -457,7 +391,6 @@ def refresh_free_models(
     if blacklisted_count > 0:
         _prog(f"Blacklisted {blacklisted_count} models with 0.0 scores.")
 
-    # Sort: best composite first, then alphabetically for ties
     valid_models.sort(key=lambda m: (-m.composite_score, m.id))
     store.save(valid_models)
 
@@ -470,9 +403,6 @@ def refresh_free_models(
     )
     _prog(msg)
     return valid_models, msg
-
-
-# ── Async runner ─────────────────────────────────────────────────────────────
 
 
 def _run_probe_sync(coro: Any) -> Any:
@@ -490,11 +420,8 @@ def _run_probe_sync(coro: Any) -> Any:
         loop = None
 
     if loop is None:
-        # No running loop — plain asyncio.run() is fine.
         return asyncio.run(coro)
 
-    # A loop is already running (e.g. Textual TUI).  Execute the coroutine in
-    # a fresh thread that owns its own event loop so we don't interfere.
     result: list[Any] = []
     exc_box: list[BaseException] = []
 
@@ -506,14 +433,11 @@ def _run_probe_sync(coro: Any) -> Any:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(_runner)
-        future.result()  # blocks until the thread finishes
+        future.result()
 
     if exc_box:
         raise exc_box[0]
     return result[0]
-
-
-# ── Fetch ────────────────────────────────────────────────────────────────────
 
 
 def _fetch_model_list(api_key: str) -> list[dict[str, Any]] | None:
@@ -544,25 +468,21 @@ def _is_free(raw: dict[str, Any]) -> bool:
     if prompt_p != 0.0 or completion_p != 0.0:
         return False
 
-    # Modality check: only accept "text->text" (exact) or missing/unknown.
     arch = raw.get("architecture", {}) or {}
     modality: str = (arch.get("modality") or "text->text").lower()
-    # Accept plain text->text; reject anything with image/audio/video on either side.
     non_text_signals = ("image", "audio", "video", "file")
     if any(sig in modality for sig in non_text_signals):
         return False
 
-    # Minimum context length filter: exclude tiny models unlikely to be useful
     context_length = raw.get("context_length", 0) or 0
     if context_length < 2048:
         return False
 
-    # Exclude known problematic or deprecated models
     model_id = (raw.get("id") or "").lower()
     blocklist = [
-        "huggingface:",  # Often slow/unreliable
-        "koboldai:",     # Often offline
-        "mancer:",       # Frequently rate-limited
+        "huggingface:",
+        "koboldai:",
+        "mancer:",
     ]
     if any(blocked in model_id for blocked in blocklist):
         return False
@@ -586,9 +506,6 @@ def _raw_to_base(raw: dict[str, Any]) -> RankedFreeModel:
     )
 
 
-# ── Fast ranking (no probe) ───────────────────────────────────────────────────
-
-
 def _rank_without_probe(raw_models: list[dict[str, Any]]) -> list[RankedFreeModel]:
     models = [_raw_to_base(r) for r in raw_models]
     max_ctx = max((m.context_length for m in models), default=1) or 1
@@ -597,12 +514,9 @@ def _rank_without_probe(raw_models: list[dict[str, Any]]) -> list[RankedFreeMode
         m.quality_score = 0.0
         m.throughput_score = 0.0
         m.availability_score = 0.0
-        m.composite_score = ctx_score * 0.5  # rough proxy
+        m.composite_score = ctx_score * 0.5
         m.last_tested = time.time()
     return sorted(models, key=lambda m: (-m.composite_score, m.id))
-
-
-# ── Async probing ─────────────────────────────────────────────────────────────
 
 
 async def _probe_all(
@@ -613,7 +527,7 @@ async def _probe_all(
 ) -> list[RankedFreeModel]:
     sem = asyncio.Semaphore(concurrency)
     total = len(raw_models)
-    done = [0]  # mutable counter for closure
+    done = [0]
 
     async def probe_one(raw: dict[str, Any]) -> RankedFreeModel:
         model = _raw_to_base(raw)
@@ -635,7 +549,6 @@ async def _run_probes(model_id: str, api_key: str) -> ProbeDetail:
     q_task = asyncio.create_task(_quality_probe(model_id, api_key))
     t_task = asyncio.create_task(_throughput_probe(model_id, api_key))
     quality_detail, throughput_detail = await asyncio.gather(q_task, t_task)
-    # Merge: quality_detail holds quality fields, throughput_detail holds timing
     return ProbeDetail(
         quality_raw=quality_detail.quality_raw,
         quality_responses=quality_detail.quality_responses,
@@ -645,9 +558,6 @@ async def _run_probes(model_id: str, api_key: str) -> ProbeDetail:
         responded=quality_detail.responded or throughput_detail.responded,
         error=quality_detail.error or throughput_detail.error,
     )
-
-
-# ── Quality probe ─────────────────────────────────────────────────────────────
 
 
 async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
@@ -677,12 +587,8 @@ async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
         raw_score = 0.0
 
         for idx, (_, weight, checker) in enumerate(_QUALITY_BATTERY):
-            # Best-effort line alignment: use the idx-th non-empty line, or fall
-            # back to scanning all lines for the first match.
             candidate = lines[idx] if idx < len(lines) else ""
             credit = checker(candidate)  # type: ignore[operator]
-            # If aligned line scored 0, give the model a chance via full-scan
-            # (handles models that emit extra blank lines or preamble).
             if credit == 0.0:
                 for line in lines:
                     alt = checker(line)  # type: ignore[operator]
@@ -698,9 +604,6 @@ async def _quality_probe(model_id: str, api_key: str) -> ProbeDetail:
         detail.error = str(exc)[:200]
         log.debug("quality probe failed for %s: %s", model_id, exc)
     return detail
-
-
-# ── Throughput probe ──────────────────────────────────────────────────────────
 
 
 async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
@@ -723,9 +626,7 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
     token_count = 0
     try:
         async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
-            async with client.stream(
-                "POST", OR_CHAT_URL, json=payload, headers=headers
-            ) as resp:
+            async with client.stream("POST", OR_CHAT_URL, json=payload, headers=headers) as resp:
                 if resp.status_code != 200:
                     detail.error = f"HTTP {resp.status_code}"
                     return detail
@@ -741,15 +642,10 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
                         chunk = _json.loads(data_str)
                     except Exception:
                         continue
-                    delta = (
-                        chunk.get("choices", [{}])[0]
-                        .get("delta", {})
-                        .get("content", "")
-                        or ""
-                    )
+                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "") or ""
                     if delta:
                         if ttft is None:
-                            ttft = (time.perf_counter() - t0) * 1000  # ms
+                            ttft = (time.perf_counter() - t0) * 1000
                         token_count += max(1, len(delta.split()))
         t_end = time.perf_counter()
         elapsed = t_end - t0
@@ -763,12 +659,7 @@ async def _throughput_probe(model_id: str, api_key: str) -> ProbeDetail:
     return detail
 
 
-# ── Shared HTTP helper ────────────────────────────────────────────────────────
-
-
-async def _post_chat(
-    api_key: str, payload: dict[str, Any]
-) -> tuple[str, dict[str, Any]]:
+async def _post_chat(api_key: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """POST to OR chat completions, return (content_text, usage_dict)."""
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -787,9 +678,6 @@ async def _post_chat(
     return content, usage
 
 
-# ── Score application ─────────────────────────────────────────────────────────
-
-
 def _apply_scores(model: RankedFreeModel, detail: ProbeDetail) -> None:
     """Populate model score fields from a completed ProbeDetail."""
     if not detail.responded:
@@ -802,13 +690,10 @@ def _apply_scores(model: RankedFreeModel, detail: ProbeDetail) -> None:
     model.availability_score = 10.0
     model.quality_score = min(detail.quality_raw, 10.0)
 
-    # Throughput: normalise against _MAX_TOKENS_PER_SEC ceiling, score 0–10
     tps = min(detail.tokens_per_sec, _MAX_TOKENS_PER_SEC)
     model.throughput_score = round((tps / _MAX_TOKENS_PER_SEC) * 10.0, 2)
 
     model.composite_score = round(
-        model.quality_score * 0.60
-        + model.availability_score * 0.20
-        + model.throughput_score * 0.20,
+        model.quality_score * 0.60 + model.availability_score * 0.20 + model.throughput_score * 0.20,
         3,
     )

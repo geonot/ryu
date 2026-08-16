@@ -24,9 +24,6 @@ def _load_tool_defs() -> list[dict]:
 
 
 def _make_executor(tool_defs, tmp_path: Path) -> ToolExecutor:
-    # ToolExecutor only needs agent.config.tools for validation; build a
-    # minimal fake agent rather than a full Ryu.  data_root is needed by the
-    # audit-log path that runs on every exec_tool.
     agent = SimpleNamespace(
         config=SimpleNamespace(tools=tool_defs, data_root=tmp_path),
         api=None,
@@ -44,10 +41,7 @@ def tool_defs():
 
 def test_every_tools_json_entry_has_a_handler(tool_defs, tmp_path):
     te = _make_executor(tool_defs, tmp_path)
-    missing = [
-        t["name"] for t in tool_defs
-        if t.get("name") not in te._handlers and "composed" not in t
-    ]
+    missing = [t["name"] for t in tool_defs if t.get("name") not in te._handlers and "composed" not in t]
     assert missing == [], f"tools without handlers: {missing}"
 
 
@@ -80,15 +74,12 @@ def test_missing_or_none_tool_name_returns_guard_error(tool_defs, tmp_path):
     """A tool call lacking a valid 'name' is rejected before dispatch/stats."""
     te = _make_executor(tool_defs, tmp_path)
 
-    # Missing name entirely.
     result_missing = te.exec_tool({"input": {}})
     assert "missing a valid 'name'" in result_missing
 
-    # Explicit None name.
     result_none = te.exec_tool({"name": None})
     assert "missing a valid 'name'" in result_none
 
-    # Guard runs before the stats increment, so no None bucket is created.
     assert None not in te._session_tool_counts
 
 

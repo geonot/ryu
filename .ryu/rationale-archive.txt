@@ -1,0 +1,673 @@
+bench/swebench_run.py:136: Artifacts the harness/agent creates inside the worktree that must never
+bench/swebench_run.py:137: reach the prediction patch. Discovered the hard way: `git add -A` swept
+bench/swebench_run.py:138: Ryu's own .ryu/ trace+audit files into the first smoke-test patch, turning
+bench/swebench_run.py:161: Stage everything, then unstage what must not be graded. Staging is what
+bench/swebench_run.py:228: ``Path.cwd() / ".ryu"`` (config.py:410) and the agent being launched with
+bench/swebench_run.py:230: second source of truth. The recorded `test_isolation_data_root` pitfall
+bench/swebench_run.py:231: says chdir alone does not isolate an in-process Config — but here each
+bench/swebench_run.py:236: --format json gives a machine-readable envelope and a real exit code, so
+bench/swebench_run.py:237: the runner no longer has to INFER success from patch presence (the vanity
+bench/swebench_run.py:238: metric trap documented in README §4).
+ryu_ai/agents.py:74: Orchestration tools — routed through AgentOrchestrator.handle_tool, never
+ryu_ai/agents.py:90: Supervised auto-drive unit tools — a coordinator privilege. The leader (and
+ryu_ai/agents.py:91: leader-tier subagents) may spawn a background Driver↔Worker unit, poll its
+ryu_ai/agents.py:92: progress, and close it out. Ordinary workers are denied these to keep the
+ryu_ai/agents.py:101: context/session-mutating tools that ordinary workers are denied.  Leaders
+ryu_ai/agents.py:103: regardless of depth.  They still cannot touch the human-only or
+ryu_ai/agents.py:104: process-restarting tools (get_user_input, upgrade, finish, set_system).
+ryu_ai/agents.py:366: Supervised background auto-drive units (see DriveUnit / drive_* tools).
+ryu_ai/agents.py:479: broader toolset, not an unbounded delegation chain. A leader at the
+ryu_ai/agents.py:480: depth cap must do its remaining coordination without new children.
+ryu_ai/agents.py:798: Cooperative close: the loop runs in a daemon thread we cannot forcibly
+ryu_ai/agents.py:916: a toolset grant, not an exemption from the recursion bound.
+ryu_ai/agents.py:922: NOT the supervised drive-unit tools (a coordinator privilege).
+ryu_ai/autodrive.py:44: Sentinels the Driver uses to end the conversation.  Matched case-insensitively
+ryu_ai/autodrive.py:48: Non-terminal sentinel: the Driver pushes a progress/result note up to the
+ryu_ai/autodrive.py:49: leader without ending the loop. Everything after the marker (to end of line
+ryu_ai/autodrive.py:361: Prefer operator-editable prompt templates from config; fall back to the
+ryu_ai/backends.py:37: : ``Ryu.messages_with_status``. It is a real message the model reads, but it
+ryu_ai/backends.py:38: : is regenerated every turn, so cache breakpoints must be anchored *before*
+ryu_ai/backends.py:39: : it. Flagged explicitly rather than detected by sniffing text: the content is
+ryu_ai/backends.py:277: ── Shared OpenAI-format conversion helpers (used by OpenRouter and Google) ──
+ryu_ai/backends.py:282: ``system`` may arrive as structured cache-aware blocks; flatten to text
+ryu_ai/backends.py:283: (these providers don't honour Anthropic cache_control markers anyway).
+ryu_ai/backends.py:354: OpenRouter (and some other providers) surface errors as HTTP 200 with finish_reason="error"
+ryu_ai/backends.py:854: Probe the default chain now so a missing credential fails at
+ryu_ai/backends.py:1444: flag to know where to anchor, but the flag must never ship.
+ryu_ai/backends.py:1727: : Required first system block — the API rejects OAuth tokens without it.
+ryu_ai/backends.py:1730: : A 429 whose reset is further out than this is a spent usage window, not
+ryu_ai/backends.py:1731: : a transient burst — fail fast with the reset time instead of retrying.
+ryu_ai/claude_code_auth.py:39: Claude Code's public OAuth client identifier (not a secret — it is the
+ryu_ai/claude_code_auth.py:48: : Refresh this many seconds before the token actually expires, so a long
+ryu_ai/claude_code_auth.py:49: : request started just under the wire does not die mid-flight.
+ryu_ai/claude_code_auth.py:104: ── Reading ───────────────────────────────────────────────────────────────
+ryu_ai/claude_code_auth.py:197: ── Refreshing ────────────────────────────────────────────────────────────
+ryu_ai/client.py:26: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:28: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:65: ── API credentials (generic + backend-specific) ──────────────────────────
+ryu_ai/client.py:70: ── AWS / Bedrock ─────────────────────────────────────────────────────────
+ryu_ai/client.py:73: ── Transport ─────────────────────────────────────────────────────────────
+ryu_ai/client.py:77: ── Class methods ─────────────────────────────────────────────────────────
+ryu_ai/client.py:180: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:182: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:226: Cost — Bedrock nests it under "cost", OpenRouter under "cost.total_cost"
+ryu_ai/client.py:242: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:244: ─────────────────────────────────────────────────────────────────────────────
+ryu_ai/client.py:306: ── Internal helpers ──────────────────────────────────────────────────────
+ryu_ai/client.py:334: ── Public API ─────────────────────────────────────────────────────────────
+ryu_ai/client.py:442: finish_reason noted but not used
+ryu_ai/client.py:444: If streaming fails mid-way, remove the user turn we appended and
+ryu_ai/client.py:523: ── Context manager ───────────────────────────────────────────────────────
+ryu_ai/client.py:535: Returning None (falsy) lets any in-flight exception propagate normally.
+ryu_ai/client.py:538: ── Repr ──────────────────────────────────────────────────────────────────
+ryu_ai/commands.py:36: ── data model ────────────────────────────────────────────────────────────
+ryu_ai/commands.py:69: ── group ordering / titles ───────────────────────────────────────────────
+ryu_ai/commands.py:82: ── the registry ──────────────────────────────────────────────────────────
+ryu_ai/commands.py:602: ── alias expansion: legacy/plural spellings → canonical invocation ───────
+ryu_ai/commands.py:604: `/models free` becomes `/model list free` → `/free list`… see NORMALISERS.
+ryu_ai/commands.py:621: Cross-namespace redirects applied after expansion, so overlapping concepts
+ryu_ai/commands.py:622: collapse onto their owning namespace instead of being implemented twice.
+ryu_ai/commands.py:632: ── indexes ───────────────────────────────────────────────────────────────
+ryu_ai/commands.py:660: ── resolution ────────────────────────────────────────────────────────────
+ryu_ai/commands.py:753: ── completion (TUI) ──────────────────────────────────────────────────────
+ryu_ai/commands.py:797: ── help rendering ────────────────────────────────────────────────────────
+ryu_ai/config.py:13: ── Package: a named configuration bundle ─────────────────────────────────────
+ryu_ai/config.py:83: ── Project type presets ──────────────────────────────────────────────────────
+ryu_ai/config.py:123: This list is intentionally minimal — the goal is to catch the most obviously
+ryu_ai/config.py:124: destructive commands (accidental wipes, format operations, fork bombs) without
+ryu_ai/config.py:125: being so aggressive that legitimate shell usage is blocked.  The tradeoff
+ryu_ai/config.py:126: between security and usability is deliberate; add project-specific patterns
+ryu_ai/config.py:131: long-flag variants: rm --recursive --force (either order, other flags between)
+ryu_ai/config.py:150: Hardcoded fallback aliases for openrouter (used when live fetch fails)
+ryu_ai/config.py:193: Models reachable with a Claude Pro/Max subscription token. Which of these a
+ryu_ai/config.py:194: given account may actually call depends on its plan — Pro is Sonnet-centric,
+ryu_ai/config.py:195: Max unlocks Opus — so an unavailable model surfaces as an API error rather
+ryu_ai/config.py:206: Generic OpenAI-compatible backend: aliases are provider-scoped and live in
+ryu_ai/config.py:207: providers.py, so only the cross-provider tier names are registered here.
+ryu_ai/config.py:216: Pricing in USD per 1M tokens for the Anthropic AWS (workspace) backend.
+ryu_ai/config.py:217: Mirrors Anthropic's direct API pricing — verify at https://www.anthropic.com/pricing
+ryu_ai/config.py:237: Last verified: 2025-07. Check https://aws.amazon.com/bedrock/pricing/ for updates.
+ryu_ai/config.py:255: Reasoning-effort levels accepted by /think, ordered ascending. Backends map
+ryu_ai/config.py:256: these onto whatever knob they expose (Anthropic budget_tokens, OpenAI-style
+ryu_ai/config.py:260: Approximate thinking-token budget per level, used for backends that want a
+ryu_ai/config.py:270: ── Built-in packages ─────────────────────────────────────────────────────────
+ryu_ai/config.py:271: Representative, ready-to-use config bundles that ship with ryu. They are
+ryu_ai/config.py:272: seeded into Config.packages on load so users get a sensible default without
+ryu_ai/config.py:273: having to author any YAML; user/project ``packages:`` entries override them
+ryu_ai/config.py:278: priced accordingly — opt in per task, do not leave it as the default.
+ryu_ai/config.py:307: backend that is nearly free and the breadth is worth it; on these it is
+ryu_ai/config.py:310: model's tool CHOICE. Pairing the tool set with the package is what makes
+ryu_ai/config.py:364: Default rides the Claude Pro/Max subscription via the Claude Code OAuth
+ryu_ai/config.py:381: do not write back invalidates the copy the Claude Code CLI holds and
+ryu_ai/config.py:402: default alone", which is not the same as "off".
+ryu_ai/config.py:411: When True, a failed free-model call walks down the /free ranking instead
+ryu_ai/config.py:421: Safe, working defaults — a fresh install must produce a functional
+ryu_ai/config.py:422: harness without any numeric tuning. Users override in ~/.ryu/config.yml.
+ryu_ai/config.py:432: cache_control breakpoints on the static system prefix, the tool schema,
+ryu_ai/config.py:434: prior prefix. Set False to disable for models that reject cache markers.
+ryu_ai/config.py:448: registered tool) is the default because a frontier model driving a
+ryu_ai/config.py:462: Importable dotted module paths providing user-defined tools; each must
+ryu_ai/config.py:463: expose tool_definition() -> dict and handle(inp) -> str. See plugins.py.
+ryu_ai/config.py:465: Diagnostics from the last plugin load, surfaced by validate_tool_registry.
+ryu_ai/config.py:528: Keep the unfiltered master registry in sync, otherwise a /reload
+ryu_ai/context.py:79: Auto-eviction rewrites the message list, which invalidates the provider
+ryu_ai/context.py:81: rewrite *worth it* we (a) only trigger near the hard ceiling rather than
+ryu_ai/context.py:83: target in one shot so the cache is busted infrequently and freed tokens
+ryu_ai/context.py:88: don't bother evicting for less than this
+ryu_ai/context.py:104: as a list (not dict) to preserve nesting order for span bounding.
+ryu_ai/context.py:330: Auto-track reads into any open effort so pins reflect the latest state.
+ryu_ai/context.py:366: ~0.30 at position=1.0 and ~0.005 at position=0 (oldest evictable turn).
+ryu_ai/context.py:772: Detect configuration-changing slash-command effects (assistant text only)
+ryu_ai/context.py:857: Normalize to absolute paths at storage time so evict_file matching works
+ryu_ai/conversations.py:45: Payload keys that live in the per-conversation file rather than the index.
+ryu_ai/conversations.py:48: Bound on persisted render records — mirrors the old scrollback cap so a
+ryu_ai/conversations.py:49: runaway session cannot produce an unopenable archive entry.
+ryu_ai/conversations.py:54: Millisecond precision: two saves inside the same second must not tie,
+ryu_ai/conversations.py:228: Orphaned payloads (index lost, files present) must not be overwritten.
+ryu_ai/conversations.py:375: Idempotence guard. Renaming the source is not sufficient on its own:
+ryu_ai/conversations.py:377: session_0.json on its 30s autosave timer, which would otherwise make
+ryu_ai/core.py:42: ── Shared tool-result classification ─────────────────────────────────────
+ryu_ai/core.py:44: (RyuTUI._handle_response) must interpret the magic sentinel strings that
+ryu_ai/core.py:45: ToolExecutor returns (``__CLEAR_CONTEXT__``, ``__FOCUS_TASK__:`` …).  This
+ryu_ai/core.py:46: parsing was previously duplicated in both places and had already diverged
+ryu_ai/core.py:47: (e.g. __FINISH__ wiped context in the CLI but preserved it in the TUI).
+ryu_ai/core.py:48: ``interpret_tool_result`` is the single source of truth; each loop maps the
+ryu_ai/core.py:94: : finished; every truncation or failure is distinguishable by a caller.
+ryu_ai/core.py:153: Sentinel prefix → (action, has_payload).  Order does not matter; these are
+ryu_ai/core.py:240: Applied after load but BEFORE create_backend, because the backend is
+ryu_ai/core.py:247: Strip from the master registry too, not just the active view:
+ryu_ai/core.py:323: `messages`, `context_mgr`, `system_mode` and `_undo_history` live on the
+ryu_ai/core.py:324: active Session. The entire conversation loop reads/writes these as plain
+ryu_ai/core.py:325: attributes; the property setters keep them routed to the active session,
+ryu_ai/core.py:326: so `self.messages = []` (clear/compact/focus) mutates only that session.
+ryu_ai/core.py:531: backend's _to_ryu_response), NOT under the raw `usage` echo.
+ryu_ai/core.py:532: Reading them from `usage` is why /stats reported a 0% hit rate
+ryu_ai/core.py:534: the metric was structurally blind, not the cache broken.
+ryu_ai/core.py:748: PACKAGE, not a model. Setting config.model to one of those used to
+ryu_ai/core.py:902: 3. A compat provider name → tell them the two-step, do not guess.
+ryu_ai/core.py:1199: ── Backend switch (must happen first so model aliases resolve correctly) ──
+ryu_ai/core.py:1204: ── Provider (Bedrock-only) ───────────────────────────────────────────────
+ryu_ai/core.py:1212: ── Geo (Bedrock-only) ────────────────────────────────────────────────────
+ryu_ai/core.py:1224: ── Region (Bedrock-only) ─────────────────────────────────────────────────
+ryu_ai/core.py:1232: ── Model (resolved via alias table for current backend) ──────────────────
+ryu_ai/core.py:1237: ── max_tokens override ───────────────────────────────────────────────────
+ryu_ai/core.py:1242: ── Tool set ──────────────────────────────────────────────────────────────
+ryu_ai/core.py:1257: ── Show the resolved Bedrock model ID ────────────────────────────────────
+ryu_ai/core.py:1428: Default: the ranked table. A bare integer is a limit, not a model.
+ryu_ai/core.py:2582: Invalidate the system-prompt cache so the new file is picked up immediately
+ryu_ai/core.py:2685: NOTE: we deliberately do NOT inject a live timestamp or the live
+ryu_ai/core.py:2793: very next message must carry the matching tool_results, and slipping
+ryu_ai/core.py:2911: rollback, retry, crashover) could otherwise reach the API and trigger
+ryu_ai/core.py:2956: an upper bound on side effects, not a post-hoc observation.
+ryu_ai/core.py:3124: otherwise recurse until the stack (or the wallet) gives out.
+ryu_ai/core.py:3266: : backend unless the user names one explicitly. Non-interactive runs are
+ryu_ai/core.py:3267: : typically unattended and one-shot — benchmarks, pipelines, hooks — where a
+ryu_ai/core.py:3268: : wrong answer costs more than a slower one, so the default is the strongest
+ryu_ai/core.py:3269: : model rather than the cheapest. Interactive sessions keep the configured
+ryu_ai/core.py:3422: UNIX composability: when stdin is a pipe (not a TTY), fold it into
+ryu_ai/freebie/client.py:43: HTTP status codes that indicate a transient upstream issue — rotate immediately.
+ryu_ai/freebie/client.py:92: ── Public API ────────────────────────────────────────────────────────────
+ryu_ai/freebie/client.py:189: ── Store / session management ────────────────────────────────────────────
+ryu_ai/freebie/client.py:210: ── Internal HTTP calls ───────────────────────────────────────────────────
+ryu_ai/freebie/client.py:402: ── Helpers ───────────────────────────────────────────────────────────────────
+ryu_ai/freebie/models.py:13: Bump this when the probe methodology changes so stale scores are invalidated.
+ryu_ai/freebie/models.py:14: v5: Added persistent blacklist + caching of valid models to skip re-probing.
+ryu_ai/freebie/ranker.py:33: ── Constants ────────────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:38: How many models to probe in parallel.  Free endpoints share upstream compute;
+ryu_ai/freebie/ranker.py:40: Increased from 4 to 8 to speed up probing (with reduced timeout per model).
+ryu_ai/freebie/ranker.py:47: ── Quality probe battery ────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:51: The battery spans multiple difficulty tiers and skill dimensions so that
+ryu_ai/freebie/ranker.py:52: models which answer all easy questions correctly still spread out on the
+ryu_ai/freebie/ranker.py:131: Full credit if explanation mentions self-reference or logical impossibility
+ryu_ai/freebie/ranker.py:147: Weights sum to ~16.0 (was 11.1) so raw_score is normalized back to 10.0 scale.
+ryu_ai/freebie/ranker.py:148: Enhanced battery with 25 questions (was 21) spanning easy to adversarial/trick
+ryu_ai/freebie/ranker.py:151: ── Tier 1: Basic factual (weight 0.2 each) ──────────────────────────────
+ryu_ai/freebie/ranker.py:162: ── Tier 2: Basic arithmetic (weight 0.3 each) ───────────────────────────
+ryu_ai/freebie/ranker.py:178: ── Tier 3: Harder arithmetic (weight 0.4 each) ──────────────────────────
+ryu_ai/freebie/ranker.py:189: ── Tier 4: Logic / reasoning (weight 0.5 each) ──────────────────────────
+ryu_ai/freebie/ranker.py:202: ── Tier 5: Advanced logic puzzles (weight 0.6 each) ──────────────────────
+ryu_ai/freebie/ranker.py:216: ── Tier 6: Instruction-following precision (weight 0.4 each) ────────────
+ryu_ai/freebie/ranker.py:228: ── Tier 7: Multi-step problem solving (weight 0.6 each) ──────────────────
+ryu_ai/freebie/ranker.py:243: ── Tier 8: Pattern recognition & lateral thinking (weight 0.7 each) ──────
+ryu_ai/freebie/ranker.py:256: ── Tier 9: Advanced reasoning & counterintuitive problems (weight 0.8 each)
+ryu_ai/freebie/ranker.py:271: ── Tier 10: Coding / algorithmic thinking (weight 0.9 each) ──────────────
+ryu_ai/freebie/ranker.py:284: ── Tier 11: Adversarial reasoning (weight 1.2 each) ──────────────────────
+ryu_ai/freebie/ranker.py:297: ── Tier 12: Multi-constraint optimization (weight 1.3 each) ──────────────
+ryu_ai/freebie/ranker.py:334: ── Public entry point ───────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:475: ── Async runner ─────────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:496: A loop is already running (e.g. Textual TUI).  Execute the coroutine in
+ryu_ai/freebie/ranker.py:497: a fresh thread that owns its own event loop so we don't interfere.
+ryu_ai/freebie/ranker.py:516: ── Fetch ────────────────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:550: Accept plain text->text; reject anything with image/audio/video on either side.
+ryu_ai/freebie/ranker.py:555: Minimum context length filter: exclude tiny models unlikely to be useful
+ryu_ai/freebie/ranker.py:589: ── Fast ranking (no probe) ───────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:605: ── Async probing ─────────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:638: Merge: quality_detail holds quality fields, throughput_detail holds timing
+ryu_ai/freebie/ranker.py:650: ── Quality probe ─────────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:703: ── Throughput probe ──────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:766: ── Shared HTTP helper ────────────────────────────────────────────────────────
+ryu_ai/freebie/ranker.py:790: ── Score application ─────────────────────────────────────────────────────────
+ryu_ai/freebie/store.py:22: After 7 days the scores are considered stale enough to warrant a re-rank.
+ryu_ai/memory.py:57: ── tunables ──────────────────────────────────────────────────────────────
+ryu_ai/memory.py:58: Relative importance of each memory kind. Decisions/pitfalls/conventions are
+ryu_ai/memory.py:59: expensive to re-derive and broadly reusable → weighted high. Transient facts
+ryu_ai/memory.py:85: A relevance score below this is treated as "not relevant to current work".
+ryu_ai/memory.py:353: Fuzzy fallback: maybe the agent recalls the gist, not the key.
+ryu_ai/metadata.py:30: Order categories appear in the rendered section (most load-bearing first).
+ryu_ai/metadata.py:35: Heuristic auto-categorization from key names when caller omits a category.
+ryu_ai/metadata.py:46: Entries older than this with confidence below the floor are flagged stale.
+ryu_ai/permissions.py:62: Capabilities that require approval in gated mode / are denied in plan mode.
+ryu_ai/permissions.py:65: ── capability classification for every built-in tool ─────────────────────
+ryu_ai/permissions.py:66: Keep in sync with tools.json; test_permissions.py enforces total coverage.
+ryu_ai/permissions.py:149: Tools whose gating granularity is the *command string*, not the tool name.
+ryu_ai/permissions.py:197: Human approval callback: request -> "allow" | "allow_session" | "deny".
+ryu_ai/permissions.py:198: Set by the TUI (modal) or CLI repl (input()); None ⇒ ask fails closed.
+ryu_ai/permissions.py:206: must not stack modal prompts.
+ryu_ai/plugins.py:49: Keys a tool definition must carry to be accepted by the Anthropic API.
+ryu_ai/providers.py:32: Rough $/1M tokens for the default model — routing hint, not billing.
+ryu_ai/redact.py:34: : pattern is applied. Patterns match the SECRET ITSELF so surrounding context
+ryu_ai/redact.py:64: KEY=value / KEY: value where the NAME says secret. Value may be quoted.
+ryu_ai/redact.py:65: The negative lookahead stops the marker we just wrote from matching as a
+ryu_ai/redact.py:66: value on a second pass — without it, redaction is not idempotent and
+ryu_ai/redact.py:76: : Substituted when redaction itself fails — fail closed, never leak.
+ryu_ai/sandbox.py:43: Secret material no agent has business reading. Checked as path prefixes
+ryu_ai/sandbox.py:63: ── per-tool path extraction ──────────────────────────────────────────────
+ryu_ai/sandbox.py:109: ── the policy ────────────────────────────────────────────────────────────
+ryu_ai/sandbox.py:156: want: a symlink escaping the jail resolves outside it and fails.
+ryu_ai/sessions.py:46: records here when switching away, and replays them when switching back.
+ryu_ai/sessions.py:49: Memo for the token estimate: (signature, tokens). The estimate walks the
+ryu_ai/sessions.py:50: whole conversation (json.dumps of every message), which the UI polls on a
+ryu_ai/setup_wizard.py:22: ── backend catalogue ─────────────────────────────────────────────────────
+ryu_ai/setup_wizard.py:155: ── interactive flow ──────────────────────────────────────────────────────
+ryu_ai/tasks.py:13: libyaml-backed loader when available: ~9x faster than the pure-Python one
+ryu_ai/tasks.py:14: (0.09 ms vs 0.82 ms per task file). The TUI re-parses every task file on a
+ryu_ai/tasks.py:15: 2s poll tick, so this is the difference between a smooth UI and a visible
+ryu_ai/tools.py:62: Groups audit entries by run. Without it the log is one undifferentiated
+ryu_ai/tools.py:80: names that collide with core tools, so this cannot silently
+ryu_ai/tools.py:231: When ``full`` is set, previews are not truncated — used by UIs that
+ryu_ai/tools.py:361: : Roll audit.log once it exceeds this. One generation of history is kept
+ryu_ai/tools.py:362: : (audit.log.1). Unbounded growth was the status quo: 5.7 MB and climbing,
+ryu_ai/tools.py:363: : which is both a disk and a blast-radius problem for anything that leaks
+ryu_ai/tools.py:497: does not allow arbitrary extras). 'previous_result' is injected by
+ryu_ai/tools.py:586: sentinel string per the pre-v297 contract. Honour it HERE —
+ryu_ai/tools.py:588: every tool's output, which is the injection hole v297 closed.
+ryu_ai/tools.py:1029: : Working directory carried across bash calls. `bash` is otherwise
+ryu_ai/tools.py:1030: : stateless, and the audit (tool-audit.md I4) showed the agent paying for
+ryu_ai/tools.py:1031: : that: 1,170 of 2,314 recorded bash commands (50.6%) opened with a `cd`
+ryu_ai/tools.py:1032: : prefix, 1,051 of them merely returning to the project root, while the
+ryu_ai/tools.py:1035: : This is deliberately NOT a long-lived shell process. A persistent
+ryu_ai/tools.py:1036: : process would execute outside the per-call bwrap/sandbox-exec wrapping
+ryu_ai/tools.py:1105: state: the model could not confirm where the next command would run
+ryu_ai/tools.py:1111: model cannot verify is one it will hedge against.
+ryu_ai/tools.py:1478: Check if there is actually anything to commit (guard against empty commits)
+ryu_ai/tools.py:1623: Unified signal routing — any non-normal sentinel propagates immediately
+ryu_ai/tools.py:1761: the guard must never crash the commit path
+ryu_ai/tools.py:1860: Build rich summary — context is preserved (not cleared)
+ryu_ai/tools.py:1937: Per-file read cap: skip files larger than this (same as multi_file_read)
+ryu_ai/toolsets.py:71: ── Tool groups ──────────────────────────────────────────────────────────────
+ryu_ai/toolsets.py:72: A *group* names a set of related tool functions so sets can be composed from
+ryu_ai/toolsets.py:75: Groups are purely an authoring primitive. They are **unpacked** into plain
+ryu_ai/toolsets.py:76: tool names during resolution, and nothing downstream — the schema sent to the
+ryu_ai/toolsets.py:77: model, the permission gate, the capability profile — ever sees a group. A
+ryu_ai/toolsets.py:78: set's capabilities are therefore exactly the capabilities of its unpacked
+ryu_ai/toolsets.py:79: individual tools; a group contributes no semantics of its own beyond the
+ryu_ai/toolsets.py:82: The groups below form a complete, disjoint cover of tools.json (asserted in
+ryu_ai/toolsets.py:83: tests), so every tool has exactly one home and a newly added tool cannot be
+ryu_ai/toolsets.py:128: : ``+`` and not ``@``: ``@`` is a YAML *reserved indicator*, so the natural
+ryu_ai/toolsets.py:129: : spelling ``tools: [@edit]`` raises a ScannerError and forces every user to
+ryu_ai/toolsets.py:130: : quote it. ``&edit`` is worse — YAML reads it as an anchor and silently
+ryu_ai/toolsets.py:131: : yields ``None``, so a typo'd group would vanish rather than fail loudly.
+ryu_ai/toolsets.py:132: : ``+edit`` parses as a plain string in both flow and block style, unquoted.
+ryu_ai/toolsets.py:135: : Alternative explicit spelling, for readers who prefer it to the sigil.
+ryu_ai/toolsets.py:139: ── Sets, composed from groups + individual tools ────────────────────────────
+ryu_ai/toolsets.py:140: The core: highest session-breadth, plus the search correction. Eight tools.
+ryu_ai/toolsets.py:142: evidence-selected core, and rounding it up to whole groups would drag in
+ryu_ai/toolsets.py:143: apply_patch and diff_files that the data does not justify. This is exactly
+ryu_ai/toolsets.py:144: the mixed form (a group plus individual tools) that sets are meant to allow.
+ryu_ai/toolsets.py:152: 49% — commit; without it work is not durable
+ryu_ai/toolsets.py:156: Daily driver, sized for a capable model on a normal project. Whole groups
+ryu_ai/toolsets.py:157: carry their weight for editing, inspection, project commands and context.
+ryu_ai/toolsets.py:158: Tasks are taken partially — only the planning verbs a solo coding session
+ryu_ai/toolsets.py:159: actually uses, which is why `+tasks` is not used here.
+ryu_ai/toolsets.py:161: `save` is taken individually rather than via `+vcs`, because that group also
+ryu_ai/toolsets.py:162: holds `upgrade` and `finish`, whose own descriptions read "after making
+ryu_ai/toolsets.py:163: changes to ryu itself": they reinstall the package. On any project that is
+ryu_ai/toolsets.py:164: not ryu they are inert at best and destructive to invoke by accident. They
+ryu_ai/toolsets.py:165: belong to `meta`, not to the general coding surface.
+ryu_ai/toolsets.py:174: Coordinator: plan, delegate, verify — deliberately NOT "coding + agents".
+ryu_ai/toolsets.py:175: That obvious definition measured 46/48 tools and 3.4% token savings: a preset
+ryu_ai/toolsets.py:176: indistinguishable from `max`, which is a preset that should not exist. Built
+ryu_ai/toolsets.py:178: validates — a coordinator reads, plans, delegates and verifies; it does not
+ryu_ai/toolsets.py:179: grind through multi-file edits itself. Note the absence of `+edit`. Editing
+ryu_ai/toolsets.py:180: stays reachable through `bash` (the FLOOR guarantee), so this constrains the
+ryu_ai/toolsets.py:190: The recommended set, and what `default` aliases to. `coding` plus the full
+ryu_ai/toolsets.py:191: task surface and checkpoints — the things a real multi-hour session reaches
+ryu_ai/toolsets.py:192: for once the work outgrows a single file. Still no upgrade/finish: acting on
+ryu_ai/toolsets.py:195: `update_metadata` is excluded despite living in +knowledge: 0 calls in the
+ryu_ai/toolsets.py:196: entire audit log, superseded by `memory`, and already marked for retirement
+ryu_ai/toolsets.py:197: by task 20-4. Shipping it in the *recommended* set would be endorsing a tool
+ryu_ai/toolsets.py:206: Ryu working on Ryu. The distinguishing tools are `upgrade` and `finish`,
+ryu_ai/toolsets.py:208: reinstall the package and re-enter the loop, which is meaningless on any
+ryu_ai/toolsets.py:211: Deliberately NOT `standard + everything`. A first draft took +agents and
+ryu_ai/toolsets.py:212: +meta whole and landed at 45/48 tools — a preset indistinguishable from
+ryu_ai/toolsets.py:213: `max`, the same flaw already rejected for `orchestrator`. Checked against a
+ryu_ai/toolsets.py:214: recent window of the audit log (since 2026-08-09, n=1,799): of the 8 tools in
+ryu_ai/toolsets.py:216: agent_send/list/get/templates/run_template are 0, as are all of +drives and
+ryu_ai/toolsets.py:217: tool_help. So delegation is included at the two verbs that carry it, and the
+ryu_ai/toolsets.py:226: Everything that is genuinely usable, which is not the same as everything
+ryu_ai/toolsets.py:227: registered. `max` is the raw registry; `complete` is the largest set you
+ryu_ai/toolsets.py:228: would choose on purpose. It drops only what is inert or actively wrong to
+ryu_ai/toolsets.py:229: offer: set_system (rewrites the system prompt — a deliberate, rare act, not
+ryu_ai/toolsets.py:230: something to leave lying in the default surface), get_user_input (absent in
+ryu_ai/toolsets.py:241: Sets whose membership is computed from other sources of truth are resolved
+ryu_ai/toolsets.py:283: Prose only — sizes are computed at display time by size_of(). Hardcoding
+ryu_ai/toolsets.py:284: counts here already drifted once: `readonly` was documented as "16 tools,
+ryu_ai/toolsets.py:297: : Tools that must never be filtered out — removing them leaves the harness
+ryu_ai/toolsets.py:298: : unable to act at all.  Deliberately just ``bash``: it is the universal
+ryu_ai/toolsets.py:299: : escape hatch (52% of all measured calls), so a set that drops it can dead-end
+ryu_ai/toolsets.py:303: : Sets exempt from :data:`FLOOR`.  ``readonly`` must not be handed a shell —
+ryu_ai/toolsets.py:304: : `bash` is classified ``exec`` and can do anything, so injecting it would
+ryu_ai/toolsets.py:305: : make the set a lie.  Here the floor's dead-end risk is the *point*: a
+ryu_ai/toolsets.py:319: ── group expansion ──────────────────────────────────────────────────────────
+ryu_ai/toolsets.py:541: Names in the set that no longer exist in the registry: a typo or a tool
+ryu_ai/toolsets.py:542: that was renamed/removed. Report, don't fail.
+ryu_ai/toolsets.py:550: Emptiness is checked BEFORE the floor/plugin injections: otherwise an
+ryu_ai/toolsets.py:552: like it worked, which is exactly the failure this guard exists to catch.
+scripts/redact_audit_log.py:59: Never drop data we cannot parse; redact it as raw text.
+tests/eval/conftest.py:50: _exec_memory rebuilds the system prompt after mutations; stub it so the
+tests/eval/conftest.py:51: eval does not depend on template files.
+tests/eval/conftest.py:60: Config.data_root defaults to Path.cwd()/".ryu" at CONSTRUCTION time, and
+tests/eval/conftest.py:61: base_config is built before chdir_tmp takes effect — so without this the
+tests/eval/conftest.py:62: MemoryStore would write into the real repo's .ryu/memory.json.  Re-pin it
+tests/eval/test_loop_evals.py:25: ── scenario 1: bash exec + output capture ────────────────────────────────
+tests/eval/test_loop_evals.py:55: Final assistant message must be the scripted end_turn — loop terminated.
+tests/eval/test_loop_evals.py:59: ── scenario 2: multi_file_read of a known file ───────────────────────────
+tests/eval/test_loop_evals.py:80: ── scenario 3: task_create / task_list / task_complete round-trip ────────
+tests/eval/test_loop_evals.py:105: list — the new task must be visible
+tests/eval/test_loop_evals.py:107: complete — file must record completion
+tests/eval/test_loop_evals.py:113: ── scenario 4: memory set / get / search ─────────────────────────────────
+tests/eval/test_loop_evals.py:138: Persistence: the store must have written to disk in the tmp .ryu dir.
+tests/eval/test_loop_evals.py:143: ── scenario 5: agent_create + agent_dispatch on a trivial task ───────────
+tests/eval/test_loop_evals.py:182: ── scenario 6: unknown tool -> graceful error, loop survives ─────────────
+tests/test_agent_templates.py:40: ── built-ins ─────────────────────────────────────────────────────────────
+tests/test_agent_templates.py:66: ── lookup ────────────────────────────────────────────────────────────────
+tests/test_agent_templates.py:83: ── overlay resolution ────────────────────────────────────────────────────
+tests/test_agent_templates.py:99: Built-ins not shadowed by a file are untouched.
+tests/test_agent_templates.py:137: Falls back to the built-in — a broken file must not delete a template.
+tests/test_agent_templates.py:141: ── listing ───────────────────────────────────────────────────────────────
+tests/test_agents.py:64: ── creation ───────────────────────────────────────────────────────────
+tests/test_agents.py:92: ── dispatch ───────────────────────────────────────────────────────────
+tests/test_agents.py:181: Ordinary worker (below cap) does NOT get drive_* tools.
+tests/test_agents.py:265: ── template integration (agent_create {template: ...}) ────────────────
+tests/test_agents.py:301: ── leader depth cap on delegation tools ────────────────────────────────
+tests/test_agents.py:320: ...but keeps the leader planning/observability extras and the base set.
+tests/test_agents.py:337: ── FileClaimRegistry / _write_paths_of ────────────────────────────────
+tests/test_autodrive.py:54: Driver never declares success; loop must stop at max_rounds.
+tests/test_autodrive.py:66: When a worker_agent is supplied, the backend is only used for driver turns.
+tests/test_autodrive.py:84: worker turn text came from the worker agent, not the backend
+tests/test_autodrive.py:134: The driver_system passed to AutoDriver must be forwarded to the backend
+tests/test_backends.py:25: ── Anthropic -> OpenAI message conversion ────────────────────────────────
+tests/test_backends.py:75: ── OpenAI response -> ryu format ─────────────────────────────────────────
+tests/test_backends.py:117: ── Anthropic -> Bedrock Converse conversion ──────────────────────────────
+tests/test_backends.py:168: ── AnthropicAWS response -> ryu format (usage + cost) ────────────────────
+tests/test_backends.py:230: model carries a geo/provider prefix that must be stripped for pricing lookup
+tests/test_backends.py:279: ── prompt-cache breakpoints ──────────────────────────────────────────────
+tests/test_backends.py:308: original list is not mutated
+tests/test_backends.py:324: original not mutated
+tests/test_backends.py:337: ── ClaudeCode (Pro/Max subscription) backend ─────────────────────────────
+tests/test_backends.py:366: identity carries no breakpoint of its own — the following stable block's
+tests/test_backends.py:367: breakpoint already covers it, keeping us inside the 4-breakpoint budget
+tests/test_claude_code_auth.py:47: ── reading ───────────────────────────────────────────────────────────────
+tests/test_claude_code_auth.py:96: ── expiry semantics ──────────────────────────────────────────────────────
+tests/test_claude_code_auth.py:123: ── refresh ───────────────────────────────────────────────────────────────
+tests/test_claude_code_auth.py:228: ── ensure_fresh ──────────────────────────────────────────────────────────
+tests/test_commands.py:16: ── registry integrity ────────────────────────────────────────────────────
+tests/test_commands.py:109: ── resolution ────────────────────────────────────────────────────────────
+tests/test_commands.py:162: ── subcommand resolution ─────────────────────────────────────────────────
+tests/test_commands.py:184: ── completion ────────────────────────────────────────────────────────────
+tests/test_commands.py:208: ── help ──────────────────────────────────────────────────────────────────
+tests/test_compaction.py:113: Only the outer compaction ran: one continue call, guard did not recurse.
+tests/test_compaction.py:116: No artifact from the nested attempt — every written summary is the outer one.
+tests/test_config.py:19: ── Package ───────────────────────────────────────────────────────────────
+tests/test_config.py:43: ── effective commands / presets ──────────────────────────────────────────
+tests/test_config.py:67: ── pricing / registry sanity ─────────────────────────────────────────────
+tests/test_config.py:80: ── config layering (project overrides user) ──────────────────────────────
+tests/test_context.py:39: ── turn indexing ─────────────────────────────────────────────────────────
+tests/test_context.py:68: ── categorization ────────────────────────────────────────────────────────
+tests/test_context.py:81: ── scoring ───────────────────────────────────────────────────────────────
+tests/test_context.py:104: ── _sanitize_tool_pairs (the critical invariant) ─────────────────────────
+tests/test_context.py:116: assistant tool_use t1 but the following user turn has no matching result
+tests/test_context.py:163: Regression: a tool_use that is the *last* turn (no following message at
+tests/test_context.py:164: all) must be dropped, else the API rejects with "tool_use ids were found
+tests/test_context.py:217: ── accurate token counting (task 6) ──────────────────────────────────────
+tests/test_context.py:290: FakeBackend does not override count_tokens -> inherits base None.
+tests/test_context.py:294: ── new: exponential recency scoring ─────────────────────────────────────────
+tests/test_context.py:302: All evictable (not first, not tail-4) turns: scores should be strictly
+tests/test_context.py:309: Deliberate pairwise slide: scores[1:] is one shorter by construction,
+tests/test_context.py:315: ── new: extended categories ──────────────────────────────────────────────────
+tests/test_context.py:365: ── new: adler32 cache signature ──────────────────────────────────────────────
+tests/test_context.py:375: ── new: _extract_file_paths covers new tools ─────────────────────────────────
+tests/test_context.py:390: ── effort blocks ──────────────────────────────────────────────────────────
+tests/test_context.py:418: the alpha.py read turn must now be pinned (score 1.0) despite being old
+tests/test_context.py:503: ── cache-aware auto-eviction ─────────────────────────────────────────────
+tests/test_context.py:535: Brought down toward the target band, not just barely under trigger.
+tests/test_context.py:550: contiguous and starting at the oldest evictable turn (turn 0 is protected)
+tests/test_conversations.py:27: ── ids and round-trip ────────────────────────────────────────────────────
+tests/test_conversations.py:60: ── listing / metadata ────────────────────────────────────────────────────
+tests/test_conversations.py:89: ── summaries ─────────────────────────────────────────────────────────────
+tests/test_conversations.py:111: ── resolution ────────────────────────────────────────────────────────────
+tests/test_conversations.py:127: ── mutation ──────────────────────────────────────────────────────────────
+tests/test_conversations.py:150: ── resilience ────────────────────────────────────────────────────────────
+tests/test_conversations.py:188: keeps the TAIL (most recent), not the head
+tests/test_conversations.py:192: ── legacy migration ──────────────────────────────────────────────────────
+tests/test_core_smoke.py:30: messages / context_mgr / system_mode / _undo_history are delegated to the
+tests/test_core_smoke.py:71: Message list must contain a valid tool_use/tool_result pair
+tests/test_core_smoke.py:108: Context must NOT be empty — the finish summary turn is retained and the
+tests/test_core_smoke.py:146: 1. The tool_use must be paired: a tool_result with matching id must exist.
+tests/test_core_smoke.py:165: 2. Defensive backstop: _sanitize_tool_pairs must produce the same list
+tests/test_core_smoke.py:184: After clear_context, messages should be empty (the tool sets self.messages = [])
+tests/test_crashover.py:33: ── _build_crashover_context ──────────────────────────────────────────────
+tests/test_crashover.py:44: Only the LAST assistant text is included, not earlier ones.
+tests/test_crashover.py:111: ── request_crashover ─────────────────────────────────────────────────────
+tests/test_crashover.py:221: must not raise
+tests/test_freebie.py:18: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:20: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:59: Nested probe preserved as a ProbeDetail, not a raw dict.
+tests/test_freebie.py:87: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:89: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:154: After saving, not empty; freshly saved is not stale.
+tests/test_freebie.py:195: Session-failed model excluded from get_ranked but present in get_all_ranked.
+tests/test_freebie.py:219: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:221: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:277: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:279: ──────────────────────────────────────────────────────────────────────────
+tests/test_freebie.py:340: Biggest model: ctx_score = (16384/16384)*10 = 10; composite = 10*0.5 = 5.0
+tests/test_freebie.py:361: responded; quality 8.0; tps 80 == _MAX_TOKENS_PER_SEC → throughput 10.0
+tests/test_memory_v2.py:16: ── stemming / tokenization ─────────────────────────────────────────────────
+tests/test_memory_v2.py:30: ── structured entries + salience ───────────────────────────────────────────
+tests/test_memory_v2.py:64: ── relevance search ─────────────────────────────────────────────────────────
+tests/test_memory_v2.py:89: ── token-budgeted injection ─────────────────────────────────────────────────
+tests/test_memory_v2.py:123: ── backward compatibility ───────────────────────────────────────────────────
+tests/test_memory_v2.py:149: ── consolidation / capture ──────────────────────────────────────────────────
+tests/test_memory_v2.py:167: ── metadata store ───────────────────────────────────────────────────────────
+tests/test_new_features.py:16: ── helpers ────────────────────────────────────────────────────────────────
+tests/test_new_features.py:101: ── effort tool ──────────────────────────────────────────────────────────────
+tests/test_new_features.py:133: ── 0. format_tool_call full/preview ────────────────────────────────────────
+tests/test_new_features.py:156: ── 1. /retry ──────────────────────────────────────────────────────────────
+tests/test_new_features.py:185: Patch audit log so we don't need a real file
+tests/test_new_features.py:240: ── 2. search_files ────────────────────────────────────────────────────────
+tests/test_new_features.py:305: ── 3. task_notes ──────────────────────────────────────────────────────────
+tests/test_new_features.py:370: ── 4. diff_files ──────────────────────────────────────────────────────────
+tests/test_new_features.py:422: ── 5. memory ──────────────────────────────────────────────────────────────
+tests/test_new_features.py:468: persisted, not cleared from disk
+tests/test_new_features.py:537: ── 6. checkpoint ──────────────────────────────────────────────────────────
+tests/test_noninteractive.py:64: Truncation must be distinguishable from success — this is the whole
+tests/test_noninteractive.py:87: Backend would happily keep calling tools forever; the cap must stop it.
+tests/test_noninteractive.py:166: The next command must actually run there.
+tests/test_permissions.py:29: ── capability map coverage ───────────────────────────────────────────────
+tests/test_permissions.py:63: ── mode semantics ────────────────────────────────────────────────────────
+tests/test_permissions.py:120: Second pytest call must not consult the (exhausted) approver.
+tests/test_permissions.py:131: further calls must not need it
+tests/test_permissions.py:148: ── persistent policy (permissions.yml) ───────────────────────────────────
+tests/test_permissions.py:160: not allowlisted → fails closed (no approver)
+tests/test_permissions.py:183: ── choke-point integration (real ToolExecutor) ───────────────────────────
+tests/test_plugins.py:67: ── loading ───────────────────────────────────────────────────────────────
+tests/test_plugins.py:198: ── config integration ────────────────────────────────────────────────────
+tests/test_plugins.py:229: ── executor integration ──────────────────────────────────────────────────
+tests/test_prompt_cache.py:60: ── breakpoint placement ──────────────────────────────────────────────────────
+tests/test_prompt_cache.py:91: ── internal keys never reach the provider ────────────────────────────────────
+tests/test_prompt_cache.py:103: ── the metric reads from where the data actually is ──────────────────────────
+tests/test_prompt_cache.py:145: ── the system block is fully stable ──────────────────────────────────────────
+tests/test_redact.py:31: Things that merely LOOK secret-ish and must survive: the audit trail is
+tests/test_redact.py:49: The literal secret must be gone, but surrounding context should remain.
+tests/test_redact.py:95: ── the audit log itself ──────────────────────────────────────────────────────
+tests/test_redact.py:119: ...in the result preview too, not just the input.
+tests/test_sandbox.py:31: ── path extraction ───────────────────────────────────────────────────────
+tests/test_sandbox.py:61: ── write jail ────────────────────────────────────────────────────────────
+tests/test_sandbox.py:117: ── secret read denial ────────────────────────────────────────────────────
+tests/test_sandbox.py:134: as they are not secrets
+tests/test_sandbox.py:148: ── tier 2: bash wrapping ─────────────────────────────────────────────────
+tests/test_sandbox.py:191: ── tier 3: docker ────────────────────────────────────────────────────────
+tests/test_sandbox.py:210: ── config + choke point integration ──────────────────────────────────────
+tests/test_sessions.py:29: create does NOT switch
+tests/test_sessions.py:68: falls back to the prior session in order (a), not necessarily main
+tests/test_slash_dispatch.py:45: ── dispatch never raises ─────────────────────────────────────────────────
+tests/test_slash_dispatch.py:95: ── consolidation behaviour ───────────────────────────────────────────────
+tests/test_slash_dispatch.py:272: ── model / fable ─────────────────────────────────────────────────────────
+tests/test_slash_dispatch.py:316: ── namespace-collision repair ────────────────────────────────────────────
+tests/test_slash_dispatch.py:402: ── provider table integrity ──────────────────────────────────────────────
+tests/test_streaming.py:23: ── backend layer ─────────────────────────────────────────────────────────
+tests/test_streaming.py:157: never raises, but the except clauses must still resolve.
+tests/test_streaming.py:180: ── TUI layer ─────────────────────────────────────────────────────────────
+tests/test_tasks.py:16: ── id validation ────────────────────────────────────────────────────────
+tests/test_tasks.py:27: ── id allocation ────────────────────────────────────────────────────────
+tests/test_tasks.py:46: Sub-namespace counters must not be confused by sibling top-level ids.
+tests/test_tasks.py:53: ── hierarchy ─────────────────────────────────────────────────────────────
+tests/test_tasks.py:76: numeric, not lexicographic: 1-2 before 1-10, 2 before 10
+tests/test_tasks.py:80: ── parent auto-complete ──────────────────────────────────────────────────
+tests/test_tasks.py:99: ── blocking ──────────────────────────────────────────────────────────────
+tests/test_tasks.py:118: ── next-atomic selection ─────────────────────────────────────────────────
+tests/test_tasks.py:154: ── parse robustness ──────────────────────────────────────────────────────
+tests/test_token_counting.py:64: ── the tiktoken path ─────────────────────────────────────────────────────
+tests/test_token_counting.py:106: ── the fallback path ─────────────────────────────────────────────────────
+tests/test_tool_chains.py:45: ── argument validation ────────────────────────────────────────────────────
+tests/test_tool_chains.py:101: ── sequence templating ──────────────────────────────────────────────────────
+tests/test_tool_chains.py:141: ── tool_help ────────────────────────────────────────────────────────────────
+tests/test_tool_chains.py:164: ── apply_patch ──────────────────────────────────────────────────────────────
+tests/test_tool_signals.py:77: ── legacy shim (third-party plugins only) ────────────────────────────────────
+tests/test_toolsets.py:21: ── groups ────────────────────────────────────────────────────────────────────
+tests/test_toolsets.py:80: ── groups compose sets ───────────────────────────────────────────────────────
+tests/test_toolsets.py:132: ── membership ────────────────────────────────────────────────────────────────
+tests/test_toolsets.py:143: ORCHESTRATOR is deliberately NOT a superset of CODING: a coordinator
+tests/test_toolsets.py:144: reads/plans/delegates and does not do direct multi-file editing.
+tests/test_toolsets.py:156: A core set that cannot commit or inspect structure is not a core set.
+tests/test_toolsets.py:200: Excluded on purpose: rewrites the system prompt / never called / retiring.
+tests/test_toolsets.py:215: ── resolution ────────────────────────────────────────────────────────────────
+tests/test_toolsets.py:292: ── custom sets ───────────────────────────────────────────────────────────────
+tests/test_toolsets.py:314: ── config wiring ─────────────────────────────────────────────────────────────
+tests/test_toolsets.py:365: ── packages carry a tool set ─────────────────────────────────────────────────
+tests/test_toolsets.py:403: Reversible, because all_tools kept the master registry.
+tests/test_toolsets.py:410: ── documentation stays in sync ───────────────────────────────────────────────
+tests/test_toolsets.py:444: ── TUI defaults ──────────────────────────────────────────────────────────────
+tests/test_trace.py:17: ── emit / JSONL shape ────────────────────────────────────────────────────
+tests/test_trace.py:31: Envelope fields present on every record; custom fields carried through.
+tests/test_trace.py:48: default=str: a Path (not JSON-serializable natively) must not break emit.
+tests/test_trace.py:54: ── format_stats ──────────────────────────────────────────────────────────
+tests/test_trace.py:100: ── failure isolation ─────────────────────────────────────────────────────
+tests/test_trace.py:106: mkdir(parents=True) under a regular file fails -> tracer must disable,
+tests/test_trace.py:107: not raise — neither at construction nor on any subsequent call.
+tests/test_tui_center_views.py:53: ── tasks open in the main panel ──────────────────────────────────────────────
+tests/test_tui_center_views.py:68: THE BUG: re-selecting the open task must close it.
+tests/test_tui_center_views.py:92: Selecting the same row again re-opens (does not toggle shut).
+tests/test_tui_center_views.py:160: ── settings render in the main pane ──────────────────────────────────────────
+tests/test_tui_center_views.py:289: ── sync wrappers ─────────────────────────────────────────────────────────────
+tests/test_tui_editor.py:70: ── opening ──────────────────────────────────────────────────────────────
+tests/test_tui_editor.py:128: A file nobody touched must never look modified.
+tests/test_tui_editor.py:144: ── dirty tracking ───────────────────────────────────────────────────────
+tests/test_tui_editor.py:190: ── saving ───────────────────────────────────────────────────────────────
+tests/test_tui_editor.py:237: ── closing: never lose edits silently ───────────────────────────────────
+tests/test_tui_editor.py:307: ── external (agent) writes ──────────────────────────────────────────────
+tests/test_tui_editor.py:336: The agent rewrites it underneath us; our edits must not be clobbered.
+tests/test_tui_editor.py:357: ── find / go to line ────────────────────────────────────────────────────
+tests/test_tui_editor.py:433: must not raise
+tests/test_tui_editor.py:465: ── paging ───────────────────────────────────────────────────────────────
+tests/test_tui_editor.py:501: ── app-level integration: keys must do what the help says ───────────────
+tests/test_tui_focus_ring.py:34: These tests exercise app.ryu, so a real Ryu must construct. Config comes
+tests/test_tui_focus_ring.py:35: from $HOME/.ryu/config.yml; point HOME at the tmp dir and write a minimal
+tests/test_tui_focus_ring.py:40: process-wide state, so without this snapshot/restore, merely constructing
+tests/test_tui_focus_ring.py:41: a Ryu here breaks unrelated later tests (e.g. the fable-alias assertions
+tests/test_tui_focus_ring.py:75: ── the ring contents ─────────────────────────────────────────────────────
+tests/test_tui_focus_ring.py:165: Tab must not crash or move focus when the ring has one element.
+tests/test_tui_focus_ring.py:171: ── Tab still completes slash commands ────────────────────────────────────
+tests/test_tui_focus_ring.py:203: ── startup does not replay history ───────────────────────────────────────
+tests/test_tui_focus_ring.py:289: It is archived, NOT loaded into the live session.
+tests/test_tui_focus_ring.py:293: ── sync wrappers ─────────────────────────────────────────────────────────
+tests/test_tui_hotkeys.py:13: tui.py lives at the repo root, not inside ryu_ai.
+tests/test_tui_hotkeys.py:41: must NOT resolve — it closes a file
+tests/test_tui_listview_dispatch.py:51: ── 1. one click → exactly one dispatch ──────────────────────────────────────
+tests/test_tui_listview_dispatch.py:139: never mounted → not in lv._nodes
+tests/test_tui_listview_dispatch.py:140: Must not raise ValueError: list.index(x): x not in list
+tests/test_tui_listview_dispatch.py:145: ── 2. the poll tick must be cheap ───────────────────────────────────────────
+tests/test_tui_listview_dispatch.py:177: warm: must not parse again
+tests/test_tui_listview_dispatch.py:223: ── 3. session token estimate is memoized ────────────────────────────────────
+tests/test_tui_listview_dispatch.py:285: ── async test wiring ────────────────────────────────────────────────────────
+tests/test_tui_markup.py:15: Importing tui pulls in Textual; skip cleanly if the UI stack is unavailable.
+tests/test_tui_markup.py:53: border_title only ever holds the bare tool name (everything before "("),
+tests/test_tui_markup.py:54: so it cannot contain markup-shaped tokens. Textual coerces it to str.
+tests/test_tui_process_message.py:127: ── happy path ───────────────────────────────────────────────────────────
+tests/test_tui_process_message.py:144: The assistant text must have been rendered into the conversation pane.
+tests/test_tui_process_message.py:191: ── tool-error path ──────────────────────────────────────────────────────
+tests/test_tui_process_message.py:207: The loop must have continued to the scripted end_turn.
+tests/test_tui_process_message.py:210: And the input must not be wedged.
+tests/test_tui_process_message.py:218: ── steering-message-during-processing path ──────────────────────────────
+tests/test_tui_process_message.py:236: The steering note must ride in the SAME user turn as the
+tests/test_tui_process_message.py:261: ── backend-exception path ───────────────────────────────────────────────
+tests/test_tui_process_message.py:271: Processing must be released and input usable — the classic wedge.
+tests/test_tui_process_message.py:281: ── mid-loop backend exception (after tool results) ──────────────────────
+tests/test_tui_resize.py:99: Full description, not the old 400-char truncation.
+tests/test_tui_resize.py:102: Narrowing the right column must not disturb the center task view.
+tests/test_tui_resize.py:184: ── right-column rail (minimise / restore) ────────────────────────────────
+tests/test_tui_resize.py:285: An explicit user rail must NOT be undone by a later resize.
+tui.py:42: ── TUI settings persistence ──────────────────────────────────────────────────
+tui.py:56: : Model choices offered in Settings. These are tier *aliases*, resolved
+tui.py:57: : per-backend by MODEL_ALIASES at startup, so the same entry means the right
+tui.py:58: : concrete model whether the user is on claude-code, bedrock or openrouter.
+tui.py:59: : "" = inherit whatever config.yml says (the TUI then applies its own default).
+tui.py:68: : Built-in tool sets, plus "" for inherit. Order matches ascending capability
+tui.py:69: : along the min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max ladder, with the
+tui.py:200: otherwise fall through to the conservative estimate below.
+tui.py:305: Width budget for one-line previews before we append the expand affordance.
+tui.py:353: "[/]") would otherwise raise MarkupError mid-render.
+tui.py:551: Height (rows) of the rail segment; 0 = not yet laid out.
+tui.py:638: ── syntax highlighting ───────────────────────────────────────────────────────
+tui.py:640: `TextArea.available_languages`). Anything not in that set must fall back to
+tui.py:641: plain text *without* raising — hence the guarded assignment in `_make_area`.
+tui.py:896: Keys we intercept before TextArea's own handling. Mapped to panel methods.
+tui.py:981: Panel-resize / document-paging hotkeys must win over the editor, which
+tui.py:982: would otherwise insert the literal punctuation char (VTE behaviour).
+tui.py:1006: WE own "which document is active", not the ContentSwitcher.
+tui.py:1130: Baseline the dirty-hash off the TEXTAREA's text, not the string we
+tui.py:1141: ContentSwitcher slot cannot take focus, and the mount itself only
+tui.py:1147: line would otherwise report "text" for the first frame.
+tui.py:1297: otherwise ContentSwitcher renders an empty slot with a stale id.
+tui.py:1620: guess. Do NOT floor this at a "reasonable" minimum — the centre
+tui.py:1984: nothing changed — don't disturb the cursor/scroll
+tui.py:1994: NB: deliberately NOT named _render — Textual's Widget._render() is
+tui.py:1995: part of the rendering protocol and shadowing it breaks the widget.
+tui.py:2133: NOTE: Tab does not arrive here — the app's priority binding claims it
+tui.py:2134: and calls complete_slash() when appropriate. See _tab_consumed_by_widget.
+tui.py:2153: Panel-resize / document-paging hotkeys must win over the input box,
+tui.py:2154: which would otherwise insert the literal punctuation char.
+tui.py:2409: ── Curated monospace font catalogue ─────────────────────────────────────────
+tui.py:2411: fc_name is what fc-list reports and what users paste into their terminal.
+tui.py:2586: user who never found the hotkeys could not discover them.
+tui.py:2628: ── Font row click ────────────────────────────────────────────────────────
+tui.py:2667: ── Copy button ───────────────────────────────────────────────────────────
+tui.py:2676: ── Custom input change ───────────────────────────────────────────────────
+tui.py:2689: ── Scale picker ──────────────────────────────────────────────────────────
+tui.py:2788: ── Save / cancel ─────────────────────────────────────────────────────────
+tui.py:2883: ── header bar ────────────────────────────────────────────────────────────────
+tui.py:2884: Palette. Kept next to the widget (rather than in the CSS block) because the
+tui.py:2885: header paints per-segment styles into a Content, not via CSS classes.
+tui.py:2901: Backends whose usage is billed against a subscription, not per token.
+tui.py:2921: Optional re-render hook: given a target cell width, return a Content that
+tui.py:2922: fits it. Flexible segments re-elide (keeping the meaningful part) instead
+tui.py:2985: Only the basename fits (or not even). Elide its MIDDLE so the
+tui.py:3157: otherwise a plan/free badge, so the slot is never a noisy "$0.0000".
+tui.py:3186: gives up once even ``system:<basename>`` will not fit.
+tui.py:3270: Re-render could not get any smaller — stop flexing it and
+tui.py:4202: the "ctrl+[ closes one" bug. Never bind ctrl+bracket.
+tui.py:4212: TextArea subclasses, so they fire regardless of which widget is focused.
+tui.py:4227: NOT ctrl+r: that is the editor's "reload from disk", and the
+tui.py:4249: config_mutator inside Ryu.__init__ and reads these, so they cannot
+tui.py:4277: Drained and injected as a synthetic user note on each tool-results cycle.
+tui.py:4289: True when *we* railed the column because the terminal got narrow
+tui.py:4303: ── Config defaults owned by the TUI ──────────────────────────────────────
+tui.py:4305: : The TUI defaults to Opus rather than the library default (Fable). The
+tui.py:4307: : reasoning quality dominates and per-token cost is amortised over human
+tui.py:4439: Conversation archive. We deliberately do NOT replay history at
+tui.py:4506: Don't disturb the user mid-navigation.
+tui.py:4543: a time — the "tabbing lags" symptom. It was not slow code; it was
+tui.py:4545: 2. SEMANTICS. Tab should move between *regions of work*, not between
+tui.py:4750: An auto-rail is a response to the terminal, not a preference —
+tui.py:4751: don't burn it into settings.
+tui.py:4794: ── responsive: don't let the sidebar strangle the conversation ─────
+tui.py:4967: ── Definitive key dispatch ────────────────────────────────────────────
+tui.py:4969: combos (VTE inserts the literal char before the priority binding fires).
+tui.py:4974: the (modifier, character) pair for terminals that don't name the combo.
+tui.py:4992: App-global chords that a focused TextArea would otherwise eat.
+tui.py:4994: advertised "ctrl+e = editor" simply did nothing while the chat input had
+tui.py:4995: focus — i.e. almost always. These are dispatched ahead of the widget so
+tui.py:5080: ── Settings modal ────────────────────────────────────────────────────────
+tui.py:5169: If the editor isn't the visible view, just reveal it (don't also flip,
+tui.py:5262: rebuild the conversation pane when the user switches sessions. ToolBlock
+tui.py:5281: Don't steal focus from the input while the agent is running
+tui.py:5567: conversation scrollback must happen on the UI thread, not in the
+tui.py:5576: swaps the visible transcript, which must happen on the UI thread.
+tui.py:5595: Thread-safe progress callback for long-running commands like /free-refresh
+tui.py:5685: cannot be lost by restoring over it.
+tui.py:5735: Volatile per-turn status rides at the END of the message list, not in
+tui.py:5736: the system prompt, so it cannot invalidate the cached prefix. Both
+tui.py:5776: rollback) would otherwise cause a 400 from the Anthropic API.
+tui.py:5807: path below and must render normally, hence the reset at the end
+tui.py:5905: stays protocol-valid (tool_use must have a tool_result).

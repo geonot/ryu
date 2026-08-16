@@ -68,43 +68,62 @@ from typing import Any
 
 log = logging.getLogger("ryu")
 
-# ── Tool groups ──────────────────────────────────────────────────────────────
-# A *group* names a set of related tool functions so sets can be composed from
-# coarse, meaningful units instead of 30-element name lists.
-#
-# Groups are purely an authoring primitive. They are **unpacked** into plain
-# tool names during resolution, and nothing downstream — the schema sent to the
-# model, the permission gate, the capability profile — ever sees a group. A
-# set's capabilities are therefore exactly the capabilities of its unpacked
-# individual tools; a group contributes no semantics of its own beyond the
-# members it expands to.
-#
-# The groups below form a complete, disjoint cover of tools.json (asserted in
-# tests), so every tool has exactly one home and a newly added tool cannot be
-# quietly left un-grouped.
 GROUPS: dict[str, frozenset[str]] = {
     "shell": frozenset({"bash"}),
-    "edit": frozenset({
-        "multi_file_edit", "str_replace_based_edit_tool", "apply_patch",
-    }),
-    "inspect": frozenset({
-        "multi_file_read", "file_overview", "search_files", "diff_files",
-    }),
+    "edit": frozenset(
+        {
+            "multi_file_edit",
+            "str_replace_based_edit_tool",
+            "apply_patch",
+        }
+    ),
+    "inspect": frozenset(
+        {
+            "multi_file_read",
+            "file_overview",
+            "search_files",
+            "diff_files",
+        }
+    ),
     "project": frozenset({"build", "run", "test"}),
     "vcs": frozenset({"save", "upgrade", "finish"}),
-    "tasks": frozenset({
-        "task_create", "task_list", "task_get", "task_update", "task_delete",
-        "task_complete", "task_next", "task_expand", "task_notes", "focus_task",
-    }),
-    "context": frozenset({
-        "clear_context", "compact", "context_status", "context_evict",
-        "evict_file", "effort",
-    }),
+    "tasks": frozenset(
+        {
+            "task_create",
+            "task_list",
+            "task_get",
+            "task_update",
+            "task_delete",
+            "task_complete",
+            "task_next",
+            "task_expand",
+            "task_notes",
+            "focus_task",
+        }
+    ),
+    "context": frozenset(
+        {
+            "clear_context",
+            "compact",
+            "context_status",
+            "context_evict",
+            "evict_file",
+            "effort",
+        }
+    ),
     "knowledge": frozenset({"memory", "checkpoint", "update_metadata"}),
-    "agents": frozenset({
-        "agent_create", "agent_templates", "agent_run_template",
-        "agent_dispatch", "agent_send", "agent_list", "agent_get", "advisory",
-    }),
+    "agents": frozenset(
+        {
+            "agent_create",
+            "agent_templates",
+            "agent_run_template",
+            "agent_dispatch",
+            "agent_send",
+            "agent_list",
+            "agent_get",
+            "advisory",
+        }
+    ),
     "drives": frozenset({"drive_start", "drive_status", "drive_close"}),
     "meta": frozenset({"sequence", "tool_help", "set_system", "get_user_input"}),
 }
@@ -123,126 +142,102 @@ GROUP_DESCRIPTIONS: dict[str, str] = {
     "meta": "Harness self-reference: composition, tool docs, prompts, asking.",
 }
 
-#: Prefix marking a group reference inside a set definition.
-#:
-#: ``+`` and not ``@``: ``@`` is a YAML *reserved indicator*, so the natural
-#: spelling ``tools: [@edit]`` raises a ScannerError and forces every user to
-#: quote it. ``&edit`` is worse — YAML reads it as an anchor and silently
-#: yields ``None``, so a typo'd group would vanish rather than fail loudly.
-#: ``+edit`` parses as a plain string in both flow and block style, unquoted.
 GROUP_PREFIX = "+"
 
-#: Alternative explicit spelling, for readers who prefer it to the sigil.
 GROUP_NAMESPACE = "group:"
 
 
-# ── Sets, composed from groups + individual tools ────────────────────────────
-# The core: highest session-breadth, plus the search correction. Eight tools.
-# Deliberately spelled mostly as individual names — it is a hand-picked,
-# evidence-selected core, and rounding it up to whole groups would drag in
-# apply_patch and diff_files that the data does not justify. This is exactly
-# the mixed form (a group plus individual tools) that sets are meant to allow.
 MINIMAL: tuple[str, ...] = (
-    "+shell",                       # bash — 94% of sessions
-    "str_replace_based_edit_tool",  # 83% — single-file edit + view
-    "multi_file_edit",              # 71% — batch edit
-    "file_overview",                # 66% — structure without burning context
-    "multi_file_read",              # 63% — batch read
-    "clear_context",                # 60% — the only in-band context control
-    "save",                         # 49% — commit; without it work is not durable
-    "search_files",                 # the anti-`bash grep` lever (see module doc)
+    "+shell",
+    "str_replace_based_edit_tool",
+    "multi_file_edit",
+    "file_overview",
+    "multi_file_read",
+    "clear_context",
+    "save",
+    "search_files",
 )
 
-# Daily driver, sized for a capable model on a normal project. Whole groups
-# carry their weight for editing, inspection, project commands and context.
-# Tasks are taken partially — only the planning verbs a solo coding session
-# actually uses, which is why `+tasks` is not used here.
-#
-# `save` is taken individually rather than via `+vcs`, because that group also
-# holds `upgrade` and `finish`, whose own descriptions read "after making
-# changes to ryu itself": they reinstall the package. On any project that is
-# not ryu they are inert at best and destructive to invoke by accident. They
-# belong to `meta`, not to the general coding surface.
 CODING: tuple[str, ...] = (
-    "+shell", "+edit", "+inspect", "+project", "+context",
+    "+shell",
+    "+edit",
+    "+inspect",
+    "+project",
+    "+context",
     "save",
     "memory",
-    "task_create", "task_list", "task_get", "task_update", "task_complete",
-    "sequence", "tool_help",
+    "task_create",
+    "task_list",
+    "task_get",
+    "task_update",
+    "task_complete",
+    "sequence",
+    "tool_help",
 )
 
-# Coordinator: plan, delegate, verify — deliberately NOT "coding + agents".
-# That obvious definition measured 46/48 tools and 3.4% token savings: a preset
-# indistinguishable from `max`, which is a preset that should not exist. Built
-# the other way round instead, from the leader tier agents.py already
-# validates — a coordinator reads, plans, delegates and verifies; it does not
-# grind through multi-file edits itself. Note the absence of `+edit`. Editing
-# stays reachable through `bash` (the FLOOR guarantee), so this constrains the
-# default path without creating a dead end.
 ORCHESTRATOR: tuple[str, ...] = (
-    "+shell", "+inspect", "+project",    # verify
-    "+tasks",                            # plan
-    "+agents", "+drives",                # delegate
-    "memory", "checkpoint",              # remember
-    "clear_context", "compact", "context_status",
+    "+shell",
+    "+inspect",
+    "+project",
+    "+tasks",
+    "+agents",
+    "+drives",
+    "memory",
+    "checkpoint",
+    "clear_context",
+    "compact",
+    "context_status",
 )
 
-# The recommended set, and what `default` aliases to. `coding` plus the full
-# task surface and checkpoints — the things a real multi-hour session reaches
-# for once the work outgrows a single file. Still no upgrade/finish: acting on
-# the harness is `meta`'s job.
-#
-# `update_metadata` is excluded despite living in +knowledge: 0 calls in the
-# entire audit log, superseded by `memory`, and already marked for retirement
-# by task 20-4. Shipping it in the *recommended* set would be endorsing a tool
-# we intend to delete.
 STANDARD: tuple[str, ...] = (
-    "+shell", "+edit", "+inspect", "+project", "+context", "+tasks",
+    "+shell",
+    "+edit",
+    "+inspect",
+    "+project",
+    "+context",
+    "+tasks",
     "save",
-    "memory", "checkpoint",
-    "sequence", "tool_help",
+    "memory",
+    "checkpoint",
+    "sequence",
+    "tool_help",
 )
 
-# Ryu working on Ryu. The distinguishing tools are `upgrade` and `finish`,
-# whose own descriptions say "after making changes to ryu itself" — they
-# reinstall the package and re-enter the loop, which is meaningless on any
-# other project and destructive to reach for by accident.
-#
-# Deliberately NOT `standard + everything`. A first draft took +agents and
-# +meta whole and landed at 45/48 tools — a preset indistinguishable from
-# `max`, the same flaw already rejected for `orchestrator`. Checked against a
-# recent window of the audit log (since 2026-08-09, n=1,799): of the 8 tools in
-# +agents only agent_create (4) and agent_dispatch (4) are used at all;
-# agent_send/list/get/templates/run_template are 0, as are all of +drives and
-# tool_help. So delegation is included at the two verbs that carry it, and the
-# introspection tail is left to `complete`.
 META: tuple[str, ...] = (
-    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context", "+tasks",
-    "memory", "checkpoint",              # +knowledge minus update_metadata
-    "agent_create", "agent_dispatch", "advisory",
-    "sequence", "tool_help",             # introspecting the tool space IS meta work
+    "+shell",
+    "+edit",
+    "+inspect",
+    "+project",
+    "+vcs",
+    "+context",
+    "+tasks",
+    "memory",
+    "checkpoint",
+    "agent_create",
+    "agent_dispatch",
+    "advisory",
+    "sequence",
+    "tool_help",
 )
 
-# Everything that is genuinely usable, which is not the same as everything
-# registered. `max` is the raw registry; `complete` is the largest set you
-# would choose on purpose. It drops only what is inert or actively wrong to
-# offer: set_system (rewrites the system prompt — a deliberate, rare act, not
-# something to leave lying in the default surface), get_user_input (absent in
-# non-interactive runs anyway, and the agent has never called it), and
-# update_metadata (0 calls ever, superseded by memory — task 20-4 has it
-# marked for retirement).
 COMPLETE: tuple[str, ...] = (
-    "+shell", "+edit", "+inspect", "+project", "+vcs", "+context",
-    "+tasks", "+agents", "+drives",
-    "memory", "checkpoint",
-    "sequence", "tool_help",
+    "+shell",
+    "+edit",
+    "+inspect",
+    "+project",
+    "+vcs",
+    "+context",
+    "+tasks",
+    "+agents",
+    "+drives",
+    "memory",
+    "checkpoint",
+    "sequence",
+    "tool_help",
 )
 
-# Sets whose membership is computed from other sources of truth are resolved
-# lazily in resolve() rather than frozen here.
 DERIVED = ("readonly", "max")
 
-# Canonical name → membership (or None when derived).
 _STATIC_SETS: dict[str, tuple[str, ...] | None] = {
     "min": MINIMAL,
     "coding": CODING,
@@ -280,9 +275,6 @@ ALIASES: dict[str, str] = {
     "everything": "max",
 }
 
-# Prose only — sizes are computed at display time by size_of(). Hardcoding
-# counts here already drifted once: `readonly` was documented as "16 tools,
-# -72%" while the NO_FLOOR fix had made it 15/-74% in the same commit.
 DESCRIPTIONS: dict[str, str] = {
     "min": "Edit, read, search, shell, save. For small/local models.",
     "coding": "min + build/run/test, tasks, memory, context control.",
@@ -294,16 +286,8 @@ DESCRIPTIONS: dict[str, str] = {
     "max": "The raw registry, including plugin tools. The default.",
 }
 
-#: Tools that must never be filtered out — removing them leaves the harness
-#: unable to act at all.  Deliberately just ``bash``: it is the universal
-#: escape hatch (52% of all measured calls), so a set that drops it can dead-end
-#: the agent with no way to recover.
 FLOOR: frozenset[str] = frozenset({"bash"})
 
-#: Sets exempt from :data:`FLOOR`.  ``readonly`` must not be handed a shell —
-#: `bash` is classified ``exec`` and can do anything, so injecting it would
-#: make the set a lie.  Here the floor's dead-end risk is the *point*: a
-#: read-only set is chosen precisely to prevent action.
 NO_FLOOR: frozenset[str] = frozenset({"readonly"})
 
 DEFAULT_SET = "max"
@@ -316,8 +300,6 @@ def canonical(name: str) -> str:
     return ALIASES.get(key.replace("-", ""), key)
 
 
-# ── group expansion ──────────────────────────────────────────────────────────
-
 def parse_group_ref(entry: str) -> str | None:
     """Return the group name if *entry* is a group reference, else ``None``.
 
@@ -327,9 +309,9 @@ def parse_group_ref(entry: str) -> str | None:
     """
     text = (entry or "").strip()
     if text.startswith(GROUP_PREFIX):
-        return text[len(GROUP_PREFIX):].strip().lower().replace("-", "_")
+        return text[len(GROUP_PREFIX) :].strip().lower().replace("-", "_")
     if text.lower().startswith(GROUP_NAMESPACE):
-        return text[len(GROUP_NAMESPACE):].strip().lower().replace("-", "_")
+        return text[len(GROUP_NAMESPACE) :].strip().lower().replace("-", "_")
     return None
 
 
@@ -405,7 +387,7 @@ def groups_of(tool_names: set[str]) -> dict[str, set[str]]:
 def known_sets(custom: dict[str, Any] | None = None) -> list[str]:
     """Canonical set names, built-ins first, then any user-defined ones."""
     names = list(_STATIC_SETS)
-    for extra in (custom or {}):
+    for extra in custom or {}:
         if canonical(extra) not in names:
             names.append(canonical(extra))
     return names
@@ -474,9 +456,7 @@ def _expand_custom(
             resolved = _resolve_named(pname, all_names, custom, _seen | {pname}, warnings)
             base = set(resolved) if resolved is not None else set()
     base |= expand(spec.get("add") or [], warnings, where="tool set 'add'")
-    base -= expand(
-        spec.get("remove") or spec.get("drop") or [], warnings, where="tool set 'remove'"
-    )
+    base -= expand(spec.get("remove") or spec.get("drop") or [], warnings, where="tool set 'remove'")
     return base
 
 
@@ -532,32 +512,20 @@ def resolve(
 
     members = _resolve_named(key, all_names, custom, warnings=warnings)
     if members is None:
-        warnings.append(
-            f"unknown tool_set '{name}' — using '{DEFAULT_SET}'. "
-            f"Known: {', '.join(known_sets(custom))}"
-        )
+        warnings.append(f"unknown tool_set '{name}' — using '{DEFAULT_SET}'. Known: {', '.join(known_sets(custom))}")
         return list(tools), warnings
 
-    # Names in the set that no longer exist in the registry: a typo or a tool
-    # that was renamed/removed. Report, don't fail.
     missing = sorted(n for n in members if n not in all_names)
     if missing:
-        warnings.append(
-            f"tool_set '{key}' references unregistered tool(s): {', '.join(missing)}"
-        )
+        warnings.append(f"tool_set '{key}' references unregistered tool(s): {', '.join(missing)}")
 
     members = {n for n in members if n in all_names}
-    # Emptiness is checked BEFORE the floor/plugin injections: otherwise an
-    # empty or fully-typo'd set silently resolves to just `bash` and looks
-    # like it worked, which is exactly the failure this guard exists to catch.
     if not members:
-        warnings.append(
-            f"tool_set '{key}' resolved to zero tools — falling back to '{DEFAULT_SET}'"
-        )
+        warnings.append(f"tool_set '{key}' resolved to zero tools — falling back to '{DEFAULT_SET}'")
         return list(tools), warnings
 
     if key not in NO_FLOOR:
-        members |= (FLOOR & all_names)
+        members |= FLOOR & all_names
     members |= (protected or set()) & all_names
     return [t for t in tools if t.get("name") in members], warnings
 
@@ -603,14 +571,10 @@ def describe(name: str, tools: list[dict[str, Any]], custom: dict[str, Any] | No
     names = {t.get("name", "") for t in filtered}
     desc = DESCRIPTIONS.get(key, "user-defined set")
     lines = [
-        f"Tool set: {key}  ({len(names)}/{len(tools)} tools, "
-        f"-{_pct_saved(filtered, tools)}% schema)",
+        f"Tool set: {key}  ({len(names)}/{len(tools)} tools, -{_pct_saved(filtered, tools)}% schema)",
         f"  {desc}",
         "",
     ]
-    # Grouped listing: the set was authored in groups, so read it back in
-    # groups. Partial groups are marked so "did I get all of +tasks?" is
-    # answerable at a glance rather than by diffing two lists.
     for group, members in sorted(groups_of(names).items()):
         whole = GROUPS.get(group)
         marker = "" if whole and members == set(whole) else f"  ({len(members)} of {len(whole)})" if whole else ""
@@ -642,5 +606,5 @@ def describe_groups(tools: list[dict[str, Any]] | None = None) -> str:
 def _columnate(names: list[str], per_row: int = 3, width: int = 30) -> list[str]:
     rows = []
     for i in range(0, len(names), per_row):
-        rows.append("".join(n.ljust(width) for n in names[i:i + per_row]).rstrip())
+        rows.append("".join(n.ljust(width) for n in names[i : i + per_row]).rstrip())
     return rows

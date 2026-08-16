@@ -1,10 +1,10 @@
 """Tests for the 6 new agent features:
-  1. /retry command
-  2. search_files tool
-  3. task_notes tool
-  4. diff_files tool
-  5. memory tool + MemoryStore
-  6. checkpoint tool
+1. /retry command
+2. search_files tool
+3. task_notes tool
+4. diff_files tool
+5. memory tool + MemoryStore
+6. checkpoint tool
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-# ── helpers ────────────────────────────────────────────────────────────────
 
 def _make_tool_executor(tmp_path: Path):
     """Build a minimal ToolExecutor wired to a throwaway directory."""
@@ -47,10 +46,9 @@ def _make_tool_executor(tmp_path: Path):
     te._session_tool_errors = 0
     te._session_tool_total = 0
     te._last_error_call = None
-    # __new__ bypasses __init__, so wire the permission + sandbox gates
-    # explicitly (yolo/off = historical fully-permissive behavior).
     from ryu_ai.permissions import PermissionManager
     from ryu_ai.sandbox import SandboxPolicy
+
     te.permissions = PermissionManager(mode="yolo")
     te.sandbox = SandboxPolicy(mode="off")
     return te
@@ -98,8 +96,6 @@ def _make_effort_executor(tmp_path: Path):
     return te, cm
 
 
-# ── effort tool ──────────────────────────────────────────────────────────────
-
 class TestEffortTool:
     def test_begin_requires_name(self, tmp_path):
         te, _ = _make_effort_executor(tmp_path)
@@ -130,8 +126,6 @@ class TestEffortTool:
         assert te._exec_effort({"action": "frobnicate"}).startswith("Error")
 
 
-# ── 0. format_tool_call full/preview ────────────────────────────────────────
-
 class TestFormatToolCall:
     def test_preview_truncates_long_bash(self, tmp_path):
         te = _make_tool_executor(tmp_path)
@@ -153,23 +147,18 @@ class TestFormatToolCall:
         assert te.format_tool_call("bash", inp) == te.format_tool_call("bash", inp, full=True)
 
 
-# ── 1. /retry ──────────────────────────────────────────────────────────────
-
 class TestRetry:
     def test_no_prior_error_returns_message(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        # No error recorded yet
         assert te._last_error_call is None
 
     def test_error_recorded_on_failure(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        # Force an unknown-tool error through exec_tool
-        te._handlers = {}  # empty registry
+        te._handlers = {}
         te._session_tool_counts = {}
         te._session_tool_errors = 0
         te._session_tool_total = 0
 
-        # Directly simulate what exec_tool does on error
         name = "bash"
         inp = {"command": "echo hello"}
         te._session_tool_errors += 1
@@ -180,9 +169,7 @@ class TestRetry:
     def test_last_error_call_updates_on_exec_error(self, tmp_path):
         """exec_tool records _last_error_call when result starts with 'Error'."""
         te = _make_tool_executor(tmp_path)
-        # Register a handler that always errors
         te._handlers = {"bad_tool": lambda inp: "Error: intentional failure"}
-        # Patch audit log so we don't need a real file
         te._audit_log = lambda *a, **kw: None
         te._get_tool_def = lambda name: None
 
@@ -202,10 +189,8 @@ class TestRetry:
         te._audit_log = lambda *a, **kw: None
         te._get_tool_def = lambda name: None
 
-        # Seed a prior error call
         te._last_error_call = ("my_tool", {"key": "val"})
 
-        # Simulate what _cmd_retry does
         tool_name, saved_input = te._last_error_call
         replay_input = dict(saved_input)
         result = te.exec_tool({"name": tool_name, "input": replay_input, "id": "retry"})
@@ -227,7 +212,6 @@ class TestRetry:
 
         te._last_error_call = ("my_tool", {"path": "old.py", "flag": True})
 
-        # Apply a patch
         patch_dict = {"path": "new.py"}
         tool_name, saved_input = te._last_error_call
         replay_input = dict(saved_input)
@@ -236,8 +220,6 @@ class TestRetry:
 
         assert calls[0] == {"path": "new.py", "flag": True}
 
-
-# ── 2. search_files ────────────────────────────────────────────────────────
 
 class TestSearchFiles:
     def test_literal_finds_string(self, tmp_path):
@@ -250,22 +232,26 @@ class TestSearchFiles:
     def test_regex_mode(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         (tmp_path / "numbers.txt").write_text("foo 42 bar\nbaz 99 qux\n")
-        result = te._exec_search_files({
-            "query": r"\d+",
-            "mode": "regex",
-            "path": str(tmp_path),
-        })
+        result = te._exec_search_files(
+            {
+                "query": r"\d+",
+                "mode": "regex",
+                "path": str(tmp_path),
+            }
+        )
         assert "numbers.txt" in result
         assert "42" in result
 
     def test_symbol_mode_finds_class(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         (tmp_path / "mymod.py").write_text("class Foobar:\n    pass\n\ndef baz():\n    pass\n")
-        result = te._exec_search_files({
-            "query": "Foobar",
-            "mode": "symbol",
-            "path": str(tmp_path),
-        })
+        result = te._exec_search_files(
+            {
+                "query": "Foobar",
+                "mode": "symbol",
+                "path": str(tmp_path),
+            }
+        )
         assert "Foobar" in result
         assert "mymod.py" in result
 
@@ -284,11 +270,13 @@ class TestSearchFiles:
         te = _make_tool_executor(tmp_path)
         (tmp_path / "a.py").write_text("needle\n")
         (tmp_path / "b.txt").write_text("needle\n")
-        result = te._exec_search_files({
-            "query": "needle",
-            "path": str(tmp_path),
-            "extensions": ["txt"],
-        })
+        result = te._exec_search_files(
+            {
+                "query": "needle",
+                "path": str(tmp_path),
+                "extensions": ["txt"],
+            }
+        )
         assert "b.txt" in result
         assert "a.py" not in result
 
@@ -302,16 +290,23 @@ class TestSearchFiles:
         assert "No matches" in result or ".git" not in result
 
 
-# ── 3. task_notes ──────────────────────────────────────────────────────────
-
 class TestTaskNotes:
     def _make_task(self, tmp_path: Path, task_id: str = "1") -> Path:
         tasks_dir = tmp_path / ".ryu" / "tasks"
         tasks_dir.mkdir(parents=True, exist_ok=True)
         import yaml
-        task_data = {"title": "Test Task", "status": "pending", "atomic": True,
-                     "priority": "medium", "blocked_by": [], "description": "desc",
-                     "result": "", "created_at": "", "updated_at": ""}
+
+        task_data = {
+            "title": "Test Task",
+            "status": "pending",
+            "atomic": True,
+            "priority": "medium",
+            "blocked_by": [],
+            "description": "desc",
+            "result": "",
+            "created_at": "",
+            "updated_at": "",
+        }
         (tasks_dir / f"{task_id}.task").write_text(yaml.dump(task_data))
         return tasks_dir
 
@@ -367,17 +362,17 @@ class TestTaskNotes:
         assert result.startswith("Error")
 
 
-# ── 4. diff_files ──────────────────────────────────────────────────────────
-
 class TestDiffFiles:
     def test_diff_with_content_b(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         orig = tmp_path / "orig.txt"
         orig.write_text("line1\nline2\nline3\n")
-        result = te._exec_diff_files({
-            "path_a": str(orig),
-            "content_b": "line1\nMODIFIED\nline3\n",
-        })
+        result = te._exec_diff_files(
+            {
+                "path_a": str(orig),
+                "content_b": "line1\nMODIFIED\nline3\n",
+            }
+        )
         assert "MODIFIED" in result
         assert "line2" in result
         assert "---" in result
@@ -419,11 +414,10 @@ class TestDiffFiles:
         assert result.startswith("Error")
 
 
-# ── 5. memory ──────────────────────────────────────────────────────────────
-
 class TestMemoryStore:
     def test_set_and_get(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("greeting", "hello world")
         result = ms.get("greeting")
@@ -431,17 +425,20 @@ class TestMemoryStore:
 
     def test_get_missing_key(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         result = ms.get("nope")
         assert "not found" in result
 
     def test_list_all_empty(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         assert ms.list_all() == "Memory is empty."
 
     def test_list_all_populated(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("k1", "v1")
         ms.set("k2", "v2")
@@ -452,6 +449,7 @@ class TestMemoryStore:
 
     def test_delete_removes_key(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("x", "y")
         ms.delete("x")
@@ -459,16 +457,17 @@ class TestMemoryStore:
 
     def test_clear_session_wipes_in_memory(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("a", "b")
         ms.clear(scope="session")
         assert ms.list_all() == "Memory is empty."
-        # File still has old content since session-only clear doesn't flush
         ms2 = MemoryStore(tmp_path)
-        assert ms2.entry("a") is not None  # persisted, not cleared from disk
+        assert ms2.entry("a") is not None
 
     def test_clear_all_wipes_disk(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("a", "b")
         ms.clear(scope="all")
@@ -477,6 +476,7 @@ class TestMemoryStore:
 
     def test_persistence_across_instances(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms1 = MemoryStore(tmp_path)
         ms1.set("persistent_key", "persistent_value")
         ms2 = MemoryStore(tmp_path)
@@ -485,11 +485,13 @@ class TestMemoryStore:
 
     def test_prompt_section_empty_when_no_entries(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         assert ms.build_prompt_section() == ""
 
     def test_prompt_section_contains_entries(self, tmp_path):
         from ryu_ai.memory import MemoryStore
+
         ms = MemoryStore(tmp_path)
         ms.set("style", "concise Python")
         section = ms.build_prompt_section()
@@ -534,8 +536,6 @@ class TestMemoryTool:
         assert result.startswith("Error")
 
 
-# ── 6. checkpoint ──────────────────────────────────────────────────────────
-
 class TestCheckpoint:
     def test_save_and_list(self, tmp_path):
         te = _make_tool_executor(tmp_path)
@@ -556,7 +556,6 @@ class TestCheckpoint:
         te.agent.messages = original_msgs.copy()
         te._exec_checkpoint({"action": "save", "name": "restore_test"})
 
-        # Wipe messages
         te.agent.messages = []
         assert te.agent.messages == []
 
@@ -582,7 +581,6 @@ class TestCheckpoint:
         te = _make_tool_executor(tmp_path)
         te.agent.messages = []
         result = te._exec_checkpoint({"action": "save"})
-        # Auto-name is timestamp-based, e.g. '20260604-123456'
         assert "Checkpoint saved" in result
 
     def test_list_empty(self, tmp_path):

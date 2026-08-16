@@ -59,13 +59,9 @@ log = logging.getLogger("ryu.permissions")
 
 MODES = ("yolo", "gated", "plan")
 
-# Capabilities that require approval in gated mode / are denied in plan mode.
 GATED_CAPABILITIES = frozenset({"write", "exec", "spawn"})
 
-# ── capability classification for every built-in tool ─────────────────────
-# Keep in sync with tools.json; test_permissions.py enforces total coverage.
 TOOL_CAPABILITIES: dict[str, str] = {
-    # read — pure inspection
     "task_list": "read",
     "task_get": "read",
     "task_next": "read",
@@ -80,7 +76,6 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "agent_get": "read",
     "drive_status": "read",
     "get_user_input": "read",
-    # state — harness bookkeeping; never gated (gated mode stays usable)
     "task_create": "state",
     "task_update": "state",
     "task_delete": "state",
@@ -98,14 +93,10 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "context_evict": "state",
     "clear_context": "state",
     "compact": "state",
-    # sequence executes each step through exec_tool, so steps are gated
-    # individually — the wrapper itself needs no gate.
     "sequence": "state",
-    # write — filesystem mutation
     "multi_file_edit": "write",
     "str_replace_based_edit_tool": "write",
     "apply_patch": "write",
-    # exec — shells out
     "bash": "exec",
     "build": "exec",
     "run": "exec",
@@ -113,7 +104,6 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "save": "exec",
     "upgrade": "exec",
     "finish": "exec",
-    # spawn — autonomous subagents
     "agent_create": "spawn",
     "agent_run_template": "spawn",
     "agent_dispatch": "spawn",
@@ -122,13 +112,10 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "drive_close": "spawn",
 }
 
-# str_replace_based_edit_tool's `view` command is a pure read; only its
-# mutating commands count as writes. Checked in capability_of().
 _EDIT_TOOL_READ_COMMANDS = frozenset({"view"})
 
 
-def capability_of(name: str, inp: dict | None = None,
-                  tool_def: dict | None = None) -> str:
+def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = None) -> str:
     """Resolve the capability of a tool call.
 
     Input-sensitive: ``str_replace_based_edit_tool`` with ``command: view``
@@ -146,7 +133,6 @@ def capability_of(name: str, inp: dict | None = None,
     return "exec"
 
 
-# Tools whose gating granularity is the *command string*, not the tool name.
 _COMMAND_TOOLS = frozenset({"bash"})
 
 
@@ -183,8 +169,6 @@ class ApprovalRequest:
     tool: str
     capability: str
     summary: str
-    # What an "allow for session" grant would cover (tool name, or the
-    # command's first token for bash-family calls).
     session_grant: str = ""
 
 
@@ -194,19 +178,12 @@ class PermissionManager:
 
     mode: str = "yolo"
     data_root: Path | None = None
-    # Human approval callback: request -> "allow" | "allow_session" | "deny".
-    # Set by the TUI (modal) or CLI repl (input()); None ⇒ ask fails closed.
     approver: Callable[[ApprovalRequest], str] | None = None
-    # Session-scoped grants: tool names and bash command first-tokens.
     session_grants: set[str] = field(default_factory=set)
-    # Persistent allowlist (permissions.yml).
     allow_tools: set[str] = field(default_factory=set)
     allow_commands: list[str] = field(default_factory=list)
-    # ConfirmScreen interactions are serialized; concurrent agent threads
-    # must not stack modal prompts.
     _ask_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    # ── construction ──────────────────────────────────────────────────
     @classmethod
     def from_config(cls, config: Any) -> PermissionManager:
         mode = getattr(config, "permission_mode", "yolo") or "yolo"
@@ -230,7 +207,7 @@ class PermissionManager:
             return
         try:
             data = yaml.safe_load(path.read_text()) or {}
-        except Exception as e:  # malformed policy degrades, never bricks
+        except Exception as e:
             log.warning("permissions.yml unreadable (%s); ignoring", e)
             return
         file_mode = str(data.get("mode") or "").strip().lower()
@@ -244,8 +221,6 @@ class PermissionManager:
         path = self.policy_path
         if path is None:
             return "Error: no data_root configured; cannot persist"
-        # Session command-token grants become command prefixes; tool grants
-        # become allow_tools entries.
         tools = set(self.allow_tools)
         commands = list(self.allow_commands)
         for g in sorted(self.session_grants):
@@ -264,7 +239,6 @@ class PermissionManager:
         self.allow_commands = commands
         return f"Persisted permission policy to {path}"
 
-    # ── decision core ─────────────────────────────────────────────────
     def _command_allowed(self, cmd: str) -> bool:
         cmd = cmd.strip()
         if not cmd:
@@ -277,8 +251,7 @@ class PermissionManager:
                 return True
         return False
 
-    def check(self, name: str, inp: dict, tool_def: dict | None = None
-              ) -> tuple[str, str]:
+    def check(self, name: str, inp: dict, tool_def: dict | None = None) -> tuple[str, str]:
         """Return ``(decision, capability)``; decision ∈ allow / ask / deny."""
         cap = capability_of(name, inp, tool_def)
         if self.mode == "yolo":
@@ -287,15 +260,13 @@ class PermissionManager:
             return ("allow", cap)
         if self.mode == "plan":
             return ("deny", cap)
-        # gated
         if name in self.allow_tools or name in self.session_grants:
             return ("allow", cap)
         if name in _COMMAND_TOOLS and self._command_allowed(inp.get("command") or ""):
             return ("allow", cap)
         return ("ask", cap)
 
-    def gate(self, name: str, inp: dict, tool_def: dict | None = None
-             ) -> str | None:
+    def gate(self, name: str, inp: dict, tool_def: dict | None = None) -> str | None:
         """The exec_tool choke point. None ⇒ proceed; str ⇒ denial message."""
         decision, cap = self.check(name, inp, tool_def)
         if decision == "allow":
@@ -307,7 +278,6 @@ class PermissionManager:
                 "Present your plan instead; the user can switch modes with "
                 "/permissions."
             )
-        # ask
         if name in _COMMAND_TOOLS:
             cmd = (inp.get("command") or "").strip()
             grant = cmd.split()[0] if cmd.split() else name
@@ -343,7 +313,6 @@ class PermissionManager:
             "the user how to proceed or choose a different approach."
         )
 
-    # ── introspection for /permissions ────────────────────────────────
     def describe(self) -> str:
         mode_desc = {
             "yolo": "everything runs, no prompts (full permissive)",
@@ -363,6 +332,8 @@ class PermissionManager:
             lines += [f"  • tool: {t}" for t in sorted(self.allow_tools)]
             lines += [f"  • command prefix: {c}" for c in self.allow_commands]
         if self.mode == "yolo":
-            lines += ["", "Note: yolo bypasses all gating — the historical "
-                          "default behavior, kept as a first-class mode."]
+            lines += [
+                "",
+                "Note: yolo bypasses all gating — the historical default behavior, kept as a first-class mode.",
+            ]
         return "\n".join(lines)

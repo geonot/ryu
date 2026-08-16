@@ -39,9 +39,6 @@ def _text(msg: str) -> dict:
     return {"content": [{"type": "text", "text": msg}], "stop_reason": "end_turn"}
 
 
-# ── TurnResult / exit-code contract ──────────────────────────────────
-
-
 def test_clean_finish_exits_zero(eval_ryu):
     ryu = eval_ryu([_text("done")])
     res = ryu.send_user_message("hi", quiet=True)
@@ -61,8 +58,6 @@ def test_every_stop_reason_has_an_exit_code():
 def test_success_reasons_are_zero_and_failures_are_not():
     assert EXIT_CODES[StopReason.END_TURN] == 0
     assert EXIT_CODES[StopReason.FINISH] == 0
-    # Truncation must be distinguishable from success — this is the whole
-    # point of the contract for benchmark/pipeline callers.
     assert EXIT_CODES[StopReason.MAX_TURNS] != 0
     assert EXIT_CODES[StopReason.MAX_TOOL_CALLS] != 0
     assert EXIT_CODES[StopReason.API_ERROR] != 0
@@ -80,13 +75,8 @@ def test_turn_result_json_envelope_is_serialisable():
     assert d["ok"] is False
 
 
-# ── step caps ────────────────────────────────────────────────────────
-
-
 def test_max_turns_stops_loop_and_reports_truncation(eval_ryu):
-    # Backend would happily keep calling tools forever; the cap must stop it.
-    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"),
-                    _bash("echo 3", "c"), _text("never reached")])
+    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"), _bash("echo 3", "c"), _text("never reached")])
     res = ryu.send_user_message("go", max_turns=2, quiet=True)
     assert res.stop_reason is StopReason.MAX_TURNS
     assert res.truncated and res.exit_code == 3
@@ -94,13 +84,10 @@ def test_max_turns_stops_loop_and_reports_truncation(eval_ryu):
 
 
 def test_max_tool_calls_caps_side_effects(eval_ryu):
-    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"),
-                    _bash("echo 3", "c"), _text("done")])
+    ryu = eval_ryu([_bash("echo 1", "a"), _bash("echo 2", "b"), _bash("echo 3", "c"), _text("done")])
     res = ryu.send_user_message("go", max_tool_calls=1, quiet=True)
     assert res.stop_reason is StopReason.MAX_TOOL_CALLS
     assert res.exit_code == 3
-    # The cap is enforced BEFORE executing the batch, so it bounds side
-    # effects rather than merely reporting them after the fact.
     assert res.tool_calls <= 1
 
 
@@ -137,9 +124,6 @@ def test_non_quiet_still_prints(eval_ryu, capsys):
     assert "hello" in capsys.readouterr().out
 
 
-# ── non-interactive model default ────────────────────────────────────
-
-
 def test_claude_code_noninteractive_defaults_to_opus():
     assert NONINTERACTIVE_DEFAULT_MODELS["claude-code"] == "claude-opus-5"
 
@@ -152,9 +136,6 @@ def test_noninteractive_default_is_a_real_claude_code_alias():
     assert NONINTERACTIVE_DEFAULT_MODELS["claude-code"] in aliases.values()
 
 
-# ── sticky shell cwd (task 16) ───────────────────────────────────────
-
-
 def test_bare_cd_sets_persistent_cwd(eval_ryu, tmp_path):
     ryu = eval_ryu([_text("x")])
     te = ryu.tool_executor
@@ -163,7 +144,6 @@ def test_bare_cd_sets_persistent_cwd(eval_ryu, tmp_path):
     out = te._exec_bash({"command": f"cd {sub}"})
     assert "cwd is now" in out
     assert te._shell_cwd == str(sub.resolve())
-    # The next command must actually run there.
     assert str(sub.resolve()) in te._exec_bash({"command": "pwd"})
 
 
@@ -238,9 +218,6 @@ def test_stale_sticky_cwd_falls_back(eval_ryu, tmp_path):
     gone.rmdir()
     out = te._exec_bash({"command": "echo survived"})
     assert "survived" in out
-
-
-# ── network isolation (SWE-bench submission requirement) ─────────────
 
 
 def test_no_network_produces_unshare_net_wrapper(base_config):

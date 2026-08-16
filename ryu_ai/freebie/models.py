@@ -10,8 +10,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-# Bump this when the probe methodology changes so stale scores are invalidated.
-# v5: Added persistent blacklist + caching of valid models to skip re-probing.
 PROBE_VERSION = "5"
 
 
@@ -19,18 +17,15 @@ PROBE_VERSION = "5"
 class ProbeDetail:
     """Per-probe breakdown stored alongside the composite score."""
 
-    # Quality probe results
-    quality_raw: float = 0.0          # 0–10 from the LLM judge
+    quality_raw: float = 0.0
     quality_responses: list[str] = field(default_factory=list)
 
-    # Throughput probe results
-    ttft_ms: float = 0.0              # time-to-first-token in milliseconds
-    tokens_per_sec: float = 0.0       # generation speed
-    output_tokens: int = 0            # tokens generated in the throughput probe
+    ttft_ms: float = 0.0
+    tokens_per_sec: float = 0.0
+    output_tokens: int = 0
 
-    # Availability: did the model respond at all during ranking pass?
     responded: bool = False
-    error: str = ""                   # last error message if probe failed
+    error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -60,24 +55,21 @@ class RankedFreeModel:
     are sorted to the bottom.
     """
 
-    id: str                           # OpenRouter model ID, e.g. "meta-llama/llama-3.1-8b-instruct:free"
+    id: str
     name: str = ""
     context_length: int = 0
     max_completion_tokens: int = 0
     supports_tools: bool = False
     modality: str = "text->text"
 
-    # Scores (0–10)
     quality_score: float = 0.0
-    throughput_score: float = 0.0     # normalised tokens/sec
-    availability_score: float = 0.0  # 10 if responded, 0 if not
+    throughput_score: float = 0.0
+    availability_score: float = 0.0
     composite_score: float = 0.0
 
-    last_tested: float = 0.0          # unix timestamp
+    last_tested: float = 0.0
     probe_version: str = PROBE_VERSION
     probe: ProbeDetail = field(default_factory=ProbeDetail)
-
-    # ── serialisation ────────────────────────────────────────────────
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

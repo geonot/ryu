@@ -19,13 +19,12 @@ from .models import RankedFreeModel
 log = logging.getLogger("ryu.freebie")
 
 STORE_PATH = Path.home() / ".ryu" / "freebie_models.json"
-# After 7 days the scores are considered stale enough to warrant a re-rank.
 SCORE_TTL = 7 * 86_400
 
 
 class FreeModelStore:
     """Load / save ranked free models and track per-session failures.
-    
+
     Persistent blacklist:
         Models with 0.0 quality/throughput/availability are stored in the
         blacklist to skip probing them in future runs. The blacklist can be
@@ -36,10 +35,8 @@ class FreeModelStore:
         self.path = path
         self._models: list[RankedFreeModel] = []
         self._fetched_at: float = 0.0
-        self._session_failures: set[str] = set()  # model IDs that failed this session
-        self._blacklisted: dict[str, str] = {}  # model_id → reason (persistent)
-
-    # ── persistence ──────────────────────────────────────────────────
+        self._session_failures: set[str] = set()
+        self._blacklisted: dict[str, str] = {}
 
     def load(self) -> None:
         """Load from disk.  Silently returns empty list if file missing/corrupt."""
@@ -68,7 +65,7 @@ class FreeModelStore:
         self._fetched_at = time.time()
         payload: dict[str, Any] = {
             "fetched_at": self._fetched_at,
-            "version": "2",  # bumped for blacklist addition
+            "version": "2",
             "models": [m.to_dict() for m in models],
             "blacklisted": self._blacklisted,
         }
@@ -84,8 +81,6 @@ class FreeModelStore:
         except Exception as exc:
             log.warning("freebie store: failed to save: %s", exc)
 
-    # ── query helpers ────────────────────────────────────────────────
-
     def get_ranked(self, tools_required: bool = False) -> list[RankedFreeModel]:
         """Return models sorted best-first, excluding session failures.
 
@@ -99,7 +94,8 @@ class FreeModelStore:
                             support (supports_tools=True).
         """
         out = [
-            m for m in self._models
+            m
+            for m in self._models
             if m.id not in self._session_failures
             and (not tools_required or m.supports_tools)
             and _is_text_only(m.modality)
@@ -121,8 +117,6 @@ class FreeModelStore:
     def is_empty(self) -> bool:
         return not self._models
 
-    # ── session-level failure tracking ───────────────────────────────
-
     def mark_session_failure(self, model_id: str) -> None:
         """Blacklist *model_id* for the remainder of this process lifetime."""
         log.info("freebie: marking %s as failed for this session", model_id)
@@ -134,8 +128,6 @@ class FreeModelStore:
     @property
     def session_failures(self) -> frozenset[str]:
         return frozenset(self._session_failures)
-
-    # ── persistent blacklist ─────────────────────────────────────────
 
     def is_blacklisted(self, model_id: str) -> bool:
         """Check if model_id is in the persistent blacklist."""
@@ -167,8 +159,6 @@ class FreeModelStore:
                 return m
         return None
 
-    # ── formatting ───────────────────────────────────────────────────
-
     def format_table(self, limit: int = 30, active_model: str = "") -> str:
         models = self.get_all_ranked()
         if not models:
@@ -176,9 +166,7 @@ class FreeModelStore:
         age_s = int(time.time() - self._fetched_at)
         age_str = _human_age(age_s)
         lines = [f"Ranked free models ({len(models)} total, last refreshed {age_str} ago):"]
-        lines.append(
-            f"  {'#':>3}  {'Model':<52} {'Comp':>5} {'Qual':>5} {'Tput':>5} {'Avail':>5} {'Ctx':>6}"
-        )
+        lines.append(f"  {'#':>3}  {'Model':<52} {'Comp':>5} {'Qual':>5} {'Tput':>5} {'Avail':>5} {'Ctx':>6}")
         lines.append("  " + "-" * 85)
         for i, m in enumerate(models[:limit], 1):
             marker = " ←" if m.id == active_model else "  "

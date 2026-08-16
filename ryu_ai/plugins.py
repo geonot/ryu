@@ -46,7 +46,6 @@ from typing import Any, Callable, Protocol, runtime_checkable
 
 log = logging.getLogger("ryu")
 
-# Keys a tool definition must carry to be accepted by the Anthropic API.
 _REQUIRED_KEYS = ("name", "description", "input_schema")
 
 
@@ -147,7 +146,7 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
     """
     result = PluginLoadResult()
     reserved = set(reserved_names or ())
-    seen: dict[str, str] = {}  # tool name -> module that registered it
+    seen: dict[str, str] = {}
 
     for raw in module_paths or []:
         module_path = str(raw).strip()
@@ -164,17 +163,14 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
         handle_fn = getattr(mod, "handle", None)
         if not callable(tool_def_fn) or not callable(handle_fn):
             result.errors.append(
-                f"plugin '{module_path}': must define module-level callables "
-                "tool_definition() and handle(inp)"
+                f"plugin '{module_path}': must define module-level callables tool_definition() and handle(inp)"
             )
             continue
 
         try:
             raw_def = tool_def_fn()
         except Exception as e:
-            result.errors.append(
-                f"plugin '{module_path}': tool_definition() raised {type(e).__name__}: {e}"
-            )
+            result.errors.append(f"plugin '{module_path}': tool_definition() raised {type(e).__name__}: {e}")
             continue
 
         defn, err = _validate_definition(module_path, raw_def, reserved)
@@ -186,8 +182,7 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
         name = defn["name"]
         if name in seen:
             result.errors.append(
-                f"plugin '{module_path}': tool name '{name}' already registered "
-                f"by plugin '{seen[name]}'"
+                f"plugin '{module_path}': tool name '{name}' already registered by plugin '{seen[name]}'"
             )
             continue
         seen[name] = module_path

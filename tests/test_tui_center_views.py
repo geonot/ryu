@@ -50,22 +50,17 @@ def _current(app) -> str:
     return app.query_one("#center", ContentSwitcher).current
 
 
-# ── tasks open in the main panel ──────────────────────────────────────────────
-
-
 async def _test_task_opens_and_closes(task_project):
     app = tui.RyuTUI()
     async with app.run_test(size=(160, 45)) as pilot:
         await pilot.pause()
         panel = app.query_one("#task-panel", tui.TaskPanel)
 
-        # Open.
         panel.toggle_detail("1")
         await pilot.pause()
         assert _current(app) == "task-view"
         assert app.query_one("#task-view", tui.TaskView).task_id == "1"
 
-        # THE BUG: re-selecting the open task must close it.
         panel.toggle_detail("1")
         await pilot.pause()
         assert _current(app) == "conversation", "re-selecting an open task did not close it"
@@ -89,7 +84,6 @@ async def _test_esc_closes_task_view(task_project):
         assert _current(app) == "conversation"
         assert panel._open_task_id is None
 
-        # Selecting the same row again re-opens (does not toggle shut).
         panel.toggle_detail("1")
         await pilot.pause()
         assert _current(app) == "task-view", "row went dead after Esc"
@@ -105,7 +99,6 @@ async def _test_reselect_while_hidden_reveals(task_project):
 
         panel.toggle_detail("1")
         await pilot.pause()
-        # Switch away without clearing _open_task_id.
         app._show_view("editor")
         await pilot.pause()
 
@@ -157,9 +150,6 @@ async def _test_open_row_is_marked_active(task_project):
         assert not rows["2"].has_class("row-active")
 
 
-# ── settings render in the main pane ──────────────────────────────────────────
-
-
 async def _test_settings_open_toggle_in_center(task_project):
     app = tui.RyuTUI()
     async with app.run_test(size=(160, 45)) as pilot:
@@ -169,7 +159,6 @@ async def _test_settings_open_toggle_in_center(task_project):
         await pilot.pause()
         assert _current(app) == "settings-view", "settings did not open in the center pane"
 
-        # Same key toggles it away (matches ctrl+e for the editor).
         app.action_open_settings()
         await pilot.pause()
         assert _current(app) == "conversation"
@@ -185,10 +174,13 @@ async def _test_all_settings_present(task_project):
 
         view = app.query_one("#settings-view", tui.SettingsView)
         assert set(view.collect()) == {
-            "font_family", "font_size", "right_width", "right_rail",
-            "model", "tool_set",
+            "font_family",
+            "font_size",
+            "right_width",
+            "right_rail",
+            "model",
+            "tool_set",
         }
-        # And each has a real widget backing it.
         view.query_one("#font-family-input")
         view.query_one("#font-size-radio")
         view.query_one("#width-value")
@@ -284,9 +276,6 @@ async def _test_width_clamped_at_bounds(task_project):
         for _ in range(50):
             view._nudge_width(-tui.RyuTUI._RIGHT_STEP)
         assert view._right_width >= tui.RyuTUI._RIGHT_MIN_WIDTH
-
-
-# ── sync wrappers ─────────────────────────────────────────────────────────────
 
 
 def test_task_opens_and_closes(task_project):

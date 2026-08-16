@@ -40,8 +40,6 @@ log = logging.getLogger("ryu.sandbox")
 
 SANDBOX_MODES = ("off", "jail", "docker")
 
-# Secret material no agent has business reading. Checked as path prefixes
-# (dirs) or exact names (files), resolved+expanded before comparison.
 SECRET_READ_DENY_DIRS = (
     "~/.ssh",
     "~/.aws",
@@ -59,8 +57,6 @@ SECRET_READ_DENY_FILES = (
     "~/.claude/.credentials.json",
 )
 
-
-# ── per-tool path extraction ──────────────────────────────────────────────
 
 def _patch_target_paths(patch: str) -> list[str]:
     """Target file paths from unified-diff ``+++`` headers (b/ stripped)."""
@@ -85,8 +81,7 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
         return []
     if name == "multi_file_edit":
         edits = inp.get("edits") or []
-        return [e.get("path") for e in edits
-                if isinstance(e, dict) and e.get("path")]
+        return [e.get("path") for e in edits if isinstance(e, dict) and e.get("path")]
     if name == "apply_patch":
         return _patch_target_paths(inp.get("patch") or "")
     return []
@@ -95,8 +90,7 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
 def read_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call reads. Empty for non-file tools."""
     if name == "multi_file_read":
-        return [f.get("path") for f in (inp.get("files") or [])
-                if isinstance(f, dict) and f.get("path")]
+        return [f.get("path") for f in (inp.get("files") or []) if isinstance(f, dict) and f.get("path")]
     if name == "str_replace_based_edit_tool" and inp.get("command") == "view":
         p = inp.get("path")
         return [p] if p else []
@@ -106,8 +100,6 @@ def read_paths_of(name: str, inp: dict) -> list[str]:
     return []
 
 
-# ── the policy ────────────────────────────────────────────────────────────
-
 @dataclass
 class SandboxPolicy:
     """Mode + allowed write roots + secret read denial."""
@@ -115,10 +107,8 @@ class SandboxPolicy:
     mode: str = "off"
     project_root: Path = field(default_factory=Path.cwd)
     data_root: Path | None = None
-    # Extra write roots from config (e.g. a scratch dir).
     extra_write_roots: list[Path] = field(default_factory=list)
-    # Tier-2/3 knobs
-    network: bool = True            # False ⇒ wrapper blocks network too
+    network: bool = True
     docker_image: str = "python:3.12-slim"
 
     @classmethod
@@ -127,19 +117,16 @@ class SandboxPolicy:
         if mode not in SANDBOX_MODES:
             log.warning("unknown sandbox_mode %r; falling back to off", mode)
             mode = "off"
-        extra = [Path(p).expanduser() for p in
-                 (getattr(config, "sandbox_write_roots", None) or [])]
+        extra = [Path(p).expanduser() for p in (getattr(config, "sandbox_write_roots", None) or [])]
         return cls(
             mode=mode,
             project_root=Path.cwd(),
             data_root=getattr(config, "data_root", None),
             extra_write_roots=extra,
             network=bool(getattr(config, "sandbox_network", True)),
-            docker_image=str(getattr(config, "sandbox_docker_image", "")
-                             or "python:3.12-slim"),
+            docker_image=str(getattr(config, "sandbox_docker_image", "") or "python:3.12-slim"),
         )
 
-    # ── path predicates ───────────────────────────────────────────────
     def _write_roots(self) -> list[Path]:
         roots = [self.project_root.resolve()]
         if self.data_root is not None:
@@ -152,14 +139,11 @@ class SandboxPolicy:
         p = Path(raw).expanduser()
         if not p.is_absolute():
             p = cwd / p
-        # resolve() follows symlinks on existing parts — exactly what we
-        # want: a symlink escaping the jail resolves outside it and fails.
         return p.resolve()
 
     def write_allowed(self, raw: str) -> bool:
         target = self._resolve(raw, self.project_root)
-        return any(target == root or root in target.parents
-                   for root in self._write_roots())
+        return any(target == root or root in target.parents for root in self._write_roots())
 
     def read_allowed(self, raw: str) -> bool:
         target = self._resolve(raw, self.project_root)
@@ -180,12 +164,10 @@ class SandboxPolicy:
                 pass
             if target == deny_file:
                 return False
-        # id_* private keys anywhere under home are secrets regardless of dir
         if target.parent == home / ".ssh":
             return False
         return True
 
-    # ── the exec_tool hook ────────────────────────────────────────────
     def gate(self, name: str, inp: dict) -> str | None:
         """None ⇒ proceed; str ⇒ denial message. No-op unless jailed."""
         if self.mode == "off":
@@ -208,7 +190,6 @@ class SandboxPolicy:
                 )
         return None
 
-    # ── Tier 2: bash wrapping ─────────────────────────────────────────
     def wrap_bash(self, cmd: str, cwd: str | None = None) -> tuple[str, str]:
         """Return ``(wrapped_command, notice)`` for jail/docker modes.
 
@@ -221,7 +202,6 @@ class SandboxPolicy:
         workdir = cwd or str(self.project_root)
         if self.mode == "docker":
             return self._docker_command(cmd, workdir), ""
-        # jail → prefer bwrap (Linux), then sandbox-exec (macOS)
         if shutil.which("bwrap"):
             return self._bwrap_command(cmd, workdir), ""
         if shutil.which("sandbox-exec"):
@@ -235,25 +215,26 @@ class SandboxPolicy:
     def _bwrap_command(self, cmd: str, workdir: str) -> str:
         parts = [
             "bwrap",
-            "--ro-bind", "/", "/",
-            "--dev", "/dev",
-            "--proc", "/proc",
-            "--tmpfs", "/tmp",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
         ]
         for root in self._write_roots():
             if root.exists():
                 parts += ["--bind", str(root), str(root)]
         if not self.network:
             parts += ["--unshare-net"]
-        parts += ["--chdir", workdir, "--die-with-parent",
-                  "/bin/sh", "-c", cmd]
+        parts += ["--chdir", workdir, "--die-with-parent", "/bin/sh", "-c", cmd]
         return " ".join(shlex.quote(p) for p in parts)
 
     def _seatbelt_profile(self) -> str:
-        allows = "\n".join(
-            f'(allow file-write* (subpath "{root}"))'
-            for root in self._write_roots()
-        )
+        allows = "\n".join(f'(allow file-write* (subpath "{root}"))' for root in self._write_roots())
         net = "" if self.network else "(deny network*)"
         return (
             "(version 1)\n(allow default)\n"
@@ -267,17 +248,19 @@ class SandboxPolicy:
     def _seatbelt_command(self, cmd: str, workdir: str) -> str:
         profile = self._seatbelt_profile()
         return (
-            f"sandbox-exec -p {shlex.quote(profile)} "
-            f"/bin/sh -c {shlex.quote(f'cd {shlex.quote(workdir)} && ' + cmd)}"
+            f"sandbox-exec -p {shlex.quote(profile)} /bin/sh -c {shlex.quote(f'cd {shlex.quote(workdir)} && ' + cmd)}"
         )
 
-    # ── Tier 3: docker ────────────────────────────────────────────────
     def _docker_command(self, cmd: str, workdir: str) -> str:
         proj = str(self.project_root.resolve())
         parts = [
-            "docker", "run", "--rm",
-            "-v", f"{proj}:{proj}",
-            "-w", workdir if workdir.startswith(proj) else proj,
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{proj}:{proj}",
+            "-w",
+            workdir if workdir.startswith(proj) else proj,
         ]
         if self.data_root is not None:
             dr = str(Path(self.data_root).resolve())
@@ -288,7 +271,6 @@ class SandboxPolicy:
         parts += [self.docker_image, "/bin/sh", "-c", cmd]
         return " ".join(shlex.quote(p) for p in parts)
 
-    # ── introspection for /sandbox ────────────────────────────────────
     def describe(self) -> str:
         mode_desc = {
             "off": "no confinement (full permissive — the default)",
@@ -310,8 +292,7 @@ class SandboxPolicy:
             elif shutil.which("sandbox-exec"):
                 lines += ["Shell confinement: sandbox-exec (seatbelt)"]
             else:
-                lines += ["Shell confinement: NONE — install bubblewrap; "
-                          "file-tool jail only"]
+                lines += ["Shell confinement: NONE — install bubblewrap; file-tool jail only"]
         if self.mode == "docker":
             lines += [f"Image: {self.docker_image}"]
         return "\n".join(lines)

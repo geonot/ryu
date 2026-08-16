@@ -18,8 +18,6 @@ def _names(sel):
     return {t["name"] for t in sel}
 
 
-# ── groups ────────────────────────────────────────────────────────────────────
-
 def test_groups_cover_every_tool_exactly_once():
     """Complete, disjoint cover: a new tool cannot be silently left ungrouped,
     and no tool can be claimed by two groups."""
@@ -28,19 +26,24 @@ def test_groups_cover_every_tool_exactly_once():
         for tool in members:
             assert tool not in seen, f"{tool} in both {seen[tool]} and {group}"
             seen[tool] = group
-    assert set(seen) == ALL_NAMES, (
-        f"ungrouped: {ALL_NAMES - set(seen)}; unknown: {set(seen) - ALL_NAMES}"
-    )
+    assert set(seen) == ALL_NAMES, f"ungrouped: {ALL_NAMES - set(seen)}; unknown: {set(seen) - ALL_NAMES}"
 
 
 def test_every_group_has_a_description():
     assert set(toolsets.GROUPS) == set(toolsets.GROUP_DESCRIPTIONS)
 
 
-@pytest.mark.parametrize("ref,expected", [
-    ("+edit", "edit"), ("group:edit", "edit"), ("GROUP:Edit", "edit"),
-    ("+task-s", "task_s"), ("bash", None), ("", None),
-])
+@pytest.mark.parametrize(
+    "ref,expected",
+    [
+        ("+edit", "edit"),
+        ("group:edit", "edit"),
+        ("GROUP:Edit", "edit"),
+        ("+task-s", "task_s"),
+        ("bash", None),
+        ("", None),
+    ],
+)
 def test_parse_group_ref(ref, expected):
     assert toolsets.parse_group_ref(ref) == expected
 
@@ -67,7 +70,7 @@ def test_expand_reports_unknown_group_and_does_not_leak_it_as_a_tool():
     out = toolsets.expand(["+edti", "bash"], warns)
     assert out == {"bash"}
     assert warns and "unknown group" in warns[0]
-    assert "+edit" in warns[0]  # did-you-mean
+    assert "+edit" in warns[0]
 
 
 def test_group_expansion_is_flat():
@@ -76,8 +79,6 @@ def test_group_expansion_is_flat():
         for tool in members:
             assert toolsets.parse_group_ref(tool) is None, f"{group} nests {tool}"
 
-
-# ── groups compose sets ───────────────────────────────────────────────────────
 
 def test_set_can_mix_groups_and_individual_tools():
     sel, warns = toolsets.resolve("m", TOOLS, {"m": ["+project", "bash", "memory"]})
@@ -115,10 +116,7 @@ def test_capabilities_reflect_unpacked_tools_only():
     caps = lambda sel: {capability_of(t["name"]) for t in sel}  # noqa: E731
     assert "write" not in caps(base)
     assert "write" in caps(with_edit)
-    # and nothing beyond what the group's members actually carry
-    assert caps(with_edit) - caps(base) <= {
-        capability_of(n) for n in toolsets.GROUPS["edit"]
-    }
+    assert caps(with_edit) - caps(base) <= {capability_of(n) for n in toolsets.GROUPS["edit"]}
 
 
 def test_group_reference_in_a_set_never_survives_resolution():
@@ -129,8 +127,6 @@ def test_group_reference_in_a_set_never_survives_resolution():
             assert toolsets.parse_group_ref(t["name"]) is None
 
 
-# ── membership ────────────────────────────────────────────────────────────────
-
 def test_every_builtin_set_references_real_tools():
     """A set naming a tool that does not exist is a typo that must not ship."""
     for name in ("min", "coding", "orchestrator"):
@@ -140,8 +136,6 @@ def test_every_builtin_set_references_real_tools():
 
 def test_sets_are_ordered_by_capability():
     assert toolsets.expand(toolsets.MINIMAL) < toolsets.expand(toolsets.CODING)
-    # ORCHESTRATOR is deliberately NOT a superset of CODING: a coordinator
-    # reads/plans/delegates and does not do direct multi-file editing.
     orch = toolsets.expand(toolsets.ORCHESTRATOR)
     assert "multi_file_edit" not in orch
     assert "agent_dispatch" in orch
@@ -153,7 +147,6 @@ def test_minimal_is_selected_by_session_breadth_not_call_volume():
     members = toolsets.expand(toolsets.MINIMAL)
     assert "save" in members
     assert "file_overview" in members
-    # A core set that cannot commit or inspect structure is not a core set.
     assert {"bash", "str_replace_based_edit_tool", "multi_file_edit"} <= members
 
 
@@ -197,7 +190,6 @@ def test_complete_is_curated_not_max():
     """A preset identical to `max` would not justify existing."""
     complete = _names(toolsets.resolve("complete", TOOLS)[0])
     assert complete < ALL_NAMES
-    # Excluded on purpose: rewrites the system prompt / never called / retiring.
     assert not ({"set_system", "get_user_input", "update_metadata"} & complete)
 
 
@@ -212,14 +204,22 @@ def test_every_set_is_meaningfully_smaller_than_max():
         assert saved >= 15, f"{name} saves only {saved}% — it does not earn its existence"
 
 
-# ── resolution ────────────────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("alias,expected", [
-    ("minimal", "min"), ("core", "min"), ("MIN", "min"),
-    ("all", "max"), ("full", "max"), ("read-only", "readonly"),
-    ("default", "standard"), ("leader", "orchestrator"),
-    ("std", "standard"), ("ryu", "meta"), ("harness", "meta"),
-])
+@pytest.mark.parametrize(
+    "alias,expected",
+    [
+        ("minimal", "min"),
+        ("core", "min"),
+        ("MIN", "min"),
+        ("all", "max"),
+        ("full", "max"),
+        ("read-only", "readonly"),
+        ("default", "standard"),
+        ("leader", "orchestrator"),
+        ("std", "standard"),
+        ("ryu", "meta"),
+        ("harness", "meta"),
+    ],
+)
 def test_aliases_resolve(alias, expected):
     assert toolsets.canonical(alias) == expected
 
@@ -237,7 +237,7 @@ def test_readonly_is_derived_from_permission_capabilities():
     sel, _ = toolsets.resolve("readonly", TOOLS)
     for name in _names(sel):
         if name == "str_replace_based_edit_tool":
-            continue  # admitted for its `view` command
+            continue
         assert TOOL_CAPABILITIES.get(name) == "read", name
     assert "multi_file_edit" not in _names(sel)
 
@@ -289,8 +289,6 @@ def test_plugin_tools_are_always_protected():
     assert "my_plugin" in _names(sel)
 
 
-# ── custom sets ───────────────────────────────────────────────────────────────
-
 def test_custom_set_as_list():
     sel, _ = toolsets.resolve("tiny", TOOLS, {"tiny": ["bash", "multi_file_read"]})
     assert _names(sel) == {"bash", "multi_file_read"}
@@ -311,8 +309,6 @@ def test_custom_set_cycle_does_not_hang():
     assert "bash" in _names(sel)
 
 
-# ── config wiring ─────────────────────────────────────────────────────────────
-
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -331,7 +327,6 @@ def test_config_applies_tool_set_from_yaml(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     cfg = Config.load(project_config_path=tmp_path / "absent.yml")
     assert len(cfg.tools) == len(toolsets.expand(toolsets.MINIMAL))
-    # all_tools keeps the full registry so the choice is reversible.
     assert len(cfg.all_tools) == len(TOOLS)
 
 
@@ -361,8 +356,6 @@ def test_is_field_default_distinguishes_set_from_unset():
     cfg.model = "something-else"
     assert not cfg.is_field_default("model")
 
-
-# ── packages carry a tool set ─────────────────────────────────────────────────
 
 def test_free_and_local_packages_ship_a_small_tool_set():
     """Picking a cheap/uncached model must pick a small surface automatically —
@@ -400,14 +393,10 @@ def test_applying_a_package_switches_the_tool_set():
     out = ryu._apply_package(Package(name="tiny", tool_set="min"))
     assert "tool_set" in out
     assert len(ryu.config.tools) == len(toolsets.expand(toolsets.MINIMAL))
-    # Reversible, because all_tools kept the master registry.
     ryu._apply_package(Package(name="big", tool_set="complete"))
     assert len(ryu.config.tools) > len(toolsets.expand(toolsets.MINIMAL))
-    # And the executor's name→def index tracked the change.
     assert ryu.tool_executor._get_tool_def("agent_dispatch") is not None
 
-
-# ── documentation stays in sync ───────────────────────────────────────────────
 
 def test_readme_group_sizes_match_code():
     """Hand-written counts in README have drifted twice. Pin them."""
@@ -433,15 +422,11 @@ def test_readme_set_sizes_match_code():
         r"\s*\|\s*(\d+) \|",
         md,
     )
-    assert {r[0] for r in rows} == set(toolsets._STATIC_SETS), (
-        "README set table must document every built-in set"
-    )
+    assert {r[0] for r in rows} == set(toolsets._STATIC_SETS), "README set table must document every built-in set"
     for name, count in rows:
         actual, _ = toolsets.size_of(name, TOOLS)
         assert actual == int(count), f"{name}: README says {count}, code has {actual}"
 
-
-# ── TUI defaults ──────────────────────────────────────────────────────────────
 
 def test_tui_default_model_is_opus():
     import tui as tui_mod

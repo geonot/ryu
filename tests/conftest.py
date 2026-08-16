@@ -39,9 +39,7 @@ class FakeBackend(Backend):
         system: str | None = None,
         tools_override: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        self.calls.append(
-            {"messages": messages, "system": system, "tools_override": tools_override}
-        )
+        self.calls.append({"messages": messages, "system": system, "tools_override": tools_override})
         if self.responses:
             return self.responses.pop(0)
         return {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}

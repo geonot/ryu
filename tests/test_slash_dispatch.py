@@ -42,9 +42,6 @@ def ryu(base_config, chdir_tmp) -> Ryu:
     return r
 
 
-# ── dispatch never raises ─────────────────────────────────────────────────
-
-
 def test_unknown_command_returns_repair_not_none(ryu):
     """An unknown slash must not silently fall through to the model as chat."""
     out = ryu.handle_slash_command("/thin")
@@ -56,43 +53,43 @@ def test_non_slash_returns_none(ryu):
     assert ryu.handle_slash_command("hello there") is None
 
 
-@pytest.mark.parametrize("line", [
-    "/help",
-    "/help free",
-    "/help frontier",
-    "/help all",
-    "/status",
-    "/context",
-    "/context budget",
-    "/think",
-    "/think high",
-    "/think off",
-    "/cost",
-    "/cost rate",
-    "/trace",
-    "/trace on",
-    "/trace off",
-    "/danger",
-    "/backend",
-    "/backends",
-    "/backend list",
-    "/provider list",
-    "/provider moonshot",
-    "/provider kimi",
-    "/route",
-    "/package",
-    "/packages",
-    "/project",
-    "/memory",
-    "/session",
-    "/sessions",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/help",
+        "/help free",
+        "/help frontier",
+        "/help all",
+        "/status",
+        "/context",
+        "/context budget",
+        "/think",
+        "/think high",
+        "/think off",
+        "/cost",
+        "/cost rate",
+        "/trace",
+        "/trace on",
+        "/trace off",
+        "/danger",
+        "/backend",
+        "/backends",
+        "/backend list",
+        "/provider list",
+        "/provider moonshot",
+        "/provider kimi",
+        "/route",
+        "/package",
+        "/packages",
+        "/project",
+        "/memory",
+        "/session",
+        "/sessions",
+    ],
+)
 def test_read_only_commands_return_text(ryu, line):
     out = ryu.handle_slash_command(line)
     assert isinstance(out, str) and out.strip(), f"{line} returned {out!r}"
-
-
-# ── consolidation behaviour ───────────────────────────────────────────────
 
 
 def test_help_is_generated_from_registry(ryu):
@@ -139,7 +136,7 @@ def test_think_sets_reasoning_effort_and_budget(ryu):
 def test_think_numeric_argument_maps_to_nearest_level(ryu):
     out = ryu.handle_slash_command("/think 9000")
     assert ryu.config.thinking_budget_tokens == 9000
-    assert ryu.config.reasoning_effort == "medium"  # nearest of 8k/24k
+    assert ryu.config.reasoning_effort == "medium"
     assert "9,000" in out
 
 
@@ -255,7 +252,7 @@ def test_ensemble_without_prompt_shows_usage(ryu):
 
 
 def test_memory_set_get_delete_round_trip(ryu):
-    ryu._build_system_prompt = lambda: None  # avoid template machinery
+    ryu._build_system_prompt = lambda: None
     ryu.handle_slash_command("/memory set k=v")
     assert "v" in ryu.handle_slash_command("/memory get k")
     ryu.handle_slash_command("/memory delete k")
@@ -267,9 +264,6 @@ def test_cost_reset_zeroes_the_counter(ryu):
     out = ryu.handle_slash_command("/cost reset")
     assert "1.25" in out
     assert ryu.session_cost == 0.0
-
-
-# ── model / fable ─────────────────────────────────────────────────────────
 
 
 def test_fable_alias_exists_on_every_anthropic_backend():
@@ -313,9 +307,6 @@ def test_cheap_packages_are_registered():
         assert name in DEFAULT_PACKAGES, f"missing package '{name}'"
 
 
-# ── namespace-collision repair ────────────────────────────────────────────
-
-
 def test_model_with_a_backend_name_switches_backend_not_model(ryu):
     """`/model claude-code` names a backend. Repair it, don't store garbage.
 
@@ -343,7 +334,6 @@ def test_model_with_the_active_backend_name_explains_without_churning(ryu):
     ryu._cmd_backend = lambda a: calls.append(a) or "switched"
     ryu.api = FakeBackend()
     ryu.config.packages = {}
-    # Force the active backend to look like a real one for this assertion.
     type(ryu.api).backend_name = property(lambda self: "claude-code")
     try:
         out = ryu.handle_slash_command("/model claude-code")
@@ -356,9 +346,7 @@ def test_model_with_the_active_backend_name_explains_without_churning(ryu):
 def test_model_with_a_package_name_activates_the_package(ryu):
     from ryu_ai.config import DEFAULT_PACKAGES, Package
 
-    ryu.config.packages = {
-        n: Package.from_dict(n, d) for n, d in DEFAULT_PACKAGES.items()
-    }
+    ryu.config.packages = {n: Package.from_dict(n, d) for n, d in DEFAULT_PACKAGES.items()}
     calls = []
     ryu._cmd_package = lambda a: calls.append(a) or f"Activated {a}"
     out = ryu.handle_slash_command("/model kimi")
@@ -393,13 +381,11 @@ def test_backend_then_model_is_the_canonical_two_step(ryu):
 def test_model_setting_resolves_fable_alias(ryu):
     ryu.api = FakeBackend()
     from ryu_ai.config import MODEL_ALIASES
+
     MODEL_ALIASES["fake"] = {"fable": "claude-fable-5"}
     out = ryu.handle_slash_command("/model fable")
     assert ryu.config.model == "claude-fable-5"
     assert "fable" in out
-
-
-# ── provider table integrity ──────────────────────────────────────────────
 
 
 def test_every_provider_has_an_endpoint_and_default_model():
@@ -434,5 +420,4 @@ def test_resolve_model_expands_provider_alias():
     assert moonshot.name == "moonshot"
     assert resolve_model(moonshot, "k2") == "kimi-k2-0905-preview"
     assert resolve_model(moonshot, "") == moonshot.default_model
-    # unknown model strings pass through untouched
     assert resolve_model(moonshot, "some-new-model") == "some-new-model"

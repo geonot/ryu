@@ -57,7 +57,6 @@ from .agent_templates import format_template_table, get_template
 
 log = logging.getLogger("ryu")
 
-# Tools a subagent may use directly (no context/session-mutating tools).
 SUBAGENT_BASE_TOOLS = {
     "bash",
     "str_replace_based_edit_tool",
@@ -71,8 +70,6 @@ SUBAGENT_BASE_TOOLS = {
     "test",
 }
 
-# Orchestration tools — routed through AgentOrchestrator.handle_tool, never
-# through the leader's ToolExecutor handlers (caller context matters).
 AGENT_TOOL_NAMES = {
     "agent_create",
     "agent_templates",
@@ -87,21 +84,12 @@ AGENT_TOOL_NAMES = {
     "drive_close",
 }
 
-# Supervised auto-drive unit tools — a coordinator privilege. The leader (and
-# leader-tier subagents) may spawn a background Driver↔Worker unit, poll its
-# progress, and close it out. Ordinary workers are denied these to keep the
-# delegation tree legible and bounded.
 DRIVE_TOOL_NAMES = {
     "drive_start",
     "drive_status",
     "drive_close",
 }
 
-# Tools a *leader-tier* subagent may use: the full base toolset plus the
-# context/session-mutating tools that ordinary workers are denied.  Leaders
-# are long-lived coordinators, so they get observability + orchestration
-# regardless of depth.  They still cannot touch the human-only or
-# process-restarting tools (get_user_input, upgrade, finish, set_system).
 LEADER_EXTRA_TOOLS = {
     "task_create",
     "task_list",
@@ -164,11 +152,11 @@ class DriveUnit:
 
     id: str
     goal: str
-    status: str = "running"          # running|achieved|unreachable|max_rounds|failed|closed
+    status: str = "running"
     rounds: int = 0
     max_rounds: int = 40
-    owner_id: str | None = None      # leader=None, or a leader-tier subagent id
-    outbox: list[str] = field(default_factory=list)   # Driver→leader pushed reports
+    owner_id: str | None = None
+    outbox: list[str] = field(default_factory=list)
     last_driver: str = ""
     last_worker: str = ""
     error: str = ""
@@ -198,8 +186,6 @@ class AdvisoryBoard:
         text = " ".join((text or "").split())[:240]
         source = (source or "?").strip()[:24]
         with self._lock:
-            # Collapse an immediate duplicate from the same source (idempotent
-            # re-posts shouldn't grow the board).
             if self._items and self._items[-1]["from"] == source and self._items[-1]["text"] == text:
                 return dict(self._items[-1])
             self._seq += 1
@@ -249,9 +235,8 @@ def _write_paths_of(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
             return sorted({e.get("path") for e in tool_input.get("edits", []) if e.get("path")})
         elif tool_name == "apply_patch":
             import re as _re
+
             patch = tool_input.get("patch") or ""
-            # Capture the raw target first so deletion hunks (+++ /dev/null)
-            # can be filtered before prefix-stripping eats the leading slash.
             raw = _re.findall(r"^\+\+\+ (\S+)", patch, _re.MULTILINE)
             out = set()
             for f in raw:
@@ -276,7 +261,7 @@ class FileClaimRegistry:
     """
 
     def __init__(self) -> None:
-        self._claims: dict[str, str] = {}  # normalized path -> agent label
+        self._claims: dict[str, str] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -359,19 +344,13 @@ class AgentOrchestrator:
         self._lock = threading.RLock()
         self._cost_lock = threading.Lock()
         self._next_id = 1
-        # Shared cross-agent situational-awareness bulletin (see AdvisoryBoard).
         self.advisories = AdvisoryBoard()
-        # Advisory write-claim tracking across concurrently running agents.
         self.file_claims = FileClaimRegistry()
-        # Supervised background auto-drive units (see DriveUnit / drive_* tools).
         self.drives: dict[str, DriveUnit] = {}
         self._drive_threads: dict[str, threading.Thread] = {}
         self._next_drive_id = 1
-        # UI hook: called with {"event": str, "agent_id": str} on transitions.
-        # Invoked from worker threads — bridge appropriately (call_from_thread).
         self.on_event: Callable[[dict[str, Any]], None] | None = None
 
-    # ── public observability ──────────────────────────────────────────
     def snapshot(self) -> list[dict[str, Any]]:
         """Thread-safe lightweight view of all agents for UI panels."""
         with self._lock:
@@ -404,7 +383,6 @@ class AgentOrchestrator:
         )
         return header + format_transcript(sub.messages)
 
-    # ── tool entry point (leader AND subagents route here) ────────────
     def handle_tool(self, name: str, inp: dict[str, Any], caller_id: str | None = None) -> str:
         """Execute an agent_* tool on behalf of the leader (caller_id=None)
         or a subagent (caller_id=<its id>, enabling recursive delegation)."""
@@ -432,25 +410,19 @@ class AgentOrchestrator:
             if name == "drive_close":
                 return self._t_drive_close(inp)
             return f"Error: Unknown agent tool '{name}'"
-        except Exception as e:  # never let orchestration kill the main loop
+        except Exception as e:
             log.exception("agent tool %s failed", name)
             return f"Error executing {name}: {e}"
 
-    # ── tool implementations ──────────────────────────────────────────
     def _t_create(self, inp: dict, caller_id: str | None) -> str:
         name = (inp.get("name") or "").strip()
         system_prompt = (inp.get("system_prompt") or "").strip()
         leader = bool(inp.get("leader", False))
-        # Templated agents: `template` seeds name/prompt/tier from a named,
-        # battle-tested definition; explicit fields override template values.
         template_name = (inp.get("template") or "").strip()
         if template_name:
             tpl = get_template(template_name)
             if tpl is None:
-                return (
-                    f"Error: unknown template '{template_name}'.\n"
-                    + format_template_table()
-                )
+                return f"Error: unknown template '{template_name}'.\n" + format_template_table()
             name = name or tpl.name
             system_prompt = system_prompt or tpl.system_prompt
             if "leader" not in inp:
@@ -458,7 +430,7 @@ class AgentOrchestrator:
         if not name:
             return "Error: No name provided"
         if not system_prompt:
-            return "Error: No system_prompt provided (or pass template: \"<name>\")"
+            return 'Error: No system_prompt provided (or pass template: "<name>")'
         depth = 1
         if caller_id:
             with self._lock:
@@ -470,20 +442,21 @@ class AgentOrchestrator:
             agent_id = f"a{self._next_id}"
             self._next_id += 1
             sub = SubAgent(
-                id=agent_id, name=name, system_prompt=system_prompt,
-                parent_id=caller_id, depth=depth, leader=leader,
+                id=agent_id,
+                name=name,
+                system_prompt=system_prompt,
+                parent_id=caller_id,
+                depth=depth,
+                leader=leader,
             )
             self.agents[agent_id] = sub
         self._notify("create", sub)
-        # Recursion is depth-bounded for everyone — leader tier grants a
-        # broader toolset, not an unbounded delegation chain. A leader at the
-        # depth cap must do its remaining coordination without new children.
         can_recurse = depth < self.max_depth
         recurse = " It may delegate further (agent_create/agent_dispatch)." if can_recurse else ""
         tier = "leader-tier coordinator" if leader else f"worker (depth {depth})"
         return (
             f"Created agent {agent_id} '{name}' — {tier}.{recurse}\n"
-            f"Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: \"{agent_id}\", task: \"...\"}}]}}"
+            f'Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: "{agent_id}", task: "..."}}]}}'
         )
 
     def _t_dispatch(self, inp: dict, caller_id: str | None) -> str:
@@ -492,7 +465,6 @@ class AgentOrchestrator:
             return "Error: No dispatches provided"
         parallel = inp.get("parallel", True)
 
-        # Validate everything up front — fail fast before any work starts.
         jobs: list[tuple[SubAgent, str]] = []
         for d in dispatches:
             agent_id = (d.get("agent_id") or "").strip()
@@ -509,10 +481,6 @@ class AgentOrchestrator:
                 return "Error: an agent cannot dispatch to itself"
             jobs.append((sub, task))
 
-        # Per-batch wall-clock ceiling — deliberately short (default 60s) so
-        # a dispatch never holds the leader's turn hostage. On timeout the
-        # batch goes async: finished agents report, stragglers keep running
-        # in background threads and are collected via agent_get/agent_send.
         timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 60.0) or 0) or None
         if len(jobs) == 1 or not parallel:
             results = [self._run(sub, task) for sub, task in jobs]
@@ -532,18 +500,14 @@ class AgentOrchestrator:
                     results.append(
                         f"[async] agent {sub.id} still running at the {timeout:.0f}s "
                         "dispatch ceiling — it continues in the background. Poll "
-                        f"agent_list / agent_get {{agent_id: \"{sub.id}\"}}, or "
+                        f'agent_list / agent_get {{agent_id: "{sub.id}"}}, or '
                         "agent_send once it is idle to collect its report."
                     )
             pool.shutdown(wait=False, cancel_futures=False)
 
-        # Aggregate: the leader receives ALL subtask outcomes in one response
-        # so it can clarify, re-dispatch, or mark work complete.
         sections = []
         for (sub, _task), result in zip(jobs, results, strict=True):
-            sections.append(
-                f"=== agent {sub.id} '{sub.name}' — {sub.status.value} ===\n{result}"
-            )
+            sections.append(f"=== agent {sub.id} '{sub.name}' — {sub.status.value} ===\n{result}")
         footer = (
             "\n--- all dispatches complete ---\n"
             "Review the results above. Use agent_send to clarify with a specific "
@@ -574,8 +538,6 @@ class AgentOrchestrator:
                 f"Error: Agent {agent_id} is busy (running). Try again after it "
                 "finishes, or post an `advisory` to reach it asynchronously."
             )
-        # Attribute peer/leader messages so the receiver knows the sender and
-        # that a reply is expected back through the same channel.
         if caller_id:
             sender = self._source_label(caller_id)
             framed = (
@@ -584,8 +546,7 @@ class AgentOrchestrator:
             )
         else:
             framed = (
-                f"[Message from your leader]\n{message}\n\n"
-                "Reply with your response; it will be returned to the leader."
+                f"[Message from your leader]\n{message}\n\nReply with your response; it will be returned to the leader."
             )
         return self._run(sub, framed)
 
@@ -598,12 +559,9 @@ class AgentOrchestrator:
         created = self._t_create({"template": template_name}, caller_id)
         if created.startswith("Error"):
             return created
-        # Recover the id from the registry rather than parsing prose.
         with self._lock:
             agent_id = f"a{self._next_id - 1}"
-        return self._t_dispatch(
-            {"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id
-        )
+        return self._t_dispatch({"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id)
 
     def _t_list(self) -> str:
         snap = self.snapshot()
@@ -612,16 +570,12 @@ class AgentOrchestrator:
         lines = ["ID    TIER     STATUS    NAME                  PARENT"]
         for a in snap:
             tier = "leader" if a.get("leader") else f"d{a['depth']}"
-            lines.append(
-                f"{a['id']:<5} {tier:<8} {a['status']:<9} {a['name'][:20]:<21} {a['parent_id'] or '-'}"
-            )
+            lines.append(f"{a['id']:<5} {tier:<8} {a['status']:<9} {a['name'][:20]:<21} {a['parent_id'] or '-'}")
         return "\n".join(lines)
 
-    # ── advisory board (cross-agent situational awareness) ────────────
     def _t_advisory(self, inp: dict, caller_id: str | None) -> str:
         text = (inp.get("text") or inp.get("message") or "").strip()
         if not text:
-            # No text → treat as a read of the current board.
             digest = self.advisories.digest(max_items=12, max_chars=1200)
             return digest or "Advisory board is empty."
         source = self._source_label(caller_id)
@@ -655,7 +609,6 @@ class AgentOrchestrator:
             return f"Error: Unknown agent '{agent_id}'"
         return self.get_transcript(agent_id)[-6000:]
 
-    # ── supervised auto-drive units ───────────────────────────────────
     def _t_drive_start(self, inp: dict, caller_id: str | None) -> str:
         goal = (inp.get("goal") or "").strip()
         if not goal:
@@ -669,7 +622,10 @@ class AgentOrchestrator:
             drive_id = f"d{self._next_drive_id}"
             self._next_drive_id += 1
             unit = DriveUnit(
-                id=drive_id, goal=goal, max_rounds=max_rounds, owner_id=caller_id,
+                id=drive_id,
+                goal=goal,
+                max_rounds=max_rounds,
+                owner_id=caller_id,
             )
             self.drives[drive_id] = unit
 
@@ -691,12 +647,14 @@ class AgentOrchestrator:
                 self._notify("drive", None)
 
             try:
-                transcript_path = (
-                    Path.cwd() / ".ryu" / "autodrive" / f"{drive_id}.md"
-                )
+                transcript_path = Path.cwd() / ".ryu" / "autodrive" / f"{drive_id}.md"
                 result = run_auto_drive(
-                    self.agent, goal, max_rounds=max_rounds, use_tools=True,
-                    on_turn=_on_turn, on_report=_on_report,
+                    self.agent,
+                    goal,
+                    max_rounds=max_rounds,
+                    use_tools=True,
+                    on_turn=_on_turn,
+                    on_report=_on_report,
                     transcript_path=transcript_path,
                 )
                 unit.status = result.status
@@ -709,14 +667,12 @@ class AgentOrchestrator:
                 unit.error = str(e)
             finally:
                 unit.updated_at = _now()
-                # Surface terminal state on the shared advisory board so the
-                # leader (and peers) learn of completion without polling.
                 try:
                     self.advisories.post(
                         f"drive:{unit.id}",
                         f"drive unit {unit.id} finished — {unit.status} after "
                         f"{unit.rounds} rounds; {len(unit.outbox)} report(s) pushed. "
-                        f"Collect with drive_close {{drive_id: \"{unit.id}\"}}.",
+                        f'Collect with drive_close {{drive_id: "{unit.id}"}}.',
                     )
                 except Exception:
                     log.debug("advisory post for drive %s failed", unit.id, exc_info=True)
@@ -731,23 +687,20 @@ class AgentOrchestrator:
             f"Started drive unit {drive_id} (background, up to {max_rounds} rounds).\n"
             f"Goal: {goal[:200]}\n"
             "It runs a Driver directing a Worker autonomously. Poll with "
-            f"drive_status {{drive_id: \"{drive_id}\"}} to see progress and any "
+            f'drive_status {{drive_id: "{drive_id}"}} to see progress and any '
             "pushed reports; drive_close to terminate and collect the summary."
         )
 
     def _t_drive_status(self, inp: dict) -> str:
         drive_id = (inp.get("drive_id") or "").strip()
         if not drive_id:
-            # No id → summarize all units.
             with self._lock:
                 units = list(self.drives.values())
             if not units:
-                return "No drive units. Start one with drive_start {goal: \"…\"}."
+                return 'No drive units. Start one with drive_start {goal: "…"}.'
             lines = ["ID    STATUS       ROUNDS  REPORTS  GOAL"]
             for u in units:
-                lines.append(
-                    f"{u.id:<5} {u.status:<12} {u.rounds:<7} {len(u.outbox):<8} {u.goal[:40]}"
-                )
+                lines.append(f"{u.id:<5} {u.status:<12} {u.rounds:<7} {len(u.outbox):<8} {u.goal[:40]}")
             return "\n".join(lines)
 
         with self._lock:
@@ -755,7 +708,6 @@ class AgentOrchestrator:
         if unit is None:
             return f"Error: Unknown drive unit '{drive_id}'"
 
-        # Optional bounded wait so the leader can block briefly for completion.
         wait = inp.get("wait")
         if wait:
             try:
@@ -779,10 +731,7 @@ class AgentOrchestrator:
         if unit.last_driver:
             lines.append(f"latest driver: {unit.last_driver[:600]}")
         if not done:
-            lines.append(
-                "(still running — call drive_status again, add wait:N to block, "
-                "or drive_close to stop it)"
-            )
+            lines.append("(still running — call drive_status again, add wait:N to block, or drive_close to stop it)")
         return "\n".join(lines)
 
     def _t_drive_close(self, inp: dict) -> str:
@@ -795,13 +744,9 @@ class AgentOrchestrator:
         if unit is None:
             return f"Error: Unknown drive unit '{drive_id}'"
 
-        # Cooperative close: the loop runs in a daemon thread we cannot forcibly
-        # kill, but marking it closed stops us reporting it as live and lets the
-        # leader move on. Best-effort short join to collect a final state.
         if t is not None and t.is_alive():
             t.join(timeout=2.0)
         if unit.status == "running":
-            # Thread still alive after the grace join: detach and mark closed.
             unit.status = "closed"
             unit.updated_at = _now()
         reports = "\n".join(f"  • {r}" for r in unit.outbox) or "  (none)"
@@ -813,7 +758,6 @@ class AgentOrchestrator:
             f"final driver message: {unit.last_driver[:800]}"
         )
 
-    # ── subagent execution loop ───────────────────────────────────────
     def _run(self, sub: SubAgent, user_text: str) -> str:
         with self._lock:
             if sub.status is AgentStatus.RUNNING:
@@ -861,7 +805,6 @@ class AgentOrchestrator:
             stop = resp.get("stop_reason")
             if not tool_uses or stop in ("end_turn", "stop_sequence"):
                 if tool_uses:
-                    # Model stopped mid-tool-call — strip orphans for validity.
                     sub.messages[-1] = {
                         "role": "assistant",
                         "content": [b for b in content if b.get("type") != "tool_use"]
@@ -876,19 +819,12 @@ class AgentOrchestrator:
                 if name in AGENT_TOOL_NAMES:
                     out = self.handle_tool(name, tinp, caller_id=sub.id)
                 else:
-                    # Claim write targets before executing so concurrent peers
-                    # editing the same file get a loud, actionable warning
-                    # instead of silent last-write-wins corruption.
                     write_paths = _write_paths_of(name, tinp)
-                    conflicts = (
-                        self.file_claims.claim(f"{sub.id}:{sub.name[:16]}", write_paths)
-                        if write_paths else []
-                    )
+                    conflicts = self.file_claims.claim(f"{sub.id}:{sub.name[:16]}", write_paths) if write_paths else []
                     out = self.agent.tool_executor.exec_tool(tu)
                     if conflicts:
                         out = (
-                            (out or "")
-                            + "\n\n[WRITE-CONFLICT WARNING] Files also claimed by a "
+                            (out or "") + "\n\n[WRITE-CONFLICT WARNING] Files also claimed by a "
                             "concurrently running agent: "
                             + "; ".join(conflicts)
                             + ". Verify your change was not overwritten (re-read the "
@@ -896,30 +832,25 @@ class AgentOrchestrator:
                         )
                 if isinstance(out, _control_result_cls()):
                     out = "(control signal suppressed — not available to subagents)"
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tu.get("id"),
-                    "content": out if out else f"{name} completed successfully.",
-                })
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tu.get("id"),
+                        "content": out if out else f"{name} completed successfully.",
+                    }
+                )
             sub.messages.append({"role": "user", "content": tool_results})
 
         return (last_text + "\n[agent halted: iteration cap reached]").strip()
 
-    # ── helpers ───────────────────────────────────────────────────────
     def _tools_for(self, sub: SubAgent) -> list[dict[str, Any]]:
         allowed = set(SUBAGENT_BASE_TOOLS)
-        # Everyone can post advisories — it's the shared-awareness primitive.
         allowed.add("advisory")
         if sub.leader:
-            # Leaders coordinate: planning/observability always; orchestration
-            # (delegation + drives) only below the depth cap — leader tier is
-            # a toolset grant, not an exemption from the recursion bound.
             allowed |= LEADER_EXTRA_TOOLS
             if sub.depth < self.max_depth:
                 allowed |= AGENT_TOOL_NAMES
         elif sub.depth < self.max_depth:
-            # Ordinary workers get peer messaging + recursive delegation, but
-            # NOT the supervised drive-unit tools (a coordinator privilege).
             allowed |= AGENT_TOOL_NAMES - DRIVE_TOOL_NAMES
         return [t for t in self.agent.config.tools if t.get("name") in allowed]
 
@@ -944,7 +875,6 @@ class AgentOrchestrator:
             "`advisory` so peers don't misread the churn; check incoming advisories "
             "below before assuming something is broken."
         )
-        # Compact, token-bounded peer/user awareness digest (excludes self).
         digest = self.advisory_digest(exclude=sub.name[:24])
         digest_block = f"\n\n{digest}" if digest else ""
         return (
@@ -973,22 +903,30 @@ class AgentOrchestrator:
         """Best-effort observability: write agent spec/state to .ryu/agents/."""
         try:
             import yaml
+
             agents_dir = Path.cwd() / ".ryu" / "agents"
             agents_dir.mkdir(parents=True, exist_ok=True)
-            (agents_dir / f"{sub.id}.yaml").write_text(yaml.dump({
-                "id": sub.id,
-                "name": sub.name,
-                "parent_id": sub.parent_id,
-                "depth": sub.depth,
-                "leader": sub.leader,
-                "status": sub.status.value,
-                "iterations": sub.iterations,
-                "system_prompt": sub.system_prompt,
-                "result": sub.result[:2000],
-                "error": sub.error,
-                "created_at": sub.created_at,
-                "updated_at": sub.updated_at,
-            }, default_flow_style=False, sort_keys=False, allow_unicode=True))
+            (agents_dir / f"{sub.id}.yaml").write_text(
+                yaml.dump(
+                    {
+                        "id": sub.id,
+                        "name": sub.name,
+                        "parent_id": sub.parent_id,
+                        "depth": sub.depth,
+                        "leader": sub.leader,
+                        "status": sub.status.value,
+                        "iterations": sub.iterations,
+                        "system_prompt": sub.system_prompt,
+                        "result": sub.result[:2000],
+                        "error": sub.error,
+                        "created_at": sub.created_at,
+                        "updated_at": sub.updated_at,
+                    },
+                    default_flow_style=False,
+                    sort_keys=False,
+                    allow_unicode=True,
+                )
+            )
         except Exception:
             log.debug("failed to persist agent %s", sub.id, exc_info=True)
 
@@ -997,10 +935,12 @@ class AgentOrchestrator:
         if cb is None:
             return
         try:
-            cb({
-                "event": event,
-                "agent_id": sub.id if sub else None,
-                "status": sub.status.value if sub else None,
-            })
+            cb(
+                {
+                    "event": event,
+                    "agent_id": sub.id if sub else None,
+                    "status": sub.status.value if sub else None,
+                }
+            )
         except Exception:
             log.debug("agent event callback failed", exc_info=True)

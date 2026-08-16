@@ -67,9 +67,6 @@ def proj(tmp_path: Path) -> Path:
     return tmp_path
 
 
-# ── opening ──────────────────────────────────────────────────────────────
-
-
 def test_open_detects_language_and_dedupes(proj):
     async def body(app, ed, pilot):
         ed.load(proj / "a.py")
@@ -82,7 +79,6 @@ def test_open_detects_language_and_dedupes(proj):
         assert ed._area(ed.current_doc).language == "markdown"
         assert ed.open_count == 2
 
-        # Re-opening focuses the existing tab instead of duplicating it.
         ed.load(proj / "a.py")
         await pilot.pause()
         assert ed.open_count == 2
@@ -125,7 +121,6 @@ def test_binary_file_opens_read_only_and_refuses_save(proj):
         assert doc.read_only
         assert ed._area(doc).read_only
         assert ed.save(doc) is False
-        # A file nobody touched must never look modified.
         assert not ed.is_dirty(doc)
 
     _run(body)
@@ -139,9 +134,6 @@ def test_missing_file_does_not_crash(proj):
         assert ed.current_doc.read_only
 
     _run(body)
-
-
-# ── dirty tracking ───────────────────────────────────────────────────────
 
 
 def test_dirty_is_content_based_so_undo_clears_it(proj):
@@ -187,9 +179,6 @@ def test_tab_strip_marks_active_and_dirty(proj):
     _run(body)
 
 
-# ── saving ───────────────────────────────────────────────────────────────
-
-
 def test_save_writes_atomically_and_clears_dirty(proj):
     async def body(app, ed, pilot):
         ed.load(proj / "a.py")
@@ -200,7 +189,6 @@ def test_save_writes_atomically_and_clears_dirty(proj):
         assert ed.save() is True
         assert (proj / "a.py").read_text().startswith("# header")
         assert not ed.is_dirty(ed.current_doc)
-        # No temp file left behind by the atomic replace.
         assert not list(proj.glob("*.ryu-tmp"))
 
     _run(body)
@@ -232,9 +220,6 @@ def test_save_all_saves_only_dirty_writable_docs(proj):
         assert not ed.dirty_docs()
 
     _run(body)
-
-
-# ── closing: never lose edits silently ───────────────────────────────────
 
 
 def test_close_clean_doc_needs_no_prompt(proj):
@@ -304,9 +289,6 @@ def test_close_dirty_save_writes_then_closes(proj):
     _run(body)
 
 
-# ── external (agent) writes ──────────────────────────────────────────────
-
-
 def test_clean_buffer_auto_reloads_after_agent_write(proj):
     async def body(app, ed, pilot):
         ed.load(proj / "a.py")
@@ -333,7 +315,6 @@ def test_dirty_buffer_survives_agent_write_and_prompts_on_save(proj):
         ed._area(doc).insert("MINE\n", (0, 0))
         await pilot.pause()
 
-        # The agent rewrites it underneath us; our edits must not be clobbered.
         doc.path.write_text("THEIRS\n")
         ed.reload_if_unmodified(doc.path)
         await pilot.pause()
@@ -354,9 +335,6 @@ def test_dirty_buffer_survives_agent_write_and_prompts_on_save(proj):
     _run(body)
 
 
-# ── find / go to line ────────────────────────────────────────────────────
-
-
 @pytest.fixture
 def findable(tmp_path: Path) -> Path:
     p = tmp_path / "find.txt"
@@ -373,7 +351,7 @@ def test_find_next_is_case_insensitive_and_wraps(findable):
 
         ed.find_next()
         await pilot.pause()
-        assert area.selection.start == (1, 6)  # matches "ALPHA"
+        assert area.selection.start == (1, 6)
         ed.find_next()
         await pilot.pause()
         assert area.selection.start == (3, 0)
@@ -430,7 +408,7 @@ def test_goto_line_is_one_indexed_and_clamps(findable):
         assert area.cursor_location[0] == area.document.line_count - 1
         ed.goto_line("0")
         assert area.cursor_location == (0, 0)
-        ed.goto_line("not-a-number")  # must not raise
+        ed.goto_line("not-a-number")
 
     _run(body)
 
@@ -460,9 +438,6 @@ def test_prompt_opens_and_closes(findable):
         assert not prompt.display
 
     _run(body)
-
-
-# ── paging ───────────────────────────────────────────────────────────────
 
 
 def test_paging_wraps_both_ways(proj):
@@ -496,9 +471,6 @@ def test_binary_sniff():
     assert not tui.FileEditorPanel._looks_binary(b"def f():\n    return 1\n")
     assert not tui.FileEditorPanel._looks_binary(b"")
     assert not tui.FileEditorPanel._looks_binary("héllo wörld\n".encode())
-
-
-# ── app-level integration: keys must do what the help says ───────────────
 
 
 def _run_app(coro_fn, cwd: Path, size: tuple[int, int] = (120, 32)):
@@ -631,7 +603,6 @@ def test_document_body_is_actually_visible(proj):
         assert area.display, "the active document must be displayed"
         assert area.size.height > 0 and area.size.width > 0, "document has no area"
 
-        # And it stays true when switching tabs.
         ed.load(proj / "b.md")
         await pilot.pause()
         second = ed._area(ed.current_doc)
@@ -658,7 +629,6 @@ def test_status_line_never_overflows_its_pane(proj):
         status = app.query_one("#editor-status", tui.Static)
         text = str(status.content)
         assert len(text) <= status.size.width, f"{len(text)} > {status.size.width}: {text!r}"
-        # The most important field survives the trimming at a usable width.
         assert "Ln 1, Col 1" in text
 
     _run_app(body, proj, size=(160, 32))

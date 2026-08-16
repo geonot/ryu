@@ -19,6 +19,7 @@ log = logging.getLogger("ryu")
 @dataclass
 class ConversationTurn:
     """Metadata for a single user→assistant exchange including tool loops."""
+
     turn_id: int
     start_idx: int
     end_idx: int
@@ -55,6 +56,7 @@ class EffortBlock:
                  default — zero bookkeeping for the agent).
     active:      False once the effort has been completed/closed.
     """
+
     name: str
     start_msg_idx: int
     pinned_files: set[str] = field(default_factory=set)
@@ -75,39 +77,20 @@ class ContextManager:
     HARD_THRESHOLD = 0.80
     PROTECTED_TAIL = 4
 
-    # ── cache-aware auto-eviction ─────────────────────────────────────────
-    # Auto-eviction rewrites the message list, which invalidates the provider
-    # prompt cache from the first rewritten position onward. To make that
-    # rewrite *worth it* we (a) only trigger near the hard ceiling rather than
-    # at the soft threshold, and (b) when we do fire, free down to a lower
-    # target in one shot so the cache is busted infrequently and freed tokens
-    # are meaningful — instead of nibbling a few hundred tokens every turn
-    # (the worst case: tiny savings, full cache invalidation, every turn).
-    AUTO_EVICT_TRIGGER = 0.78   # fraction of available context to start at
-    AUTO_EVICT_TARGET = 0.55    # free down to this fraction once triggered
-    AUTO_EVICT_MIN_FREE = 8_000  # don't bother evicting for less than this
+    AUTO_EVICT_TRIGGER = 0.78
+    AUTO_EVICT_TARGET = 0.55
+    AUTO_EVICT_MIN_FREE = 8_000
 
     def __init__(self, config: Config, backend: Backend):
         self.config = config
         self.backend = backend
         self.turns: list[ConversationTurn] = []
-        # Cache for accurate backend token counts.  Keyed by a structural
-        # hash of the message list (adler32 of the JSON bytes) so we only
-        # hit the provider counting API when the conversation actually changes.
-        # adler32 is ~10x faster than md5 and collision probability at our
-        # message sizes is negligible.
         self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
 
-        # ── effort blocks ─────────────────────────────────────────────
-        # A stack of in-flight efforts; closing pops the matching one. Kept
-        # as a list (not dict) to preserve nesting order for span bounding.
         self._efforts: list[EffortBlock] = []
-        # Set of absolute file paths pinned by *some* active effort. Recomputed
-        # whenever efforts change so score_turn() stays O(1) per turn.
         self._pinned_files: set[str] = set()
 
-    # ── effort block lifecycle ────────────────────────────────────────
     @staticmethod
     def _norm_path(path: str) -> str:
         try:
@@ -163,7 +146,6 @@ class ContextManager:
 
     def _get_effort(self, name: str | None) -> EffortBlock | None:
         if name is None:
-            # newest active effort (top of stack)
             for e in reversed(self._efforts):
                 if e.active:
                     return e
@@ -217,7 +199,6 @@ class ContextManager:
             return messages, 0
 
         effort.active = False
-        # Files this effort pinned that no *other* active effort still needs.
         still_needed: set[str] = set()
         for other in self._efforts:
             if other.active:
@@ -233,14 +214,12 @@ class ContextManager:
         for turn in self.turns:
             if turn.evicted or turn.start_idx < effort.start_msg_idx:
                 continue
-            # protected tail / pinned turns are never evicted (score == 1.0)
             if self.score_turn(turn) >= 1.0:
                 continue
             if turn.category != "file_read":
                 continue
             if not turn.file_paths:
                 continue
-            # Evict only if ALL of this turn's files are releasable.
             if all(p in releasable for p in turn.file_paths):
                 evict_ids.append(turn.turn_id)
 
@@ -249,7 +228,9 @@ class ContextManager:
         freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
         log.info(
             "Effort '%s' closed — evicting %d scoped file-read turn(s), freeing ~%d tokens",
-            effort.name, len(evict_ids), freed,
+            effort.name,
+            len(evict_ids),
+            freed,
         )
         return self._do_evict(messages, evict_ids), freed
 
@@ -282,7 +263,6 @@ class ContextManager:
         self._count_cache_val = value
         return value
 
-    # ── turn indexing ─────────────────────────────────────────────────
     def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
         self.turns = []
         if not messages:
@@ -312,26 +292,26 @@ class ContextManager:
                 summary = self._make_summary(turn_msgs, tool_names)
                 file_paths = self._extract_file_paths(turn_msgs)
 
-                self.turns.append(ConversationTurn(
-                    turn_id=turn_id,
-                    start_idx=start,
-                    end_idx=end,
-                    token_cost=token_cost,
-                    category=category,
-                    tool_names=tool_names,
-                    summary=summary,
-                    file_paths=file_paths,
-                ))
+                self.turns.append(
+                    ConversationTurn(
+                        turn_id=turn_id,
+                        start_idx=start,
+                        end_idx=end,
+                        token_cost=token_cost,
+                        category=category,
+                        tool_names=tool_names,
+                        summary=summary,
+                        file_paths=file_paths,
+                    )
+                )
                 turn_id += 1
                 i = end
             else:
                 i += 1
 
-        # Auto-track reads into any open effort so pins reflect the latest state.
         self._absorb_reads_into_efforts(messages)
         return self.turns
 
-    # ── priority scoring ──────────────────────────────────────────────
     def score_turn(self, turn: ConversationTurn) -> float:
         total = len(self.turns)
         if turn.turn_id == 0 or turn.turn_id >= total - self.PROTECTED_TAIL:
@@ -339,33 +319,23 @@ class ContextManager:
         if turn.evicted:
             return 1.0
 
-        # Effort pins: a turn that touches any file pinned by a still-active
-        # effort is protected — the agent has declared it needs that context to
-        # succeed, so it stays until the effort completes.
         if self._pinned_files and turn.file_paths:
             if any(p in self._pinned_files for p in turn.file_paths):
                 return 1.0
 
-        # Extended category table — planning/config turns preserved longer
-        # than generic instructions; error turns are cheap to re-derive.
         _CATEGORY_BASE: dict[str, float] = {
-            "compaction":  0.90,
-            "planning":    0.75,  # task decomposition, architectural decisions
-            "config":      0.70,  # slash-command effects, backend/model changes
+            "compaction": 0.90,
+            "planning": 0.75,
+            "config": 0.70,
             "instruction": 0.60,
-            "tool_chain":  0.40,
-            "file_read":   0.25,
-            "error":       0.15,
+            "tool_chain": 0.40,
+            "file_read": 0.25,
+            "error": 0.15,
         }
         base = _CATEGORY_BASE.get(turn.category, 0.40)
 
-        # Exponential recency: turns just before the protected tail score much
-        # higher than mid-conversation turns, creating a smooth gradient that
-        # preserves recent work without a cliff at the PROTECTED_TAIL boundary.
-        # Formula: recency = 0.30 * exp(-k * (1 - position)) where k=4 gives
-        # ~0.30 at position=1.0 and ~0.005 at position=0 (oldest evictable turn).
         if total > 1:
-            position = turn.turn_id / (total - 1)  # 0.0 (oldest) → 1.0 (newest)
+            position = turn.turn_id / (total - 1)
             k = 4.0
             recency = 0.30 * math.exp(-k * (1.0 - position))
         else:
@@ -385,7 +355,6 @@ class ContextManager:
         scored.sort(key=lambda x: x[1])
         return scored
 
-    # ── eviction logic ────────────────────────────────────────────────
     def _available_tokens(self) -> int:
         return self.config.max_context_token_count - self.config.max_response_token_count
 
@@ -417,7 +386,6 @@ class ContextManager:
         current = self.count_tokens(messages)
         avail = self._available_tokens()
 
-        # Trigger near the hard ceiling, or within one compaction budget of it.
         compaction_headroom = getattr(self.config, "max_compaction_token_count", 0)
         headroom_threshold = avail - compaction_headroom
         near_limit = compaction_headroom > 0 and current > headroom_threshold
@@ -434,8 +402,11 @@ class ContextManager:
             return messages, 0
 
         log.info(
-            "Auto-evicting %d turn(s) (oldest contiguous span) to free ~%d tokens "
-            "[usage %d/%d]", len(evict_ids), freed, current, avail,
+            "Auto-evicting %d turn(s) (oldest contiguous span) to free ~%d tokens [usage %d/%d]",
+            len(evict_ids),
+            freed,
+            current,
+            avail,
         )
         return self._do_evict(messages, evict_ids), freed
 
@@ -453,17 +424,13 @@ class ContextManager:
         tail_start = total - self.PROTECTED_TAIL
         evict_ids: list[int] = []
         freed = 0
-        for turn in self.turns:  # already oldest→newest
+        for turn in self.turns:
             if freed >= to_free:
                 break
-            # Stop once we reach the protected recency tail — never fragment it.
             if turn.turn_id >= tail_start:
                 break
             if turn.evicted:
-                # already-collapsed turn — part of the prefix, keep walking
                 continue
-            # Skip leading always-protected turns (turn 0) or pinned-by-effort
-            # turns without aborting: they stay, the span resumes after them.
             if self.score_turn(turn) >= 1.0:
                 continue
             evict_ids.append(turn.turn_id)
@@ -482,7 +449,9 @@ class ContextManager:
         freed = sum(t.token_cost for t in self.turns if t.turn_id in valid)
         return self._do_evict(messages, valid), freed
 
-    def evict_auto_target(self, messages: list[dict[str, Any]], target_pct: float = 0.55) -> tuple[list[dict[str, Any]], int]:
+    def evict_auto_target(
+        self, messages: list[dict[str, Any]], target_pct: float = 0.55
+    ) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
         current = self.count_tokens(messages)
         avail = self._available_tokens()
@@ -533,15 +502,13 @@ class ContextManager:
                     f"tools: {tools_str} | freed ~{evicted_turn.token_cost} tokens]"
                 )
                 new_msgs.append({"role": "user", "content": [{"type": "text", "text": placeholder}]})
-                new_msgs.append({"role": "assistant", "content": [{"type": "text", "text": "[acknowledged — context evicted]"}]})
+                new_msgs.append(
+                    {"role": "assistant", "content": [{"type": "text", "text": "[acknowledged — context evicted]"}]}
+                )
                 skip_until = evicted_turn.end_idx
             else:
                 new_msgs.append(msg)
 
-        # Enforce tool_use → tool_result pairing invariant after eviction.
-        # Eviction boundaries can orphan tool_use blocks (assistant turn kept,
-        # its paired tool_result user turn evicted, or vice-versa). Strip any
-        # such orphans so the message list stays protocol-valid.
         return self._sanitize_tool_pairs(new_msgs)
 
     @staticmethod
@@ -576,11 +543,9 @@ class ContextManager:
 
             if role == "assistant":
                 tool_use_ids = [
-                    b["id"] for b in content
-                    if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
+                    b["id"] for b in content if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
                 ]
                 if tool_use_ids:
-                    # Peek at next message for matching tool_results
                     next_msg = messages[i + 1] if i + 1 < len(messages) else None
                     next_content = next_msg.get("content", []) if next_msg else []
                     if not isinstance(next_content, list):
@@ -595,29 +560,26 @@ class ContextManager:
                         log.warning(
                             "_sanitize_tool_pairs: dropping assistant turn with %d orphaned "
                             "tool_use id(s) (%s) — no matching tool_result in next message",
-                            len(missing), ", ".join(missing),
+                            len(missing),
+                            ", ".join(missing),
                         )
-                        # Drop this assistant turn and skip the next user turn
-                        # (it may be a partial/mismatched result block that would
-                        # also violate protocol if left without its tool_use).
                         i += 2 if next_msg and next_msg.get("role") == "user" else 1
                         continue
 
             elif role == "user":
-                # Strip tool_result blocks that have no matching tool_use in the
-                # immediately-preceding assistant turn.
                 prev_msg = sanitized[-1] if sanitized else None
                 prev_content = prev_msg.get("content", []) if prev_msg else []
                 if not isinstance(prev_content, list):
                     prev_content = []
-                live_use_ids = {
-                    b.get("id")
-                    for b in prev_content
-                    if isinstance(b, dict) and b.get("type") == "tool_use"
-                } if prev_msg and prev_msg.get("role") == "assistant" else set()
+                live_use_ids = (
+                    {b.get("id") for b in prev_content if isinstance(b, dict) and b.get("type") == "tool_use"}
+                    if prev_msg and prev_msg.get("role") == "assistant"
+                    else set()
+                )
 
                 orphaned = [
-                    b for b in content
+                    b
+                    for b in content
                     if isinstance(b, dict)
                     and b.get("type") == "tool_result"
                     and b.get("tool_use_id") not in live_use_ids
@@ -627,11 +589,11 @@ class ContextManager:
                     log.warning(
                         "_sanitize_tool_pairs: stripping %d orphaned tool_result block(s) "
                         "(%s) from user turn — no matching tool_use in preceding assistant turn",
-                        len(orphaned), ", ".join(str(x) for x in orphan_ids),
+                        len(orphaned),
+                        ", ".join(str(x) for x in orphan_ids),
                     )
                     clean_content = [b for b in content if b not in orphaned]
                     if not clean_content:
-                        # Entire user turn was orphaned tool_results — drop it
                         i += 1
                         continue
                     msg = {"role": "user", "content": clean_content}
@@ -641,7 +603,6 @@ class ContextManager:
 
         return sanitized
 
-    # ── file-content eviction ─────────────────────────────────────────
     def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
         try:
@@ -661,7 +622,6 @@ class ContextManager:
         freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
         return self._do_evict(messages, evict_ids), freed
 
-    # ── reporting ─────────────────────────────────────────────────────
     def get_context_report(self, messages: list[dict[str, Any]]) -> str:
         self.index_turns(messages)
         current = self.count_tokens(messages)
@@ -674,12 +634,7 @@ class ContextManager:
         ]
         active = self.active_efforts()
         if active:
-            lines.append(
-                "Efforts: "
-                + ", ".join(
-                    f"{e.name}({len(e.pinned_files)} files pinned)" for e in active
-                )
-            )
+            lines.append("Efforts: " + ", ".join(f"{e.name}({len(e.pinned_files)} files pinned)" for e in active))
         lines += [
             "",
             f"{'':2s}{'ID':>3}  {'Tokens':>8}  {'Score':>5}  {'Cat':<12}  {'Files':<20}  Summary",
@@ -696,7 +651,6 @@ class ContextManager:
                 f"{files_str:<20}  {turn.summary[:50]}"
             )
 
-        # ── Improvement #8: category bar chart ──────────────────────────
         cat_tokens: dict[str, int] = {}
         for turn in self.turns:
             if not turn.evicted:
@@ -710,7 +664,6 @@ class ContextManager:
                 bar = "█" * filled + "░" * (bar_width - filled)
                 lines.append(f"  {cat:<14} [{bar}] {tok:>8,}  ({tok / current * 100:.1f}%)")
 
-        # ── Improvement #8: per-tool token breakdown ─────────────────────
         tool_tokens: dict[str, int] = {}
         for turn in self.turns:
             if not turn.evicted:
@@ -725,7 +678,6 @@ class ContextManager:
 
         return "\n".join(lines)
 
-    # ── helpers ───────────────────────────────────────────────────────
     @staticmethod
     def _has_text(content: Any) -> bool:
         if isinstance(content, str):
@@ -738,7 +690,7 @@ class ContextManager:
     def _extract_tool_names(messages: list[dict[str, Any]]) -> list[str]:
         names: list[str] = []
         for msg in messages:
-            for block in (msg.get("content") or []):
+            for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     names.append(block.get("name", "unknown"))
         return names
@@ -755,39 +707,38 @@ class ContextManager:
         elif isinstance(first_content, str):
             first_text = first_content
 
-        # ── High-value preserved categories ──────────────────────────────
         if first_text.startswith(("[COMPACTION CONTEXT]", "[CRASHOVER")):
             return "compaction"
 
-        # Task focus reset: contains architectural intent worth preserving
         if first_text.startswith("[FOCUS TASK]"):
             return "planning"
 
-        # Planning/architectural instruction with no tool calls
         _PLANNING_KEYWORDS = (
-            "task_expand", "task_create", "task_update", "focus_task",
-            "set_system", "update_metadata", "compact",
+            "task_expand",
+            "task_create",
+            "task_update",
+            "focus_task",
+            "set_system",
+            "update_metadata",
+            "compact",
         )
         if not tool_names:
-            # Detect configuration-changing slash-command effects (assistant text only)
             first_lower = first_text.lower()
             if any(kw in first_lower for kw in ("backend", "model", "package", "provider", "geo", "region")):
                 return "config"
             return "instruction"
 
-        # Config-changing tool calls
         _CONFIG_TOOLS = {"update_metadata", "set_system", "memory"}
         if any(t in _CONFIG_TOOLS for t in tool_names):
             return "config"
 
-        # Task planning turns
         _PLANNING_TOOLS = {"task_create", "task_expand", "task_update", "focus_task", "compact"}
         if any(t in _PLANNING_TOOLS for t in tool_names):
             return "planning"
 
         has_error = False
         for msg in messages:
-            for block in (msg.get("content") or []):
+            for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     txt = block.get("content", "")
                     if isinstance(txt, str) and txt.startswith("Error"):
@@ -797,7 +748,7 @@ class ContextManager:
         if all(t in read_tools for t in tool_names):
             view_only = True
             for msg in messages:
-                for block in (msg.get("content") or []):
+                for block in msg.get("content") or []:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
                         if block.get("name") == "str_replace_based_edit_tool":
                             if block.get("input", {}).get("command") != "view":
@@ -814,7 +765,7 @@ class ContextManager:
     def _extract_file_paths(messages: list[dict[str, Any]]) -> list[str]:
         paths: list[str] = []
         for msg in messages:
-            for block in (msg.get("content") or []):
+            for block in msg.get("content") or []:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
                     continue
                 name = block.get("name", "")
@@ -824,14 +775,14 @@ class ContextManager:
                     if p:
                         paths.append(p)
                 elif name == "multi_file_read":
-                    for f in (inp.get("files") or []):
+                    for f in inp.get("files") or []:
                         if not isinstance(f, dict):
                             continue
                         p = f.get("path", "")
                         if p:
                             paths.append(p)
                 elif name == "multi_file_edit":
-                    for e in (inp.get("edits") or []):
+                    for e in inp.get("edits") or []:
                         if not isinstance(e, dict):
                             continue
                         p = e.get("path", "")
@@ -854,8 +805,6 @@ class ContextManager:
                         p = inp.get(key, "")
                         if p:
                             paths.append(p)
-        # Normalize to absolute paths at storage time so evict_file matching works
-        # regardless of whether relative or absolute paths were passed to tools
         normalized: list[str] = []
         for p in paths:
             try:

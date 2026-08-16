@@ -23,9 +23,6 @@ from typing import Any, Iterator
 
 log = logging.getLogger("ryu.client")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Settings
-# ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
 class Settings:
@@ -62,19 +59,14 @@ class Settings:
     system: str = ""
     max_tokens: int = 8192
     temperature: float | None = None
-    # ── API credentials (generic + backend-specific) ──────────────────────────
     api_key: str = ""
     openrouter_api_key: str = ""
     google_api_key: str = ""
     claude_code_oauth_token: str = ""
-    # ── AWS / Bedrock ─────────────────────────────────────────────────────────
     aws_region: str = ""
     aws_profile: str = ""
-    # ── Transport ─────────────────────────────────────────────────────────────
     timeout_connect: float = 30.0
     timeout_read: float = 300.0
-
-    # ── Class methods ─────────────────────────────────────────────────────────
 
     @classmethod
     def from_config(cls, config_path: str | Path | None = None) -> Settings:
@@ -88,7 +80,7 @@ class Settings:
         Note: this is the *only* place in client.py that touches YAML or the
         filesystem.  All other paths are fully in-memory.
         """
-        from .config import Config  # local import keeps the dependency optional
+        from .config import Config
 
         project_path: Path | None = None
         if config_path is not None:
@@ -105,7 +97,7 @@ class Settings:
             model=getattr(cfg, "model", "sonnet"),
             system=getattr(cfg, "system_prompt_template", ""),
             max_tokens=getattr(cfg, "max_tokens", 8192) or 8192,
-            temperature=None,  # Config has no temperature field
+            temperature=None,
             api_key="",
             openrouter_api_key=getattr(cfg, "openrouter_api_key", ""),
             google_api_key=getattr(cfg, "google_api_key", ""),
@@ -122,7 +114,7 @@ class Settings:
         Fields not covered by Settings (tools, templates, etc.) keep their
         Config defaults.
         """
-        from .config import Config  # local import
+        from .config import Config
 
         cfg = Config()
         cfg.backend = self.backend
@@ -131,15 +123,10 @@ class Settings:
         cfg.api_read_timeout = self.timeout_read
         cfg.api_connect_timeout = self.timeout_connect
 
-        # Credentials: backend-specific keys win; fall back to generic api_key.
         cfg.openrouter_api_key = self.openrouter_api_key or (
             self.api_key if self.backend in ("openrouter", "or") else ""
         )
-        cfg.google_api_key = self.google_api_key or (
-            self.api_key if self.backend in ("google", "gemini") else ""
-        )
-        # Left empty, the claude-code backend falls back to the credentials the
-        # Claude Code CLI stores, so no explicit token is normally needed.
+        cfg.google_api_key = self.google_api_key or (self.api_key if self.backend in ("google", "gemini") else "")
         cfg.claude_code_oauth_token = self.claude_code_oauth_token or (
             self.api_key if self.backend in ("claude-code", "claude_code") else ""
         )
@@ -168,7 +155,6 @@ class Settings:
         return Settings(**current)
 
     def __repr__(self) -> str:
-        # Redact secrets from repr
         safe = asdict(self)
         for key in ("api_key", "openrouter_api_key", "google_api_key"):
             if safe.get(key):
@@ -176,10 +162,6 @@ class Settings:
         parts = ", ".join(f"{k}={v!r}" for k, v in safe.items())
         return f"Settings({parts})"
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# ChatResponse
-# ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
 class ChatResponse:
@@ -203,27 +185,16 @@ class ChatResponse:
     @classmethod
     def _from_raw(cls, raw: dict[str, Any]) -> ChatResponse:
         """Build a ChatResponse from the internal Anthropic-format response dict."""
-        # Extract text from content blocks
         text_parts: list[str] = []
         for block in raw.get("content", []):
             if block.get("type") == "text":
                 text_parts.append(block.get("text", ""))
         text = "\n".join(text_parts)
 
-        # Token usage
         usage = raw.get("usage", {})
-        input_tokens = (
-            usage.get("input_tokens", 0)
-            or usage.get("inputTokens", 0)
-            or 0
-        )
-        output_tokens = (
-            usage.get("output_tokens", 0)
-            or usage.get("outputTokens", 0)
-            or 0
-        )
+        input_tokens = usage.get("input_tokens", 0) or usage.get("inputTokens", 0) or 0
+        output_tokens = usage.get("output_tokens", 0) or usage.get("outputTokens", 0) or 0
 
-        # Cost — Bedrock nests it under "cost", OpenRouter under "cost.total_cost"
         cost_block = raw.get("cost", {})
         if isinstance(cost_block, dict):
             cost = float(cost_block.get("total_cost", 0.0))
@@ -238,10 +209,6 @@ class ChatResponse:
             raw=raw,
         )
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# RyuClient
-# ─────────────────────────────────────────────────────────────────────────────
 
 class RyuClient:
     """High-level, multi-turn chat client for ryu-ai backends.
@@ -301,9 +268,7 @@ class RyuClient:
 
         self._settings: Settings = settings
         self._messages: list[dict[str, Any]] = []
-        self._backend: Any = None  # lazy-initialised on first use
-
-    # ── Internal helpers ──────────────────────────────────────────────────────
+        self._backend: Any = None
 
     def _ensure_backend(self) -> Any:
         """Lazy-initialise and return the backend, constructing it if needed."""
@@ -314,7 +279,8 @@ class RyuClient:
     @staticmethod
     def _build_backend(settings: Settings) -> Any:
         """Instantiate the appropriate Backend from Settings."""
-        from .backends import create_backend  # local import — keeps tree clean
+        from .backends import create_backend
+
         cfg = settings.to_config()
         return create_backend(cfg)
 
@@ -330,8 +296,6 @@ class RyuClient:
             if block.get("type") == "text":
                 return block.get("text", "")
         return ""
-
-    # ── Public API ─────────────────────────────────────────────────────────────
 
     def chat(
         self,
@@ -365,7 +329,6 @@ class RyuClient:
             system=self._effective_system(system),
         )
 
-        # Append assistant turn to history (use raw content blocks)
         assistant_content = raw.get("content", [{"type": "text", "text": ""}])
         self._messages.append({"role": "assistant", "content": assistant_content})
 
@@ -407,7 +370,6 @@ class RyuClient:
         elif backend_name == "google":
             yield from self._stream_google(backend, prompt, system)
         else:
-            # Fallback: non-streaming backends yield the entire response at once.
             resp = self.chat(prompt, system)
             yield resp.text
 
@@ -418,7 +380,7 @@ class RyuClient:
         system: str | None,
     ) -> Iterator[str]:
         """Native streaming via the OpenAI SDK's stream context manager."""
-        from .backends import _openai_format_messages  # shared helper
+        from .backends import _openai_format_messages
 
         self._messages.append({"role": "user", "content": prompt})
         effective_system = self._effective_system(system)
@@ -437,22 +399,20 @@ class RyuClient:
                     if delta and delta.content:
                         collected_text.append(delta.content)
                         yield delta.content
-                    # Capture finish reason when available
                     if chunk.choices and chunk.choices[0].finish_reason:
-                        pass  # finish_reason noted but not used
+                        pass
         except Exception:
-            # If streaming fails mid-way, remove the user turn we appended and
-            # re-raise so the caller can handle it cleanly.
             if self._messages and self._messages[-1]["role"] == "user":
                 self._messages.pop()
             raise
 
-        # Commit the completed assistant turn to history
         full_text = "".join(collected_text)
-        self._messages.append({
-            "role": "assistant",
-            "content": [{"type": "text", "text": full_text}],
-        })
+        self._messages.append(
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": full_text}],
+            }
+        )
 
     def _stream_google(
         self,
@@ -491,10 +451,12 @@ class RyuClient:
             raise
 
         full_text = "".join(collected_text)
-        self._messages.append({
-            "role": "assistant",
-            "content": [{"type": "text", "text": full_text}],
-        })
+        self._messages.append(
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": full_text}],
+            }
+        )
 
     def reset(self) -> None:
         """Clear the conversation history.
@@ -517,10 +479,8 @@ class RyuClient:
             Any Settings field name → new value.  Unknown keys are ignored.
         """
         self._settings = self._settings.merge(kwargs)
-        self._backend = None  # force lazy re-init on next use
+        self._backend = None
         log.debug("RyuClient reconfigured: %r", self._settings)
-
-    # ── Context manager ───────────────────────────────────────────────────────
 
     def __enter__(self) -> RyuClient:
         return self
@@ -531,11 +491,7 @@ class RyuClient:
         exc_val: BaseException | None,
         exc_tb: Any,
     ) -> None:
-        # No resources to clean up; conversation history is discarded on GC.
-        # Returning None (falsy) lets any in-flight exception propagate normally.
         return None
-
-    # ── Repr ──────────────────────────────────────────────────────────────────
 
     def __repr__(self) -> str:
         turns = len([m for m in self._messages if m.get("role") == "user"])

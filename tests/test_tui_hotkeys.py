@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import pytest
 
-# tui.py lives at the repo root, not inside ryu_ai.
 tui = pytest.importorskip("tui")
 RyuTUI = tui.RyuTUI
 
@@ -23,29 +22,35 @@ class _Event:
         self.alt = alt
 
 
-@pytest.mark.parametrize("key,expected", [
-    ("alt+h", "narrow_right"),
-    ("alt+l", "widen_right"),
-    ("alt+j", "page_editor_prev"),
-    ("alt+k", "page_editor_next"),
-    ("f5", "narrow_right"),
-    ("f6", "widen_right"),
-    ("f7", "page_editor_prev"),
-    ("f8", "page_editor_next"),
-])
+@pytest.mark.parametrize(
+    "key,expected",
+    [
+        ("alt+h", "narrow_right"),
+        ("alt+l", "widen_right"),
+        ("alt+j", "page_editor_prev"),
+        ("alt+k", "page_editor_next"),
+        ("f5", "narrow_right"),
+        ("f6", "widen_right"),
+        ("f7", "page_editor_prev"),
+        ("f8", "page_editor_next"),
+    ],
+)
 def test_named_keys_resolve(key, expected):
     assert RyuTUI.resolve_hotkey(_Event(key)) == expected
 
 
-@pytest.mark.parametrize("key", [
-    "escape",       # must NOT resolve — it closes a file
-    "ctrl+left",    # deliberately dropped (VTE-mangled)
-    "ctrl+right",
-    "ctrl+comma",
-    "alt+left_square_bracket",  # old scheme, retired
-    "enter",
-    "a",
-])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "escape",
+        "ctrl+left",
+        "ctrl+right",
+        "ctrl+comma",
+        "alt+left_square_bracket",
+        "enter",
+        "a",
+    ],
+)
 def test_unbound_keys_do_not_resolve(key):
     assert RyuTUI.resolve_hotkey(_Event(key)) is None
 

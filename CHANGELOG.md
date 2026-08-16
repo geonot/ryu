@@ -1,4 +1,5 @@
 # Changelog
+- **[297]** (2026-08-16 23:45) task 21: ToolResult substrate — typed ControlResult replaces string sentinels. Closes the tool-output injection hole (bash cat of a file containing __CLEAR_CONTEXT__ could wipe the agent's own context, reproduced). Signals now ride as a typed attribute only the executor can construct; legacy prefixes honoured for plugin handlers only. Also completes the migration: core.py compact path uses interpret_tool_result instead of text-matching, agents.py drops the defensive startswith('__') hack for an isinstance check.
 - **[294]** (2026-08-15 17:53) Close out tool-use stories: echo cwd on change (fixes 23.8% redundant-cd tax), consolidate 20-3/4/5 into task 20, promote ToolResult to task 21
 - **[292]** (2026-08-15 17:42) Tool set ladder (standard/meta/complete) + packages carry a tool_set: free/local/fast wired to min, kimi/glm/deepseek to coding; upgrade/finish confined to meta+
 - **[291]** (2026-08-15 17:22) Consolidate tool-use tasks 5/8/15/16/17 into program 20; re-derive rates from audit log; record longitudinal-vs-snapshot pitfall

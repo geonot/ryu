@@ -42,7 +42,7 @@ class AgentTemplate:
     description: str
     system_prompt: str
     leader: bool = False
-    source: str = "built-in"  # built-in | user | project
+    source: str = "built-in"
 
 
 _COMMON_FOOTER = """
@@ -66,8 +66,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "conditions, resource leaks, API misuse, and style drift. "
                 "Rank findings by severity (blocker/major/minor/nit) and propose "
                 "a concrete fix for each — a patch snippet where practical. "
-                "Do NOT modify files unless explicitly asked; you are the reviewer."
-                + _COMMON_FOOTER
+                "Do NOT modify files unless explicitly asked; you are the reviewer." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -79,8 +78,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "boundaries), and write focused, deterministic tests in the "
                 "project's existing test framework and style. Run the test "
                 "suite to prove your tests pass and fail meaningfully "
-                "(no tautologies, no over-mocking of the unit under test)."
-                + _COMMON_FOOTER
+                "(no tautologies, no over-mocking of the unit under test)." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -91,8 +89,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "behavior: (1) reproduce it, (2) isolate the root cause with "
                 "evidence (logs, minimal repro, bisected code path), (3) apply "
                 "the smallest correct fix, (4) prove the fix with a test or "
-                "repro run, and (5) check for the same bug class elsewhere."
-                + _COMMON_FOOTER
+                "repro run, and (5) check for the same bug class elsewhere." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -104,8 +101,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "behavior: no public API changes unless asked, tests green "
                 "before and after (run them both times). Work in small, "
                 "verifiable steps; stop and report if tests are too weak to "
-                "protect the refactor rather than proceeding blind."
-                + _COMMON_FOOTER
+                "protect the refactor rather than proceeding blind." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -117,8 +113,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "every command, flag, path, and API signature against the "
                 "source before writing it. Prefer runnable examples, tables "
                 "over prose walls, and a scannable structure. Flag any place "
-                "the code contradicts existing docs instead of guessing."
-                + _COMMON_FOOTER
+                "the code contradicts existing docs instead of guessing." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -131,8 +126,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "crypto, permissive file modes, and unvalidated external "
                 "input. For each finding give severity, exploit sketch, and a "
                 "minimal fix. Report findings only — do not modify files unless "
-                "explicitly asked."
-                + _COMMON_FOOTER
+                "explicitly asked." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -143,8 +137,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "measure (profile, time, count allocations/queries) to find the "
                 "actual hot spot, then apply the smallest change with the "
                 "largest win, then re-measure and report before/after numbers. "
-                "Reject micro-optimizations that complicate code for <10% gains."
-                + _COMMON_FOOTER
+                "Reject micro-optimizations that complicate code for <10% gains." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -155,8 +148,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "by actually reading it — map module structure, trace call "
                 "flows end to end, and locate where behaviors live. Output a "
                 "precise, path-and-line-cited brief the caller can act on "
-                "without re-reading the code themselves. Never modify files."
-                + _COMMON_FOOTER
+                "without re-reading the code themselves. Never modify files." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -167,8 +159,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "migrations mechanically and completely: inventory every call "
                 "site first (search, don't sample), migrate them all, then "
                 "build and run tests to verify. Report any site you could not "
-                "migrate confidently instead of guessing."
-                + _COMMON_FOOTER
+                "migrate confidently instead of guessing." + _COMMON_FOOTER
             ),
         ),
         AgentTemplate(
@@ -182,8 +173,7 @@ BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {
                 "synthesize their reports into one coherent deliverable. "
                 "Delegate the grunt work — your own tool use should be "
                 "planning, verification spot-checks, and synthesis. Track "
-                "progress with the task tools when the objective is multi-step."
-                + _COMMON_FOOTER
+                "progress with the task tools when the objective is multi-step." + _COMMON_FOOTER
             ),
         ),
     ]
@@ -235,7 +225,7 @@ def format_template_table(project_root: Path | None = None) -> str:
         rows.append(f"{t.name:<17} {tier:<7} {t.source:<9} {t.description[:60]}")
     rows.append("")
     rows.append(
-        "Instantiate: agent_create {template: \"<name>\"} then agent_dispatch; "
+        'Instantiate: agent_create {template: "<name>"} then agent_dispatch; '
         "one-shot: agent_run_template {template, task}; human: /dispatch <name> <task>."
     )
     return "\n".join(rows)

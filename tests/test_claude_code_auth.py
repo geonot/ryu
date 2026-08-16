@@ -28,8 +28,7 @@ def _ms(seconds_from_now: float) -> int:
     return int((time.time() + seconds_from_now) * 1000)
 
 
-def _write_creds(path, *, access="sk-ant-oat01-aaa", refresh="sk-ant-ort01-bbb",
-                 expires_in=3600, extra=None):
+def _write_creds(path, *, access="sk-ant-oat01-aaa", refresh="sk-ant-ort01-bbb", expires_in=3600, extra=None):
     blob = {
         "accessToken": access,
         "refreshToken": refresh,
@@ -44,7 +43,6 @@ def _write_creds(path, *, access="sk-ant-oat01-aaa", refresh="sk-ant-ort01-bbb",
     return path
 
 
-# ── reading ───────────────────────────────────────────────────────────────
 def test_read_credentials_file_parses_oauth_blob(tmp_path):
     p = _write_creds(tmp_path / ".credentials.json")
     creds = read_credentials_file(p)
@@ -93,7 +91,6 @@ def test_load_credentials_raises_when_nothing_found(tmp_path, monkeypatch):
         load_credentials(path=tmp_path / "absent.json")
 
 
-# ── expiry semantics ──────────────────────────────────────────────────────
 def test_unknown_expiry_is_never_stale():
     creds = ClaudeCodeCredentials(access_token="t", source="env")
     assert creds.expires_in == float("inf")
@@ -112,15 +109,17 @@ def test_token_beyond_skew_window_is_fresh():
 
 def test_describe_never_leaks_token_material():
     creds = ClaudeCodeCredentials(
-        access_token="sk-ant-oat01-secret", refresh_token="sk-ant-ort01-secret",
-        expires_at=_ms(3600), subscription_type="max", source="file",
+        access_token="sk-ant-oat01-secret",
+        refresh_token="sk-ant-ort01-secret",
+        expires_at=_ms(3600),
+        subscription_type="max",
+        source="file",
     )
     text = creds.describe()
     assert "secret" not in text
     assert "plan=max" in text
 
 
-# ── refresh ───────────────────────────────────────────────────────────────
 class _FakeResponse:
     def __init__(self, status_code=200, payload=None):
         self.status_code = status_code
@@ -137,8 +136,7 @@ def test_refresh_without_refresh_token_raises():
 
 
 def test_refresh_rotates_tokens_and_writes_back(tmp_path, monkeypatch):
-    p = _write_creds(tmp_path / ".credentials.json", expires_in=-60,
-                     extra={"otherTool": {"keep": "me"}})
+    p = _write_creds(tmp_path / ".credentials.json", expires_in=-60, extra={"otherTool": {"keep": "me"}})
     creds = read_credentials_file(p)
 
     captured = {}
@@ -146,11 +144,14 @@ def test_refresh_rotates_tokens_and_writes_back(tmp_path, monkeypatch):
     def _fake_post(url, json=None, headers=None, timeout=None):
         captured["url"] = url
         captured["body"] = json
-        return _FakeResponse(200, {
-            "access_token": "sk-ant-oat01-new",
-            "refresh_token": "sk-ant-ort01-new",
-            "expires_in": 28800,
-        })
+        return _FakeResponse(
+            200,
+            {
+                "access_token": "sk-ant-oat01-new",
+                "refresh_token": "sk-ant-ort01-new",
+                "expires_in": 28800,
+            },
+        )
 
     monkeypatch.setattr(cca.httpx, "post", _fake_post)
     refreshed = refresh_credentials(creds)
@@ -164,7 +165,6 @@ def test_refresh_rotates_tokens_and_writes_back(tmp_path, monkeypatch):
     assert refreshed.refresh_token == "sk-ant-ort01-new"
     assert refreshed.stale is False
 
-    # Persisted for the CLI, with unrelated keys preserved.
     on_disk = json.loads(p.read_text())
     assert on_disk["claudeAiOauth"]["accessToken"] == "sk-ant-oat01-new"
     assert on_disk["claudeAiOauth"]["refreshToken"] == "sk-ant-ort01-new"
@@ -176,7 +176,8 @@ def test_write_back_is_owner_only(tmp_path, monkeypatch):
     p = _write_creds(tmp_path / ".credentials.json", expires_in=-60)
     creds = read_credentials_file(p)
     monkeypatch.setattr(
-        cca.httpx, "post",
+        cca.httpx,
+        "post",
         lambda *a, **k: _FakeResponse(200, {"access_token": "new", "expires_in": 100}),
     )
     refresh_credentials(creds)
@@ -187,7 +188,8 @@ def test_write_back_can_be_disabled(tmp_path, monkeypatch):
     p = _write_creds(tmp_path / ".credentials.json", expires_in=-60)
     creds = read_credentials_file(p)
     monkeypatch.setattr(
-        cca.httpx, "post",
+        cca.httpx,
+        "post",
         lambda *a, **k: _FakeResponse(200, {"access_token": "new-token", "expires_in": 100}),
     )
     refreshed = refresh_credentials(creds, write_back=False)
@@ -199,7 +201,8 @@ def test_refresh_keeps_old_refresh_token_when_response_omits_one(tmp_path, monke
     p = _write_creds(tmp_path / ".credentials.json", expires_in=-60)
     creds = read_credentials_file(p)
     monkeypatch.setattr(
-        cca.httpx, "post",
+        cca.httpx,
+        "post",
         lambda *a, **k: _FakeResponse(200, {"access_token": "new", "expires_in": 100}),
     )
     assert refresh_credentials(creds).refresh_token == "sk-ant-ort01-bbb"
@@ -225,7 +228,6 @@ def test_refresh_network_error_raises_auth_error(tmp_path, monkeypatch):
         refresh_credentials(creds)
 
 
-# ── ensure_fresh ──────────────────────────────────────────────────────────
 def test_ensure_fresh_is_a_noop_for_a_live_token(tmp_path, monkeypatch):
     creds = ClaudeCodeCredentials(access_token="t", expires_at=_ms(7200), source="file")
     monkeypatch.setattr(cca.httpx, "post", lambda *a, **k: pytest.fail("must not refresh"))
@@ -247,8 +249,8 @@ def test_ensure_fresh_refreshes_when_the_store_is_also_stale(tmp_path, monkeypat
     p = _write_creds(tmp_path / ".credentials.json", expires_in=-60)
     creds = read_credentials_file(p)
     monkeypatch.setattr(
-        cca.httpx, "post",
-        lambda *a, **k: _FakeResponse(200, {"access_token": "sk-ant-oat01-fresh",
-                                            "expires_in": 28800}),
+        cca.httpx,
+        "post",
+        lambda *a, **k: _FakeResponse(200, {"access_token": "sk-ant-oat01-fresh", "expires_in": 28800}),
     )
     assert ensure_fresh(creds, path=p).access_token == "sk-ant-oat01-fresh"

@@ -20,8 +20,6 @@ import pytest
 
 from .conftest import FakeBackend
 
-# ── backend layer ─────────────────────────────────────────────────────────
-
 
 class StreamingFake(FakeBackend):
     """A backend that emits text in chunks, like the real SDK stream."""
@@ -40,9 +38,7 @@ class StreamingFake(FakeBackend):
 
 def test_default_stream_message_emits_full_text_once():
     """Non-streaming backends keep working: one callback with the whole text."""
-    be = FakeBackend([
-        {"content": [{"type": "text", "text": "complete answer"}], "stop_reason": "end_turn"}
-    ])
+    be = FakeBackend([{"content": [{"type": "text", "text": "complete answer"}], "stop_reason": "end_turn"}])
     seen: list[str] = []
     resp = be.stream_message([{"role": "user", "content": "x"}], on_token=seen.append)
     assert seen == ["complete answer"]
@@ -51,22 +47,22 @@ def test_default_stream_message_emits_full_text_once():
 
 def test_default_stream_message_without_callback():
     """on_token is optional; the response must still come back intact."""
-    be = FakeBackend([
-        {"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"}
-    ])
+    be = FakeBackend([{"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"}])
     assert be.stream_message([{"role": "user", "content": "x"}])["content"][0]["text"] == "hi"
 
 
 def test_default_stream_message_concatenates_multiple_text_blocks():
-    be = FakeBackend([
-        {
-            "content": [
-                {"type": "text", "text": "part one "},
-                {"type": "text", "text": "part two"},
-            ],
-            "stop_reason": "end_turn",
-        }
-    ])
+    be = FakeBackend(
+        [
+            {
+                "content": [
+                    {"type": "text", "text": "part one "},
+                    {"type": "text", "text": "part two"},
+                ],
+                "stop_reason": "end_turn",
+            }
+        ]
+    )
     seen: list[str] = []
     be.stream_message([{"role": "user", "content": "x"}], on_token=seen.append)
     assert seen == ["part one part two"]
@@ -74,12 +70,14 @@ def test_default_stream_message_concatenates_multiple_text_blocks():
 
 def test_default_stream_message_skips_callback_for_tool_only_turn():
     """A pure tool_use turn has no text; on_token must not fire with ''."""
-    be = FakeBackend([
-        {
-            "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}],
-            "stop_reason": "tool_use",
-        }
-    ])
+    be = FakeBackend(
+        [
+            {
+                "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}],
+                "stop_reason": "tool_use",
+            }
+        ]
+    )
     seen: list[str] = []
     be.stream_message([{"role": "user", "content": "x"}], on_token=seen.append)
     assert seen == []
@@ -115,8 +113,7 @@ def test_anthropic_stream_uses_final_message_for_tool_blocks():
     class FinalMsg:
         content = [
             type("T", (), {"type": "text", "text": "let me check"})(),
-            type("U", (), {"type": "tool_use", "id": "tu_1", "name": "bash",
-                           "input": {"command": "ls"}})(),
+            type("U", (), {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "ls"}})(),
         ]
         stop_reason = "tool_use"
         usage = None
@@ -153,8 +150,6 @@ def test_anthropic_stream_uses_final_message_for_tool_blocks():
     be._build_request = lambda m, s, t: {"model": "claude-x", "messages": m}
     be._prepare_request = lambda: None
     be.MAX_RETRIES = 1
-    # _with_retries references these SDK exception classes; the happy path
-    # never raises, but the except clauses must still resolve.
     be._anthropic = type(
         "SDK",
         (),
@@ -176,8 +171,6 @@ def test_anthropic_stream_uses_final_message_for_tool_blocks():
     assert tool_uses[0]["input"] == {"command": "ls"}
     assert resp["stop_reason"] == "tool_use"
 
-
-# ── TUI layer ─────────────────────────────────────────────────────────────
 
 pytest.importorskip("textual")
 tui = pytest.importorskip("tui")
@@ -207,11 +200,7 @@ def tui_app(base_config, monkeypatch, chdir_tmp):
 
 def _texts(app) -> list[str]:
     pane = app.query_one("#conversation", tui.ConversationPane)
-    return [
-        str(getattr(c, "text", "") or "")
-        for c in pane.children
-        if isinstance(c, tui.MessageBlock)
-    ]
+    return [str(getattr(c, "text", "") or "") for c in pane.children if isinstance(c, tui.MessageBlock)]
 
 
 async def _drive(app, text: str):
@@ -256,9 +245,7 @@ def test_non_streaming_backend_still_renders(tui_app):
     """Backends without streaming must be completely unaffected."""
 
     async def main():
-        app = tui_app(
-            [{"content": [{"type": "text", "text": "plain response"}], "stop_reason": "end_turn"}]
-        )
+        app = tui_app([{"content": [{"type": "text", "text": "plain response"}], "stop_reason": "end_turn"}])
         texts = await _drive(app, "hi")
         assert any("plain response" in t for t in texts)
         assert texts.count("plain response") == 1
@@ -275,8 +262,7 @@ def test_tool_pairing_preserved_across_streamed_turn(tui_app):
                 {
                     "content": [
                         {"type": "text", "text": "checking"},
-                        {"type": "tool_use", "id": "tu_1", "name": "bash",
-                         "input": {"command": "echo hi"}},
+                        {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"command": "echo hi"}},
                     ],
                     "stop_reason": "tool_use",
                 },
@@ -334,7 +320,8 @@ def test_scrollback_records_streamed_text_once(tui_app):
         )
         await _drive(app, "hi")
         recs = [
-            r for r in (app.ryu.sessions.active.scrollback or [])
+            r
+            for r in (app.ryu.sessions.active.scrollback or [])
             if isinstance(r, dict) and r.get("role") == "assistant"
         ]
         assert sum(1 for r in recs if r.get("content") == "Hello, world!") == 1, recs

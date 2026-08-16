@@ -27,23 +27,33 @@ log = logging.getLogger("ryu")
 _CATEGORIES = ("identity", "stack", "convention", "goal", "constraint", "note")
 _DEFAULT_CATEGORY = "note"
 
-# Order categories appear in the rendered section (most load-bearing first).
-_CATEGORY_ORDER = {c: i for i, c in enumerate(
-    ("identity", "stack", "constraint", "convention", "goal", "note")
-)}
+_CATEGORY_ORDER = {c: i for i, c in enumerate(("identity", "stack", "constraint", "convention", "goal", "note"))}
 
-# Heuristic auto-categorization from key names when caller omits a category.
 _KEY_CATEGORY_HINTS: dict[str, str] = {
-    "name": "identity", "project": "identity", "description": "identity",
-    "repo": "identity", "owner": "identity", "license": "identity",
-    "stack": "stack", "language": "stack", "framework": "stack",
-    "runtime": "stack", "db": "stack", "database": "stack", "deploy": "stack",
-    "goal": "goal", "objective": "goal", "milestone": "goal",
-    "constraint": "constraint", "requirement": "constraint", "must": "constraint",
-    "convention": "convention", "style": "convention", "lint": "convention",
+    "name": "identity",
+    "project": "identity",
+    "description": "identity",
+    "repo": "identity",
+    "owner": "identity",
+    "license": "identity",
+    "stack": "stack",
+    "language": "stack",
+    "framework": "stack",
+    "runtime": "stack",
+    "db": "stack",
+    "database": "stack",
+    "deploy": "stack",
+    "goal": "goal",
+    "objective": "goal",
+    "milestone": "goal",
+    "constraint": "constraint",
+    "requirement": "constraint",
+    "must": "constraint",
+    "convention": "convention",
+    "style": "convention",
+    "lint": "convention",
 }
 
-# Entries older than this with confidence below the floor are flagged stale.
 _STALE_DAYS = 45.0
 _STALE_CONF = 0.6
 
@@ -80,7 +90,6 @@ class MetaEntry:
 
     @classmethod
     def from_any(cls, key: str, data: Any) -> MetaEntry:
-        # Legacy flat form: ``"key": "value"``.
         if not isinstance(data, dict):
             return cls(key=key, value=str(data), category=_guess_category(key))
         cat = str(data.get("category", _guess_category(key))).lower()
@@ -121,7 +130,6 @@ class MetadataStore:
         self._entries: dict[str, MetaEntry] = {}
         self._load()
 
-    # ── persistence ───────────────────────────────────────────────────
     def _load(self) -> None:
         if not self._path.exists():
             return
@@ -149,7 +157,6 @@ class MetadataStore:
         except OSError:
             log.debug("Failed to persist metadata store", exc_info=True)
 
-    # ── operations ────────────────────────────────────────────────────
     def set(
         self,
         key: str,
@@ -167,10 +174,7 @@ class MetadataStore:
             key=key,
             value=value,
             category=cat,
-            confidence=(
-                confidence if confidence is not None
-                else (existing.confidence if existing else 0.9)
-            ),
+            confidence=(confidence if confidence is not None else (existing.confidence if existing else 0.9)),
             source=source or (existing.source if existing else "agent"),
             ts_updated=_now_iso(),
         )
@@ -195,7 +199,6 @@ class MetadataStore:
     def entry(self, key: str) -> MetaEntry | None:
         return self._entries.get(key)
 
-    # ── rendering ─────────────────────────────────────────────────────
     def build_prompt_section(self) -> str:
         """Return a compact, category-grouped ``## Project Metadata`` block.
 

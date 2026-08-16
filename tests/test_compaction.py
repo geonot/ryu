@@ -45,7 +45,7 @@ PRIOR_HISTORY = [
 
 
 def _make_ryu(base_config, tmp_path) -> Ryu:
-    ryu = object.__new__(Ryu)  # skip __init__ (no config file, no live backend)
+    ryu = object.__new__(Ryu)
     ryu.config = base_config
     ryu.config.data_root = tmp_path / ".ryu"
     ryu.config.ensure_dirs()
@@ -54,7 +54,6 @@ def _make_ryu(base_config, tmp_path) -> Ryu:
     ryu.sessions = SessionManager(ContextManager(base_config, ryu.api))
     ryu.messages = [dict(m) for m in PRIOR_HISTORY]
     ryu.memory = _RecordingMemory()
-    # Recorder in place of the real conversation loop.
     ryu._continue_calls = []
     ryu.send_user_message = lambda text: ryu._continue_calls.append(text)
     return ryu
@@ -68,18 +67,14 @@ def test_compaction_resets_messages_and_writes_both_files(base_config, tmp_path)
     ryu = _make_ryu(base_config, tmp_path)
     ryu._execute_compaction("THE SUMMARY of everything so far")
 
-    # ── artifacts ──
     txt = _context_files(ryu, "compaction_*.txt")
     raw = _context_files(ryu, "precompact_*.json")
     assert len(txt) == 1, "exactly one compaction summary file"
     assert len(raw) == 1, "exactly one pre-compaction snapshot file"
     assert txt[0].read_text() == "THE SUMMARY of everything so far"
-    # Snapshot is the FULL pre-compaction history, recoverable as JSON.
     assert json.loads(raw[0].read_text()) == PRIOR_HISTORY
-    # Matching timestamps: the pair belongs to the same compaction event.
     assert txt[0].stem.split("_", 1)[1] == raw[0].stem.split("_", 1)[1]
 
-    # ── message reset ──
     assert len(ryu.messages) == 2
     assert ryu.messages[0]["role"] == "user"
     first_text = ryu.messages[0]["content"][0]["text"]
@@ -88,9 +83,7 @@ def test_compaction_resets_messages_and_writes_both_files(base_config, tmp_path)
     assert ryu.messages[1]["role"] == "assistant"
     assert "compaction context" in ryu.messages[1]["content"][0]["text"].lower()
 
-    # ── continuation ──
     assert ryu._continue_calls == ["Compaction complete. Continue."]
-    # Guard released once the compaction (incl. continuation) is finished.
     assert ryu._compaction_active is False
 
 
@@ -103,25 +96,19 @@ def test_reentrant_compaction_is_a_noop(base_config, tmp_path):
 
     def _continue_and_recompact(text: str) -> None:
         ryu._continue_calls.append(text)
-        # Simulate the model immediately triggering compaction again while the
-        # outer compaction is still on the stack.
         nested_returned.append(ryu._execute_compaction("NESTED summary"))
 
     ryu.send_user_message = _continue_and_recompact
     ryu._execute_compaction("OUTER summary")
 
-    # Only the outer compaction ran: one continue call, guard did not recurse.
     assert ryu._continue_calls == ["Compaction complete. Continue."]
     assert nested_returned == [None]
-    # No artifact from the nested attempt — every written summary is the outer one.
     for f in _context_files(ryu, "compaction_*.txt"):
         assert f.read_text() == "OUTER summary"
     assert len(_context_files(ryu, "compaction_*.txt")) == 1
-    # Messages still reflect the OUTER compaction reset only.
     assert len(ryu.messages) == 2
     assert "OUTER summary" in ryu.messages[0]["content"][0]["text"]
     assert "NESTED" not in ryu.messages[0]["content"][0]["text"]
-    # Guard is released afterwards, so a later legitimate compaction works.
     assert ryu._compaction_active is False
     ryu.send_user_message = lambda text: ryu._continue_calls.append(text)
     ryu._execute_compaction("SECOND summary")

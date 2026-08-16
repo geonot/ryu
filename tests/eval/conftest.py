@@ -30,7 +30,7 @@ def make_eval_ryu(base_config, responses: list[dict[str, Any]]) -> Ryu:
     eval scenarios exercise (MemoryStore, AgentOrchestrator).  ``__init__`` is
     skipped so no config file, network, or real backend is touched.
     """
-    ryu = object.__new__(Ryu)  # skip __init__
+    ryu = object.__new__(Ryu)
     ryu.config = base_config
     ryu.config.tools = []
     ryu.config.ensure_dirs()
@@ -47,8 +47,6 @@ def make_eval_ryu(base_config, responses: list[dict[str, Any]]) -> Ryu:
     ryu.memory = MemoryStore(base_config.data_root)
     ryu.tool_executor = ToolExecutor(ryu)
     ryu.orchestrator = AgentOrchestrator(ryu)
-    # _exec_memory rebuilds the system prompt after mutations; stub it so the
-    # eval does not depend on template files.
     ryu._build_system_prompt = lambda: "SYSTEM"
     return ryu
 
@@ -57,10 +55,6 @@ def make_eval_ryu(base_config, responses: list[dict[str, Any]]) -> Ryu:
 def eval_ryu(base_config, monkeypatch, chdir_tmp):
     """Factory fixture: eval_ryu(responses) -> hermetic Ryu in a tmp cwd."""
     monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
-    # Config.data_root defaults to Path.cwd()/".ryu" at CONSTRUCTION time, and
-    # base_config is built before chdir_tmp takes effect — so without this the
-    # MemoryStore would write into the real repo's .ryu/memory.json.  Re-pin it
-    # to the tmp dir to keep the evals genuinely hermetic.
     base_config.data_root = chdir_tmp / ".ryu"
 
     def factory(responses: list[dict[str, Any]]) -> Ryu:
@@ -95,9 +89,7 @@ def tool_results_of(ryu: Ryu) -> dict[str, str]:
             if isinstance(block, dict) and block.get("type") == "tool_result":
                 body = block.get("content", "")
                 if isinstance(body, list):
-                    body = " ".join(
-                        b.get("text", "") for b in body if isinstance(b, dict)
-                    )
+                    body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
                 out[block.get("tool_use_id", "?")] = str(body)
     return out
 

@@ -39,32 +39,24 @@ from .trace import SessionTracer
 log = logging.getLogger("ryu")
 
 
-# ── Shared tool-result classification ─────────────────────────────────────
-# Both the CLI loop (Ryu.send_user_message) and the TUI loop
-# (RyuTUI._handle_response) must interpret the magic sentinel strings that
-# ToolExecutor returns (``__CLEAR_CONTEXT__``, ``__FOCUS_TASK__:`` …).  This
-# parsing was previously duplicated in both places and had already diverged
-# (e.g. __FINISH__ wiped context in the CLI but preserved it in the TUI).
-# ``interpret_tool_result`` is the single source of truth; each loop maps the
-# returned ``ToolSignal`` onto its own I/O model (print vs. widgets).
-
 class ToolAction(Enum):
-    NORMAL = "normal"            # ordinary result → append tool_result, continue
-    CLEAR_CONTEXT = "clear"      # wipe messages, stop loop
-    FOCUS_TASK = "focus"         # reset messages to focus prompt, restart
-    FINISH = "finish"            # show summary, PRESERVE context, stop loop
-    TASK_DONE = "task_done"      # show summary, deliver result, continue
-    COMPACT = "compact"          # trigger compaction, stop loop
-    RELOAD = "reload"            # reinstall/restart (TUI only)
-    ROLLBACK = "rollback"        # rollback/restart (TUI only)
+    NORMAL = "normal"
+    CLEAR_CONTEXT = "clear"
+    FOCUS_TASK = "focus"
+    FINISH = "finish"
+    TASK_DONE = "task_done"
+    COMPACT = "compact"
+    RELOAD = "reload"
+    ROLLBACK = "rollback"
 
 
 @dataclass
 class ToolSignal:
     """Structured interpretation of a raw tool-result string."""
+
     action: ToolAction
-    payload: str = ""          # body after the sentinel prefix (e.g. summary)
-    raw: str = ""              # the original, unmodified result string
+    payload: str = ""
+    raw: str = ""
 
     @property
     def is_normal(self) -> bool:
@@ -80,18 +72,17 @@ class StopReason(str, Enum):
     outstanding. A pipeline that cannot tell those apart will silently treat
     partial work as complete — see bench/README.md §4 for what that costs.
     """
-    END_TURN = "end_turn"              # model stopped on its own
-    FINISH = "finish"                  # finish/task_done tool ended the turn
-    CLEAR_CONTEXT = "clear_context"    # context wiped, loop stopped
-    COMPACT = "compact"                # handed off to compaction
-    MAX_TURNS = "max_turns"            # step cap hit — WORK MAY BE INCOMPLETE
-    MAX_TOOL_CALLS = "max_tool_calls"  # tool-call cap hit — ditto
-    API_ERROR = "api_error"            # backend raised
-    INTERRUPTED = "interrupted"        # SIGINT / KeyboardInterrupt
+
+    END_TURN = "end_turn"
+    FINISH = "finish"
+    CLEAR_CONTEXT = "clear_context"
+    COMPACT = "compact"
+    MAX_TURNS = "max_turns"
+    MAX_TOOL_CALLS = "max_tool_calls"
+    API_ERROR = "api_error"
+    INTERRUPTED = "interrupted"
 
 
-#: Exit codes for non-interactive runs. 0 only when the model genuinely
-#: finished; every truncation or failure is distinguishable by a caller.
 EXIT_CODES: dict[StopReason, int] = {
     StopReason.END_TURN: 0,
     StopReason.FINISH: 0,
@@ -112,12 +103,13 @@ class TurnResult:
     can branch on the outcome. Interactive callers ignore it, which keeps
     this backward-compatible with the REPL and TUI.
     """
+
     stop_reason: StopReason = StopReason.END_TURN
-    turns: int = 0                 # model round-trips consumed
+    turns: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
-    text: str = ""                 # concatenated assistant text
-    error: str = ""                # populated on API_ERROR
+    text: str = ""
+    error: str = ""
     cost_usd: float = 0.0
     duration_s: float = 0.0
 
@@ -150,8 +142,6 @@ class TurnResult:
         }
 
 
-# Sentinel prefix → (action, has_payload).  Order does not matter; these are
-# mutually exclusive prefixes emitted by ToolExecutor.
 _SIGNAL_PREFIXES: list[tuple[str, ToolAction]] = [
     ("__CLEAR_CONTEXT__", ToolAction.CLEAR_CONTEXT),
     ("__FOCUS_TASK__:", ToolAction.FOCUS_TASK),
@@ -223,7 +213,7 @@ def _legacy_signal_from_text(result: str) -> ToolSignal | None:
     for prefix, action in _SIGNAL_PREFIXES:
         if prefix.endswith(":"):
             if result.startswith(prefix):
-                return ToolSignal(action, payload=result[len(prefix):], raw=result)
+                return ToolSignal(action, payload=result[len(prefix) :], raw=result)
         elif result == prefix:
             return ToolSignal(action, raw=result)
     return None
@@ -237,55 +227,35 @@ class Ryu:
         config_mutator: Callable[[Config], None] | None = None,
     ):
         self.config = Config.load(config_path)
-        # Applied after load but BEFORE create_backend, because the backend is
-        # constructed from config.backend/model — mutating them afterwards
-        # would leave the client talking to the previous provider.
         if config_mutator is not None:
             config_mutator(self.config)
         self.allow_user_input = allow_user_input
         if not allow_user_input:
-            # Strip from the master registry too, not just the active view:
-            # all_tools is what a later /toolset switch re-filters from, so
-            # dropping it only from config.tools would let get_user_input
-            # reappear on the next set change and hang a headless run.
             self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
-            self.config.all_tools = [
-                t for t in self.config.all_tools if t.get("name") != "get_user_input"
-            ]
+            self.config.all_tools = [t for t in self.config.all_tools if t.get("name") != "get_user_input"]
         self.api: Backend = create_backend(self.config)
         _aliases = MODEL_ALIASES.get(self.api.backend_name, {})
         if self.config.model in _aliases:
             self.config.model = _aliases[self.config.model]
         elif not self.config.model and _aliases:
-            _default_alias = "sonnet" if self.api.backend_name in ("bedrock", "aws") else "elephant" if self.api.backend_name == "openrouter" else "sonnet"
+            _default_alias = (
+                "sonnet"
+                if self.api.backend_name in ("bedrock", "aws")
+                else "elephant"
+                if self.api.backend_name == "openrouter"
+                else "sonnet"
+            )
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.session_cost: float = 0.0
-        # Interactive top-level sessions. The active session owns the live
-        # `messages` / `context_mgr` / `system_mode` / `_undo_history`, exposed
-        # below as properties so the whole conversation loop stays agnostic of
-        # which session it is operating on. Session "0" ("main") is the
-        # original primary and can never be closed.
         self.sessions = SessionManager(ContextManager(self.config, self.api))
-        # Archived conversations, addressed by short id. Startup no longer
-        # replays history implicitly — you begin fresh and restore on request
-        # (`/conversations restore <id>`), so nothing is loaded here.
         self.conversations = ConversationStore(self.config.data_root / "conversations")
-        # Id of the archive entry the active session is being written back to,
-        # so repeated autosaves update one entry instead of spawning many.
         self._active_conversation_id: str | None = None
         self.tool_executor = ToolExecutor(self)
-        # Interactive terminal approver for gated permission mode. The TUI
-        # replaces this with its modal approver; non-interactive contexts
-        # (allow_user_input=False) leave it None so gated calls fail closed.
         if allow_user_input:
             self.tool_executor.permissions.approver = self._terminal_approver
-        # Multi-agent orchestration: leader-dispatched parallel subagents
         self.orchestrator = AgentOrchestrator(self)
-        # Surface any tools.json <-> handler-registry mismatches at startup
-        # rather than at tool-call time.
         self.tool_executor.validate_tool_registry()
         self.config.ensure_dirs()
-        # Structured JSONL session tracer (.ryu/trace/session_*.jsonl)
         self.tracer = SessionTracer(self.config.data_root / "trace")
         self.tracer.emit(
             "session_start",
@@ -293,21 +263,14 @@ class Ryu:
             model=self.config.model,
             max_context=self.config.max_context_token_count,
         )
-        # Persistent memory store (key/value scratchpad)
         self.memory = MemoryStore(self.config.data_root)
-        # Structured project metadata store (typed, provenance-aware)
         self.metadata = MetadataStore(Path.cwd())
-        # System-prompt file cache (invalidated by mtime)
         self._system_prompt_cache: str | None = None
         self._system_prompt_mtime: float = 0.0
-        # Cache the initial mode by building the system prompt once
         self._build_system_prompt()
 
-        # ── Active package tracking ────────────────────────────────────
-        # Populated by _apply_package(); None means no package active yet.
         self.active_package: str | None = None
 
-        # Apply default_package if configured
         if self.config.default_package:
             pkg = self.config.packages.get(self.config.default_package)
             if pkg:
@@ -319,11 +282,6 @@ class Ryu:
                     self.config.default_package,
                 )
 
-    # ── active-session delegation ──────────────────────────────────────
-    # `messages`, `context_mgr`, `system_mode` and `_undo_history` live on the
-    # active Session. The entire conversation loop reads/writes these as plain
-    # attributes; the property setters keep them routed to the active session,
-    # so `self.messages = []` (clear/compact/focus) mutates only that session.
     @property
     def messages(self) -> list[dict[str, Any]]:
         return self.sessions.active.messages
@@ -356,7 +314,6 @@ class Ryu:
     def _undo_history(self, value: dict[str, list[str]]) -> None:
         self.sessions.active.undo_history = value
 
-    # ── session management ─────────────────────────────────────────────
     def new_session(self, name: str | None = None):
         """Spawn a new interactive top-level session with its own context.
 
@@ -380,10 +337,7 @@ class Ryu:
             for s in self.sessions.snapshot(self.api.count_tokens_estimate):
                 mark = "*" if s["active"] else " "
                 tag = " (main)" if s["main"] else ""
-                lines.append(
-                    f"  {mark} {s['id']}: {s['name']}{tag} — "
-                    f"{s['messages']} msgs, ~{s['tokens']:,} tok"
-                )
+                lines.append(f"  {mark} {s['id']}: {s['name']}{tag} — {s['messages']} msgs, ~{s['tokens']:,} tok")
             return "\n".join(lines)
         if sub in ("new", "spawn"):
             sess = self.new_session(name=rest or None)
@@ -404,9 +358,9 @@ class Ryu:
                 return f"No such session '{rn[0]}'."
             return f"Renamed session '{rn[0]}' to '{rn[1]}'."
         from . import commands as cmdreg
+
         return cmdreg.help_text("session")
 
-    # ── conversation archive ──────────────────────────────────────────
     def save_conversation(self, name: str = "", scrollback: list | None = None) -> str | None:
         """Archive the active session, updating its existing entry if any."""
         sess = self.sessions.active
@@ -437,32 +391,23 @@ class Ryu:
         conv = self.conversations.load(ref)
         if conv is None:
             return False, f"No conversation '{ref}'. Try /conversations list."
-        # Archive whatever is currently in the session before overwriting it,
-        # so restoring never silently destroys unsaved work.
         if self.messages:
             self.save_conversation()
         sess = self.sessions.active
         self.messages = list(conv.messages)
         sess.scrollback = list(conv.scrollback)
         self._active_conversation_id = conv.meta.id
-        # The context manager's eviction bookkeeping describes the old
-        # conversation; rebuild it against the restored one.
         try:
             self.context_mgr = ContextManager(self.config, self.api)
         except Exception:
             pass
-        return True, (
-            f"Restored conversation {conv.meta.id} "
-            f"({conv.meta.label()}) — {len(conv.messages)} messages."
-        )
+        return True, (f"Restored conversation {conv.meta.id} ({conv.meta.label()}) — {len(conv.messages)} messages.")
 
     def _cmd_conversation(self, arg: str) -> str:
         """`/conversations` — list / restore / save / rename / delete archives."""
         parts = arg.split(None, 1)
         sub = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
-        # Bare `/conversations 3` is a restore — the common case deserves the
-        # short spelling rather than requiring the verb.
         if sub.isdigit():
             sub, rest = "restore", sub
 
@@ -474,8 +419,7 @@ class Ryu:
             for m in entries:
                 mark = "*" if m.id == self._active_conversation_id else " "
                 lines.append(
-                    f" {mark} {m.id:>3}  {m.when()}  ({m.age():>3} ago)  "
-                    f"{m.message_count:>3} msgs  ~{m.tokens:,} tok"
+                    f" {mark} {m.id:>3}  {m.when()}  ({m.age():>3} ago)  {m.message_count:>3} msgs  ~{m.tokens:,} tok"
                 )
                 lines.append(f"        {m.label()}")
             lines.append("")
@@ -512,9 +456,9 @@ class Ryu:
             return f"Deleted conversation {rest}."
 
         from . import commands as cmdreg
+
         return cmdreg.help_text("conversations")
 
-    # ── cost tracking ─────────────────────────────────────────────────
     def _emit_trace(self, kind: str, **fields: Any) -> None:
         """Defensive trace emit — tolerates partially constructed instances
         (tests, crashover) where the tracer is not yet attached."""
@@ -527,24 +471,13 @@ class Ryu:
         try:
             usage = resp.get("usage", {}) or {}
             cost = resp.get("cost", {}) or {}
-            # Cache counts live under `cost` (normalised there by every
-            # backend's _to_ryu_response), NOT under the raw `usage` echo.
-            # Reading them from `usage` is why /stats reported a 0% hit rate
-            # across 1,219 recorded calls while caching was in fact working —
-            # the metric was structurally blind, not the cache broken.
-            # `usage` is still checked first so any backend that does surface
-            # the native Anthropic field names keeps working.
             self._emit_trace(
                 "api_call",
                 duration_s=round(duration_s, 2),
                 input_tokens=usage.get("input_tokens", 0),
                 output_tokens=usage.get("output_tokens", 0),
-                cache_read_tokens=(
-                    usage.get("cache_read_input_tokens") or cost.get("cache_read", 0) or 0
-                ),
-                cache_write_tokens=(
-                    usage.get("cache_creation_input_tokens") or cost.get("cache_write", 0) or 0
-                ),
+                cache_read_tokens=(usage.get("cache_read_input_tokens") or cost.get("cache_read", 0) or 0),
+                cache_write_tokens=(usage.get("cache_creation_input_tokens") or cost.get("cache_write", 0) or 0),
                 stop_reason=resp.get("stop_reason", ""),
                 cost=round((resp.get("cost", {}) or {}).get("total_cost", 0.0), 6),
             )
@@ -564,7 +497,6 @@ class Ryu:
                 estimated_cost = (input_tokens * 0.5 + output_tokens * 1.5) / 1_000_000
                 self.session_cost += estimated_cost
 
-    # ── system mode ────────────────────────────────────────────────────
     def get_system_mode(self) -> str:
         return self.system_mode
 
@@ -577,7 +509,6 @@ class Ryu:
                 return f"custom:{domain}"
         return self.system_mode
 
-    # ── slash command handling ─────────────────────────────────────────
     def handle_slash_command(self, text: str, progress_callback=None) -> str | None:
         """Process a ``/command``. Returns a status string, or ``None`` if the
         text is not a slash line at all.
@@ -598,18 +529,14 @@ class Ryu:
             hint = ""
             if res.suggestions:
                 hint = "  Did you mean: " + ", ".join(res.suggestions)
-            return (
-                f"Unknown command '/{res.token}'.\n{hint}\n"
-                "Use /help for the grouped command list."
-            ).replace("\n\n", "\n")
+            return (f"Unknown command '/{res.token}'.\n{hint}\nUse /help for the grouped command list.").replace(
+                "\n\n", "\n"
+            )
 
         cmd = res.command
         handler = getattr(self, cmd.handler, None)
         if handler is None:
-            return (
-                f"Command /{cmd.name} is registered but its handler "
-                f"'{cmd.handler}' is missing — this is a ryu bug."
-            )
+            return f"Command /{cmd.name} is registered but its handler '{cmd.handler}' is missing — this is a ryu bug."
         if cmd.wants_progress:
             return handler(res.arg, progress_callback=progress_callback)
         return handler(res.arg)
@@ -680,12 +607,14 @@ class Ryu:
             else:
                 print(msg)
 
-        transcript_path = self.config.data_root / "autodrive" / (
-            datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
-        )
+        transcript_path = self.config.data_root / "autodrive" / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".md")
         result = run_auto_drive(
-            self, goal, max_rounds=max_rounds, use_tools=True,
-            on_turn=_on_turn, transcript_path=transcript_path,
+            self,
+            goal,
+            max_rounds=max_rounds,
+            use_tools=True,
+            on_turn=_on_turn,
+            transcript_path=transcript_path,
         )
         return (
             f"\nAuto-drive {result.status} after {result.rounds} round(s).\n"
@@ -725,6 +654,7 @@ class Ryu:
 
         if not arg:
             from .backends import BedrockBackend, CompatBackend
+
             if isinstance(self.api, BedrockBackend):
                 return (
                     f"Current model: {self.config.model}\n"
@@ -743,12 +673,6 @@ class Ryu:
         backend_key = self.api.backend_name
         aliases = MODEL_ALIASES.get(backend_key, {})
 
-        # ── cross-namespace repair ────────────────────────────────────
-        # `claude-code`, `openrouter`, `kimi` etc. name a BACKEND or a
-        # PACKAGE, not a model. Setting config.model to one of those used to
-        # "succeed" here and then fail at API-call time with an opaque
-        # provider error. Intent is unambiguous, so act on it and say so
-        # rather than storing a value we know is wrong.
         if arg not in aliases:
             redirect = self._model_arg_redirect(arg)
             if redirect is not None:
@@ -758,11 +682,13 @@ class Ryu:
             resolved = aliases[arg]
             self.config.model = resolved
             from .backends import BedrockBackend
+
             if isinstance(self.api, BedrockBackend):
                 return f"Model set to {resolved} (alias '{arg}')\nFull ID: {self.api.build_model_id()}"
             return f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
         self.config.model = arg
         from .backends import BedrockBackend
+
         if isinstance(self.api, BedrockBackend):
             return f"Model set to {arg}\nFull ID: {self.api.build_model_id()}"
         return f"Model set to {arg} (raw, backend: {backend_key})"
@@ -770,8 +696,8 @@ class Ryu:
     def _cmd_models(self, arg: str = "") -> str:
         backend_key = self.api.backend_name
 
-        # For openrouter: rich sub-commands
         from .backends import OpenRouterBackend
+
         if backend_key == "openrouter" and isinstance(self.api, OpenRouterBackend):
             reg = self.api.registry
             parts = arg.split(None, 1) if arg else []
@@ -815,7 +741,6 @@ class Ryu:
                 return "\n".join(lines)
 
             if subcmd and subcmd not in ("refresh", "free", "cheap", "cheapest", "price", "top"):
-                # Treat as a search query
                 results = reg.search(arg)
                 if not results:
                     return f"No models matching '{arg}'."
@@ -826,7 +751,6 @@ class Ryu:
                     lines.append(f"  ... and {len(results) - 25} more")
                 return "\n".join(lines)
 
-            # Default: show aliases with metadata
             aliases = MODEL_ALIASES.get(backend_key, {})
             if not aliases:
                 return f"No model aliases defined for backend '{backend_key}'."
@@ -841,7 +765,6 @@ class Ryu:
             lines.append("  /models refresh    refresh model list from API")
             return "\n".join(lines)
 
-        # Non-openrouter backends – simple alias list
         aliases = MODEL_ALIASES.get(backend_key, {})
         if not aliases:
             return f"No model aliases defined for backend '{backend_key}'."
@@ -868,14 +791,20 @@ class Ryu:
 
         key = arg.strip().lower()
 
-        # 1. A backend name → switch backend, keep the current tier.
         backend_tokens = {
-            "openrouter": "openrouter", "or": "openrouter",
-            "google": "google", "gemini": "google",
-            "bedrock": "bedrock", "aws": "bedrock",
-            "anthropic-aws": "anthropic-aws", "anthropic_aws": "anthropic-aws",
-            "claude-code": "claude-code", "claude_code": "claude-code", "cc": "claude-code",
-            "compat": "compat", "openai-compat": "compat",
+            "openrouter": "openrouter",
+            "or": "openrouter",
+            "google": "google",
+            "gemini": "google",
+            "bedrock": "bedrock",
+            "aws": "bedrock",
+            "anthropic-aws": "anthropic-aws",
+            "anthropic_aws": "anthropic-aws",
+            "claude-code": "claude-code",
+            "claude_code": "claude-code",
+            "cc": "claude-code",
+            "compat": "compat",
+            "openai-compat": "compat",
         }
         if key in backend_tokens:
             target = backend_tokens[key]
@@ -892,14 +821,10 @@ class Ryu:
                 "Set the tier separately with /model <alias>."
             )
 
-        # 2. A package name → activate the bundle (backend + model + routing).
         if key in self.config.packages:
             result = self._cmd_package(key)
-            return (
-                f"'{arg}' is a package, not a model — activating it instead.\n\n{result}"
-            )
+            return f"'{arg}' is a package, not a model — activating it instead.\n\n{result}"
 
-        # 3. A compat provider name → tell them the two-step, do not guess.
         provider = get_provider(key)
         if provider is not None:
             return (
@@ -928,12 +853,13 @@ class Ryu:
             if m is None:
                 matches = reg.search(model_id)[:5]
                 if matches:
-                    return (
-                        f"No exact model '{resolved}'. Closest:\n  "
-                        + "\n  ".join(x.id for x in matches)
-                    )
+                    return f"No exact model '{resolved}'. Closest:\n  " + "\n  ".join(x.id for x in matches)
                 return f"No model matching '{model_id}'."
-            lines.append(f"  context     {getattr(m, 'context_length', '?'):,}" if isinstance(getattr(m, "context_length", None), int) else "  context     ?")
+            lines.append(
+                f"  context     {getattr(m, 'context_length', '?'):,}"
+                if isinstance(getattr(m, "context_length", None), int)
+                else "  context     ?"
+            )
             price_in = getattr(m, "prompt_price", None)
             price_out = getattr(m, "completion_price", None)
             if price_in is not None:
@@ -942,14 +868,11 @@ class Ryu:
             return "\n".join(lines)
 
         from .config import ANTHROPIC_AWS_PRICING
+
         pricing = ANTHROPIC_AWS_PRICING.get(resolved)
         if pricing:
-            lines.append(
-                f"  price       ${pricing['input']:g} in / ${pricing['output']:g} out per Mtok"
-            )
-            lines.append(
-                f"  cache       ${pricing['cache_read']:g} read / ${pricing['cache_write']:g} write per Mtok"
-            )
+            lines.append(f"  price       ${pricing['input']:g} in / ${pricing['output']:g} out per Mtok")
+            lines.append(f"  cache       ${pricing['cache_read']:g} read / ${pricing['cache_write']:g} write per Mtok")
         lines.append(f"  backend     {self.api.backend_name}")
         lines.append(f"  active      {'yes' if resolved == self.config.model else 'no'}")
         return "\n".join(lines)
@@ -963,9 +886,7 @@ class Ryu:
         old_backend = self.api.backend_name
         old_model = self.config.model
         old_aliases = MODEL_ALIASES.get(old_backend, {})
-        # Find which tier alias (e.g. "sonnet") the current model corresponds to
         current_alias = next((a for a, m in old_aliases.items() if m == old_model), None)
-        # Save live objects so recovery never needs to call create_backend again
         old_api = self.api
         old_ctx = self.context_mgr
         self.config.backend = arg
@@ -981,15 +902,17 @@ class Ryu:
         new_backend_key = self.api.backend_name
         new_aliases = MODEL_ALIASES.get(new_backend_key, {})
         if current_alias and current_alias in new_aliases:
-            # Preserve the same tier in the new backend (e.g. sonnet → sonnet)
             self.config.model = new_aliases[current_alias]
         elif new_aliases:
-            _default_alias = "sonnet" if new_backend_key in ("bedrock", "aws") else "elephant" if new_backend_key == "openrouter" else "sonnet"
+            _default_alias = (
+                "sonnet"
+                if new_backend_key in ("bedrock", "aws")
+                else "elephant"
+                if new_backend_key == "openrouter"
+                else "sonnet"
+            )
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
-        return (
-            f"Backend switched to {new_backend_key}\n"
-            f"Model: {self.config.model}"
-        )
+        return f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
 
     def _cmd_backends(self, arg: str = "") -> str:
         """Backend list annotated with auth status, so the answer to "why did
@@ -998,22 +921,28 @@ class Ryu:
 
         descriptions = {
             "anthropic-aws": "Anthropic native API (workspace key)",
-            "claude-code":   "Anthropic via Claude Pro/Max subscription OAuth",
-            "bedrock":       "AWS Bedrock Converse API",
-            "google":        "Gemini via OpenAI-compatible shim",
-            "openrouter":    "OpenRouter aggregator (incl. free tier)",
-            "compat":        "Any OpenAI-compatible endpoint (see /provider list)",
+            "claude-code": "Anthropic via Claude Pro/Max subscription OAuth",
+            "bedrock": "AWS Bedrock Converse API",
+            "google": "Gemini via OpenAI-compatible shim",
+            "openrouter": "OpenRouter aggregator (incl. free tier)",
+            "compat": "Any OpenAI-compatible endpoint (see /provider list)",
         }
         auth = {
             "anthropic-aws": bool(self.config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")),
-            "claude-code":   bool(self.config.claude_code_oauth_token or (Path.home() / ".claude" / ".credentials.json").exists() or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
-            "bedrock":       bool(self.config.bedrock_api_key or self.config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID")),
-            "google":        bool(self.config.google_api_key or self.config.google_api_keys or os.environ.get("GOOGLE_API_KEY")),
-            "openrouter":    bool(self.config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")),
-            "compat":        bool(getattr(self.config, "compat_api_keys", None)) or any(
-                os.environ.get(v) for v in
-                ("MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ZAI_API_KEY", "GROQ_API_KEY")
+            "claude-code": bool(
+                self.config.claude_code_oauth_token
+                or (Path.home() / ".claude" / ".credentials.json").exists()
+                or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
             ),
+            "bedrock": bool(
+                self.config.bedrock_api_key or self.config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID")
+            ),
+            "google": bool(
+                self.config.google_api_key or self.config.google_api_keys or os.environ.get("GOOGLE_API_KEY")
+            ),
+            "openrouter": bool(self.config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")),
+            "compat": bool(getattr(self.config, "compat_api_keys", None))
+            or any(os.environ.get(v) for v in ("MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ZAI_API_KEY", "GROQ_API_KEY")),
         }
         lines = ["Backends:", ""]
         for name in BACKEND_NAMES:
@@ -1045,6 +974,7 @@ class Ryu:
         arg = arg.strip()
 
         if isinstance(self.api, CompatBackend) or arg.lower() in ("list", "ls") or get_provider(arg):
+
             def _has_key(env: str) -> bool:
                 keys = getattr(self.config, "compat_api_keys", None) or {}
                 if isinstance(keys, dict) and any(keys.get(k) for k in (env,)):
@@ -1057,11 +987,7 @@ class Ryu:
 
             p = get_provider(arg)
             if p is None:
-                return (
-                    f"Unknown provider '{arg}'.\n"
-                    f"Available: {', '.join(provider_names())}"
-                )
-            # Naming a provider while already on compat switches to it.
+                return f"Unknown provider '{arg}'.\nAvailable: {', '.join(provider_names())}"
             if isinstance(self.api, CompatBackend):
                 old = self.api.provider.name
                 self.config.provider = p.name
@@ -1072,11 +998,7 @@ class Ryu:
                 except (ValueError, ImportError) as e:
                     self.config.provider = old
                     return f"Failed to switch provider: {e}"
-                return (
-                    f"Provider switched to {p.name} ({p.label}).\n"
-                    f"Model: {self.config.model}\n"
-                    f"Endpoint: {p.base_url}"
-                )
+                return f"Provider switched to {p.name} ({p.label}).\nModel: {self.config.model}\nEndpoint: {p.base_url}"
             return (
                 format_provider_detail(p, _has_key(p.env_var))
                 + "\n\nSwitch to it with:  /backend compat  then  /provider "
@@ -1115,6 +1037,7 @@ class Ryu:
             return self._cmd_region("rotate")
 
         from .backends import BedrockBackend
+
         if not isinstance(self.api, BedrockBackend):
             return (
                 f"Routing is Bedrock-only; active backend is "
@@ -1132,6 +1055,7 @@ class Ryu:
 
     def _cmd_geo(self, arg: str) -> str:
         from .backends import BedrockBackend
+
         if not isinstance(self.api, BedrockBackend):
             return "Geography setting is only available for the Bedrock backend."
         be = self.api
@@ -1148,6 +1072,7 @@ class Ryu:
 
     def _cmd_region(self, arg: str) -> str:
         from .backends import BedrockBackend
+
         if not isinstance(self.api, BedrockBackend):
             return "Region setting is only available for the Bedrock backend."
         be = self.api
@@ -1187,8 +1112,6 @@ class Ryu:
             f"  /region rotate       Force rotate geo/region"
         )
 
-    # ── package commands ───────────────────────────────────────────────
-
     def _apply_package(self, pkg: Package) -> str:
         """Apply a Package's settings to the live config + backend.
 
@@ -1196,24 +1119,24 @@ class Ryu:
         """
         lines: list[str] = [f"Package '{pkg.name}' applied:"]
 
-        # ── Backend switch (must happen first so model aliases resolve correctly) ──
         if pkg.backend and pkg.backend != self.api.backend_name:
             result = self._cmd_backend(pkg.backend)
-            lines.append(f"  {result.splitlines()[0]}")  # first line of backend switch msg
+            lines.append(f"  {result.splitlines()[0]}")
 
-        # ── Provider (Bedrock-only) ───────────────────────────────────────────────
         if pkg.provider:
             from .backends import BedrockBackend
+
             if isinstance(self.api, BedrockBackend):
                 self.api.provider = pkg.provider
                 self.config.provider = pkg.provider
                 lines.append(f"  provider → {pkg.provider}")
 
-        # ── Geo (Bedrock-only) ────────────────────────────────────────────────────
         if pkg.geo:
             from .backends import BedrockBackend
+
             if isinstance(self.api, BedrockBackend):
                 from .config import BEDROCK_GEOGRAPHIES
+
                 if pkg.geo in BEDROCK_GEOGRAPHIES:
                     self.api.geo = pkg.geo
                     self.config.geo = pkg.geo
@@ -1221,28 +1144,22 @@ class Ryu:
                 else:
                     lines.append(f"  geo      → '{pkg.geo}' invalid (ignored)")
 
-        # ── Region (Bedrock-only) ─────────────────────────────────────────────────
         if pkg.region:
             from .backends import BedrockBackend
+
             if isinstance(self.api, BedrockBackend):
                 self.api.region = pkg.region
                 self.config.aws_region = pkg.region
                 lines.append(f"  region   → {pkg.region}")
 
-        # ── Model (resolved via alias table for current backend) ──────────────────
         if pkg.model:
             result = self._cmd_model(pkg.model)
             lines.append(f"  {result.splitlines()[0]}")
 
-        # ── max_tokens override ───────────────────────────────────────────────────
         if pkg.max_tokens:
             self.config.max_tokens = pkg.max_tokens
             lines.append(f"  max_tokens → {pkg.max_tokens}")
 
-        # ── Tool set ──────────────────────────────────────────────────────────────
-        # Applied last: it depends on nothing above, and putting it here means
-        # the reported tool count reflects the fully-switched backend (which can
-        # itself add or drop tools).
         if pkg.tool_set:
             from . import toolsets
 
@@ -1254,8 +1171,8 @@ class Ryu:
             for w in self.config.tool_set_warnings:
                 lines.append(f"  ⚠ {w}")
 
-        # ── Show the resolved Bedrock model ID ────────────────────────────────────
         from .backends import BedrockBackend
+
         if isinstance(self.api, BedrockBackend):
             lines.append(f"  full ID  → {self.api.build_model_id()}")
 
@@ -1281,11 +1198,7 @@ class Ryu:
                 pkg = self.config.packages.get(self.active_package)
                 summary = pkg.summary() if pkg else "(definition not found)"
                 return f"Active package: {self.active_package} — {summary}"
-            return (
-                "No package active.\n"
-                "Use /package <name> to activate one.\n"
-                "Use /packages to list available packages."
-            )
+            return "No package active.\nUse /package <name> to activate one.\nUse /packages to list available packages."
 
         name = arg.strip()
         pkg = self.config.packages.get(name)
@@ -1323,6 +1236,7 @@ class Ryu:
         if arg.lower().startswith("type"):
             new_type = arg[4:].strip()
             from .config import PROJECT_TYPE_PRESETS
+
             if not new_type:
                 return f"Project type: {self.config.project_type or '(not set)'}\nOptions: {', '.join(PROJECT_TYPE_PRESETS)}"
             if new_type not in PROJECT_TYPE_PRESETS:
@@ -1352,6 +1266,7 @@ class Ryu:
         lines.append("")
         lines.append("Available project types:")
         from .config import PROJECT_TYPE_PRESETS
+
         for pt in PROJECT_TYPE_PRESETS:
             lines.append(f"  {pt}")
         lines.append("")
@@ -1371,21 +1286,23 @@ class Ryu:
             f"model:   {self.config.model}",
         ]
         from .backends import BedrockBackend
+
         if isinstance(self.api, BedrockBackend):
             be = self.api
             lines.append(f"provider: {be.provider}")
             lines.append(f"geo:     {be.geo}")
             lines.append(f"region:  {be.region}")
             lines.append(f"full ID: {be.build_model_id()}")
-        lines.extend([
-            f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",
-            f"turns:   {n_turns} ({n_evicted} evicted)",
-            f"cost:    ${self.session_cost:.4f}",
-            f"mode:    {self.get_system_mode_display()}",
-        ])
+        lines.extend(
+            [
+                f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",
+                f"turns:   {n_turns} ({n_evicted} evicted)",
+                f"cost:    ${self.session_cost:.4f}",
+                f"mode:    {self.get_system_mode_display()}",
+            ]
+        )
         if self.active_package:
             lines.append(f"package: {self.active_package}")
-        # ── Improvement #9: session tool-call stats ────────────────
         te = self.tool_executor
         total = te._session_tool_total
         errors = te._session_tool_errors
@@ -1397,8 +1314,6 @@ class Ryu:
                 top_str = ", ".join(f"{n}({c})" for n, c in top_tools)
                 lines.append(f"top3:    {top_str}")
         return "\n".join(lines)
-
-    # ── freebie commands ──────────────────────────────────────────────
 
     def _cmd_free(self, arg: str, progress_callback=None) -> str:
         """``/free`` — the single namespace for zero/near-zero-cost access.
@@ -1425,7 +1340,6 @@ class Ryu:
         if sub == "auto":
             return self._cmd_free_auto(rest)
 
-        # Default: the ranked table. A bare integer is a limit, not a model.
         try:
             from .freebie import FreeModelStore
         except ImportError as exc:
@@ -1503,6 +1417,7 @@ class Ryu:
 
         if not isinstance(self.api, OpenRouterBackend):
             from .providers import PROVIDERS, provider_names
+
             rows = ["Cheapest configured providers ($/Mtok in/out):", ""]
             ranked = sorted(
                 (PROVIDERS[n] for n in provider_names()),
@@ -1579,6 +1494,7 @@ class Ryu:
         api_key = self.config.openrouter_api_key
         if not api_key:
             import os
+
             api_key = os.environ.get("OPENROUTER_API_KEY", "")
         if not api_key:
             return "No OpenRouter API key found. Set openrouter_api_key in ~/.ryu/config.yml."
@@ -1592,11 +1508,10 @@ class Ryu:
             if progress_callback:
                 progress_callback(msg)
             else:
-                # Fall back to print for CLI/REPL usage
                 print(f"[freebie] {msg}")
 
         store = FreeModelStore()
-        store.load()  # load existing blacklist + cached models
+        store.load()
         ranked, summary = refresh_free_models(
             api_key,
             store=store,
@@ -1606,10 +1521,7 @@ class Ryu:
         )
         if not ranked:
             return f"Refresh failed: {summary}"
-        return (
-            f"{summary}\n"
-            + store.format_table(limit=20, active_model=getattr(self.config, 'model', ''))
-        )
+        return f"{summary}\n" + store.format_table(limit=20, active_model=getattr(self.config, "model", ""))
 
     def _cmd_freebie(self, arg: str) -> str:
         """Show FreebieClient session status."""
@@ -1659,8 +1571,6 @@ class Ryu:
 
         return cmdreg.help_text(arg)
 
-    # ── context ────────────────────────────────────────────────────────
-
     def _cmd_context(self, arg: str) -> str:
         """``/context`` — one namespace for everything that shapes the window.
 
@@ -1684,14 +1594,9 @@ class Ryu:
                 return f"Unknown strategy '{strategy}'. Valid: {', '.join(valid)}"
             targets = {"auto": 0.55, "aggressive": 0.40, "ultra": 0.30}
             before = self.api.count_tokens_estimate(self.messages)
-            self.messages, freed = self.context_mgr.evict_auto_target(
-                self.messages, target_pct=targets[strategy]
-            )
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, target_pct=targets[strategy])
             after = self.api.count_tokens_estimate(self.messages)
-            return (
-                f"Evicted with strategy '{strategy}': "
-                f"{before:,} → {after:,} tokens (freed ~{freed:,})."
-            )
+            return f"Evicted with strategy '{strategy}': {before:,} → {after:,} tokens (freed ~{freed:,})."
         if sub == "compact":
             return (
                 "Compaction is model-driven — it needs a summary only the model "
@@ -1720,8 +1625,7 @@ class Ryu:
             f"  compaction budget {cfg.max_compaction_token_count:,}",
             "",
             "Injection budgets",
-            f"  memory            {cfg.memory_inject_token_budget:,} tok / "
-            f"{cfg.memory_inject_max_entries} entries max",
+            f"  memory            {cfg.memory_inject_token_budget:,} tok / {cfg.memory_inject_max_entries} entries max",
             "",
             "Prompt cache",
             f"  enabled           {'yes' if cfg.prompt_cache else 'no'}",
@@ -1739,8 +1643,6 @@ class Ryu:
             lines.append("")
             lines.append("OVER BUDGET — run /context evict aggressive.")
         return "\n".join(lines)
-
-    # ── reasoning ──────────────────────────────────────────────────────
 
     def _cmd_think(self, arg: str) -> str:
         """``/think`` — reasoning effort, normalised across providers.
@@ -1782,15 +1684,10 @@ class Ryu:
 
         if arg.isdigit():
             budget = int(arg)
-            # Coerce to the nearest level for enum-only providers, but keep
-            # the exact number for providers that accept one.
             level = min(THINK_LEVELS, key=lambda lv: abs(THINK_BUDGETS[lv] - budget))
             self.config.reasoning_effort = level
             self.config.thinking_budget_tokens = budget
-            return (
-                f"Thinking budget set to {budget:,} tokens "
-                f"(nearest level '{level}' for enum-only providers)."
-            )
+            return f"Thinking budget set to {budget:,} tokens (nearest level '{level}' for enum-only providers)."
 
         if arg not in THINK_LEVELS:
             return f"Unknown level '{arg}'. Valid: {', '.join(THINK_LEVELS)}, or a token count."
@@ -1804,8 +1701,6 @@ class Ryu:
             "Higher effort costs output tokens and latency; it is rarely worth "
             "it for mechanical edits, usually worth it for planning turns."
         )
-
-    # ── cost ───────────────────────────────────────────────────────────
 
     def _cmd_cost(self, arg: str) -> str:
         """``/cost`` — spend accounting, burn rate, and the cheaper alternative.
@@ -1851,8 +1746,7 @@ class Ryu:
             cur_in = pricing["input"]
             lines.append(f"  current  {self.config.model:<24} {cur_in:>8.2f}")
             cheaper = sorted(
-                ((p.name, p.price_in, p.default_model) for p in PROVIDERS.values()
-                 if p.tools and p.price_in < cur_in),
+                ((p.name, p.price_in, p.default_model) for p in PROVIDERS.values() if p.tools and p.price_in < cur_in),
                 key=lambda t: t[1],
             )[:4]
             for name, price, model in cheaper:
@@ -1871,8 +1765,6 @@ class Ryu:
             lines.append("  /free cheap ranks the live catalogue by price.")
         return "\n".join(lines)
 
-    # ── trace ──────────────────────────────────────────────────────────
-
     def _cmd_trace(self, arg: str) -> str:
         """``/trace`` — see exactly what went over the wire.
 
@@ -1889,6 +1781,7 @@ class Ryu:
         buf = getattr(self, "_trace_buffer", None)
         if buf is None:
             from collections import deque
+
             buf = self._trace_buffer = deque(maxlen=64)
         enabled = bool(getattr(self, "_trace_enabled", False))
 
@@ -1917,8 +1810,6 @@ class Ryu:
                 return f"Failed to write {path}: {e}"
             return f"Wrote {len(buf)} trace record(s) to {path}"
         if sub == "events":
-            # Structured session-trace tail (every API + tool call with
-            # timings), from the persistent JSONL tracer.
             n = int(rest) if rest.isdigit() else 30
             tracer = getattr(self, "tracer", None)
             if tracer is None:
@@ -1927,17 +1818,16 @@ class Ryu:
         if sub in ("last", "show", ""):
             if not buf:
                 state = "enabled" if enabled else "disabled"
-                return (
-                    f"No trace records (tracing is {state}).\n"
-                    "Run /trace on, then take a turn."
-                )
+                return f"No trace records (tracing is {state}).\nRun /trace on, then take a turn."
             n = int(rest) if rest.isdigit() else 3
             recs = list(buf)[-n:]
             lines = [f"Last {len(recs)} of {len(buf)} traced call(s):", ""]
             for rec in recs:
                 lines.append(f"  {rec.get('ts', '?')}  {rec.get('model', '?')}")
                 lines.append(f"    latency      {rec.get('latency_ms', '?')} ms")
-                lines.append(f"    tokens       in {rec.get('input_tokens', '?')} / out {rec.get('output_tokens', '?')}")
+                lines.append(
+                    f"    tokens       in {rec.get('input_tokens', '?')} / out {rec.get('output_tokens', '?')}"
+                )
                 lines.append(f"    cache        read {rec.get('cache_read', 0)} / write {rec.get('cache_write', 0)}")
                 lines.append(f"    system hash  {rec.get('system_hash', '?')}")
                 lines.append(f"    tools sent   {rec.get('tool_count', '?')}")
@@ -1978,26 +1868,26 @@ class Ryu:
                     usage = (resp or {}).get("usage", {}) if isinstance(resp, dict) else {}
                     sys_text = system if isinstance(system, str) else json.dumps(system, default=str)
                     tools = tools_override if tools_override is not None else (ryu.config.tools or [])
-                    ryu._trace_buffer.append({
-                        "ts": datetime.now().strftime("%H:%M:%S"),
-                        "model": ryu.config.model,
-                        "backend": api.backend_name,
-                        "latency_ms": int((_time.perf_counter() - started) * 1000),
-                        "input_tokens": usage.get("input_tokens"),
-                        "output_tokens": usage.get("output_tokens"),
-                        "cache_read": usage.get("cache_read_input_tokens", 0),
-                        "cache_write": usage.get("cache_creation_input_tokens", 0),
-                        "system_hash": hashlib.sha256((sys_text or "").encode()).hexdigest()[:12],
-                        "system_chars": len(sys_text or ""),
-                        "tool_count": len(tools),
-                        "message_count": len(messages),
-                        "error": error,
-                    })
+                    ryu._trace_buffer.append(
+                        {
+                            "ts": datetime.now().strftime("%H:%M:%S"),
+                            "model": ryu.config.model,
+                            "backend": api.backend_name,
+                            "latency_ms": int((_time.perf_counter() - started) * 1000),
+                            "input_tokens": usage.get("input_tokens"),
+                            "output_tokens": usage.get("output_tokens"),
+                            "cache_read": usage.get("cache_read_input_tokens", 0),
+                            "cache_write": usage.get("cache_creation_input_tokens", 0),
+                            "system_hash": hashlib.sha256((sys_text or "").encode()).hexdigest()[:12],
+                            "system_chars": len(sys_text or ""),
+                            "tool_count": len(tools),
+                            "message_count": len(messages),
+                            "error": error,
+                        }
+                    )
 
         api.send_message = traced
         api._ryu_traced = True
-
-    # ── agents ─────────────────────────────────────────────────────────
 
     def _cmd_agents(self, arg: str) -> str:
         """``/agents`` — observability for subagents and drive units.
@@ -2029,12 +1919,10 @@ class Ryu:
         except Exception as e:
             return f"Could not list agents: {e}"
         if not agents:
-            return (
-                "No subagents. The model creates them with agent_create and "
-                "runs them with agent_dispatch."
-            )
+            return "No subagents. The model creates them with agent_create and runs them with agent_dispatch."
         lines = [
-            "Subagents:", "",
+            "Subagents:",
+            "",
             f"  {'id':<10} {'tier':<8} {'status':<10} {'depth':<6} {'iters':<6} name",
         ]
         for a in agents:
@@ -2080,11 +1968,7 @@ class Ryu:
             return "Agent orchestrator unavailable."
         if progress_callback:
             progress_callback(f"dispatching templated agent '{template}'…")
-        return orch.handle_tool(
-            "agent_run_template", {"template": template, "task": task}, caller_id=None
-        )
-
-    # ── ensemble ───────────────────────────────────────────────────────
+        return orch.handle_tool("agent_run_template", {"template": template, "task": task}, caller_id=None)
 
     def _cmd_ensemble(self, arg: str, progress_callback=None) -> str:
         """``/ensemble`` — fan one prompt across N models, compare answers.
@@ -2099,7 +1983,7 @@ class Ryu:
         arg = arg.strip()
         models: list[str] = []
         if arg.startswith("--models"):
-            rest = arg[len("--models"):].strip()
+            rest = arg[len("--models") :].strip()
             spec, _, arg = rest.partition(" ")
             models = [m.strip() for m in spec.split(",") if m.strip()]
             arg = arg.strip()
@@ -2115,6 +1999,7 @@ class Ryu:
         if not models:
             try:
                 from .freebie import FreeModelStore
+
                 store = FreeModelStore()
                 store.load()
                 models = [m.id for m in store.get_ranked()[:3]]
@@ -2131,16 +2016,13 @@ class Ryu:
 
         def _ask(model: str) -> tuple[str, str]:
             import copy
+
             try:
                 cfg = copy.copy(self.config)
                 cfg.model = model
                 backend = create_backend(cfg)
-                # tools_override=[] keeps this strictly generative.
                 resp = backend.send_message(messages, system=None, tools_override=[])
-                text = "".join(
-                    b.get("text", "") for b in resp.get("content", [])
-                    if b.get("type") == "text"
-                ).strip()
+                text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
                 return model, text or "(empty response)"
             except Exception as e:
                 return model, f"(failed: {type(e).__name__}: {e})"
@@ -2171,8 +2053,6 @@ class Ryu:
             )
         return "\n".join(lines).rstrip()
 
-    # ── clear / danger ─────────────────────────────────────────────────
-
     def _cmd_clear(self, arg: str = "") -> str:
         """Wipe conversation history while keeping config/backend intact."""
         count = len(self.messages)
@@ -2188,9 +2068,7 @@ class Ryu:
         print(f"\n⚠ Permission request — {request.tool} ({request.capability})")
         print(f"  {request.summary}")
         try:
-            answer = input(
-                f"  [y]es once / [s]ession (allow '{request.session_grant}') / [N]o: "
-            ).strip().lower()
+            answer = input(f"  [y]es once / [s]ession (allow '{request.session_grant}') / [N]o: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             return "deny"
         if answer in ("y", "yes"):
@@ -2207,6 +2085,7 @@ class Ryu:
             /sandbox off|jail|docker set the mode
         """
         from .sandbox import SANDBOX_MODES, SandboxPolicy
+
         sb = self.tool_executor.sandbox
         mode = arg.strip().lower()
         if not mode:
@@ -2240,8 +2119,7 @@ class Ryu:
         if not verb or verb in ("list", "ls"):
             active = toolsets.canonical(cfg.tool_set)
             lines = [
-                f"Active tool set: {active}  "
-                f"({len(cfg.tools)}/{len(registry)} tools)",
+                f"Active tool set: {active}  ({len(cfg.tools)}/{len(registry)} tools)",
                 "",
             ]
             for name in toolsets.known_sets(custom):
@@ -2264,7 +2142,6 @@ class Ryu:
         if verb == "show":
             return toolsets.describe(rest or cfg.tool_set, registry, custom)
 
-        # Anything else is a set name to switch to.
         name = toolsets.canonical(verb)
         if toolsets._resolve_named(name, {t.get("name") for t in (cfg.all_tools or cfg.tools)}, custom) is None:
             known = ", ".join(toolsets.known_sets(custom))
@@ -2273,8 +2150,6 @@ class Ryu:
         before = len(cfg.tools)
         warnings = cfg.apply_tool_set(name)
         saved = toolsets._pct_saved(cfg.tools, registry)
-        # The executor caches a name→def index sized off config.tools; the
-        # lazy rebuild only triggers on a length change, so force it here.
         self.tool_executor._rebuild_tool_def_index()
         after = len(cfg.tools)
         out = [
@@ -2296,6 +2171,7 @@ class Ryu:
             /permissions persist
         """
         from .permissions import MODES
+
         pm = self.tool_executor.permissions
         parts = arg.strip().split(None, 1)
         verb = parts[0].lower() if parts else ""
@@ -2341,6 +2217,7 @@ class Ryu:
             /danger block        block dangerous commands entirely
         """
         from .config import DANGEROUS_COMMAND_PATTERNS
+
         valid_modes = ("allow", "warn", "block")
         arg = arg.strip().lower()
         if arg in valid_modes:
@@ -2348,11 +2225,10 @@ class Ryu:
             return f"Dangerous command policy set to: {arg}"
         if arg:
             return f"Unknown mode '{arg}'. Valid: {', '.join(valid_modes)}"
-        # Show current state
         mode = self.config.dangerous_commands
         mode_desc = {
             "allow": "execute everything without warning",
-            "warn":  "print a warning but still execute",
+            "warn": "print a warning but still execute",
             "block": "refuse to execute matching commands",
         }
         lines = [
@@ -2370,8 +2246,6 @@ class Ryu:
         lines.append("")
         lines.append("Change with:  /danger allow|warn|block")
         return "\n".join(lines)
-
-    # ── reload ────────────────────────────────────
 
     def _cmd_memory(self, arg: str) -> str:
         """/memory [list | set key=value | get key | delete key | clear]"""
@@ -2406,7 +2280,6 @@ class Ryu:
             self._build_system_prompt()
             return result
         if sub == "set":
-            # Accept "key=value" or "key value"
             if "=" in rest:
                 k, _, v = rest.partition("=")
                 key, value = k.strip(), v.strip()
@@ -2418,7 +2291,6 @@ class Ryu:
             result = self.memory.set(key, value)
             self._build_system_prompt()
             return result
-        # Unknown sub-command: fall through to set-style shorthand
         return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, delete, clear"
 
     def _cmd_reload(self, arg: str = "") -> str:
@@ -2426,15 +2298,15 @@ class Ryu:
         repo_dir = Path(__file__).parent.parent.resolve()
         pip = subprocess.run(
             [sys.executable, "-m", "pip", "install", "-e", "."],
-            cwd=repo_dir, capture_output=True, text=True, timeout=120,
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
         if pip.returncode != 0:
             return f"pip install failed — aborting reload:\n{pip.stderr.strip()}"
-        # Re-exec the current process with the same arguments so the TUI
-        # picks up the freshly-installed code.
         return ControlResult("__RELOAD__", ToolAction.RELOAD)
 
-    # ── REPL ──────────────────────────────────────────────────────────
     def repl(self) -> None:
         while True:
             try:
@@ -2453,7 +2325,7 @@ class Ryu:
                     continue
 
             if line.startswith("! "):
-                cmd = line[len("! "):]
+                cmd = line[len("! ") :]
                 try:
                     proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
                     out = (proc.stdout or "") + (proc.stderr or "")
@@ -2466,9 +2338,7 @@ class Ryu:
 
             self.send_user_message(line)
 
-    # ── project metadata / AI helpers ─────────────────────────────────
     def _load_project_metadata(self) -> str:
-        # Reload from disk so external edits / tool writes are reflected.
         self.metadata = MetadataStore(Path.cwd())
         section = self.metadata.build_prompt_section()
         return ("\n" + section) if section else ""
@@ -2478,16 +2348,17 @@ class Ryu:
         title = task.get("title", "Untitled")
         description = task.get("description", "")
 
-        expand_prompt = (self.config.task_expand_prompt_template
-            .replace("{{ task_id }}", str(task_id))
+        expand_prompt = (
+            self.config.task_expand_prompt_template.replace("{{ task_id }}", str(task_id))
             .replace("{{ title }}", title)
-            .replace("{{ description }}", description))
+            .replace("{{ description }}", description)
+        )
 
         try:
             resp = self.api.send_message(
                 [{"role": "user", "content": [{"type": "text", "text": expand_prompt}]}],
                 system="You are a task decomposition expert. Output only valid YAML as requested.",
-                tools_override=[],  # plain text response — no tool calls
+                tools_override=[],
             )
         except Exception as e:
             return f"Error calling API for task expansion: {e}"
@@ -2500,7 +2371,6 @@ class Ryu:
         if not response_text.strip():
             return "Error: AI returned an empty response for task expansion. Try again."
 
-        # Extract YAML — handle fenced blocks, bare YAML, or mixed prose
         yaml_text = response_text
         if "```yaml" in response_text:
             yaml_text = response_text.split("```yaml", 1)[1].split("```", 1)[0]
@@ -2543,17 +2413,18 @@ class Ryu:
         except (json.JSONDecodeError, FileNotFoundError):
             pass
 
-        meta_prompt = (self.config.custom_prompt_meta_template
-            .replace("{{ domain }}", domain)
+        meta_prompt = (
+            self.config.custom_prompt_meta_template.replace("{{ domain }}", domain)
             .replace("{{ project_desc }}", project_desc)
             .replace("{{ task_desc }}", task_desc or "General project work")
-            .replace("{{ metadata_json }}", json.dumps(metadata, indent=2) if metadata else "None"))
+            .replace("{{ metadata_json }}", json.dumps(metadata, indent=2) if metadata else "None")
+        )
 
         try:
             resp = self.api.send_message(
                 [{"role": "user", "content": [{"type": "text", "text": meta_prompt}]}],
                 system="You are an expert prompt engineer. Generate only the requested system prompt, nothing else.",
-                tools_override=[],  # plain text response — no tool calls
+                tools_override=[],
             )
         except Exception as e:
             return f"Error calling API to generate system prompt: {e}"
@@ -2579,7 +2450,6 @@ class Ryu:
         mode_path.write_text(f"custom:{domain}")
 
         self.system_mode = "custom"
-        # Invalidate the system-prompt cache so the new file is picked up immediately
         self._system_prompt_cache = None
         self._system_prompt_mtime = 0.0
 
@@ -2627,9 +2497,7 @@ class Ryu:
             lines.append(f"\n## Additional Context\n{additional_context}")
 
         focus_message = "\n".join(lines)
-        return ControlResult(
-            f"__FOCUS_TASK__:{focus_message}", ToolAction.FOCUS_TASK, focus_message
-        )
+        return ControlResult(f"__FOCUS_TASK__:{focus_message}", ToolAction.FOCUS_TASK, focus_message)
 
     def _read_custom_system_prompt(self, path: Path) -> str:
         """Return system_prompt.txt contents, using mtime-based cache to avoid
@@ -2667,9 +2535,7 @@ class Ryu:
         """
         custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
 
-        is_first_message = not any(
-            msg.get("role") == "assistant" for msg in self.messages
-        )
+        is_first_message = not any(msg.get("role") == "assistant" for msg in self.messages)
 
         if custom_prompt_path.exists():
             base_system = self._read_custom_system_prompt(custom_prompt_path)
@@ -2681,49 +2547,35 @@ class Ryu:
             base_system = self.config.system_prompt_template or ""
             self.system_mode = "code"
 
-        # ── stable substitutions (cacheable) ──────────────────────────────
-        # NOTE: we deliberately do NOT inject a live timestamp or the live
-        # token count into the cached body — both change every turn/second and
-        # would bust the prompt cache on every request. The date alone is
-        # stable within a session; the live token snapshot moves to the tail.
         base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
         base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
         base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))
-        base_system = base_system.replace("{{ max_compaction_token_count }}", str(self.config.max_compaction_token_count))
-        # Any legacy live-count placeholder left in a custom prompt: neutralise
-        # it (point the model at the tail / context_status instead).
+        base_system = base_system.replace(
+            "{{ max_compaction_token_count }}", str(self.config.max_compaction_token_count)
+        )
         base_system = base_system.replace("{{ context_token_count }}", "(see live status below)")
 
         metadata_section = self._load_project_metadata()
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
-        # ── volatile tail (never cached) ──────────────────────────────────
         tail_parts: list[str] = []
 
-        # Live context-usage snapshot — coarse so small per-turn drift does not
-        # spam re-reads, but precise enough to steer eviction/compaction.
         ctx_tokens = self.api.count_tokens_estimate(self.messages)
-        tail_parts.append(
-            f"## Live Status\n- Current context token count: ~{ctx_tokens}"
-        )
+        tail_parts.append(f"## Live Status\n- Current context token count: ~{ctx_tokens}")
 
-        # Relevance-gated, token-budgeted memory injection: only the memories
-        # most salient + relevant to the *current* work enter context; the rest
-        # stay on disk, recallable via `memory search`.
         query_text = self._recent_context_query()
         budget = getattr(self.config, "memory_inject_token_budget", 0) or 700
         max_entries = getattr(self.config, "memory_inject_max_entries", 0) or 24
         memory_section = self.memory.build_prompt_section(
-            query_text, token_budget=budget, max_entries=max_entries,
+            query_text,
+            token_budget=budget,
+            max_entries=max_entries,
         )
         if memory_section:
             tail_parts.append(memory_section)
 
-        # Cross-agent advisories: a compact, token-bounded digest so the leader
-        # stays aware of what subagents (and the user) are doing in the shared
-        # source tree. Excludes the leader's own posts to avoid echo.
         orch = getattr(self, "orchestrator", None)
         if orch is not None:
             advisory_section = orch.advisory_digest(exclude="leader")
@@ -2778,10 +2630,6 @@ class Ryu:
         """
         if not self.messages:
             return self.messages
-        # Advisory only: the status tail is a nice-to-have, never a reason to
-        # fail a send. Building it touches memory/orchestrator/token counting,
-        # any of which can be absent (partially-constructed Ryu, stubbed test
-        # double) or transiently raise. Degrade to the plain message list.
         try:
             _stable, volatile = self._build_system_parts()
         except Exception:
@@ -2789,17 +2637,10 @@ class Ryu:
             return self.messages
         if not volatile:
             return self.messages
-        # Never append after an assistant turn holding tool_use blocks: the
-        # very next message must carry the matching tool_results, and slipping
-        # a status message in between would break the pairing invariant the
-        # send path spends effort enforcing. In practice sends happen after a
-        # user message or a tool_result, so this is belt-and-braces.
         last = self.messages[-1]
         if last.get("role") == "assistant":
             content = last.get("content")
-            if isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_use" for b in content
-            ):
+            if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content):
                 return self.messages
         from .backends import STATUS_MESSAGE_KEY
 
@@ -2862,7 +2703,6 @@ class Ryu:
 
         return "\n".join(lines)
 
-    # ── conversation loop ─────────────────────────────────────────────
     def send_user_message(
         self,
         text: str,
@@ -2896,20 +2736,13 @@ class Ryu:
             result.text = "\n".join(t for t in _texts if t).strip()
             result.duration_s = time.monotonic() - _turn_t0
             result.cost_usd = max(0.0, self.session_cost - _cost0)
-            result.tool_errors = max(
-                0, getattr(self.tool_executor, "_session_tool_errors", 0) - _err0
-            )
+            result.tool_errors = max(0, getattr(self.tool_executor, "_session_tool_errors", 0) - _err0)
             return result
 
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:
             _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
-        # Unconditionally enforce the tool_use ↔ tool_result pairing invariant
-        # before every send. auto_evict only sanitizes when it actually evicts,
-        # so a turn orphaned by a prior interruption (exception mid-loop,
-        # rollback, retry, crashover) could otherwise reach the API and trigger
-        # a 400 "tool_use ids were found without tool_result blocks".
         self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
         try:
             augmented_system = self._build_system_blocks()
@@ -2947,22 +2780,21 @@ class Ryu:
             if not tool_uses:
                 return _done(StopReason.END_TURN)
             if stop_reason in ("end_turn", "stop_sequence"):
-                self.messages[-1] = {"role": "assistant", "content": [b for b in assistant_content if b.get("type") != "tool_use"]}
+                self.messages[-1] = {
+                    "role": "assistant",
+                    "content": [b for b in assistant_content if b.get("type") != "tool_use"],
+                }
                 if not self.messages[-1]["content"]:
                     self.messages[-1] = {"role": "assistant", "content": [{"type": "text", "text": ""}]}
                 return _done(StopReason.END_TURN)
 
-            # Tool-call cap: checked BEFORE executing this batch so the cap is
-            # an upper bound on side effects, not a post-hoc observation.
-            if max_tool_calls is not None and \
-                    result.tool_calls + len(tool_uses) > max_tool_calls:
+            if max_tool_calls is not None and result.tool_calls + len(tool_uses) > max_tool_calls:
                 self.messages[-1] = {
                     "role": "assistant",
                     "content": [b for b in assistant_content if b.get("type") != "tool_use"]
                     or [{"type": "text", "text": ""}],
                 }
-                _emit(f"[stop] tool-call cap reached ({max_tool_calls}); "
-                      "work may be incomplete")
+                _emit(f"[stop] tool-call cap reached ({max_tool_calls}); work may be incomplete")
                 return _done(StopReason.MAX_TOOL_CALLS)
 
             tool_results = []
@@ -2983,9 +2815,14 @@ class Ryu:
                     log.info("Context cleared")
                     _emit("[result] Context cleared")
                     context_cleared = True
-                    # Stub out any remaining tool_uses so the message list stays valid
-                    for pending in tool_uses[tool_idx + 1:]:
-                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
+                    for pending in tool_uses[tool_idx + 1 :]:
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": pending.get("id"),
+                                "content": "(skipped: context cleared)",
+                            }
+                        )
                     break
 
                 if tool_name == "compact":
@@ -3004,9 +2841,14 @@ class Ryu:
                         log.info("Compact result: %s", compact_out)
                         _emit(f"[result] {compact_out}")
                         tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": compact_out})
-                    # Stub out any remaining tool_uses
-                    for pending in tool_uses[tool_idx + 1:]:
-                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
+                    for pending in tool_uses[tool_idx + 1 :]:
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": pending.get("id"),
+                                "content": "(skipped: compaction triggered)",
+                            }
+                        )
                     break
 
                 tool_desc = te.format_tool_call(tool_name, tool_input)
@@ -3029,8 +2871,14 @@ class Ryu:
                     log.info("Context cleared")
                     _emit("[result] Context cleared")
                     context_cleared = True
-                    for pending in tool_uses[tool_idx + 1:]:
-                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: context cleared)"})
+                    for pending in tool_uses[tool_idx + 1 :]:
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": pending.get("id"),
+                                "content": "(skipped: context cleared)",
+                            }
+                        )
                     break
 
                 if sig.action is ToolAction.FOCUS_TASK:
@@ -3042,16 +2890,18 @@ class Ryu:
                     break
 
                 if sig.action is ToolAction.FINISH:
-                    # Canonical semantics (see ToolExecutor._exec_finish):
-                    # context is PRESERVED, the loop simply stops.  The finish
-                    # tool_use still needs a matching tool_result for protocol
-                    # validity, then we end the turn.
                     log.info("Finished: %s", sig.payload)
                     _emit(f"[result] Finished: {sig.payload}")
                     _texts.append(sig.payload)
                     tool_results.append({"type": "tool_result", "tool_use_id": tool_id, "content": sig.payload})
-                    for pending in tool_uses[tool_idx + 1:]:
-                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: finish triggered)"})
+                    for pending in tool_uses[tool_idx + 1 :]:
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": pending.get("id"),
+                                "content": "(skipped: finish triggered)",
+                            }
+                        )
                     self.messages.append({"role": "user", "content": tool_results})
                     return _done(StopReason.FINISH)
 
@@ -3060,12 +2910,16 @@ class Ryu:
                     log.info("Compacting context")
                     _emit("[result] Compacting context...")
                     compaction_triggered = True
-                    for pending in tool_uses[tool_idx + 1:]:
-                        tool_results.append({"type": "tool_result", "tool_use_id": pending.get("id"), "content": "(skipped: compaction triggered)"})
+                    for pending in tool_uses[tool_idx + 1 :]:
+                        tool_results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": pending.get("id"),
+                                "content": "(skipped: compaction triggered)",
+                            }
+                        )
                     break
 
-                # TASK_DONE and all NORMAL results: deliver the body back to
-                # the model and continue the loop.
                 body = sig.payload if sig.action is ToolAction.TASK_DONE else tool_out
                 if body:
                     result_preview = te.truncate_output(body, 200)
@@ -3075,11 +2929,13 @@ class Ryu:
                     log.info("Result: %s completed", tool_name)
                     _emit(f"[result] {tool_name} completed successfully")
 
-                tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": tool_id,
-                    "content": body if body else f"{tool_name} completed successfully.",
-                })
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_id,
+                        "content": body if body else f"{tool_name} completed successfully.",
+                    }
+                )
 
             if context_cleared:
                 return _done(StopReason.CLEAR_CONTEXT)
@@ -3091,9 +2947,6 @@ class Ryu:
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
 
-            # Turn cap: the loop is about to make another model round-trip.
-            # Checked here so tool_results are already appended and the
-            # message list is left in a valid, resumable state.
             if max_turns is not None and result.turns >= max_turns:
                 _emit(f"[stop] turn cap reached ({max_turns}); work may be incomplete")
                 return _done(StopReason.MAX_TURNS)
@@ -3101,7 +2954,6 @@ class Ryu:
             self.messages, freed = self.context_mgr.auto_evict(self.messages)
             if freed:
                 _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
-            # Same invariant guard as the initial send (see above).
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             try:
                 augmented_system = self._build_system_blocks()
@@ -3116,12 +2968,7 @@ class Ryu:
                 result.error = str(e)
                 return _done(StopReason.API_ERROR)
 
-    # ── compaction / crashover ────────────────────────────────────────
     def _execute_compaction(self, summary: str) -> None:
-        # Re-entrancy guard: _execute_compaction ends by calling
-        # send_user_message, whose tool loop can itself trigger compaction.
-        # A model stuck in a "compact → continue → compact" loop would
-        # otherwise recurse until the stack (or the wallet) gives out.
         if getattr(self, "_compaction_active", False):
             log.warning("Compaction requested while one is already in progress — ignored")
             return
@@ -3138,8 +2985,6 @@ class Ryu:
         path.write_text(summary)
         log.info("Compaction context saved to %s", path)
 
-        # Recovery path: snapshot the full pre-compaction message history so
-        # a bad summary is never a one-way door. Restore via /checkpoint.
         try:
             raw_path = self.config.get_context_dir() / f"precompact_{ts}.json"
             raw_path.write_text(json.dumps(self.messages, default=str))
@@ -3147,10 +2992,6 @@ class Ryu:
         except Exception:
             log.debug("Failed to snapshot pre-compaction history", exc_info=True)
 
-        # Generative consolidation: a compaction summary is already a
-        # high-value, LLM-distilled snapshot of the session — capture it as a
-        # durable memory so the knowledge survives even this compacted context
-        # being evicted later. Cheap: reuses the existing summary, no new call.
         try:
             self.memory.capture(
                 summary[:2000],
@@ -3164,8 +3005,12 @@ class Ryu:
             log.debug("Failed to capture compaction summary into memory", exc_info=True)
 
         self.messages = []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]})
-        self.messages.append({"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]})
+        self.messages.append(
+            {"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]}
+        )
+        self.messages.append(
+            {"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]}
+        )
 
         log.info("Context cleared and reset, continuing")
         self.send_user_message("Compaction complete. Continue.")
@@ -3177,7 +3022,7 @@ class Ryu:
 
         for msg in reversed(self.messages):
             if msg.get("role") == "assistant":
-                for block in (msg.get("content") or []):
+                for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text", "").strip():
                         parts.append(f"[Last assistant response]\n{block['text']}")
                         break
@@ -3187,7 +3032,7 @@ class Ryu:
         user_texts: list[str] = []
         for msg in reversed(self.messages):
             if msg.get("role") == "user":
-                for block in (msg.get("content") or []):
+                for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text", "").strip():
                         user_texts.append(block["text"])
                         break
@@ -3200,7 +3045,7 @@ class Ryu:
         tool_names: list[str] = []
         for msg in self.messages:
             if msg.get("role") == "assistant":
-                for block in (msg.get("content") or []):
+                for block in msg.get("content") or []:
                     if block.get("type") == "tool_use":
                         tool_names.append(block.get("name", "?"))
         if tool_names:
@@ -3218,11 +3063,17 @@ class Ryu:
             base_system = self.config.system_prompt_template or ""
             crashover_context = self._build_crashover_context()
 
-            resp = self.api.send_message([
-                {"role": "user", "content": [{"type": "text", "text": prompt}]},
-                {"role": "assistant", "content": [{"type": "text", "text": "I'll analyze the context and produce a summary."}]},
-                {"role": "user", "content": [{"type": "text", "text": crashover_context}]}
-            ], system=base_system)
+            resp = self.api.send_message(
+                [
+                    {"role": "user", "content": [{"type": "text", "text": prompt}]},
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "I'll analyze the context and produce a summary."}],
+                    },
+                    {"role": "user", "content": [{"type": "text", "text": crashover_context}]},
+                ],
+                system=base_system,
+            )
         except Exception as e:
             log.error("Crashover API error: %s", e)
             return
@@ -3259,15 +3110,11 @@ class Ryu:
         self.messages = []
         if sanitized_message:
             self.messages.append(sanitized_message)
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": "[CRASHOVER_SUMMARY]\n" + summary_text}]})
+        self.messages.append(
+            {"role": "user", "content": [{"type": "text", "text": "[CRASHOVER_SUMMARY]\n" + summary_text}]}
+        )
 
 
-#: Model used for non-interactive (`-x` / `-p`) runs on the claude-code
-#: backend unless the user names one explicitly. Non-interactive runs are
-#: typically unattended and one-shot — benchmarks, pipelines, hooks — where a
-#: wrong answer costs more than a slower one, so the default is the strongest
-#: model rather than the cheapest. Interactive sessions keep the configured
-#: model, since a human is there to escalate with /model.
 NONINTERACTIVE_DEFAULT_MODELS: dict[str, str] = {
     "claude-code": "claude-opus-5",
 }
@@ -3286,51 +3133,100 @@ def main():
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
-                        help="Execute a command non-interactively and exit")
-    parser.add_argument("-p", "--print", dest="print_prompt", default=None,
-                        help="Non-interactive prompt. Reads additional context from "
-                             "stdin when piped; use '-' to take the whole prompt "
-                             "from stdin.")
-    parser.add_argument("--format", "--output-format", dest="output_format",
-                        choices=["text", "json"], default="text",
-                        help="Output format for non-interactive runs (default: text)")
-    parser.add_argument("--max-turns", dest="max_turns", type=int, default=None,
-                        help="Cap model round-trips; exit 3 if hit")
-    parser.add_argument("--max-tool-calls", dest="max_tool_calls", type=int, default=None,
-                        help="Cap total tool executions; exit 3 if hit")
-    parser.add_argument("-m", "--model", dest="model", default=None,
-                        help="Override the model for this run")
-    parser.add_argument("--backend", dest="backend", default=None,
-                        help="Override the backend for this run")
-    parser.add_argument("-q", "--quiet", dest="quiet", action="store_true",
-                        help="Suppress progress chatter; print only the final text")
-    parser.add_argument("--no-tools", dest="no_tools", action="store_true",
-                        help="Disable all tools (pure generation)")
-    parser.add_argument("--auto", "--drive", dest="auto_goal", nargs=argparse.REMAINDER,
-                        help="Auto-driver mode: treat the prompt as a GOAL; a Driver "
-                             "agent directs a Worker agent until the goal is met")
-    parser.add_argument("--rounds", dest="rounds", type=int, default=20,
-                        help="Max Driver<->Worker rounds in auto-driver mode (default 20)")
-    parser.add_argument("--permission-mode", dest="permission_mode",
-                        choices=["yolo", "gated", "plan"], default=None,
-                        help="Tool permission mode (default: yolo — fully permissive)")
-    parser.add_argument("--yolo", action="store_const", const="yolo",
-                        dest="permission_mode",
-                        help="Full permissive mode: no approval prompts (default)")
-    parser.add_argument("--gated", action="store_const", const="gated",
-                        dest="permission_mode",
-                        help="Prompt for approval on write/exec/spawn tools")
-    parser.add_argument("--plan", action="store_const", const="plan",
-                        dest="permission_mode",
-                        help="Read-only planning mode: deny mutations")
-    parser.add_argument("--sandbox", dest="sandbox_mode",
-                        choices=["off", "jail", "docker"], default=None,
-                        help="Execution sandbox mode (default: off)")
-    parser.add_argument("--no-network", dest="no_network", action="store_true",
-                        help="Block network egress from sandboxed commands "
-                             "(implies --sandbox jail). Required for SWE-bench "
-                             "submissions, which forbid browsing to solutions.")
+    parser.add_argument(
+        "-x", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER, help="Execute a command non-interactively and exit"
+    )
+    parser.add_argument(
+        "-p",
+        "--print",
+        dest="print_prompt",
+        default=None,
+        help="Non-interactive prompt. Reads additional context from "
+        "stdin when piped; use '-' to take the whole prompt "
+        "from stdin.",
+    )
+    parser.add_argument(
+        "--format",
+        "--output-format",
+        dest="output_format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format for non-interactive runs (default: text)",
+    )
+    parser.add_argument(
+        "--max-turns", dest="max_turns", type=int, default=None, help="Cap model round-trips; exit 3 if hit"
+    )
+    parser.add_argument(
+        "--max-tool-calls",
+        dest="max_tool_calls",
+        type=int,
+        default=None,
+        help="Cap total tool executions; exit 3 if hit",
+    )
+    parser.add_argument("-m", "--model", dest="model", default=None, help="Override the model for this run")
+    parser.add_argument("--backend", dest="backend", default=None, help="Override the backend for this run")
+    parser.add_argument(
+        "-q", "--quiet", dest="quiet", action="store_true", help="Suppress progress chatter; print only the final text"
+    )
+    parser.add_argument("--no-tools", dest="no_tools", action="store_true", help="Disable all tools (pure generation)")
+    parser.add_argument(
+        "--auto",
+        "--drive",
+        dest="auto_goal",
+        nargs=argparse.REMAINDER,
+        help="Auto-driver mode: treat the prompt as a GOAL; a Driver "
+        "agent directs a Worker agent until the goal is met",
+    )
+    parser.add_argument(
+        "--rounds",
+        dest="rounds",
+        type=int,
+        default=20,
+        help="Max Driver<->Worker rounds in auto-driver mode (default 20)",
+    )
+    parser.add_argument(
+        "--permission-mode",
+        dest="permission_mode",
+        choices=["yolo", "gated", "plan"],
+        default=None,
+        help="Tool permission mode (default: yolo — fully permissive)",
+    )
+    parser.add_argument(
+        "--yolo",
+        action="store_const",
+        const="yolo",
+        dest="permission_mode",
+        help="Full permissive mode: no approval prompts (default)",
+    )
+    parser.add_argument(
+        "--gated",
+        action="store_const",
+        const="gated",
+        dest="permission_mode",
+        help="Prompt for approval on write/exec/spawn tools",
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_const",
+        const="plan",
+        dest="permission_mode",
+        help="Read-only planning mode: deny mutations",
+    )
+    parser.add_argument(
+        "--sandbox",
+        dest="sandbox_mode",
+        choices=["off", "jail", "docker"],
+        default=None,
+        help="Execution sandbox mode (default: off)",
+    )
+    parser.add_argument(
+        "--no-network",
+        dest="no_network",
+        action="store_true",
+        help="Block network egress from sandboxed commands "
+        "(implies --sandbox jail). Required for SWE-bench "
+        "submissions, which forbid browsing to solutions.",
+    )
     args = parser.parse_args()
 
     def _apply_permission_mode(r: Ryu) -> None:
@@ -3339,8 +3235,7 @@ def main():
             r.tool_executor.permissions.mode = args.permission_mode
         if args.sandbox_mode or args.no_network:
             from .sandbox import SandboxPolicy
-            # --no-network is meaningless without a wrapper to enforce it, so
-            # it implies jail rather than silently doing nothing.
+
             r.config.sandbox_mode = args.sandbox_mode or "jail"
             if args.no_network:
                 r.config.sandbox_network = False
@@ -3403,12 +3298,14 @@ def main():
             label = "DRIVER" if turn.speaker == "driver" else "WORKER"
             print(f"\n=== [{label}] round {turn.round} ===\n{turn.text}")
 
-        transcript_path = r.config.data_root / "autodrive" / (
-            datetime.now().strftime("%Y%m%d-%H%M%S") + ".md"
-        )
+        transcript_path = r.config.data_root / "autodrive" / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".md")
         result = run_auto_drive(
-            r, goal, max_rounds=args.rounds, use_tools=True,
-            on_turn=_on_turn, transcript_path=transcript_path,
+            r,
+            goal,
+            max_rounds=args.rounds,
+            use_tools=True,
+            on_turn=_on_turn,
+            transcript_path=transcript_path,
         )
         print(f"\n--- auto-drive {result.status} after {result.rounds} round(s) ---")
         print(f"Transcript saved to {transcript_path}")
@@ -3419,9 +3316,6 @@ def main():
         else:
             prompt = args.print_prompt
 
-        # UNIX composability: when stdin is a pipe (not a TTY), fold it into
-        # the prompt so `git diff | ryu -p "review this"` works. `-p -` takes
-        # the entire prompt from stdin.
         if not sys.stdin.isatty():
             piped = sys.stdin.read()
             if prompt.strip() == "-":

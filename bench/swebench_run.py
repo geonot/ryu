@@ -73,10 +73,10 @@ Instructions:
 class InstanceResult:
     instance_id: str
     repo: str
-    ok: bool                      # agent ran to completion without harness error
+    ok: bool
     empty_patch: bool
-    stop_reason: str = ""         # from the agent's JSON envelope
-    truncated: bool = False       # hit a step cap -> work may be incomplete
+    stop_reason: str = ""
+    truncated: bool = False
     exit_code: int | None = None
     patch_lines: int = 0
     files_changed: int = 0
@@ -93,8 +93,11 @@ class InstanceResult:
 
 def sh(cmd: list[str], cwd: Path | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(
-        cmd, cwd=cwd, timeout=timeout,
-        capture_output=True, text=True,
+        cmd,
+        cwd=cwd,
+        timeout=timeout,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -133,18 +136,12 @@ def test_files_in_patch(test_patch: str) -> list[str]:
     return sorted(set(out))
 
 
-# Artifacts the harness/agent creates inside the worktree that must never
-# reach the prediction patch. Discovered the hard way: `git add -A` swept
-# Ryu's own .ryu/ trace+audit files into the first smoke-test patch, turning
-# a 1-file/3-line fix into a reported "3 files / 36 lines".
 HARNESS_ARTIFACTS = (".ryu/", ".ryu", "__pycache__/", ".pytest_cache/")
 
 
 def _is_artifact(path: str) -> bool:
     return (
-        path == ".ryu"
-        or path.startswith((".ryu/", "__pycache__/", ".pytest_cache/"))
-        or "/__pycache__/" in f"/{path}"
+        path == ".ryu" or path.startswith((".ryu/", "__pycache__/", ".pytest_cache/")) or "/__pycache__/" in f"/{path}"
     )
 
 
@@ -158,8 +155,6 @@ def extract_patch(work: Path, protected: list[str]) -> str:
     for p in protected:
         sh(["git", "checkout", "--", p], cwd=work)
 
-    # Stage everything, then unstage what must not be graded. Staging is what
-    # lets a legitimately-new source file appear in the diff.
     sh(["git", "add", "-A"], cwd=work)
 
     staged = sh(["git", "diff", "--cached", "--name-only"], cwd=work, timeout=120).stdout.split()
@@ -200,14 +195,18 @@ def read_trace(work: Path) -> dict[str, Any]:
                 n = e.get("name", "?")
                 tools[n] = tools.get(n, 0) + 1
     return {
-        "api_calls": api_calls, "tool_calls": tool_calls,
-        "api_wall_s": round(api_wall, 1), "output_tokens": out_tok,
-        "cost_usd": round(cost, 6), "tools_used": tools,
+        "api_calls": api_calls,
+        "tool_calls": tool_calls,
+        "api_wall_s": round(api_wall, 1),
+        "output_tokens": out_tok,
+        "cost_usd": round(cost, 6),
+        "tools_used": tools,
     }
 
 
-def run_instance(inst: dict[str, Any], root: Path, cache: Path,
-                 timeout: int, extra_args: list[str]) -> tuple[InstanceResult, str]:
+def run_instance(
+    inst: dict[str, Any], root: Path, cache: Path, timeout: int, extra_args: list[str]
+) -> tuple[InstanceResult, str]:
     iid = inst["instance_id"]
     res = InstanceResult(instance_id=iid, repo=inst["repo"], ok=False, empty_patch=True)
     t0 = time.time()
@@ -224,28 +223,23 @@ def run_instance(inst: dict[str, Any], root: Path, cache: Path,
         workdir=str(work),
     )
 
-    # Instance isolation relies on Config.data_root defaulting to
-    # ``Path.cwd() / ".ryu"`` (config.py:410) and the agent being launched with
-    # cwd=work. There is deliberately NO env override: adding one would be a
-    # second source of truth. The recorded `test_isolation_data_root` pitfall
-    # says chdir alone does not isolate an in-process Config — but here each
-    # instance is a fresh subprocess, so cwd binding is sufficient and each
-    # instance gets its own memory/tasks/trace store under <work>/.ryu.
     env = dict(os.environ)
 
-    # --format json gives a machine-readable envelope and a real exit code, so
-    # the runner no longer has to INFER success from patch presence (the vanity
-    # metric trap documented in README §4).
     cmd = ["ryu-cli", "--format", "json", *extra_args, "-x", prompt]
     try:
         proc = subprocess.run(
-            cmd, cwd=work, env=env, timeout=timeout,
-            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            cmd,
+            cwd=work,
+            env=env,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
         )
         res.exit_code = proc.returncode
         res.ok = proc.returncode == 0
         try:
-            env_json = json.loads(proc.stdout[proc.stdout.index("{"):])
+            env_json = json.loads(proc.stdout[proc.stdout.index("{") :])
             res.stop_reason = env_json.get("stop_reason", "")
             res.truncated = bool(env_json.get("truncated"))
             if env_json.get("error"):
@@ -283,17 +277,22 @@ def main() -> int:
     ap.add_argument("--instance", action="append", default=[], help="specific instance_id(s)")
     ap.add_argument("--repo", default="", help="filter to a single repo, e.g. django/django")
     ap.add_argument("--timeout", type=int, default=1200, help="per-instance wall-clock timeout (s)")
-    ap.add_argument("--max-turns", type=int, default=40,
-                    help="step cap per instance (default 40). Published agent "
-                         "benchmarks always state one; a wall-clock timeout is "
-                         "not a substitute because it is machine-dependent.")
+    ap.add_argument(
+        "--max-turns",
+        type=int,
+        default=40,
+        help="step cap per instance (default 40). Published agent "
+        "benchmarks always state one; a wall-clock timeout is "
+        "not a substitute because it is machine-dependent.",
+    )
     ap.add_argument("--run-id", default=time.strftime("run_%Y%m%dT%H%M%S"))
     ap.add_argument("--model-name", default="ryu")
     ap.add_argument("--out", default="bench/results")
     ap.add_argument("--cache", default=str(Path.home() / ".cache" / "ryu-bench" / "repos"))
     ap.add_argument("--workdir", default="", help="scratch dir (default: temp)")
-    ap.add_argument("--ryu-arg", action="append", default=[],
-                    help="extra arg passed to ryu-cli (repeatable), e.g. --ryu-arg=--plan")
+    ap.add_argument(
+        "--ryu-arg", action="append", default=[], help="extra arg passed to ryu-cli (repeatable), e.g. --ryu-arg=--plan"
+    )
     args = ap.parse_args()
 
     try:
@@ -335,18 +334,28 @@ def main() -> int:
             ryu_args = [*args.ryu_arg, "--max-turns", str(args.max_turns)]
             res, patch = run_instance(inst, root, cache, args.timeout, ryu_args)
             results.append(res)
-            fp.write(json.dumps({
-                "instance_id": iid,
-                "model_name_or_path": args.model_name,
-                "model_patch": patch,
-            }) + "\n")
+            fp.write(
+                json.dumps(
+                    {
+                        "instance_id": iid,
+                        "model_name_or_path": args.model_name,
+                        "model_patch": patch,
+                    }
+                )
+                + "\n"
+            )
             fp.flush()
             fm.write(json.dumps(asdict(res)) + "\n")
             fm.flush()
-            status = ("TIMEOUT" if res.timed_out else
-                      "CAPPED" if res.truncated else
-                      "EMPTY" if res.empty_patch else
-                      f"patch {res.files_changed}f/{res.patch_lines}L")
+            status = (
+                "TIMEOUT"
+                if res.timed_out
+                else "CAPPED"
+                if res.truncated
+                else "EMPTY"
+                if res.empty_patch
+                else f"patch {res.files_changed}f/{res.patch_lines}L"
+            )
             print(f"{status}  {res.wall_s:.0f}s  api={res.api_calls} tools={res.tool_calls}")
 
     n = len(results)
@@ -367,8 +376,7 @@ def main() -> int:
         "patch_rate": round(nonempty / n, 3) if n else 0,
         "timeouts": timeouts,
         "truncated_by_cap": sum(1 for r in results if r.truncated),
-        "stop_reasons": dict(sorted(collections.Counter(
-            r.stop_reason for r in results if r.stop_reason).items())),
+        "stop_reasons": dict(sorted(collections.Counter(r.stop_reason for r in results if r.stop_reason).items())),
         "harness_errors": errs,
         "wall_s_total": round(wall, 1),
         "wall_s_mean": round(wall / n, 1) if n else 0,
@@ -382,19 +390,21 @@ def main() -> int:
 
     print("\n" + "=" * 60)
     print(f"instances          : {n}")
-    print(f"patch generated    : {nonempty}/{n} ({summary['patch_rate']*100:.0f}%)")
+    print(f"patch generated    : {nonempty}/{n} ({summary['patch_rate'] * 100:.0f}%)")
     print(f"timeouts / errors  : {timeouts} / {errs}")
-    print(f"wall mean          : {summary['wall_s_mean']}s   total {wall/60:.1f}min")
+    print(f"wall mean          : {summary['wall_s_mean']}s   total {wall / 60:.1f}min")
     print(f"api/tool per inst  : {summary['api_calls_mean']} / {summary['tool_calls_mean']}")
     if tools:
         top = ", ".join(f"{k}×{v}" for k, v in list(summary["tool_histogram"].items())[:8])
         print(f"tools              : {top}")
     print("=" * 60)
     print("\nNEXT — grade the predictions (needs Docker or Podman socket):")
-    print(f"  python -m swebench.harness.run_evaluation \\\n"
-          f"      --dataset_name {args.dataset} \\\n"
-          f"      --predictions_path {preds} \\\n"
-          f"      --run_id {args.run_id} --max_workers 4")
+    print(
+        f"  python -m swebench.harness.run_evaluation \\\n"
+        f"      --dataset_name {args.dataset} \\\n"
+        f"      --predictions_path {preds} \\\n"
+        f"      --run_id {args.run_id} --max_workers 4"
+    )
     return 0
 
 

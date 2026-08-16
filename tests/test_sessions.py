@@ -26,7 +26,6 @@ def test_create_and_switch(base_config):
     mgr, api = _mgr(base_config)
     s = mgr.create(ContextManager(base_config, api), name="alpha")
     assert s.id == "1"
-    # create does NOT switch
     assert mgr.active_id == "0"
     assert mgr.switch("1")
     assert mgr.active_id == "1"
@@ -65,7 +64,6 @@ def test_close_active_falls_back(base_config):
     mgr.switch(b.id)
     ok, _ = mgr.close(b.id)
     assert ok
-    # falls back to the prior session in order (a), not necessarily main
     assert mgr.active_id == a.id
     assert not mgr.exists(b.id)
 
@@ -116,12 +114,12 @@ def test_ryu_delegates_to_active_session(base_config):
 
     new = ryu.new_session("worker")
     ryu.sessions.switch(new.id)
-    assert ryu.messages == []           # fresh session
+    assert ryu.messages == []
     ryu.system_mode = "plan"
     assert ryu.sessions.active.system_mode == "plan"
 
     ryu.sessions.switch("0")
-    assert len(ryu.messages) == 1       # main untouched
+    assert len(ryu.messages) == 1
     assert ryu.system_mode == "code"
 
 

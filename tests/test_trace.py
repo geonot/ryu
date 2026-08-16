@@ -14,9 +14,6 @@ def tracer(tmp_path) -> SessionTracer:
     return SessionTracer(tmp_path / "trace")
 
 
-# ── emit / JSONL shape ────────────────────────────────────────────────────
-
-
 def test_emit_writes_valid_jsonl_with_increasing_seq(tracer):
     tracer.emit("session_start", backend="fake", model="m")
     tracer.emit("api_call", duration_s=1.2, input_tokens=10, output_tokens=5)
@@ -25,10 +22,9 @@ def test_emit_writes_valid_jsonl_with_increasing_seq(tracer):
     assert tracer.path is not None and tracer.path.exists()
     lines = tracer.path.read_text().splitlines()
     assert len(lines) == 3
-    rows = [json.loads(ln) for ln in lines]  # every line parses standalone
+    rows = [json.loads(ln) for ln in lines]
     assert [r["seq"] for r in rows] == [1, 2, 3]
     assert [r["kind"] for r in rows] == ["session_start", "api_call", "tool_call"]
-    # Envelope fields present on every record; custom fields carried through.
     for r in rows:
         assert "ts" in r and "t_rel" in r
     assert rows[1]["input_tokens"] == 10
@@ -45,17 +41,12 @@ def test_read_events_round_trips_and_respects_limit(tracer):
 
 
 def test_emit_serializes_non_json_values(tracer, tmp_path):
-    # default=str: a Path (not JSON-serializable natively) must not break emit.
     tracer.emit("session_start", cwd=tmp_path)
     rec = tracer.read_events()[0]
     assert rec["cwd"] == str(tmp_path)
 
 
-# ── format_stats ──────────────────────────────────────────────────────────
-
-
 def test_format_stats_reports_cache_hit_rate_and_tool_errors(tracer):
-    # hit-rate = cache_read / (input + cache_read): 300/(100+300) = 75%
     tracer.emit(
         "api_call",
         duration_s=2.0,
@@ -97,16 +88,11 @@ def test_format_stats_empty_session(tracer):
     assert tracer.format_trace() == "No trace events this session."
 
 
-# ── failure isolation ─────────────────────────────────────────────────────
-
-
 def test_unwritable_dir_disables_tracing_silently(tmp_path):
     blocker = tmp_path / "blocker"
     blocker.write_text("a file where the trace dir should go")
-    # mkdir(parents=True) under a regular file fails -> tracer must disable,
-    # not raise — neither at construction nor on any subsequent call.
     tracer = SessionTracer(blocker / "trace")
     assert tracer.path is None
-    tracer.emit("api_call", input_tokens=1)  # no-throw
+    tracer.emit("api_call", input_tokens=1)
     assert tracer.read_events() == []
     assert tracer.format_stats() == "No trace events this session."

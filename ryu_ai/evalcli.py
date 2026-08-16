@@ -25,7 +25,6 @@ def find_eval_dir() -> Path | None:
     cand = repo_root / "tests" / "eval"
     if cand.is_dir():
         return cand
-    # Fallback: running from an arbitrary cwd inside the repo.
     cwd_cand = Path.cwd() / "tests" / "eval"
     if cwd_cand.is_dir():
         return cwd_cand
@@ -50,7 +49,10 @@ def run_evals(extra_args: list[str] | None = None, timeout: int = 120) -> tuple[
     cmd = [sys.executable, "-m", "pytest", str(eval_dir), "-q", *(extra_args or [])]
     try:
         proc = subprocess.run(
-            cmd, cwd=eval_dir.parent.parent, capture_output=True, text=True,
+            cmd,
+            cwd=eval_dir.parent.parent,
+            capture_output=True,
+            text=True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:

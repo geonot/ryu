@@ -10,10 +10,6 @@ from typing import Any
 
 import yaml
 
-# libyaml-backed loader when available: ~9x faster than the pure-Python one
-# (0.09 ms vs 0.82 ms per task file). The TUI re-parses every task file on a
-# 2s poll tick, so this is the difference between a smooth UI and a visible
-# hitch once a project has a few dozen tasks.
 try:
     _YamlLoader: Any = yaml.CSafeLoader
 except AttributeError:  # pragma: no cover - pure-Python PyYAML build
@@ -24,17 +20,25 @@ def _yaml_load(text: str) -> Any:
     """``yaml.safe_load`` using the C loader when the build provides one."""
     return yaml.load(text, Loader=_YamlLoader)
 
+
 log = logging.getLogger("ryu")
 
 
 TASK_FIELDS: dict[str, type] = {
-    "title": str, "status": str, "atomic": bool, "priority": str,
-    "blocked_by": list, "created_at": str, "updated_at": str,
-    "result": str, "description": str, "notes": list,
+    "title": str,
+    "status": str,
+    "atomic": bool,
+    "priority": str,
+    "blocked_by": list,
+    "created_at": str,
+    "updated_at": str,
+    "result": str,
+    "description": str,
+    "notes": list,
 }
 TASK_KEYS = tuple(TASK_FIELDS)
 
-_KEY_LINE = _re.compile(r'^(' + "|".join(TASK_KEYS) + r'):(?:[ \t](.*))?$')
+_KEY_LINE = _re.compile(r"^(" + "|".join(TASK_KEYS) + r"):(?:[ \t](.*))?$")
 
 
 def recover_task_yaml(content: str) -> dict[str, Any]:
@@ -77,7 +81,7 @@ class TaskManager:
         return tasks_dir
 
     def validate_task_id(self, task_id: str) -> bool:
-        return bool(_re.match(r'^\d+(-\d+)*$', task_id))
+        return bool(_re.match(r"^\d+(-\d+)*$", task_id))
 
     def parse_task_file(self, path: Path) -> dict[str, Any]:
         content = path.read_text()
@@ -90,10 +94,14 @@ class TaskManager:
             if task:
                 log.warning("Repaired malformed task file %s (%s)", path, str(e).splitlines()[0])
                 try:
-                    path.write_text(yaml.dump(
-                        {k: task[k] for k in TASK_KEYS if k in task},
-                        default_flow_style=False, sort_keys=False, allow_unicode=True,
-                    ))
+                    path.write_text(
+                        yaml.dump(
+                            {k: task[k] for k in TASK_KEYS if k in task},
+                            default_flow_style=False,
+                            sort_keys=False,
+                            allow_unicode=True,
+                        )
+                    )
                 except OSError:
                     pass
             else:
@@ -125,7 +133,7 @@ class TaskManager:
     ) -> Path:
         tasks_dir = self.get_tasks_dir()
         path = tasks_dir / f"{task_id}.task"
-        now = datetime.now().isoformat(timespec='seconds')
+        now = datetime.now().isoformat(timespec="seconds")
         task_data = {
             "title": title,
             "status": status,
@@ -144,13 +152,13 @@ class TaskManager:
         tasks_dir = self.get_tasks_dir()
         if parent_id:
             prefix = f"{parent_id}-"
-            existing = [f.stem for f in tasks_dir.glob(f"{prefix}*.task") if "-" not in f.stem[len(prefix):]]
+            existing = [f.stem for f in tasks_dir.glob(f"{prefix}*.task") if "-" not in f.stem[len(prefix) :]]
             if not existing:
                 return f"{parent_id}-1"
             nums = []
             for e in existing:
                 try:
-                    nums.append(int(e[len(prefix):]))
+                    nums.append(int(e[len(prefix) :]))
                 except ValueError:
                     pass
             return f"{parent_id}-{max(nums) + 1 if nums else 1}"
@@ -171,7 +179,7 @@ class TaskManager:
         prefix = f"{parent_id}-"
         children = []
         for f in tasks_dir.glob(f"{prefix}*.task"):
-            suffix = f.stem[len(prefix):]
+            suffix = f.stem[len(prefix) :]
             if "-" not in suffix:
                 children.append(self.parse_task_file(f))
         return sorted(children, key=lambda t: int(t["id"].split("-")[-1]) if t["id"].split("-")[-1].isdigit() else 0)
@@ -197,10 +205,15 @@ class TaskManager:
         if children and all(c.get("status") == "complete" for c in children):
             parent = self.parse_task_file(parent_path)
             self.write_task_file(
-                parent_id, parent.get("title", ""), parent.get("description", ""),
-                parent.get("atomic", False), "complete", "All subtasks complete",
-                parent.get("priority", "medium"), parent.get("blocked_by", []),
-                parent.get("created_at")
+                parent_id,
+                parent.get("title", ""),
+                parent.get("description", ""),
+                parent.get("atomic", False),
+                "complete",
+                "All subtasks complete",
+                parent.get("priority", "medium"),
+                parent.get("blocked_by", []),
+                parent.get("created_at"),
             )
             self.update_parent_status(parent_id)
 
@@ -226,11 +239,13 @@ class TaskManager:
         unchanged fingerprint instead of re-parsing the directory each time.
         """
         try:
-            return tuple(sorted(
-                (p.name, st.st_mtime_ns, st.st_size)
-                for p in self.get_tasks_dir().glob("*.task")
-                if (st := p.stat())
-            ))
+            return tuple(
+                sorted(
+                    (p.name, st.st_mtime_ns, st.st_size)
+                    for p in self.get_tasks_dir().glob("*.task")
+                    if (st := p.stat())
+                )
+            )
         except OSError:
             return ()
 
