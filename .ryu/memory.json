@@ -581,6 +581,24 @@
       "ts_created": "2026-08-15T17:53:29+00:00",
       "ts_accessed": "2026-08-15T17:53:29+00:00",
       "access_count": 0
+    },
+    "audit_redaction_v296": {
+      "key": "audit_redaction_v296",
+      "value": "v296: SECRET REDACTION (ryu_ai/redact.py) + audit log hardening. Task 13 closed.\n\nTRIGGER: .ryu/audit.log held a LIVE GitHub PAT in plaintext, 12 occurrences, 5.7MB world-readable file, unbounded, for the project's whole history. Captured from a `git push https://<PAT>@github.com/...` command line.\n\nDESIGN DECISIONS (each deliberate, each defensible):\n1. REDACT AT WRITE TIME, not read time. A read-time filter still leaves plaintext on disk.\n2. PATTERN-BASED, NOT ENTROPY-BASED. Shannon-entropy heuristics fire constantly on git SHAs, UUIDs, base64 blobs and minified JS \u2014 all ubiquitous in this log \u2014 so they'd gut the audit trail with false positives while still missing structured low-entropy tokens. Known credential shapes are high-precision. 8 innocent-input tests pin the no-false-positive requirement.\n3. PRESERVE A FINGERPRINT: `<redacted:github_pat>` keeps the trail legible (\"a PAT was used here\") without the value. Length deliberately NOT emitted \u2014 it narrows brute force.\n4. FAIL CLOSED: redact() is total; on internal error returns `<redacted:error>`, never the input.\n\nTHE BUG THAT ALMOST SHIPPED \u2014 NON-IDEMPOTENCE: the `env_secret` pattern re-matched its OWN marker (`MY_KEY=<redacted:env_secret>` -> the marker looks like a value), so a second pass \"found secrets\" in an already-clean file and the cleanup script reported FAILED. Fixed with a negative lookahead `(?!\\\"?<redacted:)`. LESSON: any substitution-based sanitizer must be tested for idempotence, or its own verification step is permanently untrustworthy.\n\nALSO SHIPPED: 8MB rotation -> audit.log.1; chmod 0600 on every write; session id + origin=live|test on every entry (origin from `\"pytest\" in sys.modules`). Origin tagging is the prerequisite for task 20's telemetry \u2014 without it the metrics train on ryu's own test suite (37 no_such_tool + 13 bash_exec_typo were fixture pollution). `session` also removes the 30-min-idle-gap heuristic the tool-audit had to guess with.\n\nscripts/redact_audit_log.py cleans historical logs: atomic (tempfile + os.replace, an interrupt can't truncate), redacts malformed lines as raw text rather than dropping data, verifies after, warns \"redaction is not rotation\". Ran here: 5,110 entries, 120 redacted, clean.\n\nCOST: 57.5 \u00b5s/entry vs a 6.4s p50 tool round-trip. Free.\nTests: tests/test_redact.py (31). Suite 901 pass.",
+      "kind": "decision",
+      "tags": [
+        "security",
+        "audit",
+        "redaction",
+        "secrets",
+        "telemetry"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-15T18:47:58+00:00",
+      "ts_accessed": "2026-08-15T18:47:58+00:00",
+      "access_count": 0
     }
   }
 }

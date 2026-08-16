@@ -18,6 +18,29 @@ from .file_overview import dir_overview, file_structure_overview
 from .redact import redact, redact_obj
 from .tasks import TaskManager
 
+
+def _action() -> Any:
+    """Lazy handle on ``core.ToolAction`` (core imports tools -> circular)."""
+    from .core import ToolAction
+
+    return ToolAction
+
+
+def _control(text: str, action: Any, payload: str = "") -> str:
+    """Wrap *text* as a loop-control signal (see ``core.ControlResult``).
+
+    The signal rides as a typed attribute rather than being pattern-matched
+    out of the text, so untrusted tool output (``cat`` of a file containing
+    ``__CLEAR_CONTEXT__``) can no longer seize the loop. The text itself is
+    unchanged, so the model and the audit log see exactly what they did before.
+
+    Imported lazily: ``core`` imports ``tools``, so a module-level import here
+    would be circular.
+    """
+    from .core import ControlResult
+
+    return ControlResult(text, action, payload)
+
 if TYPE_CHECKING:
     from .core import Ryu
 
@@ -143,13 +166,13 @@ class ToolExecutor:
 
     def _exec_clear_context(self, inp: dict) -> str:
         self.messages = []
-        return "__CLEAR_CONTEXT__"
+        return _control("__CLEAR_CONTEXT__", _action().CLEAR_CONTEXT)
 
     def _exec_compact(self, inp: dict) -> str:
         summary = inp.get("summary", "")
         if not summary:
             return "Error: No summary provided"
-        return f"__COMPACT__:{summary}"
+        return _control(f"__COMPACT__:{summary}", _action().COMPACT, summary)
 
     def validate_tool_registry(self) -> list[str]:
         """Cross-check tools.json against the handler registry.
@@ -353,6 +376,18 @@ class ToolExecutor:
         """
         return "test" if "pytest" in sys.modules else "live"
 
+    @staticmethod
+    def _upgrade_legacy_signal(result: Any) -> Any:
+        """Promote a plugin's raw sentinel string to a typed ControlResult."""
+        from .core import ControlResult, _legacy_signal_from_text
+
+        if not isinstance(result, str) or isinstance(result, ControlResult):
+            return result
+        sig = _legacy_signal_from_text(result)
+        if sig is None:
+            return result
+        return ControlResult(result, sig.action, sig.payload)
+
     def _rotate_audit_log(self, audit_path: Path) -> None:
         """Roll the log when oversized. Best-effort; never blocks a write."""
         try:
@@ -547,6 +582,12 @@ class ToolExecutor:
                 result = f"Error: Unknown tool '{name}'"
             else:
                 result = handler(inp)
+                # Back-compat: a third-party plugin may still return a raw
+                # sentinel string per the pre-v297 contract. Honour it HERE —
+                # scoped to plugin handlers only — rather than pattern-matching
+                # every tool's output, which is the injection hole v297 closed.
+                if name in (getattr(self.config, "plugin_handlers", None) or {}):
+                    result = self._upgrade_legacy_signal(result)
 
             # Track errors on logical error returns (non-exception path)
             if isinstance(result, str) and result.startswith("Error"):
@@ -893,7 +934,7 @@ class ToolExecutor:
             pass
 
         summary = self._build_task_summary(task_id, task, result, new_version)
-        return f"__TASK_DONE__:{summary}"
+        return _control(f"__TASK_DONE__:{summary}", _action().TASK_DONE, summary)
 
     def _build_task_summary(
         self, task_id: str, task: dict, result: str, version: int | None
@@ -1818,7 +1859,7 @@ class ToolExecutor:
 
         # Build rich summary — context is preserved (not cleared)
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
-        return f"__FINISH__:{summary}"
+        return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
 
     def _build_finish_summary(
         self, msg: str, version: int, commit_msg: str, pip_status: str, cwd: Path

@@ -163,22 +163,70 @@ _SIGNAL_PREFIXES: list[tuple[str, ToolAction]] = [
 ]
 
 
-def interpret_tool_result(result: str) -> ToolSignal:
-    """Classify a raw tool-result string into a :class:`ToolSignal`.
+class ControlResult(str):
+    """A tool result that also carries a loop-control signal.
 
-    Sentinels with a trailing ``:`` carry a payload (everything after the
-    colon); bare sentinels (``__CLEAR_CONTEXT__``, ``__RELOAD__``) do not.
-    Anything that matches no sentinel is :class:`ToolAction.NORMAL`.
+    Subclasses ``str`` so every existing consumer — the message builder, the
+    audit log, subagents, ``sequence`` steps — keeps working unchanged and the
+    model sees exactly the same text. The difference is that the *signal* now
+    travels as a typed attribute set by the tool handler, instead of being
+    re-derived by pattern-matching the text.
+
+    WHY (verified, v297): sentinel prefixes were load-bearing control flow
+    parsed out of arbitrary tool output. ``bash cat file`` on a file whose
+    contents are ``__CLEAR_CONTEXT__`` made the agent wipe its own context —
+    reproduced, not hypothetical. Any tool that echoes untrusted bytes (cat,
+    grep, a test fixture, a downloaded file) could seize the loop.
+    ``agents.py`` already carried a defensive hack against exactly this.
+
+    Only ``ToolExecutor`` and ``Ryu`` construct these, so a signal cannot be
+    forged by content. Plain ``str`` results are always ``NORMAL``.
     """
+
+    __slots__ = ("action", "payload")
+
+    def __new__(cls, text: str, action: ToolAction, payload: str = "") -> ControlResult:
+        obj = super().__new__(cls, text)
+        obj.action = action
+        obj.payload = payload
+        return obj
+
+
+def interpret_tool_result(result: str) -> ToolSignal:
+    """Classify a tool result into a :class:`ToolSignal`.
+
+    A :class:`ControlResult` carries its action directly — trusted, because
+    only the executor can construct one. Everything else is ``NORMAL``.
+
+    Legacy sentinel prefixes are still recognised, but ONLY on results that
+    are not plain strings from a tool handler — see
+    :func:`_legacy_signal_from_text`, which exists solely for third-party
+    plugins written against the old contract.
+    """
+    if isinstance(result, ControlResult):
+        return ToolSignal(result.action, payload=result.payload, raw=str(result))
     if not isinstance(result, str):
         return ToolSignal(ToolAction.NORMAL, raw=str(result))
+    return ToolSignal(ToolAction.NORMAL, payload=result, raw=result)
+
+
+def _legacy_signal_from_text(result: str) -> ToolSignal | None:
+    """Recognise a pre-v297 sentinel prefix, for plugin back-compat only.
+
+    NOT used on the normal dispatch path: applying it to arbitrary tool output
+    is the injection hole this release closed. ``ToolExecutor`` calls it only
+    for results produced by *plugin* handlers, which may still be written
+    against the old string-sentinel contract and cannot be updated here.
+    """
+    if not isinstance(result, str):
+        return None
     for prefix, action in _SIGNAL_PREFIXES:
         if prefix.endswith(":"):
             if result.startswith(prefix):
                 return ToolSignal(action, payload=result[len(prefix):], raw=result)
         elif result == prefix:
             return ToolSignal(action, raw=result)
-    return ToolSignal(ToolAction.NORMAL, payload=result, raw=result)
+    return None
 
 
 class Ryu:
@@ -2384,7 +2432,7 @@ class Ryu:
             return f"pip install failed — aborting reload:\n{pip.stderr.strip()}"
         # Re-exec the current process with the same arguments so the TUI
         # picks up the freshly-installed code.
-        return "__RELOAD__"
+        return ControlResult("__RELOAD__", ToolAction.RELOAD)
 
     # ── REPL ──────────────────────────────────────────────────────────
     def repl(self) -> None:
@@ -2579,7 +2627,9 @@ class Ryu:
             lines.append(f"\n## Additional Context\n{additional_context}")
 
         focus_message = "\n".join(lines)
-        return f"__FOCUS_TASK__:{focus_message}"
+        return ControlResult(
+            f"__FOCUS_TASK__:{focus_message}", ToolAction.FOCUS_TASK, focus_message
+        )
 
     def _read_custom_system_prompt(self, path: Path) -> str:
         """Return system_prompt.txt contents, using mtime-based cache to avoid
@@ -2944,8 +2994,9 @@ class Ryu:
                     _emit(f"[tool] {tool_desc}")
                     compact_out = te.exec_tool(tool_use)
                     result.tool_calls += 1
-                    if compact_out.startswith("__COMPACT__:"):
-                        compaction_summary = compact_out[len("__COMPACT__:"):]
+                    _compact_sig = interpret_tool_result(compact_out)
+                    if _compact_sig.action is ToolAction.COMPACT:
+                        compaction_summary = _compact_sig.payload
                         log.info("Compacting context")
                         _emit("[result] Compacting context...")
                         compaction_triggered = True

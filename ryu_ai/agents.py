@@ -123,6 +123,12 @@ class AgentStatus(str, Enum):
     ERROR = "error"
 
 
+def _control_result_cls() -> type:
+    from .core import ControlResult
+
+    return ControlResult
+
+
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -888,10 +894,7 @@ class AgentOrchestrator:
                             + ". Verify your change was not overwritten (re-read the "
                             "file) and coordinate via advisory or your leader."
                         )
-                # Control sentinels (__CLEAR_CONTEXT__ etc.) must never leak
-                # into a subagent loop — the restricted toolset prevents this,
-                # but guard defensively against composed tools.
-                if isinstance(out, str) and out.startswith("__") and "__" in out[2:]:
+                if isinstance(out, _control_result_cls()):
                     out = "(control signal suppressed — not available to subagents)"
                 tool_results.append({
                     "type": "tool_result",
