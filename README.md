@@ -418,14 +418,14 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
-| `coding`       |    26 |  −41%  | `min` + build/run/test, tasks, memory, context control  |
-| `standard`     |    32 |  −32%  | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    34 |  −33%  | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    37 |  −20%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    45 |   −6%  | Everything genuinely usable — curated, unlike `max`     |
+| `min`          |     8 |  −83%  | Small/local/free models; edit, read, search, shell, save |
+| `coding`       |    27 |  −40%  | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    33 |  −31%  | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    35 |  −32%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    38 |  −19%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    46 |   −6%  | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    15 |  −74%  | Inspection only; derived from permission capabilities   |
-| `max`          |    48 |    —   | The raw registry, including plugins (**the default**)    |
+| `max`          |    49 |    —   | The raw registry, including plugins (**the default**)    |
 
 `min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder (enforced by
 test), so moving up a rung only ever adds tools.
@@ -485,7 +485,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+shell`     |  1 | `bash` |
 | `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
 | `+inspect`   |  4 | `multi_file_read`, `file_overview`, `search_files`, `diff_files` |
-| `+project`   |  3 | `build`, `run`, `test` |
+| `+project`   |  4 | `build`, `run`, `test`, `lint` |
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |

@@ -59,7 +59,8 @@ def test_effective_commands_unknown_type_is_empty():
     cfg = Config()
     cfg.project_type = "brainfuck"
     cmds = cfg.get_effective_commands()
-    assert cmds == {"build": "", "run": "", "test": ""}
+    assert set(cmds) >= {"build", "run", "test", "lint"}
+    assert all(v == "" for v in cmds.values())
 
 
 def test_backend_names_present():

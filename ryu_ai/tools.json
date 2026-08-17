@@ -312,7 +312,7 @@
   },
   {
     "name": "bash",
-    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` — so you can see where you are and do NOT need to re-state the directory on every call.",
+    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` \u2014 so you can see where you are and do NOT need to re-state the directory on every call.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -367,6 +367,28 @@
         "args": {
           "type": "string",
           "description": "Optional extra arguments to append (e.g. '-k test_name', '--no-capture', '-- --nocapture')"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "lint",
+    "description": "Run the project's configured linter and return a SUMMARY: findings grouped by rule with counts and file locations, plus the worst offenders, instead of raw output you have to page through. Optionally auto-fix first (fix=true) and report what was fixed vs what remains. Prefer this over `bash ruff check . | tail -20` \u2014 it does the grouping and truncation for you.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "string",
+          "description": "Optional space-separated paths to lint (default: whole project)"
+        },
+        "fix": {
+          "type": "boolean",
+          "description": "Apply the linter's safe auto-fixes first, then report what remains. Default: false"
+        },
+        "max_findings": {
+          "type": "integer",
+          "description": "Max individual findings to list before summarizing the tail. Default: 25"
         }
       },
       "required": []
@@ -553,7 +575,7 @@
   },
   {
     "name": "effort",
-    "description": "Scope file context to a unit of work. Open an effort before a focused task ('begin'); every file you read while it is open is auto-pinned and protected from eviction so you always have what you need to succeed. Close it when done ('end') and the file context that only this effort needed is evicted automatically — unless the conversation still depends on it (a later open effort needs the same file, or it is in the protected tail). Use 'pin' to mark extra files as required, 'status' to inspect open efforts. This is the elegant, low-overhead way to keep exactly the context you need and no more.",
+    "description": "Scope file context to a unit of work. Open an effort before a focused task ('begin'); every file you read while it is open is auto-pinned and protected from eviction so you always have what you need to succeed. Close it when done ('end') and the file context that only this effort needed is evicted automatically \u2014 unless the conversation still depends on it (a later open effort needs the same file, or it is in the protected tail). Use 'pin' to mark extra files as required, 'status' to inspect open efforts. This is the elegant, low-overhead way to keep exactly the context you need and no more.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -567,7 +589,9 @@
         },
         "files": {
           "type": "array",
-          "items": {"type": "string"},
+          "items": {
+            "type": "string"
+          },
           "description": "File paths to pin up front ('begin') or to add ('pin')."
         },
         "auto_track": {
@@ -828,7 +852,9 @@
         },
         "tags": {
           "type": "array",
-          "items": {"type": "string"},
+          "items": {
+            "type": "string"
+          },
           "description": "Optional tags for grouping and retrieval (comma-separated string also accepted)."
         },
         "confidence": {
@@ -1006,7 +1032,7 @@
   },
   {
     "name": "advisory",
-    "description": "Post (or read) a short shared advisory so all active agents and the human stay aware of each other's activity in the SAME source tree. Post before churny/destructive actions — rebuilding, clearing caches, mass-editing files, long iterations — so peers don't misread the resulting weirdness as breakage. Call with no text to read the current board. Advisories are token-bounded and auto-expire from a small ring buffer, so they are cheap to use liberally.",
+    "description": "Post (or read) a short shared advisory so all active agents and the human stay aware of each other's activity in the SAME source tree. Post before churny/destructive actions \u2014 rebuilding, clearing caches, mass-editing files, long iterations \u2014 so peers don't misread the resulting weirdness as breakage. Call with no text to read the current board. Advisories are token-bounded and auto-expire from a small ring buffer, so they are cheap to use liberally.",
     "input_schema": {
       "type": "object",
       "properties": {

@@ -85,7 +85,7 @@ GROUPS: dict[str, frozenset[str]] = {
             "diff_files",
         }
     ),
-    "project": frozenset({"build", "run", "test"}),
+    "project": frozenset({"build", "run", "test", "lint"}),
     "vcs": frozenset({"save", "upgrade", "finish"}),
     "tasks": frozenset(
         {
@@ -132,7 +132,7 @@ GROUP_DESCRIPTIONS: dict[str, str] = {
     "shell": "Arbitrary command execution — the universal escape hatch.",
     "edit": "Mutate files: batch edits, single-file edits, unified diffs.",
     "inspect": "Read without mutating: batch read, structure, search, diff.",
-    "project": "Configured build / run / test commands.",
+    "project": "Configured build / run / test / lint commands.",
     "vcs": "Durability: commit, reinstall, finish-and-verify.",
     "tasks": "Hierarchical task tracking and planning.",
     "context": "Shape the context window: clear, compact, evict, scope.",

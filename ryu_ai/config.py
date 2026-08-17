@@ -82,36 +82,50 @@ PROJECT_TYPE_PRESETS: dict[str, dict[str, str]] = {
         "build_command": "cargo build",
         "test_command": "cargo test",
         "run_command": "cargo run",
+        "lint_command": "cargo clippy",
+        "lint_fix_command": "cargo clippy --fix --allow-dirty",
     },
     "python": {
         "build_command": "",
         "test_command": "pytest",
         "run_command": "python -m {module}",
+        "lint_command": "ruff check .",
+        "lint_fix_command": "ruff check . --fix",
     },
     "node": {
         "build_command": "npm run build",
         "test_command": "npm test",
         "run_command": "npm start",
+        "lint_command": "npx eslint .",
+        "lint_fix_command": "npx eslint . --fix",
     },
     "web-fullstack": {
         "build_command": "npm run build",
         "test_command": "npm test",
         "run_command": "npm run dev",
+        "lint_command": "npx eslint .",
+        "lint_fix_command": "npx eslint . --fix",
     },
     "go": {
         "build_command": "go build ./...",
         "test_command": "go test ./...",
         "run_command": "go run .",
+        "lint_command": "go vet ./...",
+        "lint_fix_command": "gofmt -w .",
     },
     "java": {
         "build_command": "mvn package -q",
         "test_command": "mvn test",
         "run_command": "java -jar target/*.jar",
+        "lint_command": "mvn -q checkstyle:check",
+        "lint_fix_command": "",
     },
     "cpp": {
         "build_command": "cmake --build build",
         "test_command": "ctest --test-dir build",
         "run_command": "./build/app",
+        "lint_command": "clang-tidy",
+        "lint_fix_command": "clang-tidy --fix",
     },
 }
 
@@ -365,6 +379,8 @@ class Config:
     build_command: str = ""
     run_command: str = ""
     test_command: str = ""
+    lint_command: str = ""
+    lint_fix_command: str = ""
 
     def get_context_dir(self) -> Path:
         return self.data_root / "context"
@@ -448,12 +464,14 @@ class Config:
         return warnings
 
     def get_effective_commands(self) -> dict[str, str]:
-        """Return build/run/test commands, falling back to project_type preset."""
+        """Return build/run/test/lint commands, falling back to project_type preset."""
         preset = PROJECT_TYPE_PRESETS.get(self.project_type, {}) if self.project_type else {}
         return {
             "build": self.build_command or preset.get("build_command", ""),
             "run": self.run_command or preset.get("run_command", ""),
             "test": self.test_command or preset.get("test_command", ""),
+            "lint": self.lint_command or preset.get("lint_command", ""),
+            "lint_fix": self.lint_fix_command or preset.get("lint_fix_command", ""),
         }
 
     @classmethod

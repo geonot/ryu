@@ -101,6 +101,7 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "build": "exec",
     "run": "exec",
     "test": "exec",
+    "lint": "exec",
     "save": "exec",
     "upgrade": "exec",
     "finish": "exec",

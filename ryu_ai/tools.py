@@ -9,6 +9,7 @@ import re as _re
 import subprocess
 import sys
 import time
+from collections import Counter as _Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -95,6 +96,7 @@ class ToolExecutor:
             "build": lambda inp: self._exec_project_cmd("build", inp),
             "run": lambda inp: self._exec_project_cmd("run", inp),
             "test": lambda inp: self._exec_project_cmd("test", inp),
+            "lint": self._exec_lint,
             "file_overview": self._exec_file_overview,
             "multi_file_read": self._exec_multi_file_read,
             "multi_file_edit": self._exec_multi_file_edit,
@@ -243,6 +245,11 @@ class ToolExecutor:
             "build": lambda i: f"build: {_trunc(i.get('args', ''), 60)}",
             "run": lambda i: f"run: {_trunc(i.get('args', ''), 60)}",
             "test": lambda i: f"test: {_trunc(i.get('args', ''), 60)}",
+            "lint": lambda i: (
+                "lint"
+                + (" --fix" if i.get("fix") else "")
+                + (f": {_trunc(i.get('paths', ''), 50)}" if i.get("paths") else "")
+            ),
             "str_replace_based_edit_tool": _fmt_edit,
             "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
             "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
@@ -1108,6 +1115,97 @@ class ToolExecutor:
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"
         return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
+
+    _LINT_LINE_RE = _re.compile(r"^(?P<path>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<rest>.*)$")
+    _LINT_RULE_RE = _re.compile(r"\b([A-Z]{1,5}\d{2,4})\b")
+
+    def _exec_lint(self, inp: dict) -> str:
+        """Run the configured linter and SUMMARISE it.
+
+        Justified by the specialist rule: atomic, and strictly more than the
+        shell equivalent. The audit log shows 151 lint calls in 30 days and
+        79.5% of them pipe into ``tail``/``grep``/``head`` — the model was
+        hand-rolling summarisation because raw linter output is too long to
+        read. This does the grouping, so the bypass has nothing left to buy.
+        """
+        cmds = self.config.get_effective_commands()
+        base = cmds.get("lint", "")
+        if not base:
+            return (
+                "Error: No 'lint' command configured. Set 'lint_command' in "
+                ".ryu/config.yml or set 'project_type' for preset defaults."
+            )
+        paths = str(inp.get("paths", "") or "").strip()
+        try:
+            max_findings = int(inp.get("max_findings", 25) or 25)
+        except (TypeError, ValueError):
+            max_findings = 25
+        max_findings = max(1, min(max_findings, 200))
+
+        fixed_note = ""
+        if inp.get("fix"):
+            fix_cmd = cmds.get("lint_fix", "")
+            if not fix_cmd:
+                fixed_note = "[fix requested but no lint_fix_command configured]\n"
+            else:
+                before = self._lint_findings(self._run_lint(fix_cmd, ""))
+                after_out = self._run_lint(fix_cmd, paths)
+                after = self._lint_findings(after_out)
+                healed = max(0, len(before) - len(after))
+                fixed_note = f"Auto-fix applied ({healed} finding(s) resolved).\n"
+
+        out = self._run_lint(base, paths)
+        findings = self._lint_findings(out)
+        if not findings:
+            tail = out.strip().splitlines()[-3:]
+            clean = "\n".join(tail) if tail else "no output"
+            return f"{fixed_note}Lint clean — no findings.\n{clean}".strip()
+        return fixed_note + self._format_lint(findings, max_findings)
+
+    def _run_lint(self, base: str, paths: str) -> str:
+        cmd = f"{base} {paths}".strip() if paths else base
+        try:
+            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+        except subprocess.TimeoutExpired:
+            return f"Error: lint timed out after {self.config.shell_timeout}s: {cmd}"
+        return (r.stdout or "") + (r.stderr or "")
+
+    def _lint_findings(self, output: str) -> list[tuple[str, str, str]]:
+        """Parse ``path:line[:col]: RULE message`` lines into (path, rule, text)."""
+        found: list[tuple[str, str, str]] = []
+        for raw in output.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("|", "=", "help:", "note:", "-->")):
+                continue
+            m = self._LINT_LINE_RE.match(line)
+            if not m:
+                continue
+            rest = m.group("rest").strip()
+            rule_m = self._LINT_RULE_RE.search(rest)
+            rule = rule_m.group(1) if rule_m else "other"
+            found.append((m.group("path"), rule, f"{m.group('path')}:{m.group('line')}: {rest}"))
+        return found
+
+    def _format_lint(self, findings: list[tuple[str, str, str]], max_findings: int) -> str:
+        by_rule = _Counter(f[1] for f in findings)
+        by_file = _Counter(f[0] for f in findings)
+        lines = [f"{len(findings)} finding(s) across {len(by_file)} file(s).", ""]
+        lines.append("By rule:")
+        for rule, n in by_rule.most_common(12):
+            lines.append(f"  {rule:<8} {n:>4}")
+        if len(by_rule) > 12:
+            lines.append(f"  (+{len(by_rule) - 12} more rules)")
+        lines.append("")
+        lines.append("Worst files:")
+        for path, n in by_file.most_common(8):
+            lines.append(f"  {n:>4}  {path}")
+        lines.append("")
+        lines.append(f"Findings (first {min(max_findings, len(findings))}):")
+        for _, _, text in findings[:max_findings]:
+            lines.append(f"  {text}")
+        if len(findings) > max_findings:
+            lines.append(f"  ... {len(findings) - max_findings} more (raise max_findings to see)")
+        return "\n".join(lines)
 
     def _exec_file_overview(self, inp: dict) -> str:
         path = inp.get("path", "")

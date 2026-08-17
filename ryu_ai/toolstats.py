@@ -290,9 +290,7 @@ def classify_segment(segment: str, piped_in: bool = False) -> str | None:
                 return name
     for name, spec in CAPABILITIES.items():
         if head in spec["heads"]:
-            if name == "read" and (
-                piped_in or _is_redirect_write(segment) or not _has_file_operand(segment)
-            ):
+            if name == "read" and (piped_in or _is_redirect_write(segment) or not _has_file_operand(segment)):
                 return None
             return name
     return None
