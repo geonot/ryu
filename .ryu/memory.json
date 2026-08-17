@@ -599,6 +599,24 @@
       "ts_created": "2026-08-15T18:47:58+00:00",
       "ts_accessed": "2026-08-15T18:47:58+00:00",
       "access_count": 0
+    },
+    "toolstats_classifier_bugs_v300": {
+      "key": "toolstats_classifier_bugs_v300",
+      "value": "v300: BUILDING THE INSTRUMENT FOUND TWO CLASSIFIER BUGS, BOTH OF WHICH WOULD HAVE INDICTED THE WRONG TOOL. New instance of the `instrumentation_confirms_mechanism_not_effect` class, but at the MEASUREMENT layer.\n\nBUG 1 \u2014 PIPE STAGES COUNTED AS FILE READS. `grep ... | head -60`: `head` is a pager consuming stdin, NOT a read of a file. Naive head-of-segment classification counted it as bash bypassing multi_file_read. MEASURED: 1285 of 1595 read-ish segments in the real log are pure pipe stages with no file operand (81%). Effect on the headline number: read bypass 88.3% -> 50.9%, a 4x correction. Fix: segments_with_context() returns (segment, piped_in) pairs; a piped-in pager is not a read.\n\nBUG 2 \u2014 HEREDOC WRITES COUNTED AS READS. `cat > /tmp/x.py <<'EOF'` is a file WRITE. It was counted as a read bypassing multi_file_read \u2014 exactly backwards, blaming the read tool for calls that wrote files. Fix: _is_redirect_write().\n\nHOW BUG 2 WAS FOUND: by hand-validating the flagged regret pairs, which is precisely what task 20's DoD mandates (\"hand-validated on 20 flagged pairs\"). The DoD step earned its keep on its first use. Do NOT skip hand-validation of a sample; the aggregate looked entirely plausible with both bugs in place.\n\nRULE: a bypass metric must model SHELL SEMANTICS (stdin vs file operand, read vs write redirect), not just the command head. Anything less blames a tool for calls it was never eligible to serve.",
+      "kind": "pitfall",
+      "tags": [
+        "metrics",
+        "toolstats",
+        "bug-class",
+        "verification",
+        "task20"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-17T00:00:26+00:00",
+      "ts_accessed": "2026-08-17T00:00:26+00:00",
+      "access_count": 0
     }
   }
 }

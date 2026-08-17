@@ -1274,6 +1274,39 @@ class Ryu:
         lines.append("  build_command, run_command, test_command")
         return "\n".join(lines)
 
+    def _cmd_stats(self, arg: str = "") -> str:
+        """``/stats`` — tool-selection telemetry over the audit log.
+
+        Defaults to a 7-day window. All-time is reachable but must be asked
+        for by name: the log spans a harness that changed underneath it, and
+        a lifetime average once justified re-fixing an already-solved problem.
+        """
+        from . import commands as cmdreg
+        from .toolstats import toolstats_report
+
+        cmd = cmdreg.get("stats")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        days: int | None = 7
+        origin: str | None = None
+        if sub == "all":
+            days = None
+        elif sub in ("live", "test"):
+            origin = sub
+        elif sub == "days":
+            try:
+                days = int((rest or "7").strip())
+            except ValueError:
+                return f"Not a number: {rest!r}. Usage: /stats days <n>"
+            if days <= 0:
+                return "Window must be at least 1 day (or use /stats all)."
+
+        log_path = self.config.project_dir / ".ryu" / "audit.log"
+        try:
+            return toolstats_report(log_path, days=days, origin=origin)
+        except Exception as exc:
+            return f"Could not read tool stats: {exc}"
+
     def _cmd_status(self, arg: str = "") -> str:
         ctx = self.api.count_tokens_estimate(self.messages)
         avail = self.config.max_context_token_count - self.config.max_response_token_count

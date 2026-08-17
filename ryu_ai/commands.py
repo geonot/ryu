@@ -447,6 +447,32 @@ COMMANDS: list[Command] = [
         aliases=("st",),
     ),
     Command(
+        name="stats",
+        group="system",
+        summary="Tool-selection telemetry: bypass, composition, regret",
+        handler="_cmd_stats",
+        usage="[days N | all | live | test]",
+        subs=(
+            Sub("days", "Window size in days (default 7)", "days <n>"),
+            Sub("all", "Disable windowing (states so explicitly)", aliases=("all-time",)),
+            Sub("live", "Only records tagged origin=live"),
+            Sub("test", "Only records tagged origin=test"),
+        ),
+        detail=(
+            "Answers: when the model reached for the shell instead of a\n"
+            "specialist tool, what did it actually do?\n\n"
+            "Every table states its WINDOW, and the default is NOT all-time.\n"
+            "The audit log is a longitudinal record of a harness that changed\n"
+            "underneath it: a lifetime cd-prefix rate of 38.1% once justified\n"
+            "re-fixing a problem v286 had already solved, while the daily\n"
+            "series showed 87.0% -> 63.1% -> 25.3%. Read the per-day series,\n"
+            "not the aggregate.\n\n"
+            "Bypass is classified per SEGMENT of a chained command (~72% of\n"
+            "bash calls are chains). Regret requires an intent match, so\n"
+            "legitimate edit-then-test pairs are not counted."
+        ),
+    ),
+    Command(
         name="trace",
         group="system",
         summary="Inspect raw request/response envelopes",
