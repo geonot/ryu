@@ -3203,6 +3203,13 @@ def main():
     )
     parser.add_argument("--no-tools", dest="no_tools", action="store_true", help="Disable all tools (pure generation)")
     parser.add_argument(
+        "--tool-set",
+        dest="tool_set",
+        default=None,
+        help="Restrict the tool surface for this run (min|coding|standard|orchestrator|meta|complete|readonly|max). "
+        "Exists so schema economics can be A/B'd from bench/harness_ab.py with the model pinned.",
+    )
+    parser.add_argument(
         "--auto",
         "--drive",
         dest="auto_goal",
@@ -3275,6 +3282,10 @@ def main():
             r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
         if args.no_tools:
             r.config.tools = []
+        elif getattr(args, "tool_set", None):
+            warnings = r.config.apply_tool_set(args.tool_set)
+            for w in warnings:
+                print(f"⚠ {w}", file=sys.stderr)
 
     def _noninteractive_config(cfg: Config) -> None:
         """Apply CLI overrides + the non-interactive model default.

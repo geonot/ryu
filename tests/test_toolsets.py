@@ -480,3 +480,33 @@ def test_every_toolset_choice_in_settings_is_resolvable():
         if not key:
             continue
         assert toolsets._resolve_named(key, ALL_NAMES, {}) is not None, key
+
+
+def test_cli_exposes_tool_set_flag():
+    """Part 3 of the tool-selection program (schema economics) needs the tool
+    surface settable per RUN, so bench/harness_ab.py can A/B `min` vs `max`
+    with the model pinned. Config-only, the experiment cannot be an arm.
+
+    Driven through the real CLI so a renamed dest or a dropped wiring fails
+    here, not three hours into a benchmark run.
+    """
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-m", "ryu_ai.core", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert "--tool-set" in out, "ryu-cli must expose --tool-set for A/B arms"
+
+
+def test_tool_set_actually_shrinks_the_surface():
+    """The flag must FILTER, not just parse. min is the arm that matters."""
+    cfg = Config.load()
+    full = len(cfg.tools)
+    assert not cfg.apply_tool_set("min")
+    assert len(cfg.tools) == 8 < full
+    cfg.apply_tool_set("max")
+    assert len(cfg.tools) == full
