@@ -1,13 +1,32 @@
 title: 'Tool selection: measure it honestly, then fix what the data indicts'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by:
 - '13'
 - '21'
 created_at: '2026-08-15T10:12:46'
-updated_at: '2026-08-15T10:51:35'
-result: ''
+updated_at: '2026-08-16T17:35:17'
+result: "Parts 1 and 2 shipped; Part 3 instrumented and spun out to task 22 (needs\
+  \ live budget).\n\nPART 1 — INSTRUMENT (v300): ryu_ai/toolstats.py + `ryu-toolstats`\
+  \ + `/stats`. Windowed by default (7d, anchored on the newest RECORD, not wall clock),\
+  \ bypass classified per segment of chained commands, regret requires intent match,\
+  \ corrupt lines counted not dropped. Building it found TWO classifier bugs that\
+  \ would each have indicted the wrong tool: piped pagers counted as file reads (read\
+  \ bypass 88.3%->50.9%, a 4x correction) and heredoc writes counted as reads. The\
+  \ second was found by the DoD's own hand-validation step, which earned its keep\
+  \ on first use.\n\nPART 2 — ACTED (v301-v303), applying \"atomic AND strictly-more\"\
+  \ on a 30-day window recomputed immediately before acting:\n  BUILT `lint` — 151\
+  \ calls/30d, 79.5% piped into tail/grep/head, so the model was hand-rolling summarisation;\
+  \ the tool now does the grouping.\n  DELETED `update_metadata` — 0 calls in 5,412\
+  \ records, superseded by `memory` (142).\n  DELETED `diff_files` — 34 of 42 diff\
+  \ segments are `git diff`, which it structurally cannot serve; its unique axis is\
+  \ already covered by apply_patch dry_run.\n  KEPT search_files (sandbox PATH policy)\
+  \ and build/run/test (no signal on a Python repo says nothing about Rust/npm).\n\
+  Registry 49 -> 47 tools. 954 tests green, ruff clean.\n\nPART 3 — added `ryu-cli\
+  \ --tool-set` (v304) so min-vs-max is expressible as a bench arm. The A/B itself\
+  \ is NOT run — it needs live model budget, and I will not record a completion-rate\
+  \ number I did not measure. Task 22."
 description: "CONSOLIDATED. Absorbs former subtasks 20-3 (telemetry), 20-4 (specialist\
   \ policy) and 20-5 (schema economics), which were three tasks describing one indivisible\
   \ loop: you cannot decide which specialists to fix or delete, or whether a smaller\
