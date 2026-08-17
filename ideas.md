@@ -134,3 +134,147 @@ drives + finish ──►  N3 dream mode        (buildable now; highest compound
 ---
 
 *Provenance: authored v286-era, grounded in review.md (v275–v283 revisions), tool-audit.md, bench/ (v285), and project memory. Quality-gain claims for N1/N2 are explicitly unmeasured — bench/ exists to measure them; run those A/Bs before investing past a prototype.*
+
+---
+
+# Tier 0 — Ideas mined from v305 telemetry (added 2026-08-17)
+
+Everything above this line was authored v286-era from architecture. **This tier is
+different: each idea below was derived from a measurement of Ryu's own 5,412-call
+audit log, and each carries the number that motivated it plus a kill criterion.**
+Where a number is a 60-day window it says so; per
+`audit_log_is_longitudinal_not_snapshot`, no aggregate here is quoted lifetime.
+
+## N9. Content-addressed read deduplication — the single largest measured waste
+
+**THE MEASUREMENT (60d window):** read-tools returned **2,585,356 bytes**, of which
+**2,434,156 (94%) were re-reads of a file already read in the same corpus** —
+approximately **695,000 re-sent tokens**. `tui.py` alone was read 278 times.
+
+**MECHANISM.** Keep a content hash per (path, conversation). On a read:
+- unchanged since the last read *that is still resident in context* → return
+  `"unchanged since turn N"` plus the line range, not the bytes;
+- changed → return a **unified diff against the resident version**;
+- prior read evicted → return full text (correctness beats savings).
+
+The eviction check is what makes this safe, and **Ryu is the only harness that can
+do it**, because `ContextManager` already indexes turns and knows exactly what is
+still resident. Everyone else would be guessing.
+
+**WHY IT RAISES CAPABILITY, not just efficiency.** Two effects, the second larger:
+1. ~695k tokens/60d returned to the reasoning budget.
+2. It **removes version ambiguity**. Today the model sees the same file five times
+   at five ages and must infer which is current — a documented cause of stale-edit
+   errors. A diff makes "what changed" explicit instead of inferred.
+
+**COST.** Small: a hash map plus a diff, both already in-repo (`difflib`, and the
+turn index). No new dependency.
+
+**RISK.** A stub the model cannot resolve is worse than the bytes. Mitigation: stub
+only while the original read is provably resident, and always include the line range.
+
+**KILL CRITERION.** If, in an A/B, stubbing raises tool-error rate or re-read count
+(model asking again because the stub was insufficient), revert to diff-only.
+
+## N10. Speculative prefetch of read-only tools — agent branch prediction
+
+**THE MEASUREMENT (60d):** next-tool top-1 predictability is **68.4%** over 3,980
+transitions. Some successors are near-deterministic: `clear_context → bash` **97%**
+(119/123), `multi_file_edit → bash` 67%, `bash → bash` 75%.
+
+**MECHANISM.** While the model is generating the next message, speculatively execute
+the predicted successor **iff its capability is `read`** — the permission taxonomy
+already classifies all 47 tools, so "side-effect-free" is a lookup, not a judgment
+call. Cache the result; serve it instantly on a hit, discard on a miss.
+
+**WHY IT IS SAFE HERE AND NOWHERE ELSE.** Speculative execution in an agent is
+reckless unless you can prove the speculated call cannot mutate state. Ryu's
+capability model (`read|state|write|exec|spawn`) is exactly that proof, and it is
+already enforced at a single choke point.
+
+**PAYOFF.** Latency, not tokens — it attacks the tool-call latency cascade that
+dominates wall-clock in long autonomous runs.
+
+**KILL CRITERION.** If wasted speculative work exceeds latency saved (measurable
+directly: hit rate × mean read latency vs. total speculative cost), kill it. Do not
+speculate below ~60% predicted-successor confidence.
+
+## N11. Coercing, self-correcting tool errors
+
+**THE MEASUREMENT (60d):** 136 tool errors. Top shapes: unknown tool ×70 (mostly
+eval fixtures), **command timeout ×22**, typo'd tool name ×13, **argument type
+error ×6**. 10% of errors are followed by a >70%-similar retry of the same tool —
+a full round trip spent re-sending an almost identical call.
+
+**A first-party data point:** while writing this session's telemetry, *I* called
+`memory` with `tags` as a comma-string instead of an array and burned a turn on the
+bounce. The schema even documents that a string is "also accepted" — so the harness
+rejected input its own documentation permits.
+
+**MECHANISM.** For unambiguous cases, **coerce and tell**, do not bounce:
+scalar→single-element array where the schema wants an array, string→int where it
+parses, near-miss tool names resolved via the existing did-you-mean when there is
+exactly one candidate above threshold. Return the result *plus* a one-line note that
+the input was normalised, so the model learns the correct form without losing a turn.
+
+**RISK.** Silent coercion hides genuine model confusion. Mitigation: never coerce
+ambiguously; always state the coercion in the result; count coercions in `/stats` so
+a rising rate indicts the schema rather than being absorbed invisibly.
+
+**KILL CRITERION.** If coercion rate rises over time, the schema is wrong — fix the
+schema instead. (This is the anti-pattern guard: coercion must not become a crutch
+that masks a bad tool contract.)
+
+## N12. Mine tool candidates from chain shapes, gate them with the task-20 rule
+
+**THE MEASUREMENT (60d):** 1,133 distinct bash chain shapes; chains recurring ≥3×
+account for **35% of all chained bash calls**. Top shapes: `cd|sed` ×156,
+`cd|python|tail` ×67, `cd|timeout|tail` ×57, `cd|grep|head` ×24.
+
+**MECHANISM.** `ryu-toolstats --propose`: cluster recurring chain shapes, and for
+each emit a candidate tool spec — but **admit it only under the rule task 20
+established**: *atomic, and strictly more than the shell equivalent on an axis the
+model can perceive.* This closes a loop no other harness has: telemetry → tool
+synthesis → telemetry, with an explicit admission test.
+
+**WHY THE GATE MATTERS.** `lint` (v301) was admitted on exactly this evidence and
+earns its slot by summarising. `diff_files` was deleted (v303) because its recurring
+shape was `git diff`, which it structurally could not serve. The rule already has
+one confirmed accept and one confirmed reject — it discriminates.
+
+**KILL CRITERION.** Any proposed tool whose post-ship bypass rate exceeds ~50% after
+30 days is deleted, no exceptions. Tools must survive on measured use, not intent.
+
+## N13. Effect assertions for state-changing tools (strengthening N8)
+
+**THE MEASUREMENT:** the `instrumentation_confirms_mechanism_not_effect` class now
+has **five** recorded instances — three prior, plus the two classifier bugs found at
+v300 while building the tool-selection instrument. The v300 pair is the sharpest
+evidence yet, because *the aggregate looked entirely plausible with both bugs live*;
+only the mandated hand-validation of 20 sampled pairs exposed them.
+
+**MECHANISM.** `ControlResult` (v297) gave tool results a typed substrate. Extend it
+with an optional `effect` field: a state-changing tool asserts *what should now be
+true*, and the harness verifies it before the result reaches the model — `save`
+asserts HEAD moved, `lint --fix` asserts the finding count fell, `memory set`
+asserts a subsequent get returns the value.
+
+**WHY NOW.** Before v297 this was unbuildable without re-parsing strings. The typed
+substrate makes it a field, not a protocol.
+
+**KILL CRITERION.** If effect assertions never fire in 30 days of real use, they are
+ceremony — delete them. (Note the reflexivity: this idea must be held to its own
+standard, or it becomes another mechanism that confirms itself.)
+
+---
+
+**If forced to pick one from this tier: N9.** It is the largest measured waste in the
+system (94% of read bytes), it uses only primitives that already exist, and it is the
+rare change that buys *both* token budget and correctness. N10 and N11 are cheap
+latency/turn wins. N12 is the compounding one but should wait until the origin-tagged
+corpus is thick enough to trust rates rather than zero-counts.
+
+*Provenance: v305. All figures measured from `.ryu/audit.log` over a stated 60-day
+window via `ryu_ai/toolstats.py`. Quality-gain claims are UNMEASURED hypotheses —
+`bench/harness_ab.py` exists to test them; run the A/B before building past a
+prototype.*
