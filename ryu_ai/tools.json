@@ -709,34 +709,6 @@
     }
   },
   {
-    "name": "diff_files",
-    "description": "Show a unified diff between two files, or between a file and proposed new content. Use before applying edits to validate changes.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "path_a": {
-          "type": "string",
-          "description": "Path to the first file (the 'original')"
-        },
-        "path_b": {
-          "type": "string",
-          "description": "Path to the second file to compare against path_a. Mutually exclusive with content_b."
-        },
-        "content_b": {
-          "type": "string",
-          "description": "Proposed new content as a string to compare against path_a. Mutually exclusive with path_b."
-        },
-        "context_lines": {
-          "type": "integer",
-          "description": "Lines of context around each change. Default: 3"
-        }
-      },
-      "required": [
-        "path_a"
-      ]
-    }
-  },
-  {
     "name": "tool_help",
     "description": "Introspect the available tools. Call with no arguments to list every tool with a one-line description; call with 'name' to get the full schema (arguments, types, which are required) of a single tool. Use to recall exact usage before a tricky call instead of guessing argument names.",
     "input_schema": {

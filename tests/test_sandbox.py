@@ -121,7 +121,7 @@ def test_read_tools_all_covered(tmp_path):
     secret = str(Path.home() / ".ssh" / "id_ed25519")
     assert sb.gate("str_replace_based_edit_tool", {"command": "view", "path": secret}) is not None
     assert sb.gate("file_overview", {"path": secret}) is not None
-    assert sb.gate("diff_files", {"path_a": secret}) is not None
+    assert sb.gate("search_files", {"path": secret}) is not None
 
 
 def test_bwrap_command_shape(tmp_path):

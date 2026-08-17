@@ -799,11 +799,6 @@ class ContextManager:
                     p = inp.get("path", "")
                     if p and p != ".":
                         paths.append(p)
-                elif name == "diff_files":
-                    for key in ("path_a", "path_b"):
-                        p = inp.get(key, "")
-                        if p:
-                            paths.append(p)
         normalized: list[str] = []
         for p in paths:
             try:

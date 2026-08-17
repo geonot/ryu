@@ -82,7 +82,6 @@ GROUPS: dict[str, frozenset[str]] = {
             "multi_file_read",
             "file_overview",
             "search_files",
-            "diff_files",
         }
     ),
     "project": frozenset({"build", "run", "test", "lint"}),

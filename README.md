@@ -23,7 +23,7 @@ another toward a goal.
 
   | Group | Tools |
   | --- | --- |
-  | Files & editing | `multi_file_read`, `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch`, `file_overview`, `diff_files` |
+  | Files & editing | `multi_file_read`, `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch`, `file_overview` |
   | Search | `search_files` |
   | Shell & project | `bash`, `build`, `run`, `test` |
   | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
@@ -419,13 +419,13 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
 | `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
-| `coding`       |    27 |  −38%  | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    33 |  −29%  | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    35 |  −30%  | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    38 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    46 |   −3%  | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    15 |  −74%  | Inspection only; derived from permission capabilities   |
-| `max`          |    48 |    —   | The raw registry, including plugins (**the default**)    |
+| `coding`       |    26 |  −39%  | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    32 |  −30%  | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    34 |  −30%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    37 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    45 |   −4%  | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    14 |  −75%  | Inspection only; derived from permission capabilities   |
+| `max`          |    47 |    —   | The raw registry, including plugins (**the default**)    |
 
 `min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder (enforced by
 test), so moving up a rung only ever adds tools.
@@ -486,7 +486,7 @@ bundle of related tool functions, referenced as `+name`:
 |-------|------:|----------|
 | `+shell`     |  1 | `bash` |
 | `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
-| `+inspect`   |  4 | `multi_file_read`, `file_overview`, `search_files`, `diff_files` |
+| `+inspect`   |  3 | `multi_file_read`, `file_overview`, `search_files` |
 | `+project`   |  4 | `build`, `run`, `test`, `lint` |
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |

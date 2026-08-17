@@ -2,9 +2,8 @@
 1. /retry command
 2. search_files tool
 3. task_notes tool
-4. diff_files tool
-5. memory tool + MemoryStore
-6. checkpoint tool
+4. memory tool + MemoryStore
+5. checkpoint tool
 """
 
 from __future__ import annotations
@@ -359,58 +358,6 @@ class TestTaskNotes:
         monkeypatch.chdir(tmp_path)
         te = _make_tool_executor(tmp_path)
         result = te._exec_task_notes({"action": "list", "task_id": "999"})
-        assert result.startswith("Error")
-
-
-class TestDiffFiles:
-    def test_diff_with_content_b(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        orig = tmp_path / "orig.txt"
-        orig.write_text("line1\nline2\nline3\n")
-        result = te._exec_diff_files(
-            {
-                "path_a": str(orig),
-                "content_b": "line1\nMODIFIED\nline3\n",
-            }
-        )
-        assert "MODIFIED" in result
-        assert "line2" in result
-        assert "---" in result
-
-    def test_diff_two_files(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        a = tmp_path / "a.txt"
-        b = tmp_path / "b.txt"
-        a.write_text("alpha\nbeta\n")
-        b.write_text("alpha\ngamma\n")
-        result = te._exec_diff_files({"path_a": str(a), "path_b": str(b)})
-        assert "+gamma" in result
-        assert "-beta" in result
-
-    def test_no_difference(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        f = tmp_path / "same.txt"
-        f.write_text("identical\n")
-        result = te._exec_diff_files({"path_a": str(f), "content_b": "identical\n"})
-        assert "No differences" in result
-
-    def test_both_path_b_and_content_b_is_error(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        f = tmp_path / "f.txt"
-        f.write_text("x\n")
-        result = te._exec_diff_files({"path_a": str(f), "path_b": str(f), "content_b": "y\n"})
-        assert result.startswith("Error")
-
-    def test_neither_path_b_nor_content_b_is_error(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        f = tmp_path / "f.txt"
-        f.write_text("x\n")
-        result = te._exec_diff_files({"path_a": str(f)})
-        assert result.startswith("Error")
-
-    def test_missing_path_a_is_error(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        result = te._exec_diff_files({"path_a": str(tmp_path / "nonexistent.txt"), "content_b": "x"})
         assert result.startswith("Error")
 
 

@@ -114,7 +114,6 @@ class ToolExecutor:
             "set_system": self._exec_set_system,
             "finish": self._exec_finish,
             "search_files": self._exec_search_files,
-            "diff_files": self._exec_diff_files,
             "tool_help": self._exec_tool_help,
             "apply_patch": self._exec_apply_patch,
             "task_notes": self._exec_task_notes,
@@ -266,9 +265,6 @@ class ToolExecutor:
             "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
             "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
             "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
-            "diff_files": lambda i: (
-                f"diff_files: {_trunc(i.get('path_a', ''), 40)} vs {'content' if i.get('content_b') else i.get('path_b', '?')}"
-            ),
             "task_notes": lambda i: f"task_notes: {i.get('action', '')} {i.get('task_id', '')}",
             "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
             "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
@@ -2034,51 +2030,6 @@ class ToolExecutor:
             )
         if total_matches >= max_results:
             output += f"\n\n[Capped at {max_results} results — use max_results to increase]"
-        return output
-
-    def _exec_diff_files(self, inp: dict) -> str:
-        path_a = inp.get("path_a", "")
-        if not path_a:
-            return "Error: path_a is required"
-        path_b = inp.get("path_b")
-        content_b = inp.get("content_b")
-        if path_b and content_b is not None:
-            return "Error: Provide either path_b or content_b, not both"
-        if not path_b and content_b is None:
-            return "Error: Provide either path_b or content_b"
-        context_lines: int = int(inp.get("context_lines") or 3)
-
-        try:
-            lines_a = Path(path_a).read_text(errors="replace").splitlines(keepends=True)
-        except OSError as e:
-            return f"Error reading {path_a}: {e}"
-
-        if path_b:
-            try:
-                lines_b = Path(path_b).read_text(errors="replace").splitlines(keepends=True)
-            except OSError as e:
-                return f"Error reading {path_b}: {e}"
-            label_a, label_b = path_a, path_b
-        else:
-            lines_b = (content_b or "").splitlines(keepends=True)
-            label_a, label_b = path_a, f"{path_a} (proposed)"
-
-        diff = list(
-            difflib.unified_diff(
-                lines_a,
-                lines_b,
-                fromfile=label_a,
-                tofile=label_b,
-                n=context_lines,
-            )
-        )
-        if not diff:
-            return "No differences found."
-
-        output = "".join(diff)
-        MAX_CHARS = 10_000
-        if len(output) > MAX_CHARS:
-            output = output[:MAX_CHARS] + f"\n… [diff truncated at {MAX_CHARS} chars]"
         return output
 
     def _exec_task_notes(self, inp: dict) -> str:

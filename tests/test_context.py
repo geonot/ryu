@@ -459,16 +459,21 @@ def test_complete_unknown_effort_is_noop(base_config, fake_backend):
     assert freed == 0 and out is msgs
 
 
-def test_extract_file_paths_diff_files(base_config, fake_backend):
+def test_extract_file_paths_multi_file_read(base_config, fake_backend):
     messages = [
-        _user("diff"),
+        _user("read"),
         {
             "role": "assistant",
             "content": [
-                {"type": "tool_use", "id": "t1", "name": "diff_files", "input": {"path_a": "a.py", "path_b": "b.py"}}
+                {
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "multi_file_read",
+                    "input": {"files": [{"path": "a.py"}, {"path": "b.py"}]},
+                }
             ],
         },
-        _tool_result("t1", "diff output"),
+        _tool_result("t1", "file contents"),
     ]
     mgr = _mgr(base_config, fake_backend)
     turns = mgr.index_turns(messages)

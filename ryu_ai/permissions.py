@@ -69,7 +69,6 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "multi_file_read": "read",
     "context_status": "read",
     "search_files": "read",
-    "diff_files": "read",
     "tool_help": "read",
     "agent_templates": "read",
     "agent_list": "read",

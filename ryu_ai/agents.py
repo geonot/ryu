@@ -64,7 +64,6 @@ SUBAGENT_BASE_TOOLS = {
     "multi_file_edit",
     "file_overview",
     "search_files",
-    "diff_files",
     "build",
     "run",
     "test",

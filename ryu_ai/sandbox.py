@@ -94,9 +94,8 @@ def read_paths_of(name: str, inp: dict) -> list[str]:
     if name == "str_replace_based_edit_tool" and inp.get("command") == "view":
         p = inp.get("path")
         return [p] if p else []
-    if name in ("file_overview", "search_files", "diff_files"):
-        out = [inp.get(k) for k in ("path", "path_a", "path_b") if inp.get(k)]
-        return out
+    if name in ("file_overview", "search_files"):
+        return [inp[k] for k in ("path",) if inp.get(k)]
     return []
 
 
