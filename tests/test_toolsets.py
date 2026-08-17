@@ -190,7 +190,7 @@ def test_complete_is_curated_not_max():
     """A preset identical to `max` would not justify existing."""
     complete = _names(toolsets.resolve("complete", TOOLS)[0])
     assert complete < ALL_NAMES
-    assert not ({"set_system", "get_user_input", "update_metadata"} & complete)
+    assert not ({"set_system", "get_user_input"} & complete)
 
 
 def test_every_set_is_meaningfully_smaller_than_max():

@@ -719,7 +719,6 @@ class ContextManager:
             "task_update",
             "focus_task",
             "set_system",
-            "update_metadata",
             "compact",
         )
         if not tool_names:
@@ -728,7 +727,7 @@ class ContextManager:
                 return "config"
             return "instruction"
 
-        _CONFIG_TOOLS = {"update_metadata", "set_system", "memory"}
+        _CONFIG_TOOLS = {"set_system", "memory"}
         if any(t in _CONFIG_TOOLS for t in tool_names):
             return "config"
 

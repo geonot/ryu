@@ -32,7 +32,7 @@ another toward a goal.
   | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
   | Background drive units | `drive_start`, `drive_status`, `drive_close` |
   | Self-modification | `save`, `upgrade`, `finish` |
-  | Harness | `sequence`, `set_system`, `update_metadata`, `get_user_input`, `tool_help` |
+  | Harness | `sequence`, `set_system`, `get_user_input`, `tool_help` |
 
 - **Multiple LLM backends** — Claude Code (Claude Pro/Max subscription, the
   default), Anthropic-on-AWS, AWS Bedrock, OpenRouter, Google (Gemini), and a
@@ -418,14 +418,14 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `min`          |     8 |  −83%  | Small/local/free models; edit, read, search, shell, save |
-| `coding`       |    27 |  −40%  | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    33 |  −31%  | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    35 |  −32%  | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    38 |  −19%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    46 |   −6%  | Everything genuinely usable — curated, unlike `max`     |
+| `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
+| `coding`       |    27 |  −38%  | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    33 |  −29%  | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    35 |  −30%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    38 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    46 |   −3%  | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    15 |  −74%  | Inspection only; derived from permission capabilities   |
-| `max`          |    49 |    —   | The raw registry, including plugins (**the default**)    |
+| `max`          |    48 |    —   | The raw registry, including plugins (**the default**)    |
 
 `min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder (enforced by
 test), so moving up a rung only ever adds tools.
@@ -439,7 +439,9 @@ Two boundaries are load-bearing:
 - **`complete` is not `max`.** `max` is the raw registry; `complete` is the
   largest set you would choose on purpose, dropping `set_system` (rewrites the
   system prompt), `get_user_input` (absent non-interactively; never called by
-  the model), and `update_metadata` (0 calls ever, superseded by `memory`).
+  the model). `update_metadata` was DELETED outright at v302 on the same
+  evidence: 0 calls in 5,412 audited records, an empty store, and a sibling
+  (`memory`) that had absorbed the job with 142 calls.
 
 Sizes and savings are **measured at display time** (`/toolset list`), not
 hardcoded — an earlier revision documented `readonly` as 16 tools while the code
@@ -489,7 +491,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
-| `+knowledge` |  3 | `memory`, `checkpoint`, `update_metadata` |
+| `+knowledge` |  2 | `memory`, `checkpoint` |
 | `+agents`    |  8 | Subagent creation, dispatch, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |

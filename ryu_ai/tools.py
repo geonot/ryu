@@ -111,7 +111,6 @@ class ToolExecutor:
             "compact": self._exec_compact,
             "sequence": self._exec_sequence,
             "upgrade": self._exec_upgrade,
-            "update_metadata": self._exec_update_metadata,
             "set_system": self._exec_set_system,
             "finish": self._exec_finish,
             "search_files": self._exec_search_files,
@@ -265,7 +264,6 @@ class ToolExecutor:
             "compact": lambda i: f"compact: {_trunc(i.get('summary', ''), 50)}",
             "sequence": _fmt_sequence,
             "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
-            "update_metadata": lambda i: f"update_metadata: {i.get('key', '')}={_trunc(i.get('value', ''), 30)}",
             "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
             "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
             "diff_files": lambda i: (
@@ -1805,22 +1803,6 @@ class ToolExecutor:
             return f"Saved [{version}] but pip install failed: {result.stderr}{hint}"
         tag_note = f" (rollback tag: {rollback_tag})" if rollback_tag else ""
         return f"Upgraded: {commit_msg}\npip install -e . successful{tag_note}"
-
-    def _exec_update_metadata(self, inp: dict) -> str:
-        key = inp.get("key", "")
-        value = inp.get("value", "")
-        if not key:
-            return "Error: No key provided"
-        category = inp.get("category")
-        confidence = inp.get("confidence")
-        try:
-            conf = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            conf = None
-        store = self.agent.metadata
-        result = store.set(key, str(value), category=category, confidence=conf, source="agent")
-        self.agent._build_system_prompt()
-        return result
 
     def _exec_set_system(self, inp: dict) -> str:
         project_desc = inp.get("project_description", "")

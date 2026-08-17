@@ -300,14 +300,14 @@ def test_categorize_planning_for_focus_task(base_config, fake_backend):
 def test_categorize_config_for_config_tools(base_config, fake_backend):
     mgr = _mgr(base_config, fake_backend)
     messages = [
-        _user("update metadata"),
+        _user("remember this"),
         {
             "role": "assistant",
             "content": [
-                {"type": "tool_use", "id": "t1", "name": "update_metadata", "input": {"key": "x", "value": "y"}}
+                {"type": "tool_use", "id": "t1", "name": "memory", "input": {"action": "set", "key": "x", "value": "y"}}
             ],
         },
-        _tool_result("t1", "Metadata 'x' updated successfully"),
+        _tool_result("t1", "Memory set: 'x'"),
     ]
     turns = mgr.index_turns(messages)
     assert turns[0].category == "config"

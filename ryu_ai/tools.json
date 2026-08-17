@@ -395,35 +395,6 @@
     }
   },
   {
-    "name": "update_metadata",
-    "description": "Set a typed, provenance-aware project metadata field in .ryu/metadata.json. Use for durable project-level context (identity, tech stack, conventions, goals, hard constraints). Entries are grouped by category and rendered compactly in the system prompt; low-confidence stale entries are flagged.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "key": {
-          "type": "string",
-          "description": "Metadata key (e.g., 'name', 'stack', 'auth', 'goal')"
-        },
-        "value": {
-          "type": "string",
-          "description": "Value to set for this key (replaces existing value)"
-        },
-        "category": {
-          "type": "string",
-          "description": "Optional category: identity | stack | convention | goal | constraint | note. Auto-inferred from the key when omitted."
-        },
-        "confidence": {
-          "type": "number",
-          "description": "Optional confidence in [0,1]. Lower values are flagged stale sooner. Default 0.9."
-        }
-      },
-      "required": [
-        "key",
-        "value"
-      ]
-    }
-  },
-  {
     "name": "str_replace_based_edit_tool",
     "description": "View or edit a single file. Commands: view, create, str_replace, insert, undo_edit. Prefer multi_file_read/multi_file_edit when working with multiple files.",
     "input_schema": {
