@@ -64,12 +64,47 @@ systemctl --user enable --now podman.socket
 export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
 ```
 
-**Verified working on this machine** (Arch, kernel `unprivileged_userns_clone=1`,
+**Partially verified on this machine** (Arch, kernel `unprivileged_userns_clone=1`,
 `max_user_namespaces=63343`, 8 cores, 15GB RAM, 164GB free):
 
 - `docker.from_env()` → server version 6.1.0 ✅
 - `containers.run(alpine, "echo ...")` → executes ✅
-- `swebench.harness.run_evaluation` → **completed a real instance in 55s** ✅
+- `swebench.harness.run_evaluation` → completed a real instance in 55s ✅
+  **with the eval image already local**
+- `swebench.harness.run_evaluation` → **HANGS at 0/N when it must PULL** ❌
+
+### The pull path is broken against Podman (found v311)
+
+The v285 verification above exercised the *cached-image* path only, so the
+pull path went untested and was wrongly recorded as "verified end-to-end".
+
+Symptom: the harness prints `Running N instances...`, then sits at `✓=0, ✖=0`
+forever. Per-instance `run_instance.log` files are created but stay 0 bytes.
+No error is ever printed.
+
+Isolated to `docker-py`, not to Podman, the socket, the network, or disk:
+
+| check | result |
+|---|---|
+| `podman.socket` active, `$DOCKER_HOST` set | fine |
+| `docker-py` `ping()` | `True` in 0.6s, server 6.1.0 |
+| CLI `podman pull docker.io/swebench/sweb.eval.*` | **works** |
+| `docker-py` `client.images.pull(<same image>)` | **hangs** |
+| container storage / `rx_bytes` during hang | flat — nothing is happening |
+
+**Workaround — pre-pull with the CLI, then grade.** With images local,
+`docker-py` takes `images.get()` and never reaches the broken pull path:
+
+```bash
+# pytest-dev__pytest-10051  →  sweb.eval.x86_64.pytest-dev_1776_pytest-10051
+#                    note:  __  becomes  _1776_
+for i in 10051 10081 10356 5262; do
+  podman pull docker.io/swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-$i:latest
+done
+```
+
+Each image is ~1–2GB and the pull is slow; budget wall-clock accordingly.
+`--modal true` (cloud grading) avoids local containers entirely, for money.
 
 Gotcha encountered: installing `podman` alone produced
 `libsubid.so.6: cannot open shared object file` (Arch partial upgrade).

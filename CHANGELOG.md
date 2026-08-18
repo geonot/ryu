@@ -1,4 +1,35 @@
 # Changelog
+- **[311]** (2026-08-18 20:04) v311: record SWE-bench grading blocker — docker-py pull hangs against podman
+
+Attempted official grading of the hype1 predictions. Blocked, and the blocker
+contradicts a claim in our own docs.
+
+SYMPTOM: run_evaluation prints "Running 4 instances..." then sits at ✓=0, ✖=0
+indefinitely. Per-instance run_instance.log files are created but stay 0 bytes.
+No images built, container storage flat at 93MB over 30s, rx_bytes delta 0 over
+20s. A hang with no error message.
+
+ISOLATED (each step verified):
+  podman.socket active, DOCKER_HOST set          -> fine
+  docker-py ping -> True in 0.6s, version 6.1.0  -> socket HEALTHY
+  CLI `podman pull <sweb.eval image>`            -> works
+  docker-py images.pull(same image)              -> HANGS
+Not the socket, not the network, not disk. Specifically docker-py's pull
+against podman's Docker-compat API.
+
+This CONTRADICTS bench/README.md §3 and memory bench_harness_v285, both of
+which assert grading is "verified working end-to-end, completed a real
+instance in 55s". That verification almost certainly ran with images ALREADY
+LOCAL, so the pull path was never exercised — another instance of the
+recurring class: the check confirmed a mechanism ran, not that the path worked.
+README updated to say so rather than leaving the optimistic claim standing.
+
+Pitfall recorded with the workaround (CLI pre-pull every sweb.eval image, then
+run the harness so docker-py takes images.get() and never pulls) and the
+image-naming rule (pytest-dev__pytest-10051 -> sweb.eval.x86_64.pytest-dev_1776_pytest-10051).
+
+No grading numbers produced. The hype1 patch-rate results stand as reported and
+remain ungraded.
 - **[310]** (2026-08-18 19:50) v310: split bench predictions per repeat — repeats were colliding on instance_id
 
 Found while preparing hype1 for official grading. SWE-bench keys predictions
