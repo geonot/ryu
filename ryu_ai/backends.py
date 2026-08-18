@@ -52,6 +52,61 @@ def strip_internal_keys(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in m.items() if k != STATUS_MESSAGE_KEY} if isinstance(m, dict) else m for m in messages]
 
 
+def drop_empty_text_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove empty/whitespace-only text blocks before a send.
+
+    The Anthropic API rejects the whole request with
+
+        400 invalid_request_error: messages: text content blocks must be non-empty
+
+    if ANY message carries a ``{"type": "text", "text": ""}`` block. Ryu used to
+    mint exactly that block as a placeholder in several paths (core.py's
+    end_turn/tool-cap fixups, and every backend's "no content" fallback), so a
+    single such turn poisons the conversation PERMANENTLY: the empty block is
+    saved into session history and every subsequent send replays it, meaning the
+    session 400s forever and cannot be resumed. That is why this is a boundary
+    sanitizer rather than only a fix at the mint sites -- it also repairs
+    already-poisoned history loaded from disk.
+
+    Safety: a message is dropped only when it becomes empty, which can happen
+    only if it held nothing but empty text blocks. Messages carrying tool_use or
+    tool_result blocks are therefore never dropped, so pairing stays intact.
+    """
+
+    def _is_empty_text(b: Any) -> bool:
+        return isinstance(b, dict) and b.get("type") == "text" and not str(b.get("text") or "").strip()
+
+    def _needs_work(m: Any) -> bool:
+        if not isinstance(m, dict):
+            return False
+        c = m.get("content")
+        if isinstance(c, list):
+            return any(_is_empty_text(b) for b in c)
+        return isinstance(c, str) and not c.strip()
+
+    if not any(_needs_work(m) for m in messages):
+        return messages
+
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        content = m.get("content")
+        if isinstance(content, str):
+            if content.strip():
+                out.append(m)
+            continue
+        if not isinstance(content, list):
+            out.append(m)
+            continue
+        kept = [b for b in content if not _is_empty_text(b)]
+        if not kept:
+            continue
+        out.append({**m, "content": kept} if len(kept) != len(content) else m)
+    return out
+
+
 class Backend(ABC):
     """Abstract backend that speaks Anthropic message format internally."""
 
@@ -247,6 +302,9 @@ class Backend(ABC):
 
 
 def _openai_format_messages(messages: list[dict[str, Any]], system: Any = None) -> list[dict[str, Any]]:
+    # Sanitize first: empty text blocks are rejected outright by Anthropic and
+    # collapse to useless empty strings on the OpenAI-shaped paths.
+    messages = drop_empty_text_blocks(messages)
     system = Backend._system_to_text(system)
     out: list[dict[str, Any]] = []
     if system:
@@ -1038,7 +1096,7 @@ class BedrockBackend(Backend):
         client = self._get_client(region)
         model_id = self.build_model_id()
 
-        bedrock_messages = self._to_bedrock_messages(messages)
+        bedrock_messages = self._to_bedrock_messages(drop_empty_text_blocks(messages))
         bedrock_messages = self._validate_bedrock_tool_pairs(bedrock_messages)
         tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         bedrock_tools = self._to_bedrock_tools(tools_cfg)
@@ -1383,7 +1441,7 @@ class _AnthropicNativeBackend(Backend):
         try:
             kwargs: dict[str, Any] = {
                 "model": self._resolve_model(),
-                "messages": strip_internal_keys(messages),
+                "messages": drop_empty_text_blocks(strip_internal_keys(messages)),
             }
             sys_param = self._system_param(system, False)
             if sys_param:
@@ -1454,7 +1512,9 @@ class _AnthropicNativeBackend(Backend):
         cache_on = self._cache_enabled()
         kwargs: dict[str, Any] = {
             "model": self._resolve_model(),
-            "messages": strip_internal_keys(self._with_message_cache_breakpoint(messages) if cache_on else messages),
+            "messages": drop_empty_text_blocks(
+                strip_internal_keys(self._with_message_cache_breakpoint(messages) if cache_on else messages)
+            ),
             "max_tokens": self.config.max_tokens,
         }
         system_param = self._system_param(system, cache_on)

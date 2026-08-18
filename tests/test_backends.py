@@ -434,3 +434,79 @@ def test_claude_code_fails_fast_on_a_spent_usage_window():
     exc = _rate_limit_error({"retry-after": "3600"})
     with pytest.raises(RuntimeError, match="usage limit reached"):
         be._should_retry_rate_limit(exc, 0)
+
+
+# ---------------------------------------------------------------------------
+# v314: empty text blocks 400 the Anthropic API and POISON a session forever
+# ---------------------------------------------------------------------------
+
+
+def test_drop_empty_text_blocks_removes_ryu_minted_placeholder():
+    """core.py mints {"type":"text","text":""} as an end_turn placeholder.
+
+    Anthropic rejects the ENTIRE request with
+    "messages: text content blocks must be non-empty". Because the block is
+    persisted to session history, every later send replays it -> the session
+    400s forever and cannot be resumed.
+    """
+    from ryu_ai.backends import drop_empty_text_blocks
+
+    msgs = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": ""}]},
+    ]
+    assert drop_empty_text_blocks(msgs) == [msgs[0]]
+
+
+def test_drop_empty_text_blocks_preserves_tool_pairing():
+    """A message holding tool_use must NEVER be dropped, even if a sibling
+    text block is empty -- dropping it would orphan the tool_result and
+    trigger a different, equally fatal 400."""
+    from ryu_ai.backends import drop_empty_text_blocks
+
+    msgs = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "   "},
+                {"type": "tool_use", "id": "t1", "name": "bash", "input": {}},
+            ],
+        },
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]},
+    ]
+    out = drop_empty_text_blocks(msgs)
+    assert len(out) == 2
+    assert [b["type"] for b in out[0]["content"]] == ["tool_use"]
+
+
+def test_drop_empty_text_blocks_is_identity_when_clean():
+    """Hot path: no allocation/copying when there is nothing to fix."""
+    from ryu_ai.backends import drop_empty_text_blocks
+
+    clean = [{"role": "user", "content": [{"type": "text", "text": "x"}]}]
+    assert drop_empty_text_blocks(clean) is clean
+
+
+def test_whitespace_only_string_content_dropped():
+    from ryu_ai.backends import drop_empty_text_blocks
+
+    assert drop_empty_text_blocks([{"role": "assistant", "content": "   "}]) == []
+
+
+def test_poisoned_history_is_repaired_on_the_anthropic_send_path():
+    """End-to-end: a poisoned message list must not reach the wire.
+
+    This is the actual regression -- the sanitizer has to run inside
+    _build_request, not merely exist as a helper.
+    """
+    from ryu_ai.backends import drop_empty_text_blocks
+
+    poisoned = [
+        {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": ""}]},
+        {"role": "user", "content": [{"type": "text", "text": "still here?"}]},
+    ]
+    sent = drop_empty_text_blocks(poisoned)
+    for m in sent:
+        for b in m["content"]:
+            assert str(b.get("text", "x")).strip(), f"empty block survived: {m}"

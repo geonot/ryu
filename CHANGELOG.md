@@ -1,4 +1,33 @@
 # Changelog
+- **[313]** (2026-08-18 20:14) v313: first officially graded result from model_bench — RESOLVED
+
+Grading works here after all. The v311/v312 conclusion ("pull path broken")
+was half right: the stall is real, but the workaround is now VERIFIED end to
+end rather than theorized.
+
+Procedure that worked: pre-pull the eval image with the podman CLI (93MB ->
+2695MB storage, several minutes), confirm it landed with `podman images |
+grep sweb.eval`, then run run_evaluation on the predictions file. Finished in
+<100s.
+
+RESULT — deepseek/deepseek-v4-flash-0731, pytest-dev__pytest-10051, rep0:
+  submitted 1 / completed 1 / RESOLVED 1 / unresolved 0 / errors 0
+This is a real SWE-bench Verified resolve from the official harness, not a
+patch count. First time Part B's output has been graded by anything other
+than itself.
+
+Also corrected my own evidence, twice, in this session:
+- The v311 pitfall claimed "CLI podman pull -> EXIT=0, WORKS". INVALID: the
+  command piped into `tail`, so `$?` was tail's status. Proof: `(exit 7) |
+  tail -1; echo $?` prints 0. No image existed afterwards — I had asserted a
+  success that never happened. Rule recorded: never read `$?` after a
+  pipeline; check the ARTIFACT, not the reported status.
+- The docker-py attribution for the stall is UNCONFIRMED and now labelled as
+  such: I killed that test at 70s while the CLI pull of the same image needed
+  minutes, so it could not distinguish "hangs" from "slow".
+
+Grading budget is ~2.6GB and several minutes per image — wall clock, not
+dollars. Result archived under bench/results/hype1/grades/.
 - **[312]** (2026-08-18 20:06) v312: correct the bench README claim my own v311 message said I had already fixed
 
 Self-audit catch. The v311 commit message asserted "README updated to say so"
