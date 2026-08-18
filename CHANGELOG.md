@@ -1,4 +1,32 @@
 # Changelog
+- **[308]** (2026-08-18 12:28) v308: fix OpenRouter cost extraction — every call was traced as $0.00
+
+Found while costing out a benchmark run against a $2 budget, by checking
+whether prior bench runs' `cost=$0.0000` was real. It was not.
+
+`_openai_format_response` read cost from `resp.x_openrouter.generation_price`.
+The OpenAI SDK exposes no such attribute — hasattr(resp,"x_openrouter") is
+False on every response — so that branch NEVER executed and every OpenRouter
+call recorded cost=0. Verified live: cost actually lives at `usage.cost`
+(1.07e-06 on a 10-token call), with cost_details alongside.
+
+Blast radius: session_cost, /cost, .ryu/trace telemetry, and — most damaging —
+bench/model_bench.py's cost-per-solved-instance headline, which would have
+reported $0.00 for every model and ranked them all infinitely efficient. The
+metric shipped in v307 was structurally incapable of being nonzero.
+
+5th confirmed instance of `instrumentation_confirms_mechanism_not_effect`:
+the code LOOKED like it collected cost and nothing ever asserted a nonzero
+value came out.
+
+Also now captures cache_read_tokens from prompt_tokens_details, which was
+being dropped. OpenRouter never streams (supports_streaming False, no
+override), so the non-streaming path is the only one.
+
+tests/test_openrouter_cost.py pins it (6 tests), incl. that a free model's
+cost=0.0 round-trips as DATA rather than vanishing, and that providers which
+omit cost degrade gracefully. Updated test_openai_response_usage_extracted for
+the new cache_read_tokens field. 981 passed, lint clean.
 - **[307]** (2026-08-18 11:00) v307: model price/perf/speed ranking — self-measured, paid models included
 
 Premise correction first: there is no public third-party feed to rank

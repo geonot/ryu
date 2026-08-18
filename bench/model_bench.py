@@ -78,10 +78,17 @@ _INFRA_MARKERS = (
     "overloaded",
     "no endpoints",
     "provider returned error",
+    "provider error",
     "insufficient credits",
     "connection",
     "timed out waiting",
     "setup:",
+    # OpenRouter reports upstream failures IN-BAND (HTTP 200, choices=None),
+    # which surfaced as this opaque Python traceback. In run hype1 it made
+    # qwen/qwen3.8-27b look like a 0/7 model when the provider was 504ing.
+    # Kept as a marker so historical runs reclassify correctly.
+    "'nonetype' object is not subscriptable",
+    "api_error",
 )
 
 
@@ -131,6 +138,21 @@ def main() -> int:
         "repeats=1 the spread column is meaningless and is reported as n/a.",
     )
     ap.add_argument(
+        "--backend",
+        default="openrouter",
+        help="ryu-cli backend for every model (default: openrouter). Without "
+        "this, `-m deepseek/...` runs against whatever backend is configured "
+        "and 404s — the model id namespace is backend-specific.",
+    )
+    ap.add_argument(
+        "--budget",
+        type=float,
+        default=0.0,
+        help="Abort before starting a run that would push measured spend past "
+        "this USD figure. 0 disables. Spend is read from real per-run cost, "
+        "so this is a HARD stop, not an estimate.",
+    )
+    ap.add_argument(
         "--flags",
         default="",
         help="extra ryu-cli flags applied to EVERY model, comma separated. "
@@ -169,19 +191,36 @@ def main() -> int:
 
     print(
         f"run_id={args.run_id}  models={args.model}  instances={len(rows)}  "
-        f"repeats={args.repeats}  common_flags={common or 'none'}"
+        f"repeats={args.repeats}  backend={args.backend}  "
+        f"budget={f'${args.budget:.2f}' if args.budget else 'none'}  "
+        f"common_flags={common or 'none'}"
     )
 
     recs: list[dict] = []
     per_model_preds: dict[str, list[dict]] = {m: [] for m in args.model}
+    spent = 0.0
+    aborted = False
 
     for model in args.model:
-        flags = ["-m", model, *common]
+        if aborted:
+            break
+        flags = ["-m", model, "--backend", args.backend, *common]
         for rep in range(args.repeats):
+            if aborted:
+                break
             for i, inst in enumerate(rows, 1):
+                # Hard budget stop, checked against REAL measured spend rather
+                # than an estimate. Stops BEFORE starting a run that could
+                # exceed the cap, so the cap is never blown by the run that
+                # discovers it.
+                if args.budget and spent >= args.budget:
+                    print(f"\n  BUDGET STOP: ${spent:.4f} >= ${args.budget:.2f} cap")
+                    aborted = True
+                    break
                 iid = inst["instance_id"]
                 print(f"  {model}[{rep}] {i}/{len(rows)} {iid} ... ", end="", flush=True)
                 res, patch = run_instance(inst, root, cache, args.timeout, flags)
+                spent += res.cost_usd or 0.0
                 bucket, reason = classify(res)
                 rec = {"model": model, "rep": rep, "bucket": bucket, "reason": reason, **asdict(res)}
                 recs.append(rec)
@@ -197,14 +236,18 @@ def main() -> int:
                     FAILED: "EMPTY",
                     UNMEASURED: f"UNMEASURED({reason[:40]})",
                 }[bucket]
-                print(f"{tag}  {res.wall_s:.0f}s api={res.api_calls} ${res.cost_usd:.4f}")
+                print(
+                    f"{tag}  {res.wall_s:.0f}s api={res.api_calls} "
+                    f"${res.cost_usd:.4f}  (run total ${spent:.4f})"
+                )
 
     (outdir / "runs.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
     for model, preds in per_model_preds.items():
         p = outdir / f"predictions.{model.replace('/', '_')}.jsonl"
         p.write_text("\n".join(json.dumps(x) for x in preds))
 
-    print(f"\nwrote {outdir}/runs.jsonl and per-model predictions\n")
+    print(f"\nwrote {outdir}/runs.jsonl and per-model predictions")
+    print(f"measured spend: ${spent:.4f}\n")
     print(summarise(recs, args.repeats))
     print(
         "\nNOTE: 'patch' counts a non-empty, non-test-touching diff — a NECESSARY\n"

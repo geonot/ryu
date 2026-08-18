@@ -319,7 +319,24 @@ def _openai_format_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _openai_format_response(resp: Any) -> dict[str, Any]:
-    choice = resp.choices[0]
+    # OpenRouter signals upstream failures IN-BAND: HTTP 200 with choices=None
+    # and the real error tucked into model_extra["error"]. Indexing choices[0]
+    # then raises "'NoneType' object is not subscriptable", which surfaces to
+    # callers as an opaque Ryu crash rather than "the provider 504'd".
+    #
+    # That mattered: in bench run hype1, qwen/qwen3.8-27b scored 0/7 with this
+    # exact traceback. The 0% was a PROVIDER OUTAGE misreported as model
+    # incapability. Raise a clear, classifiable error instead.
+    choices = getattr(resp, "choices", None)
+    if not choices:
+        extra = getattr(resp, "model_extra", None) or {}
+        err = extra.get("error") or {}
+        if not isinstance(err, dict):
+            err = {"message": str(err)}
+        code = err.get("code", "")
+        msg = err.get("message") or "no choices returned"
+        raise Exception(f"provider error{f' {code}' if code else ''}: {msg}")
+    choice = choices[0]
     message = choice.message
     if choice.finish_reason == "error":
         raise Exception(message.content or "API returned error response (finish_reason=error)")

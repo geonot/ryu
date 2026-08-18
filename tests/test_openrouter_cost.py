@@ -96,3 +96,57 @@ def test_zero_cost_free_model_is_preserved_not_dropped():
     """
     out = _openai_format_response(_resp(cost=0.0))
     assert out["cost"]["total_cost"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# v309: in-band provider errors (HTTP 200 + choices=None)
+# ---------------------------------------------------------------------------
+
+
+def test_inband_provider_error_raises_classifiable_message():
+    """OpenRouter reports upstream failures IN-BAND: 200 OK, choices=None.
+
+    Indexing choices[0] raised "'NoneType' object is not subscriptable", an
+    opaque crash that bench run hype1 scored as MODEL FAILURE: qwen3.8-27b
+    logged 0/7 while the provider was actually returning 504. The error must
+    name the provider and code so it is classifiable as infrastructure.
+    """
+    resp = SimpleNamespace(
+        choices=None,
+        model_extra={"error": {"message": "The operation was aborted", "code": 504}},
+    )
+    try:
+        _openai_format_response(resp)
+    except Exception as e:
+        msg = str(e)
+        assert "provider error" in msg
+        assert "504" in msg
+    else:
+        raise AssertionError("must raise on choices=None")
+
+
+def test_empty_choices_list_also_raises():
+    resp = SimpleNamespace(choices=[], model_extra={})
+    try:
+        _openai_format_response(resp)
+    except Exception as e:
+        assert "provider error" in str(e)
+    else:
+        raise AssertionError("must raise on empty choices")
+
+
+def test_bench_classifies_inband_provider_error_as_unmeasured():
+    """The paired half of the fix: such a crash is NOT model incapability."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
+    import model_bench as mb
+
+    class _R:
+        error = "'NoneType' object is not subscriptable"
+        stop_reason = "api_error"
+        empty_patch = True
+        timed_out = False
+
+    assert mb.classify(_R())[0] == mb.UNMEASURED
