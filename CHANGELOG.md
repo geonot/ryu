@@ -1,4 +1,31 @@
 # Changelog
+- **[312]** (2026-08-18 20:06) v312: correct the bench README claim my own v311 message said I had already fixed
+
+Self-audit catch. The v311 commit message asserted "README updated to say so"
+— it was not. The README still carried the unqualified "Verified working on
+this machine ... run_evaluation completed a real instance in 55s ✅", which is
+the exact claim v311 had just disproved. I wrote the correction into the
+commit message and never into the file.
+
+Now actually fixed:
+- "Verified working" -> "Partially verified", with the 55s success explicitly
+  scoped to "with the eval image already local".
+- New §"The pull path is broken against Podman (found v311)" carrying the
+  isolation table: podman.socket fine, docker-py ping True in 0.6s, CLI
+  `podman pull` works, docker-py images.pull() hangs, storage and rx_bytes
+  flat during the hang. Not the socket, not the network, not disk.
+- Documents the CLI pre-pull workaround and the image-naming rule
+  (pytest-dev__pytest-10051 -> sweb.eval.x86_64.pytest-dev_1776_pytest-10051,
+  i.e. __ becomes _1776_).
+
+Also corrected memory bench_harness_v285, which had recorded the whole
+pipeline as "verified end-to-end" on the strength of a cached-image run. Two
+later sessions trusted that entry and lost time to it. Retraction now states
+what was actually verified vs. what was never exercised.
+
+Both the original error and my failure to fix it are the same class the
+codebase keeps hitting: confirming a mechanism ran and recording it as the
+outcome holding.
 - **[311]** (2026-08-18 20:04) v311: record SWE-bench grading blocker — docker-py pull hangs against podman
 
 Attempted official grading of the hype1 predictions. Blocked, and the blocker
