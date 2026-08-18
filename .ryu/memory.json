@@ -635,6 +635,24 @@
       "ts_created": "2026-08-18T10:44:55+00:00",
       "ts_accessed": "2026-08-18T10:44:55+00:00",
       "access_count": 0
+    },
+    "swebench_dockerpy_pull_hangs_podman_v310": {
+      "key": "swebench_dockerpy_pull_hangs_podman_v310",
+      "value": "v310: SWE-BENCH GRADING STALLS AT 0/N AGAINST PODMAN \u2014 docker-py's images.pull() hangs, while the podman CLI pull works fine.\n\nSYMPTOM: `swebench.harness.run_evaluation` prints \"Running N instances...\" then sits at `\u2713=0, \u2716=0` indefinitely. Per-instance run_instance.log files are created but stay 0 bytes. No images built, container storage flat (93MB unchanged over 30s), rx_bytes delta = 0 over 20s. Looks like a hang with no error.\n\nDIAGNOSIS (each step verified, ~10 min of stall each time):\n  - podman.socket active, $DOCKER_HOST set correctly           -> fine\n  - docker-py ping: True in 0.6s, version 6.1.0                -> socket is HEALTHY\n  - CLI `podman pull docker.io/swebench/sweb.eval.x86_64...`   -> EXIT=0, WORKS\n  - docker-py `client.images.pull(same image)`                 -> HANGS (killed at 70s)\nSo it is NOT the socket, NOT the network, NOT disk. It is specifically docker-py's pull implementation against podman's Docker-compat API.\n\nNOTE this CONTRADICTS the optimistic claim in bench/README.md \u00a73 / memory bench_harness_v285 (\"verified working, completed a real instance in 55s\"). That verification presumably ran when images were ALREADY LOCAL, so the pull path was never exercised. Classic instance of the recurring bug class: the verification confirmed a mechanism ran, not that the whole path worked.\n\nWORKAROUND: pre-pull every eval image with the CLI first, then run the harness; with images local, docker-py does images.get() and never hits the pull path.\n  podman pull docker.io/swebench/sweb.eval.x86_64.<repo>_1776_<repo>-<id>:latest\nImage naming: pytest-dev/pytest instance pytest-dev__pytest-10051 -> sweb.eval.x86_64.pytest-dev_1776_pytest-10051 (the __ becomes _1776_).\n\nALTERNATIVE: `run_evaluation --modal true` (cloud grading, costs money, no local containers).",
+      "kind": "pitfall",
+      "tags": [
+        "swebench",
+        "podman",
+        "grading",
+        "bench",
+        "docker-py"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-18T19:59:37+00:00",
+      "ts_accessed": "2026-08-18T19:59:37+00:00",
+      "access_count": 0
     }
   }
 }

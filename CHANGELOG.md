@@ -1,4 +1,25 @@
 # Changelog
+- **[310]** (2026-08-18 19:50) v310: split bench predictions per repeat — repeats were colliding on instance_id
+
+Found while preparing hype1 for official grading. SWE-bench keys predictions
+on instance_id, but model_bench.py wrote every repeat of a model into ONE
+predictions file. hype1's deepseek-v4-flash file held 8 entries with only 4
+unique instance_ids.
+
+The reps were NOT duplicates, which is what makes the collision destructive:
+  pytest-5262  rep0=482B patch   rep1=552B patch   (different solutions)
+  pytest-10081 rep0=778B patch   rep1=empty        (one worked, one didn't)
+
+A grader would silently keep one entry per instance_id and report the survivor
+as "the" result — destroying exactly the non-determinism signal that paying
+for repeats=2 exists to collect, and doing it invisibly.
+
+Fix: key per_model_preds by (model, rep), emit predictions.<model>.rep<N>.jsonl,
+and tag model_name_or_path with -repN so runs stay distinguishable downstream.
+Existing hype1 files re-split accordingly (8 files, empty patches dropped).
+
+Same family as the v307/v308/v309 defects: the artifact LOOKED well-formed and
+nothing checked that its keys were unique.
 - **[309]** (2026-08-18 19:13) v309: in-band provider errors were being scored as model incapability
 
 Found by disbelieving a benchmark result. In run hype1, qwen/qwen3.8-27b
