@@ -651,6 +651,8 @@ class Ryu:
             if not rest:
                 return "Usage: /model info <id>"
             return self._cmd_model_info(rest)
+        if sub == "rank":
+            return self._cmd_model_rank(rest)
 
         if not arg:
             from .backends import BedrockBackend, CompatBackend
@@ -835,6 +837,49 @@ class Ryu:
             )
 
         return None
+
+    def _cmd_model_rank(self, arg: str = "") -> str:
+        """``/model rank`` — measured price/perf/speed ranking, paid included.
+
+        Reads the cached ranking by default. ``refresh`` re-probes, which is
+        real API traffic against real money (~$0.03 for the default 12-model
+        set). Sort keys: ``value``, ``speed``, ``price``; default capability.
+        """
+        import os
+
+        from . import modelrank
+
+        arg = (arg or "").strip().lower()
+        parts = arg.split()
+        verb = parts[0] if parts else ""
+
+        if verb in ("refresh", "bench", "probe"):
+            api_key = getattr(self.config, "openrouter_api_key", "") or os.environ.get(
+                "OPENROUTER_API_KEY", ""
+            )
+            if not api_key:
+                return "No OpenRouter API key. Set OPENROUTER_API_KEY or config openrouter_api_key."
+            candidates = list(modelrank.DEFAULT_CANDIDATES)
+            n_calls = len(candidates) * 8
+            lines: list[str] = []
+            models, summary = modelrank.rank_models(
+                api_key, candidates, progress=lines.append
+            )
+            return (
+                f"Probed {len(candidates)} models / {n_calls} calls.\n"
+                + "\n".join(lines)
+                + f"\n\n{summary}\n\n"
+                + modelrank.format_table(models)
+            )
+
+        sort = verb if verb in ("value", "speed", "price", "capability") else "capability"
+        models = modelrank.load()
+        if not models:
+            return (
+                "No ranking cached yet. Run `/model rank refresh` to probe "
+                f"{len(modelrank.DEFAULT_CANDIDATES)} models (~$0.03, real API calls)."
+            )
+        return modelrank.format_table(models, sort)
 
     def _cmd_model_info(self, model_id: str) -> str:
         """Full card for one model: pricing, context, modality, tool support."""

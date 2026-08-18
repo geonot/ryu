@@ -158,6 +158,12 @@ COMMANDS: list[Command] = [
             Sub("top", "Rank by context|output|tools|cheap|new", "top <category>"),
             Sub("cheap", "Cheapest paid models by input price", aliases=("price",)),
             Sub("info", "Full card for one model", "info <id>", ("show",)),
+            Sub(
+                "rank",
+                "Measured price/perf/speed ranking (paid included)",
+                "rank [refresh|value|speed|price]",
+                ("bench",),
+            ),
         ),
         detail=(
             "Aliases resolve per backend, so `/model opus` means the right\n"

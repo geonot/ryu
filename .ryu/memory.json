@@ -617,6 +617,24 @@
       "ts_created": "2026-08-17T00:00:26+00:00",
       "ts_accessed": "2026-08-17T00:00:26+00:00",
       "access_count": 0
+    },
+    "modelrank_lying_table_v307": {
+      "key": "modelrank_lying_table_v307",
+      "value": "v307: BUILDING THE MODEL RANKER PRODUCED 3 DEFECTS, ALL THE SAME BUG CLASS (4th+ confirmed instance of `instrumentation_confirms_mechanism_not_effect`). Caught pre-ship by disbelieving the output.\n\n1. IMPOSSIBLE THROUGHPUT (6799 tok/s for gpt-5-mini). TTFT was measured at first *content* delta, but completion_tokens INCLUDES reasoning tokens. Reasoning models emit reasoning first -> gen_window = elapsed-ttft collapsed to ~80ms while numerator stayed ~569 tokens. Numerator and denominator covered DIFFERENT SPANS. FIX: start the TTFT clock on the first token of ANY kind (delta.reasoning / delta.reasoning_content / delta.content); keep ttfc_ms separately. gpt-5.1 (0 reasoning tokens) was the tell \u2014 it alone showed a believable 180 tok/s.\n\n2. UNMEASURED MODEL OUTRANKING MEASURED ONES. qwen3.8-27b got HTTP 429, was flagged DEAD, yet retained value=46.0 and ranked 6th/12 BY VALUE. A failure was scoring as \"cheap\". FIX: unmeasured => all scores 0 AND sorted last under EVERY ordering (incl. price, where a cheap failure would otherwise LEAD the table).\n\n3. MEASUREMENT IS TRI-STATE, NOT BINARY (the subtle one). qwen answered the speed probe (responded=True) while every tool call 429'd (tool_calls_total=0), so it printed \"Cap 0.0\" beside a REAL tok/s and a REAL price. 0.0 reads as \"scored zero = terrible model\", not \"never measured\" \u2014 and the adjacent real numbers lent it credibility. FIX: separate `capability_measured` flag, true only if BOTH batteries fully ran (tool_calls_total==3 AND quality_probes_ok==4); print em-dashes, never 0.0. A zero is a score; absence of measurement is not a score. Also added 429/502/503 retry with backoff.\n\nDESIGN RULE: never collapse capability and price into one headline number. Report `value` ALONGSIDE its inputs, never instead of them.\n\nKNOWN OPEN LIMITATION: ceiling effect \u2014 11/12 models score cap=10.0. The cheap battery separates BROKEN from WORKING, not GOOD from GREAT. Discrimination at the top REQUIRES the agentic bench (bench/model_bench.py), which scores real task completion.\n\nVERIFIED DATA (12 models, total probe spend $0.0341): deepseek-v4-flash (0423) is value leader at $0.03/1k calls; the HYPED 0731 build costs the same and the CHEAPER 0423 sibling matches it. qwen3.8-27b ships reasoning.default_enabled=true default_effort=xhigh -> billed for reasoning BY DEFAULT. 7 of 12 models burn 242-969 billed reasoning tokens on TRIVIAL tasks.",
+      "kind": "pitfall",
+      "tags": [
+        "metrics",
+        "verification",
+        "bug-class",
+        "modelrank",
+        "ranking"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-18T10:44:55+00:00",
+      "ts_accessed": "2026-08-18T10:44:55+00:00",
+      "access_count": 0
     }
   }
 }

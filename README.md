@@ -613,6 +613,7 @@ Three conventions hold everywhere:
 | `/package` | model | Activate a named backend+model+routing bundle |
 | `/think` | model | Reasoning effort — `off`/`low`/`medium`/`high`/`max` or a token budget |
 | `/free` | free | **All** zero/near-zero-cost access: `list`, `refresh`, `use`, `cheap`, `auto`, `status`, `reset` |
+| `/model rank` | model | Measured price/perf/speed ranking incl. **paid** models: `refresh`, `value`, `speed`, `price` |
 | `/drive` | agent | Foreground auto-driver toward a goal |
 | `/agents` | agent | Subagent and drive-unit status; `/agents show <id>` for transcripts |
 | `/templates` | agent | List templated agents (built-in + user + project) (alias `/tpl`) |

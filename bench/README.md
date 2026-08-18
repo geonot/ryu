@@ -9,6 +9,7 @@ finding in this document.
 bench/
   swebench_run.py    generate predictions (runs the agent, extracts patches)
   harness_ab.py      A/B harness configs against a pinned model
+  model_bench.py     A/B MODELS against a pinned harness (the inverse)
   setup_podman.sh    container runtime for grading, without Docker
 ```
 
@@ -193,6 +194,40 @@ explicit rather than assumed.
 | task 15 (tool cleanup) | with/without `search_files` | Does deleting a bypassed specialist cost anything |
 
 ---
+
+## 5a. Model bench — which model to actually drive Ryu with
+
+`harness_ab.py` pins the model and varies harness flags. `model_bench.py` is
+the exact inverse: it pins the harness and varies `-m <model>`, so a delta is
+attributable to the **model**.
+
+```bash
+python bench/model_bench.py \
+  --model deepseek/deepseek-v4-flash \
+  --model qwen/qwen3.8-27b \
+  --repo django/django --limit 5 --repeats 2
+```
+
+This exists because the cheap probe battery in `ryu_ai/modelrank.py`
+(`/model rank`) has a **ceiling**: 11 of 12 models scored 10.0/10 on it. That
+battery separates BROKEN from WORKING, not GOOD from GREAT. No claim that
+model A beats model B for agentic work can be sourced from it — only from
+real task completion, which is what this runner measures.
+
+Two deliberate choices:
+
+1. **The headline is cost per solved instance, not score.** A model solving
+   40% at $0.02 beats one solving 45% at $1.50 for agent economics, and only
+   a denominator of *solved* expresses that.
+2. **Measurement is tri-state.** A run lost to a 429, a 5xx, or a timeout is
+   `UNMEASURED`, not a failure — it is excluded from the rate denominator and
+   reported in its own column. Recording infrastructure failure as model
+   incapability is how a ranking lies. A model whose every run 429s prints
+   `NO GRADEABLE RUNS`, never a damning `0%`.
+
+Grading is **not** done here. It emits per-model SWE-bench predictions files
+for the same official harness §2 describes; `patch` counts a non-empty,
+non-test-touching diff, which is a *necessary* condition, not a solve.
 
 ## 6. Known blockers on measurement quality
 
