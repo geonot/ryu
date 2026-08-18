@@ -4962,27 +4962,98 @@ SummaryCard {{
         pane.mount(block)
         self._stream_block = block
         self._stream_text = ""
+        self._stream_dirty = False
+        self._stream_rendered = ""
+        self._start_stream_timer()
         return block
 
+    #: Repaint interval for streamed text. ~16fps -- fast enough to read as
+    #: continuous, slow enough that a fast backend cannot force one full
+    #: re-wrap + pane relayout per token.
+    _STREAM_FLUSH_INTERVAL = 0.06
+
+    def _start_stream_timer(self) -> None:
+        self._stop_stream_timer()
+        try:
+            self._stream_timer = self.set_interval(self._STREAM_FLUSH_INTERVAL, self._flush_stream)
+        except Exception:
+            self._stream_timer = None
+
+    def _stop_stream_timer(self) -> None:
+        timer = getattr(self, "_stream_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+        self._stream_timer = None
+
     def _append_stream(self, chunk: str) -> None:
-        """Append a token chunk to the active streaming block.
+        """Buffer a token chunk for the active streaming block.
 
         Called from the API worker thread via ``call_from_thread``; safe to
         invoke after the block is gone (a context clear can unmount it).
+
+        Deliberately does NOT touch the widget. Rendering per token meant one
+        ``load_text`` (full document rebuild) plus one ``refresh(layout=True)``
+        per token; because MessageBlock is ``height: auto``, that forced
+        ``get_content_height`` -> ``_force_wrap`` to re-wrap the whole message
+        and relayout the entire ConversationPane on every token. The pane
+        collapsed and re-expanded each time, which is what produced the black
+        flashing -- and it got worse the longer the reply. The timer in
+        :meth:`_start_stream_timer` coalesces those repaints instead.
         """
-        block = getattr(self, "_stream_block", None)
-        if block is None or not block.is_mounted:
+        # Guard on the block EXISTING, not on it being mounted. A token can
+        # arrive in the window between pane.mount(block) and the mount actually
+        # completing; the old `not block.is_mounted` guard DROPPED those tokens
+        # outright, silently truncating the start of a reply. Buffering is
+        # harmless -- _flush_stream re-checks is_mounted before painting, and
+        # _end_stream does the final paint once the widget is live.
+        if getattr(self, "_stream_block", None) is None:
             return
         self._stream_text += chunk
-        block.load_text(self._stream_text)
+        self._stream_dirty = True
+
+    def _flush_stream(self) -> None:
+        """Paint buffered stream text, at most once per flush interval."""
+        if not getattr(self, "_stream_dirty", False):
+            return
+        block = getattr(self, "_stream_block", None)
+        if block is None:
+            self._stream_dirty = False
+            return
+        if not block.is_mounted:
+            # Mount has not completed yet. Stay DIRTY and try again next tick --
+            # clearing the flag here would strand everything buffered so far
+            # until the next token happened to arrive (and forever, if that was
+            # the last token).
+            return
+        text = getattr(self, "_stream_text", "")
+        if text == getattr(self, "_stream_rendered", ""):
+            self._stream_dirty = False
+            return
+        self._stream_rendered = text
+        self._stream_dirty = False
+        block.load_text(text)
         block.refresh(layout=True)
 
     def _end_stream(self) -> str:
-        """Finalise the streaming block and record it in scrollback once."""
+        """Finalise the streaming block and record it in scrollback once.
+
+        Stops the coalescing timer and does ONE final paint. The final paint is
+        mandatory: tokens that arrived inside the last flush interval are still
+        buffered, so skipping it would silently truncate the reply on screen.
+        """
+        self._stop_stream_timer()
         block = getattr(self, "_stream_block", None)
         text = getattr(self, "_stream_text", "")
+        if block is not None and block.is_mounted and text and text != getattr(self, "_stream_rendered", ""):
+            block.load_text(text)
+            block.refresh(layout=True)
         self._stream_block = None
         self._stream_text = ""
+        self._stream_rendered = ""
+        self._stream_dirty = False
         if block is None:
             return text
         if not text:
@@ -5347,11 +5418,14 @@ SummaryCard {{
 
     def _discard_stream(self) -> None:
         """Tear down a streaming block after an error, without recording it."""
+        self._stop_stream_timer()
         block = getattr(self, "_stream_block", None)
         if block is not None and block.is_mounted:
             block.remove()
         self._stream_block = None
         self._stream_text = ""
+        self._stream_rendered = ""
+        self._stream_dirty = False
         self._last_stream_had_text = False
 
     async def _send_streaming(self, augmented_system: Any) -> dict[str, Any]:

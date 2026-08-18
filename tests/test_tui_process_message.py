@@ -301,3 +301,116 @@ def test_backend_exception_after_tool_results_recovers(tui_app):
     app = _run(main())
     scrollback = [str(r) for r in app.ryu.sessions.active.scrollback or []]
     assert any("API error" in s for s in scrollback)
+
+
+# ---------------------------------------------------------------------------
+# v315: streamed text repainted per TOKEN -> black flashing in the chat pane
+# ---------------------------------------------------------------------------
+
+
+def test_append_stream_does_not_repaint_per_token(tui_app):
+    """_append_stream must BUFFER, not paint.
+
+    The flicker: every token did block.load_text(full_text) +
+    refresh(layout=True). MessageBlock is height:auto, so refresh forced
+    get_content_height -> _force_wrap, re-wrapping the whole message and
+    relayouting the entire ConversationPane -- once per token. The pane
+    collapsed/re-expanded each time, and it got worse the longer the reply.
+    """
+    app = tui_app([{"content": [{"type": "text", "text": "done"}]}])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            block = app._begin_stream()
+            await pilot.pause()  # let the mount complete
+            painted = []
+            block.load_text = lambda t: painted.append(t)  # type: ignore[assignment]
+
+            for tok in "hello world this is streamed":
+                app._append_stream(tok)
+
+            # No paint may have happened from appends alone.
+            assert painted == [], f"repainted {len(painted)}x during buffering"
+            # ...but the text is all buffered.
+            assert app._stream_text == "hello world this is streamed"
+
+            # One flush paints once, regardless of token count.
+            app._flush_stream()
+            assert len(painted) == 1, f"expected 1 paint, got {len(painted)}"
+            assert painted[0] == "hello world this is streamed"
+
+            # A second flush with no new tokens must be a no-op.
+            app._flush_stream()
+            assert len(painted) == 1, "flush repainted with no new text"
+            app._discard_stream()
+
+    _run(scenario())
+
+
+def test_end_stream_paints_trailing_tokens(tui_app):
+    """Tokens arriving inside the last flush interval MUST still be shown.
+
+    This is the risk the coalescing introduces: if _end_stream did not do a
+    final paint, the tail of every reply would be silently truncated on
+    screen while being correct in scrollback.
+    """
+    app = tui_app([{"content": [{"type": "text", "text": "done"}]}])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            block = app._begin_stream()
+            await pilot.pause()  # let the mount complete
+            painted = []
+            block.load_text = lambda t: painted.append(t)  # type: ignore[assignment]
+
+            app._append_stream("start")
+            app._flush_stream()
+            # These arrive after the last flush -- only _end_stream can save them.
+            app._append_stream(" AND THE TAIL")
+
+            text = app._end_stream()
+            assert text == "start AND THE TAIL"
+            assert painted[-1] == "start AND THE TAIL", f"tail dropped: {painted}"
+
+    _run(scenario())
+
+
+def test_stream_timer_is_stopped_on_end_and_discard(tui_app):
+    """The coalescing timer must not leak one-per-turn."""
+    app = tui_app([{"content": [{"type": "text", "text": "done"}]}])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+
+            app._begin_stream()
+            assert app._stream_timer is not None
+            app._append_stream("x")
+            app._end_stream()
+            assert app._stream_timer is None, "timer leaked after _end_stream"
+
+            app._begin_stream()
+            assert app._stream_timer is not None
+            app._discard_stream()
+            assert app._stream_timer is None, "timer leaked after _discard_stream"
+
+    _run(scenario())
+
+
+def test_flush_after_block_unmounted_is_safe(tui_app):
+    """A context clear can unmount the block mid-stream; flush must not raise."""
+    app = tui_app([{"content": [{"type": "text", "text": "done"}]}])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            block = app._begin_stream()
+            app._append_stream("partial")
+            block.remove()
+            await pilot.pause()
+            app._flush_stream()  # must not raise
+            app._discard_stream()
+
+    _run(scenario())

@@ -1,4 +1,34 @@
 # Changelog
+- **[314]** (2026-08-18 21:36) v314: fix 400 "text content blocks must be non-empty" — empty text blocks poisoned sessions permanently
+
+USER-FACING BREAKAGE, found mid-demo. Anthropic rejects the ENTIRE request
+with 400 invalid_request_error if any message carries a
+{"type":"text","text":""} block.
+
+Ryu MINTS exactly that block in several places:
+  core.py:2866  end_turn fixup when all content was tool_use
+  core.py:2873  tool-call-cap fixup
+  backends.py   x3 "no content" fallbacks (openai/bedrock/native)
+  client.py:332 default assistant content
+
+Why it was fatal rather than transient: the placeholder is persisted into
+session history, so EVERY subsequent send replays it. One such turn 400s the
+session forever — it cannot be resumed, only abandoned. That is what happened
+live.
+
+FIX: drop_empty_text_blocks() boundary sanitizer in backends.py, wired into
+all four send paths (anthropic native _build_request, the no-cache native
+path, _openai_format_messages covering openrouter/compat/google, and
+_to_bedrock_messages). Placed at the boundary DELIBERATELY rather than only at
+the mint sites, because it must also REPAIR already-poisoned history loaded
+from disk — otherwise existing broken sessions stay broken.
+
+Safety: a message is dropped only if it becomes empty, which requires it to
+have held nothing but empty text blocks. Messages carrying tool_use or
+tool_result are therefore never dropped and pairing stays intact — verified by
+test. Identity-returns on clean input so the hot path does not copy.
+
+5 regression tests. 989 passed, lint clean.
 - **[313]** (2026-08-18 20:14) v313: first officially graded result from model_bench — RESOLVED
 
 Grading works here after all. The v311/v312 conclusion ("pull path broken")
