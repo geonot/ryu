@@ -654,6 +654,24 @@
       "ts_created": "2026-08-18T19:59:37+00:00",
       "ts_accessed": "2026-08-18T20:14:13+00:00",
       "access_count": 0
+    },
+    "tui_stream_repaint_coalescing_v315": {
+      "key": "tui_stream_repaint_coalescing_v315",
+      "value": "v315: CONVERSATION-PANE BLACK FLICKER = one full repaint PER TOKEN. Fixed by coalescing; the residual quadratic was MEASURED and deliberately left alone.\n\nCAUSE: _append_stream did block.load_text(full_text) + refresh(layout=True) on every token. MessageBlock is height:auto, so refresh forces get_content_height -> _force_wrap, which re-wraps the WHOLE message and relayouts the entire ConversationPane. Once per token -> pane collapses/re-expands -> reads as black flashing.\n\nFIX: _append_stream only buffers; a 0.06s (~16fps) set_interval timer paints via _flush_stream. _end_stream does a MANDATORY final paint (tokens inside the last interval would otherwise be truncated on screen) and stops the timer; _discard_stream likewise.\n\nMEASURED (textual 8.2.8, width 100), cost of ONE repaint vs the 62ms frame budget at 16fps:\n   2000 tok   6.6ms   OK\n   4000 tok  12.9ms   OK\n   8000 tok  28.1ms   OK\n  16000 tok  41.6ms   OK\nPer-paint cost scales with TOTAL length (load_text rebuilds the document, _force_wrap re-wraps all of it), so total stream cost stays O(n^2). Coalescing cuts the constant ~3.5x but does NOT change the exponent. It is nonetheless sufficient: a single repaint stays inside the frame budget out to 16k tokens (~64k chars), far beyond realistic replies.\n\nREJECTED ALTERNATIVE (measured, do not redo): incremental ta.insert(chunk, location=document.end) instead of load_text+rewrap. Speedup was only 1.3x / 1.3x / 1.0x at 1k/2k/4k tokens \u2014 it does NOT avoid the re-wrap, so it buys nothing while adding cursor/selection-state risk. Not worth it.\n\nPITFALL FOUND WHILE FIXING (both would TRUNCATE output, worse than flicker):\n1. Guarding on `not block.is_mounted` and returning DROPS tokens arriving between pane.mount() and mount completion. Guard on the block EXISTING; re-check is_mounted at paint time.\n2. Clearing the dirty flag when the block is not yet mounted strands the buffer until the next token arrives \u2014 forever if that was the last one. Stay dirty and retry next tick.",
+      "kind": "decision",
+      "tags": [
+        "tui",
+        "textual",
+        "streaming",
+        "performance",
+        "flicker"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-18T21:53:42+00:00",
+      "ts_accessed": "2026-08-18T21:53:42+00:00",
+      "access_count": 0
     }
   }
 }

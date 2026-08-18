@@ -1,4 +1,50 @@
 # Changelog
+- **[315]** (2026-08-18 21:51) v315: fix black flashing in the conversation pane — streamed text repainted per token
+
+USER-REPORTED. The chat pane flashed black during assistant replies, worse the
+longer the reply.
+
+CAUSE: _append_stream ran on EVERY token and did
+    block.load_text(full_text)      # full document rebuild + history clear
+    block.refresh(layout=True)
+MessageBlock is height:auto, so refresh() forced get_content_height ->
+_force_wrap, re-wrapping the ENTIRE message and relayouting the whole
+ConversationPane. Once per token. The pane collapsed and re-expanded on each
+token, which reads as black flashing, and cost grows O(n^2) in reply length
+(every token re-wraps all preceding text).
+
+FIX: decouple arrival from painting. _append_stream now only buffers; a
+0.06s (~16fps) interval timer coalesces repaints via _flush_stream. Reading
+speed is unaffected; a fast backend can no longer force one full re-wrap per
+token.
+
+Two real bugs found while pinning it with tests — both would have TRUNCATED
+output, which is worse than flicker:
+
+1. _append_stream guarded on `not block.is_mounted` and returned. Tokens
+   arriving between pane.mount(block) and mount completion were DROPPED
+   outright, silently losing the start of a reply. Now guards on the block
+   existing; _flush_stream re-checks is_mounted before painting.
+
+2. My own _flush_stream cleared the dirty flag when the block was not yet
+   mounted, stranding everything buffered until the next token happened to
+   arrive — and forever if that was the last one. Now stays dirty and retries
+   next tick.
+
+_end_stream does a mandatory final paint (tokens inside the last flush
+interval would otherwise be truncated on screen while correct in scrollback)
+and both _end_stream/_discard_stream stop the timer so it cannot leak
+one-per-turn.
+
+4 regression tests: no paint during buffering, one paint per flush, trailing
+tokens survive _end_stream, timer stopped on both teardown paths, flush safe
+after unmount.
+
+NOTE: test_tool_error_does_not_wedge_input and
+test_backend_exception_after_tool_results_recovers fail under -p randomly on
+this machine at clean v314 TOO (verified by git stash) — pre-existing and
+order-dependent, not caused by this change. 122 TUI tests pass with
+-p no:randomly. Lint clean.
 - **[314]** (2026-08-18 21:36) v314: fix 400 "text content blocks must be non-empty" — empty text blocks poisoned sessions permanently
 
 USER-FACING BREAKAGE, found mid-demo. Anthropic rejects the ENTIRE request
