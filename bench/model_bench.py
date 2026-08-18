@@ -197,7 +197,9 @@ def main() -> int:
     )
 
     recs: list[dict] = []
-    per_model_preds: dict[str, list[dict]] = {m: [] for m in args.model}
+    per_model_preds: dict[tuple[str, int], list[dict]] = {
+        (m, rep): [] for m in args.model for rep in range(args.repeats)
+    }
     spent = 0.0
     aborted = False
 
@@ -224,10 +226,17 @@ def main() -> int:
                 bucket, reason = classify(res)
                 rec = {"model": model, "rep": rep, "bucket": bucket, "reason": reason, **asdict(res)}
                 recs.append(rec)
-                per_model_preds[model].append(
+                # Key predictions by (model, rep). SWE-bench keys on
+                # instance_id, so writing every repeat into ONE file makes
+                # reps collide and silently drops all but one — destroying
+                # the non-determinism signal repeats exist to measure.
+                # Observed in run hype1: pytest-5262 produced a 482B patch on
+                # rep 0 and a 552B patch on rep 1; pytest-10081 produced 778B
+                # on rep 0 and nothing on rep 1.
+                per_model_preds[(model, rep)].append(
                     {
                         "instance_id": iid,
-                        "model_name_or_path": f"ryu-{model.replace('/', '_')}",
+                        "model_name_or_path": f"ryu-{model.replace('/', '_')}-rep{rep}",
                         "model_patch": patch,
                     }
                 )
@@ -242,8 +251,10 @@ def main() -> int:
                 )
 
     (outdir / "runs.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
-    for model, preds in per_model_preds.items():
-        p = outdir / f"predictions.{model.replace('/', '_')}.jsonl"
+    for (model, rep), preds in per_model_preds.items():
+        if not preds:
+            continue
+        p = outdir / f"predictions.{model.replace('/', '_')}.rep{rep}.jsonl"
         p.write_text("\n".join(json.dumps(x) for x in preds))
 
     print(f"\nwrote {outdir}/runs.jsonl and per-model predictions")

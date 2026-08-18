@@ -1,4 +1,36 @@
 # Changelog
+- **[309]** (2026-08-18 19:13) v309: in-band provider errors were being scored as model incapability
+
+Found by disbelieving a benchmark result. In run hype1, qwen/qwen3.8-27b
+scored 0/7 — a damning number. Every one of those failures carried
+stop_reason=api_error and the error "'NoneType' object is not subscriptable",
+which is a Python crash, not a model verdict.
+
+Root cause: OpenRouter signals upstream failures IN-BAND — HTTP 200 with
+choices=None and the real error in model_extra["error"]. Verified live against
+qwen3.8-27b: {'error': {'message': 'The operation was aborted', 'code': 504}}.
+_openai_format_response then indexed resp.choices[0] and blew up with an
+opaque traceback that named neither the provider nor the code.
+
+Two paired fixes, because either alone still lies:
+1. backends.py raises "provider error 504: <message>" instead of crashing, so
+   the failure is attributable and classifiable.
+2. model_bench.py adds the corresponding _INFRA_MARKERS, so such runs bucket
+   as UNMEASURED rather than FAILED.
+
+Reclassifying hype1 with the fix: qwen goes from "0/7, 0%" to NO GRADEABLE
+RUNS (8/8 unmeasured). The 0% was a provider outage, and reporting it as a
+model score would have libelled the model — exactly the failure mode the
+tri-state design in v307 exists to prevent. 6th instance of the
+instrumentation_confirms_mechanism_not_effect class.
+
+Also repaired venv contamination caused by the bench itself: the agent ran
+`pip install -e .` inside the checked-out pytest repo, registering pytest
+4.5.1 as an editable package pointing at /tmp/ryumodel_* and uninstalling
+real pytest. Removed the rogue .pth + dist-info, reinstalled pytest 9.1.1.
+This is a genuine argument for running bench instances under --sandbox.
+
+3 new tests. 984 passed, lint clean.
 - **[308]** (2026-08-18 12:28) v308: fix OpenRouter cost extraction — every call was traced as $0.00
 
 Found while costing out a benchmark run against a $2 budget, by checking
