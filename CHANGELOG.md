@@ -1,4 +1,57 @@
 # Changelog
+- **[307]** (2026-08-18 11:00) v307: model price/perf/speed ranking — self-measured, paid models included
+
+Premise correction first: there is no public third-party feed to rank
+price/perf/speed against. Verified against live APIs — OpenRouter *declares*
+throughput_last_30m/latency_last_30m but returns null on 0/67 sampled
+endpoints across 25 models (only uptime is populated); the populated numbers
+behind openrouter.ai's charts come from /api/frontend/*, which returns HTML
+with or without a key; artificialanalysis.ai 401s. So speed and quality must
+be measured locally, and this ships the instrument that does it.
+
+Ryu already had half the machine pointed the wrong way: models.py is
+catalogue-only (no perf axis at all), and freebie/ranker.py is a real probe
+engine hard-filtered to prompt_price==0 AND completion_price==0 — so every
+paid model, including both hyped ones, was structurally invisible to the only
+ranker in the codebase.
+
+Part A — ryu_ai/modelrank.py + `/model rank {refresh|value|speed|price}`:
+paid-capable ranking with a price axis and a REAL tool-calling probe
+(supports_tools was previously trusted from advertised metadata and never
+verified). Cost comes from provider-reported usage.cost on real requests, not
+from multiplying rate cards by guessed token counts. 8 calls/model, $0.035 for
+12 models spanning 4 orders of magnitude of blended price, frontier anchors
+included so a cheap 10/10 is interpretable.
+
+Part B — bench/model_bench.py: the exact inverse of harness_ab.py. Pins the
+harness, varies -m MODEL, so deltas are attributable to the model. Headline is
+cost per solved instance, not score. Emits SWE-bench predictions for the
+official harness; it does not grade its own homework.
+
+FOUR DEFECTS FOUND AND FIXED DURING THE BUILD, all the same tracked bug class
+(instrumentation_confirms_mechanism_not_effect), all caught by disbelieving
+the tool's own output:
+1. 6799 tok/s — impossible. TTFT was measured at the first *content* delta
+   while completion_tokens counted reasoning tokens, so numerator and
+   denominator covered different spans. gpt-5.1 (0 reasoning tokens) was the
+   tell. Clock now starts on the first token of any kind.
+2. A rate-limited model ranked 6th/12 BY VALUE — a failure scoring as "cheap".
+   Unmeasured now sorts last under every ordering, including price, where a
+   cheap failure would otherwise lead the table.
+3. Measurement is tri-state, not binary: a model answered the speed probe
+   while every tool call 429'd, printing "Cap 0.0" beside a real tok/s — which
+   reads as "terrible model", not "never measured". A zero is a score;
+   absence of measurement is not.
+4. Stale != unmeasured: legacy cache records deserialised capability_measured
+   to False and rendered the ENTIRE table as UNMEASURED — stale data silently
+   libelling every model. PROBE_VERSION=2 + .stale + "STALE (re-probe)".
+
+Known limitation, documented rather than buried: ceiling effect — 11/12 models
+score cap=10.0. This battery separates broken from working, not good from
+great. Part B exists to break that ceiling and has not yet been run on real
+instances (needs podman + dataset + real spend).
+
+tests/test_modelrank.py pins all four defects. Suite 973 -> 975, lint clean.
 - **[306]** (2026-08-17 00:47) review.md rewritten at v305 (was pinned at v275, three claims stale) + ideas.md Tier 0: five telemetry-mined proposals. Review re-measured from source: 47 tools, 956 tests, 6 backends, 18.7k LOC ryu_ai. Brainstorm grounded in the 5,412-call audit log rather than architecture: 94% of read-tool bytes are re-reads (~695k re-sent tokens/60d), next-tool top-1 predictability 68.4%, recurring chain shapes are 35% of chained bash, 10% of errors are near-identical retries. Each idea carries its motivating number and a kill criterion.
 - **[304]** (2026-08-17 00:34) task 20 Part 3: add ryu-cli --tool-set so schema economics is A/B-able. The min-vs-max experiment could not be expressed as a bench/harness_ab.py arm because the tool surface was config-only; now it is a per-run flag. Verified end-to-end (47 -> 8 tools for min) and pinned by two tests: one drives the real CLI --help, one asserts the flag actually FILTERS rather than merely parses.
 - **[303]** (2026-08-17 00:28) task 20 Part 2: delete diff_files — fix-or-delete resolved as DELETE on evidence. 0 calls ever, 100% bypass, and the demand it was meant to serve is not the demand that exists: 34 of 42 diff segments in the 30d window are `git diff` (revision comparison, which diff_files structurally cannot do) and 17 of 40 pipe onward, so a "fixed" diff_files would still lose on composition exactly like `test` (95.8% bypass). Its one unique axis — preview proposed content before writing — is already served by apply_patch dry_run. Removed handler, formatter, schema, capability, group, subagent set, sandbox/context path extraction, tests and README rows. max 48->47. 954 tests green.

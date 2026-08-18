@@ -351,13 +351,24 @@ def _openai_format_response(resp: Any) -> dict[str, Any]:
     if usage:
         input_tokens = getattr(usage, "prompt_tokens", 0) or 0
         output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         if input_tokens or output_tokens:
-            result["usage"] = {"input_tokens": input_tokens, "output_tokens": output_tokens}
-    native_cost = getattr(resp, "x_openrouter", None)
-    if native_cost:
-        gen_cost = getattr(native_cost, "generation_price", None)
-        if gen_cost is not None:
-            result["cost"] = {"total_cost": float(gen_cost)}
+            result["usage"] = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_tokens": cached,
+            }
+        # Cost lives on `usage.cost`, NOT on a `x_openrouter` attribute.
+        #
+        # Until v308 this read `resp.x_openrouter.generation_price`, which the
+        # OpenAI SDK does not expose at all: hasattr(resp, "x_openrouter") is
+        # False on every response, so the branch never once executed and EVERY
+        # OpenRouter call was traced as cost=0. That silently zeroed session
+        # cost, /cost, and the bench's cost-per-solved-instance metric.
+        # Verified live: usage.cost == 1.07e-06 on a 10-token call.
+        cost = getattr(usage, "cost", None)
+        if cost is not None:
+            result["cost"] = {"total_cost": float(cost)}
     return result
 
 

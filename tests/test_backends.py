@@ -98,10 +98,21 @@ def test_openai_response_tool_call():
 
 
 def test_openai_response_usage_extracted():
+    """v308: usage now also carries cache_read_tokens.
+
+    A response whose usage object has no prompt_tokens_details (older SDKs,
+    non-OpenRouter providers) must still report 0 rather than raising.
+    """
     usage = SimpleNamespace(prompt_tokens=100, completion_tokens=50)
     resp = _fake_openai_response(content="x", usage=usage)
     out = _openai_format_response(resp)
-    assert out["usage"] == {"input_tokens": 100, "output_tokens": 50}
+    assert out["usage"] == {
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "cache_read_tokens": 0,
+    }
+    # no cost reported by this provider -> key absent, not zero
+    assert "cost" not in out
 
 
 def test_openai_response_malformed_tool_args_default_empty():
