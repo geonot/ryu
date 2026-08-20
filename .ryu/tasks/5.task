@@ -1,10 +1,12 @@
 title: Wire deepseek-flash package (openrouter) to KIT tool set
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-08-20T02:59:30'
-updated_at: '2026-08-20T02:59:30'
-result: ''
+updated_at: '2026-08-20T03:04:49'
+result: 'Added deepseek-flash Package to DEFAULT_PACKAGES in ryu_ai/config.py: backend
+  openrouter, model deepseek/deepseek-v4-flash-0731, tool_set kit. Added alias deepseek-flash
+  to _OPENROUTER_FALLBACK_ALIASES.'
 description: 'Add deepseek-flash Package to DEFAULT_PACKAGES in ryu_ai/config.py:
   backend openrouter, model deepseek-v4-flash-0731, tool_set kit.'
