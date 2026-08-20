@@ -1,10 +1,12 @@
 title: Wire a package pairing this model to the base toolchain
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-08-19T23:33:29'
-updated_at: '2026-08-19T23:33:29'
-result: ''
+updated_at: '2026-08-19T23:40:01'
+result: 'Added `sonnet` Package to DEFAULT_PACKAGES in ryu_ai/config.py: claude-sonnet-4-6
+  on claude-code backend with tool_set: base — pairs this model to the base toolchain
+  as requested.'
 description: 'Add a Package to DEFAULT_PACKAGES in ryu_ai/config.py that pairs the
   active model claude-sonnet-4-6 (claude-code backend) with tool_set: base.'
