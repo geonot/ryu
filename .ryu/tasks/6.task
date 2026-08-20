@@ -1,64 +1,11 @@
-title: 'H7: Benchmarks + self-instrumentation (harness built, needs runs)'
+title: Update docs/tests for KIT set + deepseek-flash package
 status: pending
 atomic: false
 priority: medium
 blocked_by: []
-created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-14T18:49:30'
+created_at: '2026-08-20T02:59:30'
+updated_at: '2026-08-20T02:59:30'
 result: ''
-description: 'review.md §6 H7. INFRASTRUCTURE NOW EXISTS AND IS VERIFIED END-TO-END
-  (v285, bench/). Unblocked from task 12 — the A/B runner is what MEASURES H1/H2,
-  so it should come first, not after.
-
-
-  WHAT SHIPPED:
-
-  - bench/swebench_run.py — generates SWE-bench predictions.jsonl in official schema.
-  Per-instance throwaway git clone at base_commit, patch extracted via `git diff`
-  (never from agent narration), test_patch files reverted so editing tests earns no
-  credit, .ryu/ artifacts excluded, per-instance telemetry from Ryu''s own traces.
-
-  - bench/harness_ab.py — A/B harness CONFIGS with the model PINNED. This is the novel
-  piece: SWE-bench scores model+harness jointly and cannot attribute; paired deltas
-  on identical instances can. --repeats measures the non-determinism floor.
-
-  - bench/setup_podman.sh — rootless Podman + DOCKER_HOST, so the OFFICIAL unmodified
-  swebench harness grades without Docker.
-
-  - bench/README.md — full writeup.
-
-
-  VERIFIED WORKING: podman 6.1.0 socket + docker-py; official run_evaluation completed
-  a real instance in 55s (pulls prebuilt swebench/sweb.eval.* images, ~9MB local peak,
-  auto-cleans).
-
-
-  FIRST REAL GRADED RESULT (pytest-dev__pytest-10051): patch produced (1f/13L, 12s,
-  4 api calls) but resolved=FALSE. FAIL_TO_PASS 0/1 AND PASS_TO_PASS broke 1 previously-passing
-  test. Ryu mutated reset() to use records.clear(); gold ADDS a clear() method and
-  repoints the caller. Plausible-but-wrong + a regression. PROVES patch-rate is a
-  vanity metric (100% patch, 0% resolve).
-
-
-  NEXT:
-
-  1. Run a 25-instance single-repo slice as a REGRESSION GUARD baseline (more valuable
-  than a leaderboard number).
-
-  2. Hypothesis to test first: the agent stopped after 3 tool calls WITHOUT running
-  tests. Add an arm whose prompt mandates running relevant tests before finishing;
-  measure resolve-rate delta. Cheap, likely large.
-
-  3. Use harness_ab.py to settle H2 (full vs index-only schemas), H1 (free/local work-per-dollar),
-  H7 (cache-aware vs naive eviction), task 15 (drop search_files).
-
-  4. Keep the context-manager A/B — still the novel publishable result.
-
-
-  BLOCKED ON MEASUREMENT QUALITY by task 14: claude-code backend reports input_tokens
-  1-3 on multi-thousand-token prompts and cost 0.0 always, so cost/token per instance
-  are UNUSABLE. Wall-clock and call counts are fine.
-
-
-  DoD: 25-instance slice with a recorded resolve rate + reproducible command; at least
-  one roadmap question settled by an A/B with the noise floor reported.'
+description: Update README (set table, packages table, ladder chain, prose), tui _TOOLSET_CHOICES,
+  and tests (README regex, add kit to LADDER, add tests for kit ⊆ coding, kit superset
+  min, package wiring). Measure schema %.

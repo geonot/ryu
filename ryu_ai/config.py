@@ -160,6 +160,7 @@ _OPENROUTER_FALLBACK_ALIASES: dict[str, str] = {
     "glm": "z-ai/glm-4.6",
     "gpt4o": "openai/gpt-4o",
     "deepseek": "deepseek/deepseek-v3.2",
+    "deepseek-flash": "deepseek/deepseek-v4-flash-0731",
     "r1": "deepseek/deepseek-r1",
     "qwen": "qwen/qwen3-coder-plus",
     "minimax": "minimax/minimax-m2",
@@ -310,6 +311,11 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "backend": "openrouter",
         "model": "nvidia/nemotron-3-super-120b-a12b:free",
         "tool_set": "min",
+    },
+    "deepseek-flash": {
+        "backend": "openrouter",
+        "model": "deepseek/deepseek-v4-flash-0731",
+        "tool_set": "kit",
     },
 }
 

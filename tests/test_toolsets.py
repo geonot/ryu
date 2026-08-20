@@ -174,7 +174,30 @@ def test_minimal_is_actually_small():
     assert len(toolsets.expand(toolsets.MINIMAL)) <= 10
 
 
-LADDER = ["base", "min", "coding", "standard", "meta", "complete", "max"]
+def test_kit_is_min_plus_the_tools_that_finish_work():
+    """kit = base/extended-min + search, memory, task tracking, sequence.
+    It must NOT drag in build/run/test/lint (bypassed via bash per audit),
+    agents, drives, or harness self-modification."""
+    members = toolsets.expand(toolsets.KIT)
+    assert toolsets.expand(toolsets.MINIMAL) <= members
+    for n in ("search_files", "memory", "sequence", "task_create", "task_list",
+              "task_get", "task_update", "task_complete"):
+        assert n in members, f"kit is missing {n}"
+    # self-mod + orchestration must stay out of a lean kit.
+    assert not ({"upgrade", "finish", "agent_create", "drive_start"} & members)
+
+
+def test_kit_slots_between_min_and_coding():
+    """kit ⊂ coding is what makes it a real rung, not an off-ladder oddity."""
+    k = toolsets.expand(toolsets.KIT)
+    c = toolsets.expand(toolsets.CODING)
+    m = toolsets.expand(toolsets.MINIMAL)
+    assert m < k < c
+    assert k - m == {"memory", "sequence",
+                     "task_create", "task_list", "task_get", "task_update", "task_complete"}
+
+
+LADDER = ["base", "min", "kit", "coding", "standard", "meta", "complete", "max"]
 
 
 def test_sets_form_a_strict_ladder():
@@ -406,6 +429,18 @@ def test_sonnet_package_wires_the_base_tool_chain():
     assert pkg.get("tool_set") == "base"
 
 
+def test_deepseek_flash_package_wires_kit():
+    """deepseek-v4-flash on openrouter: non-frontier, per-turn-billed — the case
+    where base alone is too thin to finish work but a full surface wastes tokens.
+    kit is the bank-for-buck middle rung."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    pkg = DEFAULT_PACKAGES["deepseek-flash"]
+    assert pkg["model"] == "deepseek/deepseek-v4-flash-0731"
+    assert pkg["backend"] == "openrouter"
+    assert pkg.get("tool_set") == "kit"
+
+
 def test_package_tool_set_round_trips_through_from_dict():
     from ryu_ai.config import Package
 
@@ -448,7 +483,7 @@ def test_readme_set_sizes_match_code():
 
     md = (Path(__file__).parent.parent / "README.md").read_text()
     rows = re.findall(
-        r"\| `(base|min|coding|standard|orchestrator|meta|complete|readonly|max)`"
+        r"\| `(base|min|kit|coding|standard|orchestrator|meta|complete|readonly|max)`"
         r"\s*\|\s*(\d+) \|",
         md,
     )

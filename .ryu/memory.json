@@ -690,6 +690,24 @@
       "ts_created": "2026-08-20T06:35:18+00:00",
       "ts_accessed": "2026-08-20T06:35:18+00:00",
       "access_count": 0
+    },
+    "toolsets_kit_and_deepseek_flash_package": {
+      "key": "toolsets_kit_and_deepseek_flash_package",
+      "value": "NEW LADDER RUNG + OPENROUTER PACKAGE. Added `kit` tool set (ryu_ai/toolsets.py) = min + memory + task_create/list/get/update/complete + sequence = 15 tools, -61% schema (tiktoken-measured). Rationale: for a non-frontier per-turn-billed openrouter model, base (6,-86%) is too thin to FINISH multi-step work but max wastes tokens; kit is the bank-for-buck middle rung \u2014 search (already in min, blocks grep-bypass), memory (survives compaction), task tracking (plan-do-verify), sequence (one-turn composition). Deliberately EXCLUDES build/run/test/lint (0 audited calls, re-implemented via bash; same bypass class as the deleted diff_files/test), +agents, +drives, checkpoint (low breadth for a lean coder). LADDER now base \u2282 min \u2282 kit \u2282 coding \u2282 standard \u2282 meta \u2282 complete \u2282 max (STABLE, verified: min(8,-82%) < kit(15,-61%) < coding(26,-39%), kit\u2282coding holds). Package \\\"deepseek-flash\\\" (config.py DEFAULT_PACKAGES): backend openrouter, model deepseek/deepseek-v4-flash-0731, tool_set kit. Alias deepseek-flash -> deepseek/deepseek-v4-flash-0731 added to _OPENROUTER_FALLBACK_ALIASES. Pinned by test_deepseek_flash_package_wires_kit + test_kit_slots_between_min_and_coding + test_kit_is_min_plus_the_tools_that_finish_work. README set table (kit 15/-61%) + packages table + ladder line + package-prose + tui picker all updated.",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "packages",
+        "kit",
+        "deepseek-flash",
+        "ladder"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-20T10:04:36+00:00",
+      "ts_accessed": "2026-08-20T10:04:36+00:00",
+      "access_count": 0
     }
   }
 }

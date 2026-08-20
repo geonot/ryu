@@ -65,6 +65,7 @@ _TOOLSET_CHOICES: list[str] = [
     "readonly",
     "base",
     "min",
+    "kit",
     "coding",
     "standard",
     "orchestrator",

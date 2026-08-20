@@ -355,6 +355,7 @@ everything at once with `/package <name>`. Built-ins:
 | `local` | `compat` | `qwen2.5-coder:14b` | Ollama at 127.0.0.1:11434, zero cost |
 | `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover |
 | `sonnet` | `claude-code` | `claude-sonnet-4-6` | The active default; shell + file/multifile reads + writes (`base`) |
+| `deepseek-flash` | `openrouter` | `deepseek/deepseek-v4-flash-0731` | Lean coder: `base` + search, memory, tasks, sequence (`kit`) |
 
 Define your own under `packages:` in `~/.ryu/config.yml` (same-name entries
 override the built-ins).
@@ -421,6 +422,7 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 |----------------|------:|-------:|--------------------------------------------------------|
 | `base`         |     6 |  −86%  | Shell + file/multifile reads + writes — the minimum     |
 | `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
+| `kit`          |    15 |  −61%  | `min` + memory + task tracking + `sequence` — lean but finishes real work |
 | `coding`       |    26 |  −39%  | `min` + build/run/test/lint, tasks, memory, context ctl |
 | `standard`     |    32 |  −30%  | **Recommended.** `coding` + full tasks, checkpoints      |
 | `orchestrator` |    34 |  −30%  | Read, plan, delegate, verify — no direct editing        |
@@ -429,7 +431,7 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `readonly`     |    14 |  −75%  | Inspection only; derived from permission capabilities   |
 | `max`          |    47 |    —   | The raw registry, including plugins (**the default**)    |
 
-`base ⊂ min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
+`base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
 
 Two boundaries are load-bearing:
@@ -469,6 +471,7 @@ surface is a function of exactly that — so packages carry a `tool_set`:
 /package sonnet   →  model + backend + tool_set: base      (6 tools, −86%)
 /package free     →  model + backend + tool_set: min       (8 tools, −82%)
 /package local    →  ...                       min
+/package deepseek-flash → ...                  kit        (15 tools, −61%)
 /package kimi     →  ...                       coding      (26 tools, −41%)
 ```
 

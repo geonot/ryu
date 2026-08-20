@@ -166,6 +166,24 @@ MINIMAL: tuple[str, ...] = (
     "search_files",
 )
 
+KIT: tuple[str, ...] = (
+    "bash",
+    "multi_file_read",
+    "file_overview",
+    "multi_file_edit",
+    "str_replace_based_edit_tool",
+    "save",
+    "search_files",
+    "clear_context",
+    "memory",
+    "task_create",
+    "task_list",
+    "task_get",
+    "task_update",
+    "task_complete",
+    "sequence",
+)
+
 CODING: tuple[str, ...] = (
     "+shell",
     "+edit",
@@ -249,6 +267,7 @@ DERIVED = ("readonly", "max")
 _STATIC_SETS: dict[str, tuple[str, ...] | None] = {
     "base": BASE,
     "min": MINIMAL,
+    "kit": KIT,
     "coding": CODING,
     "standard": STANDARD,
     "orchestrator": ORCHESTRATOR,
@@ -264,6 +283,8 @@ ALIASES: dict[str, str] = {
     "minimal": "min",
     "core": "min",
     "small": "min",
+    "kitchen": "kit",
+    "starter": "kit",
     "code": "coding",
     "dev": "coding",
     "default": "standard",
@@ -289,6 +310,7 @@ ALIASES: dict[str, str] = {
 DESCRIPTIONS: dict[str, str] = {
     "base": "Shell + file/multifile reads + writes. The minimum working surface.",
     "min": "Edit, read, search, shell, save. For small/local models.",
+    "kit": "base + search, memory, tasks, sequence — finish real work, stay lean.",
     "coding": "min + build/run/test, tasks, memory, context control.",
     "standard": "Recommended. Full coding surface, no harness self-modification.",
     "orchestrator": "Read, plan, delegate, verify. No direct editing.",
