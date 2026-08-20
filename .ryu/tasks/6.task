@@ -1,11 +1,14 @@
 title: Update docs/tests for KIT set + deepseek-flash package
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-08-20T02:59:30'
-updated_at: '2026-08-20T02:59:30'
-result: ''
+updated_at: '2026-08-20T03:04:53'
+result: 'Updated README (set table kit 15/-61%, packages table +deepseek-flash, ladder
+  chain +kit, package-prose), tui _TOOLSET_CHOICES +kit. Added tests: test_kit_is_min_plus_the_tools_that_finish_work,
+  test_kit_slots_between_min_and_coding, test_deepseek_flash_package_wires_kit. Extended
+  LADDER + README regex. Full affected suite green, ruff clean.'
 description: Update README (set table, packages table, ladder chain, prose), tui _TOOLSET_CHOICES,
   and tests (README regex, add kit to LADDER, add tests for kit ⊆ coding, kit superset
   min, package wiring). Measure schema %.
