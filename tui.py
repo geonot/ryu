@@ -63,6 +63,7 @@ _MODEL_CHOICES: list[tuple[str, str]] = [
 _TOOLSET_CHOICES: list[str] = [
     "",
     "readonly",
+    "base",
     "min",
     "coding",
     "standard",

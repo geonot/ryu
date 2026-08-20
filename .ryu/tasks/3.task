@@ -1,24 +1,11 @@
-title: 'H4: Scriptable UNIX citizen (stdin/stdout/pipes, JSON envelope)'
+title: Update README tables + tests for the new set/package
 status: pending
 atomic: false
 priority: medium
 blocked_by: []
-created_at: '2026-08-14T12:10:14'
-updated_at: '2026-08-14T17:09:17'
+created_at: '2026-08-19T23:33:29'
+updated_at: '2026-08-19T23:33:29'
 result: ''
-description: 'review.md §6 H4. RESCOPED from ''headless/CI mode'' — the goal is not
-  org CI pipelines, it is the pipe operator.
-
-
-  `ryu -p "prompt"` reading stdin, writing stdout, --output-format json|stream-json|text,
-  deterministic exit-code contract, no TTY required.
-
-
-  TARGET USES (these drive the design, CI does not): `git diff | ryu -p "review this"`;
-  pre-commit hooks; Makefile targets; `watch` loops; `xargs` fan-out across many repos.
-  A GitHub Action falls out of getting this right — it is a side effect, not the objective.
-  Design for a human composing shell one-liners.
-
-
-  DoD: usable in a shell pipeline with no TTY; JSON envelope machine-parseable; exit
-  codes contractual and tested; at least one worked pipeline example in README.'
+description: 'Keep README set table and packages table in sync (pinned by tests).
+  Update tests/test_toolsets.py regex for the new set name, add a test that base ⊆
+  min and that the package wires tool_set: base. Run full test suite + ruff.'

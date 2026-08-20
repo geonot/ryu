@@ -146,6 +146,15 @@ GROUP_PREFIX = "+"
 GROUP_NAMESPACE = "group:"
 
 
+BASE: tuple[str, ...] = (
+    "+shell",
+    "multi_file_read",
+    "file_overview",
+    "multi_file_edit",
+    "str_replace_based_edit_tool",
+    "save",
+)
+
 MINIMAL: tuple[str, ...] = (
     "+shell",
     "str_replace_based_edit_tool",
@@ -238,6 +247,7 @@ COMPLETE: tuple[str, ...] = (
 DERIVED = ("readonly", "max")
 
 _STATIC_SETS: dict[str, tuple[str, ...] | None] = {
+    "base": BASE,
     "min": MINIMAL,
     "coding": CODING,
     "standard": STANDARD,
@@ -249,6 +259,8 @@ _STATIC_SETS: dict[str, tuple[str, ...] | None] = {
 }
 
 ALIASES: dict[str, str] = {
+    "baseline": "base",
+    "bare": "base",
     "minimal": "min",
     "core": "min",
     "small": "min",
@@ -275,6 +287,7 @@ ALIASES: dict[str, str] = {
 }
 
 DESCRIPTIONS: dict[str, str] = {
+    "base": "Shell + file/multifile reads + writes. The minimum working surface.",
     "min": "Edit, read, search, shell, save. For small/local models.",
     "coding": "min + build/run/test, tasks, memory, context control.",
     "standard": "Recommended. Full coding surface, no harness self-modification.",

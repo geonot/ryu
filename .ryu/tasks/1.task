@@ -1,24 +1,15 @@
-title: 'R1: Permission & approval system (gate exec_tool)'
+title: Create base tool set (shell + file/multifile reads + writes)
 status: complete
 atomic: false
-priority: high
+priority: medium
 blocked_by: []
-created_at: '2026-08-14T12:10:14'
-updated_at: '2026-08-14T13:05:47'
-result: 'Shipped ryu_ai/permissions.py: capability model (read/state/write/exec/spawn)
-  covering all 48 tools with bijection-enforced tests; three modes — yolo (DEFAULT,
-  fully permissive, byte-for-byte historical behavior per user request), gated (approval
-  prompts for write/exec/spawn via TUI modal or CLI stdin, session grants, persistent
-  .ryu/permissions.yml allowlists), plan (read-only). Single choke point in ToolExecutor.exec_tool
-  covers TUI/CLI/sequence/subagents. /permissions slash command + --yolo/--gated/--plan
-  flags on both entrypoints. No tool can change the mode (agent cannot un-gate itself);
-  gated fails closed without an approver. 26 new tests; full suite 732 passing.'
-description: 'Highest priority adoption blocker (review.md §6 R1, §3.1). Build a capability
-  model per tool (read/write/exec/network/spawn) with modes: auto (current), gated
-  (prompt on write/exec/network), plan (read-only), yolo. Single choke point: wrap
-  ToolExecutor.exec_tool — all three TUI call sites (tui.py:5663/5670/5694) already
-  route through it. Add session-scoped grants (''allow pytest this session''), persistent
-  per-project allowlists in .ryu/permissions.yml, and a command ALLOWLIST mode replacing
-  the 17-entry regex blocklist as recommended default. Reuse the existing (currently
-  unused for this) ConfirmScreen. DoD: gated mode prompts before any write/exec/network
-  tool; plan mode blocks mutations; allowlist mode enforced; tests cover all modes.'
+created_at: '2026-08-19T23:33:28'
+updated_at: '2026-08-19T23:39:56'
+result: 'Added `base` tool set to ryu_ai/toolsets.py: shell (bash) + file/multifile
+  reads (multi_file_read, file_overview) + writes (multi_file_edit, str_replace_based_edit_tool)
+  + save. 6 tools, -86% schema. Registered in _STATIC_SETS, aliases (baseline/bare),
+  description. Exposed in TUI _TOOLSET_CHOICES.'
+description: 'Define a minimal ''base'' tool set in ryu_ai/toolsets.py: shell (bash)
+  + file/multifile reads (multi_file_read, file_overview) + writes (multi_file_edit,
+  str_replace_based_edit_tool). Register it in _STATIC_SETS, add aliases and a description.
+  Must be a strict subset of MINIMAL so it does not break the ladder test.'

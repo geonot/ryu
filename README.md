@@ -354,6 +354,7 @@ everything at once with `/package <name>`. Built-ins:
 | `fast` | `compat` | `llama-3.3-70b-versatile` | Groq: sub-second first token for cheap inner calls |
 | `local` | `compat` | `qwen2.5-coder:14b` | Ollama at 127.0.0.1:11434, zero cost |
 | `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover |
+| `sonnet` | `claude-code` | `claude-sonnet-4-6` | The active default; shell + file/multifile reads + writes (`base`) |
 
 Define your own under `packages:` in `~/.ryu/config.yml` (same-name entries
 override the built-ins).
@@ -418,6 +419,7 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
+| `base`         |     6 |  −86%  | Shell + file/multifile reads + writes — the minimum     |
 | `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
 | `coding`       |    26 |  −39%  | `min` + build/run/test/lint, tasks, memory, context ctl |
 | `standard`     |    32 |  −30%  | **Recommended.** `coding` + full tasks, checkpoints      |
@@ -427,8 +429,8 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `readonly`     |    14 |  −75%  | Inspection only; derived from permission capabilities   |
 | `max`          |    47 |    —   | The raw registry, including plugins (**the default**)    |
 
-`min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder (enforced by
-test), so moving up a rung only ever adds tools.
+`base ⊂ min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
+(enforced by test), so moving up a rung only ever adds tools.
 
 Two boundaries are load-bearing:
 
@@ -464,6 +466,7 @@ A package already encodes *which model you are talking to*, and the right tool
 surface is a function of exactly that — so packages carry a `tool_set`:
 
 ```
+/package sonnet   →  model + backend + tool_set: base      (6 tools, −86%)
 /package free     →  model + backend + tool_set: min       (8 tools, −82%)
 /package local    →  ...                       min
 /package kimi     →  ...                       coding      (26 tools, −41%)

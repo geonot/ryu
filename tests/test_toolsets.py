@@ -134,6 +134,26 @@ def test_every_builtin_set_references_real_tools():
         assert members <= ALL_NAMES, f"{name} references unknown: {members - ALL_NAMES}"
 
 
+def test_base_is_shell_plus_file_reads_and_writes():
+    """The base toolchain is exactly: shell, multifile/overview reads, and the
+    two write tools, plus save so work can be committed. It must NOT carry
+    search, context control, or project tools."""
+    members = toolsets.expand(toolsets.BASE)
+    assert {"bash", "multi_file_read", "file_overview", "multi_file_edit", "str_replace_based_edit_tool"} <= members
+    assert "search_files" not in members
+    assert "clear_context" not in members
+    assert "build" not in members
+
+
+def test_base_is_a_proper_subset_of_min():
+    """The ladder now starts one rung lower: base ⊂ min. base drops search and
+    clear_context from min's measured-by-breadth core."""
+    b = toolsets.expand(toolsets.BASE)
+    m = toolsets.expand(toolsets.MINIMAL)
+    assert b < m
+    assert m - b == {"search_files", "clear_context"}
+
+
 def test_sets_are_ordered_by_capability():
     assert toolsets.expand(toolsets.MINIMAL) < toolsets.expand(toolsets.CODING)
     orch = toolsets.expand(toolsets.ORCHESTRATOR)
@@ -154,7 +174,7 @@ def test_minimal_is_actually_small():
     assert len(toolsets.expand(toolsets.MINIMAL)) <= 10
 
 
-LADDER = ["min", "coding", "standard", "meta", "complete", "max"]
+LADDER = ["base", "min", "coding", "standard", "meta", "complete", "max"]
 
 
 def test_sets_form_a_strict_ladder():
@@ -376,6 +396,16 @@ def test_frontier_packages_do_not_pin_a_tool_set():
         assert DEFAULT_PACKAGES[name].get("tool_set") is None, name
 
 
+def test_sonnet_package_wires_the_base_tool_chain():
+    """The active default model paired with the minimum working surface."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    pkg = DEFAULT_PACKAGES["sonnet"]
+    assert pkg["model"] == "claude-sonnet-4-6"
+    assert pkg["backend"] == "claude-code"
+    assert pkg.get("tool_set") == "base"
+
+
 def test_package_tool_set_round_trips_through_from_dict():
     from ryu_ai.config import Package
 
@@ -418,7 +448,7 @@ def test_readme_set_sizes_match_code():
 
     md = (Path(__file__).parent.parent / "README.md").read_text()
     rows = re.findall(
-        r"\| `(min|coding|standard|orchestrator|meta|complete|readonly|max)`"
+        r"\| `(base|min|coding|standard|orchestrator|meta|complete|readonly|max)`"
         r"\s*\|\s*(\d+) \|",
         md,
     )

@@ -1,15 +1,10 @@
-title: 'R2: Sandboxing (fs jail, seccomp/seatbelt, Docker opt-in)'
-status: complete
+title: Wire a package pairing this model to the base toolchain
+status: pending
 atomic: false
-priority: high
-blocked_by:
-- '1'
-created_at: '2026-08-14T12:10:14'
-updated_at: '2026-08-14T13:27:59'
-result: All subtasks complete
-description: 'review.md §6 R2, §3.1. Tier 1: filesystem jail — writes confined to
-  project root + .ryu; deny-list ~/.ssh, ~/.aws, ~/.config. Tier 2: seccomp/landlock
-  (Linux), seatbelt (macOS) matching Codex CLI. Tier 3: opt-in Docker/devcontainer
-  execution (match OpenHands). Network egress policy: default-deny with domain allowlist.
-  DoD: Tier 1 enforced by default with tests demonstrating blocked writes/reads outside
-  jail; Tier 2/3 available behind config.'
+priority: medium
+blocked_by: []
+created_at: '2026-08-19T23:33:29'
+updated_at: '2026-08-19T23:33:29'
+result: ''
+description: 'Add a Package to DEFAULT_PACKAGES in ryu_ai/config.py that pairs the
+  active model claude-sonnet-4-6 (claude-code backend) with tool_set: base.'

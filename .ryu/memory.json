@@ -51,8 +51,8 @@
       "source": "agent",
       "pinned": true,
       "ts_created": "2026-07-31T20:28:57+00:00",
-      "ts_accessed": "2026-08-15T05:36:56+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 4
     },
     "agent_templates_v239": {
       "key": "agent_templates_v239",
@@ -264,8 +264,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T18:04:59+00:00",
-      "ts_accessed": "2026-08-15T05:04:57+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 2
     },
     "tiktoken_counting_v272": {
       "key": "tiktoken_counting_v272",
@@ -320,8 +320,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-14T18:26:52+00:00",
-      "ts_accessed": "2026-08-14T18:26:52+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 1
     },
     "review_v275_findings": {
       "key": "review_v275_findings",
@@ -489,8 +489,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T02:15:58+00:00",
-      "ts_accessed": "2026-08-15T05:36:56+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 2
     },
     "toolsets_v289": {
       "key": "toolsets_v289",
@@ -507,8 +507,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T16:31:03+00:00",
-      "ts_accessed": "2026-08-15T16:31:03+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 1
     },
     "tool_groups_v290": {
       "key": "tool_groups_v290",
@@ -525,8 +525,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T16:50:55+00:00",
-      "ts_accessed": "2026-08-15T16:50:55+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 1
     },
     "audit_log_is_longitudinal_not_snapshot": {
       "key": "audit_log_is_longitudinal_not_snapshot",
@@ -561,8 +561,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-15T17:42:08+00:00",
-      "ts_accessed": "2026-08-15T17:42:08+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-20T06:30:25+00:00",
+      "access_count": 2
     },
     "invisible_state_causes_defensive_restating": {
       "key": "invisible_state_causes_defensive_restating",
@@ -615,8 +615,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-17T00:00:26+00:00",
-      "ts_accessed": "2026-08-17T00:00:26+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-20T06:30:23+00:00",
+      "access_count": 1
     },
     "modelrank_lying_table_v307": {
       "key": "modelrank_lying_table_v307",
@@ -652,8 +652,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-08-18T19:59:37+00:00",
-      "ts_accessed": "2026-08-18T20:14:13+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-08-18T22:10:21+00:00",
+      "access_count": 1
     },
     "tui_stream_repaint_coalescing_v315": {
       "key": "tui_stream_repaint_coalescing_v315",
@@ -671,6 +671,24 @@
       "pinned": false,
       "ts_created": "2026-08-18T21:53:42+00:00",
       "ts_accessed": "2026-08-18T21:53:42+00:00",
+      "access_count": 0
+    },
+    "toolsets_base_and_sonnet_package": {
+      "key": "toolsets_base_and_sonnet_package",
+      "value": "NEW LOWEST LADDER RUNG + PACKAGE. Added `base` tool set (ryu_ai/toolsets.py): shell (bash) + file/multifile reads (multi_file_read, file_overview) + writes (multi_file_edit, str_replace_based_edit_tool) + save. 6 tools, -86% schema (tiktoken-measured). Strict subset of min: min - base == {search_files, clear_context}. Ladder now base \u2282 min \u2282 coding \u2282 standard \u2282 meta \u2282 complete \u2282 max (LADDER const in test updated). Alias: baseline/bare -> base. Package \"sonnet\" (config.py DEFAULT_PACKAGES) pairs active model claude-sonnet-4-6 on claude-code backend with tool_set: base \u2014 the \"create a package with this model and a base toolchain\" ask. Pinned by test_sonnet_package_wires_the_base_tool_chain + test_base_is_a_proper_subset_of_min. README set table updated to 6/-86%.",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "packages",
+        "base",
+        "sonnet",
+        "ladder"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-08-20T06:35:18+00:00",
+      "ts_accessed": "2026-08-20T06:35:18+00:00",
       "access_count": 0
     }
   }

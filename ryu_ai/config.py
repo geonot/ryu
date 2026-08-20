@@ -270,6 +270,12 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "model": "claude-opus-5",
         "provider": "anthropic",
     },
+    "sonnet": {
+        "backend": "claude-code",
+        "model": "claude-sonnet-4-6",
+        "provider": "anthropic",
+        "tool_set": "base",
+    },
     "kimi": {
         "backend": "compat",
         "model": "kimi-k2-thinking",
