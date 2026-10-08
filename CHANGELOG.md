@@ -1,4 +1,31 @@
 # Changelog
+- **[324]** (2026-10-08 19:09) [324] redact: catch VENICE_ADMIN_KEY_ keys (the shape audit.log leaked)
+
+While setting VENICE_API_KEY per user request, found the live key in plaintext
+in .ryu/audit.log (12 entries) and two conversation transcripts.
+
+Root cause: VENICE_ADMIN_KEY_<40+> was not in _PATTERNS. The generic env_secret
+rule only fires when the variable NAME contains API_KEY/TOKEN/SECRET, and
+audit.log stored the command as `cd /repo && KEY="VENICE_ADMIN_KEY_..."` — var
+named `KEY`, and the value is not a recognised shape (no sk-/gh- prefix). So the
+one pattern that could have caught it was defeated by the variable name.
+
+Added ("venice_key", r"VENICE_ADMIN_KEY_[A-Za-z0-9_\-]{16,}") — Venice keys are
+the whole string INCLUDING the prefix (the prefix behaves like `sk-`; the bare
+suffix 401s), so the prefix is the right anchor. Two regression cases added to
+SECRETS: the env-assignment form and the `KEY="..."` form audit.log used.
+
+Then cleaned the three affected local files with the redactor (audit.log via
+scripts/redact_audit_log.py, transcripts via redact_obj). Verified 0 residual
+VENICE_ADMIN_KEY_ occurrences. Files are gitignored (not in any tracked file or
+commit), so the blast radius is this machine only.
+
+NOTE the redactor's own gap, exposed here: redact_obj walks VALUES only, so the
+name-context `env_secret` rule cannot fire on it, while the verifier's
+has_secret() runs redact() on the whole serialized line and does fire. That
+asymmetry makes "verification: FAILED — secrets remain" print forever on any
+log whose only residue is name-context matches. Not fixed here (out of scope);
+flagged as a follow-up.
 - **[323]** (2026-10-08 18:58) [323] venice stays a compat provider: record the design ruling in providers.py
 
 Decision (user-directed): leave Venice as a PROVIDER with aliases rather than
