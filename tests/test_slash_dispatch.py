@@ -249,6 +249,31 @@ def test_provider_alias_veniceai_resolves_to_venice():
     assert get_provider("venice-ai").name == "venice"
 
 
+def test_backend_with_a_provider_name_redirects_instead_of_dead_ending(ryu):
+    """`/backend venice` names a *provider* under `compat`, not a backend.
+
+    Before, this returned "Unknown backend 'venice'" with no way forward — the
+    user's first instinct for a newly added provider. `/model venice` already
+    repairs the symmetric mistake; `/backend` did not.
+    """
+    out = ryu.handle_slash_command("/backend venice")
+    assert "is a provider, not a backend" in out
+    assert "/package venice" in out or "/provider venice" in out
+    # Nothing may have been committed to config: the redirect is a no-op.
+    assert ryu.config.backend != "venice"
+
+
+def test_backend_alias_veniceai_also_redirects(ryu):
+    out = ryu.handle_slash_command("/backend veniceai")
+    assert "is a provider, not a backend" in out
+
+
+def test_backend_unknown_token_still_reports_unknown_backend(ryu):
+    """The redirect must not swallow genuinely unknown backends."""
+    out = ryu.handle_slash_command("/backend doesnotexist")
+    assert "Unknown backend" in out
+
+
 def test_venice_aliases_expand_and_unknown_ids_pass_through():
     from ryu_ai.providers import get_provider, resolve_model
 

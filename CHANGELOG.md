@@ -1,4 +1,39 @@
 # Changelog
+- **[322a]** v322a: fix — you could not SELECT the Venice provider you just added
+
+USER-REPORTED: "i just added veniceai as a backend, but i can't select it."
+The provider *entry* was correct (get_provider/resolve_model/aliases all fine,
+its own tests passed). The breakage was in selection, and it was NOT
+Venice-specific — `/package glm` and `/package deepseek` were equally broken.
+
+THREE DEFECTS, all in `Ryu`:
+
+1. `_apply_package` dropped `pkg.provider` for every non-Bedrock backend. The
+   `isinstance(self.api, BedrockBackend)` guard meant a compat package's
+   provider was silently ignored: `/package venice` printed "applied" while
+   `config.provider` stayed `moonshot`, so `zai-org-glm-4.7` was sent to
+   Moonshot's endpoint. Mechanism confirmed, outcome never asserted — the
+   `instrumentation_confirms_mechanism_not_effect` bug class again.
+
+2. Ordering. The package switched backend *first*, then set provider. Starting
+   on a non-compat backend, `_cmd_backend("compat")` built `CompatBackend`
+   while `config.provider` still held the leftover Bedrock prefix `anthropic`
+   → "Unknown compat provider 'anthropic'". The provider is now resolved
+   *before* the switch, and when only the provider changes the client is
+   rebuilt (base_url + key are baked in at construction, so a label-only
+   change is cosmetic).
+
+3. `/backend venice` — the user's actual first instinct — dead-ended at
+   "Unknown backend 'venice'" with no way forward. `/model venice` already
+   repaired the symmetric mistake; `/backend` now redirects to
+   `/package venice` too.
+
+TESTS: two hermetic `Ryu` regressions in test_slash_dispatch.py (redirect +
+unknown-token still reported) and one live-client integration test in
+test_toolsets.py asserting the four-byte fact that matters — after
+`/package venice` the constructed backend's `base_url` is `api.venice.ai`, not
+the previous provider's.
+
 - **[322]** v322: add Venice AI as a compat provider — one key, ~124 tool-calling models, no content filter
 
 Venice is an OpenAI-compatible, privacy-first/uncensored gateway. Per the

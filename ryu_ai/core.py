@@ -928,6 +928,22 @@ class Ryu:
             return self._cmd_backends()
         if not arg:
             return f"Current backend: {self.api.backend_name}"
+
+        # A provider (Venice, Moonshot, Z.ai…) is not a backend; it lives under
+        # ``compat``. ``/model venice`` already repairs this; ``/backend venice``
+        # used to dead-end at "Unknown backend" with no way forward.
+        if arg.lower() not in BACKEND_NAMES:
+            from .providers import get_provider
+
+            provider = get_provider(arg)
+            if provider is not None:
+                return (
+                    f"'{arg}' is a provider, not a backend — providers are selected "
+                    f"under the `compat` backend.\n"
+                    f"  /backend compat        then  /provider {provider.name}\n"
+                    f"  or, in one step:       /package {provider.name} (if defined)"
+                )
+
         old_backend = self.api.backend_name
         old_model = self.config.model
         old_aliases = MODEL_ALIASES.get(old_backend, {})
@@ -1164,13 +1180,41 @@ class Ryu:
         """
         lines: list[str] = [f"Package '{pkg.name}' applied:"]
 
-        if pkg.backend and pkg.backend != self.api.backend_name:
+        from .backends import BedrockBackend, CompatBackend
+        from .providers import get_provider
+
+        # ``provider`` means two different things by backend: for Bedrock it is
+        # a model-ID vendor prefix; for compat it selects the upstream base URL
+        # and API key. Resolve it into ``config.provider`` *before* the backend
+        # is built — a compat package whose provider is applied after the switch
+        # silently inherits whatever ``config.provider`` held (often the leftover
+        # Bedrock ``anthropic`` prefix), which either constructs the wrong client
+        # or raises "Unknown compat provider 'anthropic'".
+        target_backend = (pkg.backend or self.api.backend_name).lower()
+        compat_provider: str | None = None
+        if pkg.provider and target_backend == "compat":
+            resolved = get_provider(pkg.provider)
+            compat_provider = resolved.name if resolved is not None else pkg.provider
+            self.config.provider = compat_provider
+
+        backend_changed = bool(pkg.backend and pkg.backend != self.api.backend_name)
+        if backend_changed:
             result = self._cmd_backend(pkg.backend)
             lines.append(f"  {result.splitlines()[0]}")
+        elif compat_provider is not None and isinstance(self.api, CompatBackend):
+            # Same backend, different upstream: the client bakes in base_url and
+            # key at construction, so rebuild it or the switch is cosmetic.
+            try:
+                self.api = create_backend(self.config)
+                self.context_mgr = ContextManager(self.config, self.api)
+            except (ValueError, ImportError) as e:
+                self.config.provider = self.api.provider.name
+                lines.append(f"  provider → '{pkg.provider}' failed: {e}")
 
-        if pkg.provider:
-            from .backends import BedrockBackend
-
+        if compat_provider is not None and isinstance(self.api, CompatBackend):
+            if self.api.provider.name == compat_provider:
+                lines.append(f"  provider → {compat_provider} ({self.api.provider.base_url})")
+        elif pkg.provider:
             if isinstance(self.api, BedrockBackend):
                 self.api.provider = pkg.provider
                 self.config.provider = pkg.provider

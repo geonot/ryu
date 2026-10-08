@@ -708,6 +708,25 @@
       "ts_created": "2026-08-20T10:04:36+00:00",
       "ts_accessed": "2026-08-20T10:04:36+00:00",
       "access_count": 0
+    },
+    "apply_package_compat_provider_dropped_v322a": {
+      "key": "apply_package_compat_provider_dropped_v322a",
+      "value": "PITFALL (v322a): `/package <compat-vendor>` printed \"applied\" but never moved the upstream client.\n\nThree defects in Ryu._apply_package / _cmd_backend:\n1. `if pkg.provider: if isinstance(self.api, BedrockBackend): ...` \u2014 the provider was applied ONLY for Bedrock, so compat packages (venice/glm/deepseek/kimi) silently dropped it. config.provider stayed at the previous vendor; the new model ID was sent to the OLD endpoint. This is the `instrumentation_confirms_mechanism_not_effect` bug class: the status line confirmed the mechanism ran (\"applied\"), no test asserted the outcome (base_url actually changed).\n2. ORDERING: backend switch ran BEFORE provider set. Switching into compat from a non-compat backend built CompatBackend while config.provider still held the leftover Bedrock prefix (\"anthropic\") -> \"Unknown compat provider 'anthropic'\". Fix: resolve config.provider BEFORE _cmd_backend.\n3. Client is rebuilt only on backend change; a provider-only change is cosmetic because base_url/key are baked in at CompatBackend.__init__. Must recreate the backend explicitly.\nAlso: `/backend <provider>` dead-ended (\"Unknown backend 'venice'\"); now redirects to /package. /model already redirected.\n\nVERIFY THE OUTCOME, NOT THE MESSAGE: assert `ryu.api.provider.base_url` after the switch, not that the command returned \"applied\". Tests: test_slash_dispatch.py (redirect), test_toolsets.py test_applying_a_compat_package_actually_switches_the_upstream.",
+      "kind": "pitfall",
+      "tags": [
+        "packages",
+        "compat",
+        "providers",
+        "bug-class",
+        "verification",
+        "core"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-10-08T18:40:36+00:00",
+      "ts_accessed": "2026-10-08T18:40:36+00:00",
+      "access_count": 0
     }
   }
 }

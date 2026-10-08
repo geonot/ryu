@@ -476,6 +476,47 @@ def test_applying_a_package_switches_the_tool_set():
     assert ryu.tool_executor._get_tool_def("agent_dispatch") is not None
 
 
+def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monkeypatch):
+    """`/package <compat-vendor>` must move the live client to that upstream.
+
+    Regression: ``_apply_package`` only honoured ``pkg.provider`` for the
+    Bedrock backend, so activating ``venice``/``glm``/``deepseek`` from an
+    existing ``compat`` session printed "applied" while leaving the built
+    client pointed at the *previous* provider's base URL — the model ID was
+    then sent to the wrong vendor.
+    """
+    import textwrap
+
+    from ryu_ai.config import Package
+    from ryu_ai.core import Ryu
+
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        textwrap.dedent(
+            """
+            backend: compat
+            model: kimi-k2-thinking
+            provider: moonshot
+            compat_api_keys:
+              moonshot: mk-test
+              venice: VENICE_ADMIN_KEY_test
+            """
+        )
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
+
+    ryu = Ryu(allow_user_input=False)
+    assert ryu.api.provider.name == "moonshot"
+
+    out = ryu._apply_package(Package(name="venice", model="zai-org-glm-4.7", provider="venice"))
+    assert ryu.config.provider == "venice", out
+    # The live client must be rebuilt, not merely the config label.
+    assert ryu.api.provider.name == "venice", out
+    assert "api.venice.ai" in ryu.api.provider.base_url
+
+
 def test_readme_group_sizes_match_code():
     """Hand-written counts in README have drifted twice. Pin them."""
     import re
