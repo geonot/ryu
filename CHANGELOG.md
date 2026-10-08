@@ -1,4 +1,28 @@
 # Changelog
+- **[323]** (2026-10-08 18:58) [323] venice stays a compat provider: record the design ruling in providers.py
+
+Decision (user-directed): leave Venice as a PROVIDER with aliases rather than
+promoting it to a backend like openrouter.
+
+The question was legitimate — Venice is aggregator-SHAPED (one key, ~124
+models, server-resolved traits) and /backend vs /provider gives no signal
+about which namespace a gateway belongs to. But the rule is not "aggregator
+=> backend": together, nvidia NIM and chutes are multi-vendor catalogues and
+they live under compat too. A bespoke backend class is earned by the harness
+talking to the vendor BEYOND /chat/completions — OpenRouterBackend uniquely
+owns a live OpenRouterModelRegistry powering /models, /model info, /cheap and
+/free. Venice differs from Moonshot in exactly base URL, key env var, default
+model and alias table: the literal definition of a compat provider (and the
+rule task 24 itself cited). A VeniceBackend would be CompatBackend with a
+different string.
+
+No behaviour change — comment only, placed at the venice entry so the choice
+isn't re-filed as a bug. If a live Venice catalogue is ever wanted, the noted
+seam is an optional registry hook on Provider/CompatBackend, which would also
+give together/NIM the same capability, not a new vendor class.
+
+The v322a selection fix (67fb8bf) stands unchanged: /package venice works,
+/backend venice redirects.
 - **[322a]** v322a: fix — you could not SELECT the Venice provider you just added
 
 USER-REPORTED: "i just added veniceai as a backend, but i can't select it."
