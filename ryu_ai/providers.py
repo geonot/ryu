@@ -190,6 +190,17 @@ PROVIDERS: dict[str, Provider] = {
         price_in=2.5,
         price_out=10.0,
     ),
+    # Venice is aggregator-SHAPED (one key, ~124 models, server-resolved
+    # "traits"), which invites the question "why isn't this a backend like
+    # openrouter?". Answer, so it isn't re-filed as a bug: a bespoke backend
+    # earns its class when the harness talks to it BEYOND /chat/completions.
+    # OpenRouterBackend uniquely owns a live OpenRouterModelRegistry that powers
+    # /models, /model info, /cheap and /free — capital no compat vendor has.
+    # Venice differs from Moonshot in exactly base URL, key env var, default
+    # model and alias table, which is the definition of a compat provider. A
+    # VeniceBackend would be CompatBackend with a different string. If Venice's
+    # catalogue is ever wanted live (its own /models endpoint), the seam is an
+    # optional registry hook on Provider/CompatBackend — not a new class.
     "venice": Provider(
         name="venice",
         label="Venice AI",
