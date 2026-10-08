@@ -36,6 +36,12 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("gitlab_token", re.compile(r"glpat-[A-Za-z0-9_\-]{16,}")),
     ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{16,}")),
     ("openrouter_key", re.compile(r"sk-or-v?\d*-?[A-Za-z0-9_\-]{16,}")),
+    # Venice keys are the whole string including the VENICE_ADMIN_KEY_ prefix
+    # (the prefix behaves like `sk-`; the bare suffix 401s). The generic
+    # env_secret rule below misses this when the variable is named `KEY`
+    # rather than something containing API_KEY/TOKEN/SECRET — which is exactly
+    # how it appeared in audit.log.
+    ("venice_key", re.compile(r"VENICE_ADMIN_KEY_[A-Za-z0-9_\-]{16,}")),
     ("openai_key", re.compile(r"sk-(?:proj-)?[A-Za-z0-9_\-]{20,}")),
     ("google_key", re.compile(r"AIza[A-Za-z0-9_\-]{30,}")),
     ("hf_token", re.compile(r"hf_[A-Za-z0-9]{20,}")),

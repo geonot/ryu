@@ -18,6 +18,10 @@ SECRETS = [
     ("gitlab_token", "glpat-ABCDEFGHIJKLMNOP1234"),
     ("anthropic_key", "ANTHROPIC_API_KEY=sk-ant-api03-AAAABBBBCCCCDDDDEEEE1234"),
     ("openrouter_key", "sk-or-v1-abcdef0123456789abcdef0123456789"),
+    # Synthetic key of the real shape — never a live credential in a tracked file.
+    ("venice_key", "export VENICE_API_KEY=VENICE_ADMIN_KEY_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+    # The form audit.log actually stored it in: var named `KEY`, not *API_KEY.
+    ("venice_key_bare_var", 'cd /repo && KEY="VENICE_ADMIN_KEY_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"'),
     ("google_key", "AIzaSyA1234567890abcdefghijklmnopqrstuvw"),
     ("hf_token", "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"),
     ("aws_access_key", "aws_access_key_id AKIAIOSFODNN7EXAMPLE"),
