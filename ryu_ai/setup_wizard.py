@@ -47,7 +47,7 @@ BACKEND_CATALOG: list[dict[str, Any]] = [
         "name": "compat",
         "summary": "Any OpenAI-compatible provider (Moonshot/Kimi, Z.ai/GLM, DeepSeek, Groq, Ollama…)",
         "fields": [
-            ("provider", "Provider name (moonshot / zai / deepseek / groq / ollama)", True),
+            ("provider", "Provider name (moonshot / zai / deepseek / venice / groq / ollama)", True),
             ("compat_api_key", "Provider API key (empty for ollama)", False),
         ],
         "default_model": "",

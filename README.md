@@ -717,8 +717,8 @@ treated as disclosed and rotated at the provider.
 - `GoogleBackend` — Google Gemini
 - `CompatBackend` — any OpenAI-compatible endpoint, selected with `/provider`:
   `moonshot` (and `moonshot-cn`), `deepseek`, `zai`, `groq`, `cerebras`,
-  `nvidia`, `chutes`, `together`, `xai`, `mistral`, `openai`, `ollama`,
-  `lmstudio`, `vllm`
+  `nvidia`, `chutes`, `together`, `xai`, `mistral`, `openai`, `venice`,
+  `ollama`, `lmstudio`, `vllm`
 
 ### Model tiers
 
@@ -747,6 +747,7 @@ with per-provider key status.
 | `groq` | `fast` | Free tier, sub-second first token — right for ryu's cheap inner calls (`task_expand`, memory consolidation) |
 | `cerebras` | — | Free daily allowance, ~2000 tok/s output |
 | `nvidia` (NIM) | — | Free signup credits; Nemotron variants also appear on OpenRouter's free tier at up to 1M context |
+| `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `zai-org-glm-4.7` (198K ctx) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
 | `ollama` / `lmstudio` / `vllm` | `local` | Zero marginal cost, zero egress. Realistic floor for ryu's full tool loop is a 14–32B coder model; below ~14B multi-tool turns degrade into malformed tool JSON |
 | OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx |
 

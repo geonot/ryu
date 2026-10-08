@@ -1,4 +1,31 @@
 # Changelog
+- **[322]** v322: add Venice AI as a compat provider — one key, ~124 tool-calling models, no content filter
+
+Venice is an OpenAI-compatible, privacy-first/uncensored gateway. Per the
+long-standing rule in `CompatBackend` (a bespoke class per OpenAI-compatible
+vendor is near-zero marginal value), it is added DECLARATIVELY to
+`PROVIDERS`, not as a new backend class.
+
+WIRING: `ryu_ai/providers.py` (entry + `veniceai`/`venice-ai` aliases),
+`ryu_ai/config.py` (`venice` package → compat + zai-org-glm-4.7 + coding),
+`ryu_ai/setup_wizard.py`, `ryu_ai/commands.py` help text, README.
+
+DEFAULT MODEL `zai-org-glm-4.7` (198K ctx, $0.43/$1.75) was chosen after
+VERIFYING tool calling against the live API on glm-4.7, gpt-oss-120b,
+deepseek-v4-flash, qwen3-coder and mistral-small. Venice *traits*
+(`default`, `default_code`, `most_uncensored`) pass through `resolve_model`
+untouched so the server can keep them current.
+
+TWO NON-OBVIOUS FACTS, BOTH VERIFIED:
+1. Keys authenticate ONLY in full form — `Bearer VENICE_ADMIN_KEY_…` works,
+   the bare suffix returns `Authentication failed`. The `VENICE_ADMIN_KEY_`
+   part behaves as a key prefix, like `sk-`.
+2. `CompatBackend.__init__` folds provider aliases into process-global
+   `MODEL_ALIASES['compat']` with `update()`. Reusing a generic alias key
+   (`glm`, `deepseek`) would have silently rewired those aliases for every
+   other provider once a Venice backend was constructed — the
+   `model_aliases_global_pollution` bug class. Alias keys are now namespaced
+   (`glm-4.7`, `v4-flash`) and a regression test asserts the outcome.
 - **[315]** (2026-08-18 21:51) v315: fix black flashing in the conversation pane — streamed text repainted per token
 
 USER-REPORTED. The chat pane flashed black during assistant replies, worse the

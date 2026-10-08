@@ -236,6 +236,57 @@ def test_provider_alias_kimi_resolves_to_moonshot(ryu):
     assert "moonshot" in ryu.handle_slash_command("/provider kimi")
 
 
+def test_provider_detail_for_venice_mentions_endpoint_and_env(ryu):
+    out = ryu.handle_slash_command("/provider venice")
+    assert "api.venice.ai" in out
+    assert "VENICE_API_KEY" in out
+
+
+def test_provider_alias_veniceai_resolves_to_venice():
+    from ryu_ai.providers import get_provider
+
+    assert get_provider("veniceai").name == "venice"
+    assert get_provider("venice-ai").name == "venice"
+
+
+def test_venice_aliases_expand_and_unknown_ids_pass_through():
+    from ryu_ai.providers import get_provider, resolve_model
+
+    venice = get_provider("venice")
+    assert resolve_model(venice, "glm-4.7") == "zai-org-glm-4.7"
+    assert resolve_model(venice, "coder") == "qwen3-coder-480b-a35b-instruct-turbo"
+    # Venice model *traits* must survive untouched — they are server-resolved.
+    assert resolve_model(venice, "default") == "default"
+    assert resolve_model(venice, "most_uncensored") == "most_uncensored"
+    assert resolve_model(venice, "") == venice.default_model
+
+
+def test_venice_aliases_do_not_clobber_shared_compat_aliases(ryu):
+    """Constraint the outcome, not the mechanism (cf. global-alias pollution).
+
+    ``CompatBackend.__init__`` folds provider aliases into the process-global
+    ``MODEL_ALIASES['compat']`` with ``update()``. If Venice reused a generic
+    key like ``glm`` or ``deepseek`` it would silently rewire those aliases
+    for *every other provider* once a Venice backend is constructed.
+    """
+    from ryu_ai.config import MODEL_ALIASES
+    from ryu_ai.providers import PROVIDERS
+
+    baseline = dict(MODEL_ALIASES.get("compat", {}))
+    # Any alias key Venice defines must not already belong to another provider.
+    others = {
+        key
+        for name, p in PROVIDERS.items()
+        if name != "venice"
+        for key in p.aliases
+    }
+    assert not (set(PROVIDERS["venice"].aliases) & others), (
+        "venice alias keys collide with another provider's: "
+        f"{sorted(set(PROVIDERS['venice'].aliases) & others)}"
+    )
+    assert baseline.get("glm") != "zai-org-glm-4.7"
+
+
 def test_route_reports_bedrock_only_on_other_backends(ryu):
     out = ryu.handle_slash_command("/route")
     assert "bedrock" in out.lower()
@@ -303,7 +354,7 @@ def test_default_is_fable_on_subscription_backend():
 def test_cheap_packages_are_registered():
     from ryu_ai.config import DEFAULT_PACKAGES
 
-    for name in ("kimi", "glm", "deepseek", "local", "free"):
+    for name in ("kimi", "glm", "deepseek", "venice", "local", "free"):
         assert name in DEFAULT_PACKAGES, f"missing package '{name}'"
 
 

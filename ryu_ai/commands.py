@@ -187,8 +187,8 @@ COMMANDS: list[Command] = [
             "Backends: anthropic-aws, claude-code (Pro/Max OAuth), bedrock,\n"
             "google, openrouter, and `compat` — a generic OpenAI-compatible\n"
             "client covering Moonshot/Kimi, DeepSeek, Z.ai GLM, Groq,\n"
-            "Cerebras, NVIDIA NIM, Together, xAI, Mistral, Chutes, and any\n"
-            "local Ollama / LM Studio / vLLM server.\n\n"
+            "Cerebras, NVIDIA NIM, Together, xAI, Mistral, Venice AI, Chutes,\n"
+            "and any local Ollama / LM Studio / vLLM server.\n\n"
             "See `/provider list` for the compat provider table."
         ),
     ),
@@ -204,7 +204,7 @@ COMMANDS: list[Command] = [
             "For Bedrock this is the model-ID vendor prefix (anthropic, meta…).\n"
             "For the `compat` backend this selects the base URL + API-key env\n"
             "var: moonshot, deepseek, zai, groq, cerebras, nvidia, together,\n"
-            "xai, mistral, chutes, openai, ollama, lmstudio, vllm."
+            "xai, mistral, chutes, venice, openai, ollama, lmstudio, vllm."
         ),
     ),
     Command(

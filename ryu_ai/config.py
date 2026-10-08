@@ -295,6 +295,12 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
         "provider": "deepseek",
         "tool_set": "coding",
     },
+    "venice": {
+        "backend": "compat",
+        "model": "zai-org-glm-4.7",
+        "provider": "venice",
+        "tool_set": "coding",
+    },
     "fast": {
         "backend": "compat",
         "model": "llama-3.3-70b-versatile",

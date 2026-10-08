@@ -45,6 +45,11 @@ dist/
 /lib64
 /props/
 
+# local secrets / TLS material — never commit these
+*.key
+*.csr
+*.pem
+
 # benchmark artifacts (predictions/logs are large + regenerable)
 /bench/results/
 /logs/run_evaluation/

@@ -1,0 +1,14 @@
+title: Add Venice AI provider to compat backend
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-10-08T11:00:03'
+updated_at: '2026-10-08T11:00:03'
+result: ''
+description: 'Add Venice AI as an OpenAI-compatible provider in ryu_ai/providers.py
+  (per repo design philosophy: no bespoke backend class for OpenAI-compatible vendors).
+  Base URL https://api.venice.ai/api/v1, env var VENICE_API_KEY. Wire PROVIDER_ALIASES,
+  setup_wizard prompt, tests, README. Definition of done: /provider venice works,
+  get_provider("venice") returns entry, resolve_model aliases work, tests pass, lint
+  clean.'

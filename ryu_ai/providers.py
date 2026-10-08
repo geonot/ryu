@@ -190,6 +190,41 @@ PROVIDERS: dict[str, Provider] = {
         price_in=2.5,
         price_out=10.0,
     ),
+    "venice": Provider(
+        name="venice",
+        label="Venice AI",
+        base_url="https://api.venice.ai/api/v1",
+        env_var="VENICE_API_KEY",
+        default_model="zai-org-glm-4.7",
+        aliases={
+            "glm-4.7": "zai-org-glm-4.7",
+            "glm-flash": "zai-org-glm-4.7-flash",
+            "oss": "openai-gpt-oss-120b",
+            "coder": "qwen3-coder-480b-a35b-instruct-turbo",
+            "v4-flash": "deepseek-v4-flash-0731",
+            "uncensored": "venice-uncensored-1-2",
+            "reasoning": "kimi-k3",
+        },
+        price_in=0.43,
+        price_out=1.75,
+        access=(
+            "Privacy-first, uncensored gateway: one OpenAI-compatible key "
+            "reaches ~124 tool-calling models spanning anonymized, private, "
+            "TEE, and E2EE tiers with zero data retention. Any model ID works, "
+            "and so do Venice *traits* — `default`, `default_code`, "
+            "`most_uncensored` — which track the current best model for that "
+            "role. No content filter, so it is the right home for prompts a "
+            "frontier lab would refuse; the tradeoff is that the uncensored "
+            "small models are weaker tool-callers than the GLM/Qwen flagships."
+        ),
+        notes=(
+            "Default `zai-org-glm-4.7` = 198K context, verified tool calling, "
+            "cheap enough for unattended drives. Keys must be sent in FULL, "
+            "`VENICE_ADMIN_KEY_…` prefix included — the bare suffix is rejected. "
+            "Image/TTS/embeddings endpoints also exist but are outside the "
+            "chat backend's scope."
+        ),
+    ),
     "ollama": Provider(
         name="ollama",
         label="Ollama (local)",
@@ -241,6 +276,8 @@ PROVIDER_ALIASES: dict[str, str] = {
     "grok": "xai",
     "local": "ollama",
     "lm-studio": "lmstudio",
+    "venice-ai": "venice",
+    "veniceai": "venice",
 }
 
 
@@ -289,7 +326,7 @@ def format_provider_table(active: str = "", key_lookup=None) -> str:
         rows.append(f"{mark} {name:<12} {price:<15} {key_state:<14} {p.base_url}")
     rows.append("")
     rows.append("Access notes (`/provider <name>` for the full entry):")
-    for name in ("moonshot", "deepseek", "zai", "groq", "nvidia", "ollama"):
+    for name in ("moonshot", "deepseek", "zai", "groq", "nvidia", "venice", "ollama"):
         p = PROVIDERS[name]
         if p.access:
             first = p.access.split(".")[0].strip()

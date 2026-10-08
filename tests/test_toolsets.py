@@ -429,6 +429,19 @@ def test_sonnet_package_wires_the_base_tool_chain():
     assert pkg.get("tool_set") == "base"
 
 
+def test_venice_package_pairs_the_provider_with_a_coding_surface():
+    """Venice is a per-turn-billed compat provider, so it follows the
+    kimi/glm/deepseek pattern: a competent tool-caller paired with `coding`,
+    not the full 48-tool surface."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    pkg = DEFAULT_PACKAGES["venice"]
+    assert pkg["backend"] == "compat"
+    assert pkg["provider"] == "venice"
+    assert pkg["model"] == "zai-org-glm-4.7"
+    assert pkg.get("tool_set") == "coding"
+
+
 def test_deepseek_flash_package_wires_kit():
     """deepseek-v4-flash on openrouter: non-frontier, per-turn-billed — the case
     where base alone is too thin to finish work but a full surface wastes tokens.
