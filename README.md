@@ -629,6 +629,7 @@ Three conventions hold everywhere:
 | `/project` | project | Project identity and build/run/test commands |
 | `/memory` | project | Persistent knowledge store — `set`, `get`, `search`, `pin` |
 | `/cost` | project | Spend breakdown, burn rate, cheaper-alternative comparison |
+| `/credits` | project | Remaining balance on providers you hold keys for (Venice, OpenRouter) |
 | `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix |
 | `/status` | system | One-screen health: backend, context, cost, tool error rate |
 | `/trace` | system | Record and inspect raw request/response envelopes |

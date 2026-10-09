@@ -433,6 +433,24 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="credits",
+        group="project",
+        summary="Remaining balance on providers you hold keys for",
+        handler="_cmd_credits",
+        usage="[venice | openrouter | all]",
+        detail=(
+            "Queries the live balance endpoints of Venice AI and OpenRouter.\n"
+            "Bare /credits shows every provider with a key; pass a name to\n"
+            "query just one. Keys resolve the way the backends resolve them\n"
+            "(compat_api_keys in ~/.ryu/config.yml, then the provider env\n"
+            "var) and travel only in the Authorization header, so output is\n"
+            "safe to audit-log. Missing keys, auth failures and network\n"
+            "errors are reported as text — safe to run offline.\n\n"
+            "Other providers (Anthropic, Bedrock, Google) expose no public\n"
+            "balance endpoint, so they do not appear here."
+        ),
+    ),
+    Command(
         name="stats",
         group="project",
         summary="Session aggregates: API latency, tokens, cache hit-rate, tool mix",

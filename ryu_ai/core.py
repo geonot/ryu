@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 
 from .agents import AgentOrchestrator
@@ -217,6 +218,72 @@ def _legacy_signal_from_text(result: str) -> ToolSignal | None:
         elif result == prefix:
             return ToolSignal(action, raw=result)
     return None
+
+
+# --- /credits: live provider balance endpoints --------------------------------
+#
+# Both endpoints verified live 2026-10-09 with this machine's keys.
+# Note on verification method: Venice's GET /api/v1/models is PUBLIC and
+# 200s with a garbage key, so it proves nothing about auth; billing/balance
+# 401s on a bogus key and returns the balance envelope on a real one — that
+# asymmetry is what made the check a real auth check.
+#   Venice      GET api.venice.ai/api/v1/billing/balance
+#     -> {"canConsume": true, "consumptionCurrency": "BUNDLED_CREDITS",
+#         "balances": {"usd": 5, "bundledCredits": 224.40755861, ...}}
+#   OpenRouter  GET openrouter.ai/api/v1/credits
+#     -> {"data": {"total_credits": 60.2, "total_usage": 54.911947849}}
+# Keys are sent in the Authorization header only and never echoed into
+# output, so results are safe to audit-log (the v324 leak class).
+
+
+def _fmt_venice_credits(data: dict) -> str:
+    """Format Venice's billing/balance envelope; omit null fields."""
+    bal = data.get("balances") or {}
+    lines = ["Venice AI"]
+    if data.get("consumptionCurrency"):
+        can = "yes" if data.get("canConsume") else "no"
+        lines.append(f"  consumption      {data['consumptionCurrency']} (can consume: {can})")
+    bc = bal.get("bundledCredits")
+    if bc is not None:
+        lines.append(f"  bundled credits  {float(bc):,.2f}")
+    usd = bal.get("usd")
+    if usd is not None:
+        lines.append(f"  usd balance      ${float(usd):,.2f}")
+    ec = bal.get("earnedCredits")
+    if ec is not None:
+        lines.append(f"  earned credits   {float(ec):,.2f}")
+    return "\n".join(lines)
+
+
+def _fmt_openrouter_credits(data: dict) -> str:
+    """Format OpenRouter's /credits envelope as total/usage/remaining."""
+    d = data.get("data") or {}
+    total = float(d.get("total_credits") or 0.0)
+    usage = float(d.get("total_usage") or 0.0)
+    return "\n".join(
+        [
+            "OpenRouter",
+            f"  total credits    ${total:,.2f}",
+            f"  total usage      ${usage:,.2f}",
+            f"  remaining        ${total - usage:,.2f}",
+        ]
+    )
+
+
+_CREDIT_ENDPOINTS: dict[str, dict[str, Any]] = {
+    "venice": {
+        "url": "https://api.venice.ai/api/v1/billing/balance",
+        "env": "VENICE_API_KEY",
+        "label": "Venice AI",
+        "fmt": _fmt_venice_credits,
+    },
+    "openrouter": {
+        "url": "https://openrouter.ai/api/v1/credits",
+        "env": "OPENROUTER_API_KEY",
+        "label": "OpenRouter",
+        "fmt": _fmt_openrouter_credits,
+    },
+}
 
 
 class Ryu:
@@ -1886,6 +1953,71 @@ class Ryu:
             lines.append(f"  No pricing table for {self.config.model}.")
             lines.append("  /free cheap ranks the live catalogue by price.")
         return "\n".join(lines)
+
+    def _cmd_credits(self, arg: str) -> str:
+        """``/credits`` — remaining balance on providers you hold keys for.
+
+        Bare ``/credits`` queries every provider with a known endpoint;
+        ``/credits <name>`` queries just that one (``all`` = bare).
+        Key lookup follows the backend order (compat_api_keys map → provider
+        env var), and missing keys / auth failures / network errors are
+        reported as text rather than raised, so the command stays safe to
+        run (and test) offline.
+        """
+        arg = arg.strip().lower()
+        if arg == "all":
+            arg = ""
+        if arg and arg not in _CREDIT_ENDPOINTS:
+            known = ", ".join(sorted(_CREDIT_ENDPOINTS))
+            return f"No credits endpoint for '{arg}'. Known: {known}."
+        names = [arg] if arg else sorted(_CREDIT_ENDPOINTS)
+        blocks: list[str] = []
+        for name in names:
+            spec = _CREDIT_ENDPOINTS[name]
+            key = self._credits_key(name)
+            if not key:
+                blocks.append(
+                    f"{spec['label']}\n  no key found — set ${spec['env']} "
+                    "or compat_api_keys in ~/.ryu/config.yml"
+                )
+                continue
+            try:
+                resp = httpx.get(
+                    spec["url"],
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout=10.0,
+                )
+                if resp.status_code == 401:
+                    blocks.append(f"{spec['label']}\n  authentication failed — key rejected (401)")
+                    continue
+                resp.raise_for_status()
+                blocks.append(spec["fmt"](resp.json()))
+            except Exception as exc:  # network/shape errors are reported, not raised
+                blocks.append(f"{spec['label']}\n  query failed: {exc.__class__.__name__}")
+        return "\n\n".join(blocks)
+
+    def _credits_key(self, name: str) -> str:
+        """Resolve a provider key with the backend lookup order: config map → env.
+
+        Mirrors :meth:`CompatBackend._find_key` — the per-provider config
+        map is checked under both the provider name and its env-var name,
+        then the dedicated config field, then the environment.
+        """
+        import os
+
+        spec = _CREDIT_ENDPOINTS[name]
+        keys = getattr(self.config, "compat_api_keys", None) or {}
+        if isinstance(keys, dict):
+            for candidate in (name, spec.get("env", "")):
+                val = keys.get(candidate)
+                if val:
+                    return str(val)
+        if name == "openrouter":
+            direct = getattr(self.config, "openrouter_api_key", "")
+            if direct:
+                return str(direct)
+        env = spec.get("env", "")
+        return os.environ.get(env, "") if env else ""
 
     def _cmd_trace(self, arg: str) -> str:
         """``/trace`` — see exactly what went over the wire.
