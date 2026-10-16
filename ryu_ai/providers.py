@@ -206,8 +206,9 @@ PROVIDERS: dict[str, Provider] = {
         label="Venice AI",
         base_url="https://api.venice.ai/api/v1",
         env_var="VENICE_API_KEY",
-        default_model="zai-org-glm-4.7",
+        default_model="deepseek-v4-1-flash",
         aliases={
+            "v4.1-flash": "deepseek-v4-1-flash",
             "glm-4.7": "zai-org-glm-4.7",
             "glm-flash": "zai-org-glm-4.7-flash",
             "oss": "openai-gpt-oss-120b",
@@ -216,8 +217,8 @@ PROVIDERS: dict[str, Provider] = {
             "uncensored": "venice-uncensored-1-2",
             "reasoning": "kimi-k3",
         },
-        price_in=0.43,
-        price_out=1.75,
+        price_in=0.30,
+        price_out=1.20,
         access=(
             "Privacy-first, uncensored gateway: one OpenAI-compatible key "
             "reaches ~124 tool-calling models spanning anonymized, private, "
@@ -229,11 +230,11 @@ PROVIDERS: dict[str, Provider] = {
             "small models are weaker tool-callers than the GLM/Qwen flagships."
         ),
         notes=(
-            "Default `zai-org-glm-4.7` = 198K context, verified tool calling, "
-            "cheap enough for unattended drives. Keys must be sent in FULL, "
-            "`VENICE_ADMIN_KEY_…` prefix included — the bare suffix is rejected. "
-            "Image/TTS/embeddings endpoints also exist but are outside the "
-            "chat backend's scope."
+            "Default `deepseek-v4-1-flash` = 1M context, verified tool calling "
+            "and reasoning, cheap enough for unattended drives. Keys must be "
+            "sent in FULL, `VENICE_ADMIN_KEY_…` prefix included — the bare "
+            "suffix is rejected. Image/TTS/embeddings endpoints also exist but "
+            "are outside the chat backend's scope."
         ),
     ),
     "ollama": Provider(

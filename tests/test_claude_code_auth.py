@@ -22,6 +22,7 @@ from ryu_ai.claude_code_auth import (
     read_credentials_file,
     refresh_credentials,
 )
+from ryu_ai.config import Config
 
 
 def _ms(seconds_from_now: float) -> int:
@@ -89,6 +90,26 @@ def test_load_credentials_raises_when_nothing_found(tmp_path, monkeypatch):
     monkeypatch.setattr(cca, "read_keychain_credentials", lambda: None)
     with pytest.raises(ClaudeCodeAuthError, match="No Claude Code credentials"):
         load_credentials(path=tmp_path / "absent.json")
+
+
+def test_claude_code_backend_does_not_block_startup_when_credentials_missing(monkeypatch):
+    monkeypatch.setattr(
+        "ryu_ai.backends.ClaudeCodeBackend._import_anthropic",
+        lambda self, name: type(
+            "FakeAnthropic",
+            (),
+            {"Anthropic": staticmethod(lambda **kwargs: object())},
+        )(),
+    )
+    monkeypatch.setattr(
+        "ryu_ai.claude_code_auth.load_credentials",
+        lambda **kwargs: (_ for _ in ()).throw(ClaudeCodeAuthError("No Claude Code credentials found.")),
+    )
+
+    backend = __import__("ryu_ai.backends", fromlist=["ClaudeCodeBackend"]).ClaudeCodeBackend(Config())
+    assert backend.backend_name == "claude-code"
+    with pytest.raises(RuntimeError, match="No Claude Code credentials"):
+        backend._prepare_request()
 
 
 def test_unknown_expiry_is_never_stale():

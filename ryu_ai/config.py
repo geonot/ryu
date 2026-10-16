@@ -297,7 +297,7 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
     },
     "venice": {
         "backend": "compat",
-        "model": "zai-org-glm-4.7",
+        "model": "deepseek-v4-1-flash",
         "provider": "venice",
         "tool_set": "coding",
     },
@@ -391,7 +391,12 @@ class Config:
     sandbox_network: bool = True
     sandbox_docker_image: str = ""
     packages: dict[str, Package] = field(default_factory=dict)
-    default_package: str = ""
+    # Loaded-and-applied on every Ryu() construction unless a user/project
+    # config sets ``default_package`` explicitly. `venice` (compat provider,
+    # one key, no content filter) with `deepseek-v4-1-flash` is the shipped
+    # default; override with `default_package: ""` to disable, or name any
+    # other built-in package (fable, opus, kimi, ...).
+    default_package: str = "venice"
     project_name: str = ""
     project_type: str = ""
     build_command: str = ""

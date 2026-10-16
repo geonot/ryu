@@ -1802,12 +1802,13 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
         self.config = config
         self._anthropic = self._import_anthropic("claude-code")
 
-        from .claude_code_auth import ClaudeCodeAuthError, load_credentials
+        from .claude_code_auth import ClaudeCodeAuthError, ClaudeCodeCredentials, load_credentials
 
         self._write_back = bool(getattr(config, "claude_code_write_credentials", True))
         raw_path = getattr(config, "claude_code_credentials_path", "") or ""
         self._creds_path = Path(raw_path).expanduser() if raw_path else None
         self._auth_retried = False
+        self._auth_error: str | None = None
 
         try:
             self._creds = load_credentials(
@@ -1815,7 +1816,11 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
                 path=self._creds_path,
             )
         except ClaudeCodeAuthError as e:
-            raise ValueError(str(e)) from e
+            self._auth_error = str(e)
+            self._creds = ClaudeCodeCredentials(access_token="", source="missing", path=self._creds_path)
+            log.warning("claude-code backend unavailable until credentials are configured: %s", e)
+            self._build_client()
+            return
 
         if self._creds.scopes and "user:inference" not in self._creds.scopes:
             raise ValueError(
@@ -1856,6 +1861,11 @@ class ClaudeCodeBackend(_AnthropicNativeBackend):
 
     def _prepare_request(self) -> None:
         """Refresh the access token when it is expired or close to it."""
+        if not self._creds.access_token:
+            raise RuntimeError(
+                self._auth_error
+                or "Claude Code credentials are not configured. Configure `CLAUDE_CODE_OAUTH_TOKEN` or run `claude setup-token`."
+            )
         if not self._creds.stale:
             return
         from .claude_code_auth import ClaudeCodeAuthError, ensure_fresh

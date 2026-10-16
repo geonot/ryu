@@ -185,11 +185,13 @@ task.
 }
 ```
 
-**Non-interactive runs default to `claude-opus-5`** on the `claude-code`
-backend. Unattended one-shot work — benchmarks, hooks, pipelines — is where a
-wrong answer costs more than a slow one, so the default is the strongest model
-rather than the cheapest. Interactive sessions keep whatever `~/.ryu/config.yml`
-says. Override per run with `-m`.
+**Non-interactive runs on the `claude-code` backend default to
+`claude-opus-5`.** Unattended one-shot work — benchmarks, hooks, pipelines — is
+where a wrong answer costs more than a slow one, so the default is the strongest
+model rather than the cheapest. Interactive sessions keep whatever
+`~/.ryu/config.yml` says. Override per run with `-m`. Note that on a fresh config
+the `venice` default package makes the backend `compat`, so this per-backend
+default does not fire — set `default_package: ""` or pass `-m` to reach it.
 
 The TUI defaults to **Opus** rather than the library default (Fable): it is the
 interactive, human-supervised surface, where reasoning quality dominates and
@@ -256,8 +258,9 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 
 | Key                       | Default         | Meaning                                                   |
 |---------------------------|-----------------|-----------------------------------------------------------|
-| `backend`                 | `claude-code`   | Which LLM backend to use                                  |
-| `model`                   | `claude-fable-5`| Model name/alias (Fable on a Claude Pro/Max subscription) |
+| `backend`                 | `claude-code`   | Which LLM backend to use (overridden by `default_package`) |
+| `model`                   | `claude-fable-5`| Model name/alias (overridden by `default_package`)       |
+| `default_package`         | `venice`        | Package applied on load — backend+provider+model+tool_set; `""` disables |
 | `max_tokens`              | `16000`         | Max output tokens per request                             |
 | `max_context_token_count` | `180000`        | Context-window budget before compaction/eviction kicks in |
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
@@ -301,11 +304,14 @@ The environment variables read per backend are:
   with per-provider key status
 - **Claude Code:** nothing to set — see below
 
-### Claude Code (Pro/Max subscription) — the default
+### Claude Code (Pro/Max subscription)
 
 The `claude-code` backend runs `ryu` on a Claude Pro/Max subscription instead of
 metered API credit, reusing the OAuth token the Claude Code CLI already holds.
-It is the **default backend**, with `claude-fable-5` as the default model:
+It was the historical default; the shipped default is now the `venice` package
+(backend `compat`), so this section applies once you opt in with
+`backend: claude-code` (plus `default_package: ""`) or `/backend claude-code`.
+Its default model is `claude-fable-5`:
 
 ```yaml
 backend: claude-code
@@ -344,7 +350,8 @@ everything at once with `/package <name>`. Built-ins:
 
 | Package | Backend | Model | Why |
 | --- | --- | --- | --- |
-| `fable` | `claude-code` | `claude-fable-5` | The default: Mythos-class Fable on Pro/Max subscription OAuth |
+| `venice` | `compat` | `deepseek-v4-1-flash` | **The default** (`default_package: venice`): one Venice key, no content filter, 1M-ctx DeepSeek V4.1 Flash on the `coding` surface |
+| `fable` | `claude-code` | `claude-fable-5` | Mythos-class Fable on Pro/Max subscription OAuth |
 | `fable-api` | `anthropic-aws` | `claude-fable-5` | Fable on metered API credit (workspace key) |
 | `opus` | `anthropic-aws` | `claude-opus-4-8` | The metered workhorse |
 | `claude-code` | `claude-code` | `claude-opus-5` | Subscription access on the cheaper Opus tier |
@@ -354,11 +361,14 @@ everything at once with `/package <name>`. Built-ins:
 | `fast` | `compat` | `llama-3.3-70b-versatile` | Groq: sub-second first token for cheap inner calls |
 | `local` | `compat` | `qwen2.5-coder:14b` | Ollama at 127.0.0.1:11434, zero cost |
 | `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover |
-| `sonnet` | `claude-code` | `claude-sonnet-4-6` | The active default; shell + file/multifile reads + writes (`base`) |
+| `sonnet` | `claude-code` | `claude-sonnet-4-6` | Shell + file/multifile reads + writes (`base`) |
 | `deepseek-flash` | `openrouter` | `deepseek/deepseek-v4-flash-0731` | Lean coder: `base` + search, memory, tasks, sequence (`kit`) |
 
 Define your own under `packages:` in `~/.ryu/config.yml` (same-name entries
-override the built-ins).
+override the built-ins). `default_package` names the package applied on load —
+`venice` by default. Because it is applied unconditionally in `Ryu.__init__`, it
+overrides an explicit `backend:`/`model:` in the config; set
+`default_package: ""` to start on the raw config values instead.
 
 ### Tool plugins
 
@@ -748,7 +758,7 @@ with per-provider key status.
 | `groq` | `fast` | Free tier, sub-second first token — right for ryu's cheap inner calls (`task_expand`, memory consolidation) |
 | `cerebras` | — | Free daily allowance, ~2000 tok/s output |
 | `nvidia` (NIM) | — | Free signup credits; Nemotron variants also appear on OpenRouter's free tier at up to 1M context |
-| `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `zai-org-glm-4.7` (198K ctx) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
+| `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `deepseek-v4-1-flash` (1M ctx, $0.30/$1.20) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
 | `ollama` / `lmstudio` / `vllm` | `local` | Zero marginal cost, zero egress. Realistic floor for ryu's full tool loop is a 14–32B coder model; below ~14B multi-tool turns degrade into malformed tool JSON |
 | OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx |
 

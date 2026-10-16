@@ -438,8 +438,49 @@ def test_venice_package_pairs_the_provider_with_a_coding_surface():
     pkg = DEFAULT_PACKAGES["venice"]
     assert pkg["backend"] == "compat"
     assert pkg["provider"] == "venice"
-    assert pkg["model"] == "zai-org-glm-4.7"
+    assert pkg["model"] == "deepseek-v4-1-flash"
     assert pkg.get("tool_set") == "coding"
+
+
+def test_venice_is_the_shipped_default_package():
+    """`venice` (deepseek-v4-1-flash) loads on every Ryu() unless overridden."""
+    from ryu_ai.config import DEFAULT_PACKAGES, Config
+
+    assert Config().default_package == "venice"
+    assert DEFAULT_PACKAGES["venice"]["model"] == "deepseek-v4-1-flash"
+
+
+def test_default_package_applies_on_construction(tmp_path, monkeypatch):
+    """A bare config must land on the venice package, not just hold its name.
+
+    Guards the wiring that makes `default_package` an actual default: Ryu()
+    applies the named package (backend/provider/model/tool_set), rather than
+    merely recording it for `/packages` to print.
+    """
+    import textwrap
+
+    from ryu_ai.core import Ryu
+
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        textwrap.dedent(
+            """
+            log_level: ERROR
+            compat_api_keys:
+              venice: VENICE_ADMIN_KEY_test
+            """
+        )
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
+
+    ryu = Ryu(allow_user_input=False)
+    assert ryu.active_package == "venice"
+    assert ryu.api.backend_name == "compat"
+    assert ryu.api.provider.name == "venice"
+    assert ryu.config.model == "deepseek-v4-1-flash"
+    assert ryu.config.tool_set == "coding"
 
 
 def test_deepseek_flash_package_wires_kit():
@@ -498,6 +539,7 @@ def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monk
             backend: compat
             model: kimi-k2-thinking
             provider: moonshot
+            default_package: ""
             compat_api_keys:
               moonshot: mk-test
               venice: VENICE_ADMIN_KEY_test
@@ -510,7 +552,7 @@ def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monk
     ryu = Ryu(allow_user_input=False)
     assert ryu.api.provider.name == "moonshot"
 
-    out = ryu._apply_package(Package(name="venice", model="zai-org-glm-4.7", provider="venice"))
+    out = ryu._apply_package(Package(name="venice", model="deepseek-v4-1-flash", provider="venice"))
     assert ryu.config.provider == "venice", out
     # The live client must be rebuilt, not merely the config label.
     assert ryu.api.provider.name == "venice", out

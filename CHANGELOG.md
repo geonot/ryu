@@ -1,4 +1,19 @@
 # Changelog
+- **[326]** (2026-10-16) defaults: `default_package: venice` + `deepseek-v4-1-flash` — a fresh Ryu() now lands on the Venice compat provider, not claude-code
+
+Changed `Config.default_package` from `""` to `"venice"`, the `venice` package
+model from `zai-org-glm-4.7` to `deepseek-v4-1-flash`, and the `venice` provider
+`default_model` to match (1M ctx, $0.30/$1.20, verified tool calling + reasoning;
+`v4.1-flash` alias added).
+
+Consequence, deliberate and documented: `default_package` is applied
+unconditionally in `Ryu.__init__`, so it now overrides an explicit
+`backend:`/`model:` in `~/.ryu/config.yml` (and the TUI's Opus preset) unless the
+user sets `default_package: ""`. That is the literal meaning of "default package
+on load", but it does trade away the old "explicit config always wins"
+precedence for backend/model. Tests pin both the package contents and that
+construction actually applies it (`test_default_package_applies_on_construction`).
+- **[325]** (2026-10-09 06:01) credits: new /credits slash command — live provider balances (venice billing/balance, openrouter /credits), registry-conformant handler, hermetic tests
 - **[324]** (2026-10-08 19:09) [324] redact: catch VENICE_ADMIN_KEY_ keys (the shape audit.log leaked)
 
 While setting VENICE_API_KEY per user request, found the live key in plaintext
