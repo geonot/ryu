@@ -1,4 +1,61 @@
 # Changelog
+- **[327]** (2026-10-20) review.md rewritten at v326 (was pinned at v305) — re-measured from source, artifacts, and live harness probes
+
+Full re-measurement at v326; no numbers carried forward from the v305 file.
+MEASURED: 19,874 LOC ryu_ai (was 18,657), 5,830 tui.py, 12,418 tests, 1,028
+tests passing in 93.9s, 47 tools, 6 backends, 374 commits (333 agent-stamped,
+109 authored by Ryu <ryu@local>), 6,954 audit records frozen at
+2026-10-20T08:37:54Z.
+
+THE AUDIT LOG IS LIVE, AND THAT IS THE LESSON: the record count moved
+6,855 -> 6,954 while this review was being written, because the review's own
+tool calls were appended to it. Every audit-derived figure is quoted from one
+frozen snapshot; a reader re-running any of these commands gets a different
+denominator. Fourth documented instance of a *live* measurement substrate
+being treated as a constant.
+
+NEW DEFECTS FOUND THIS PASS (four, two inside the telemetry layer itself):
+1. §3.11 HIGHEST SEVERITY — `_git_save` runs `git add --all` with no path
+   filter and no pre-commit secret scan, and `finish`/`upgrade` call it
+   autonomously (39 finish calls in the snapshot). The working tree held an
+   untracked file `cards` shaped exactly like payment-card data (PANs, expiry,
+   CVV), i.e. one `save` from being committed. Not committed; save/finish
+   deliberately NOT run, review.md staged by explicit path. `git log
+   --diff-filter=A` confirms no such file was ever committed — latent, not a
+   past breach. The v324 live-key incident was remediated with a regex for
+   that key shape; the mechanism that let a secret reach a committable
+   artifact was left intact.
+2. §3.1 — the self-modification gate is FAIL-OPEN. `_run_eval_guard` returns
+   "" (pass) on exception, and `run_evals` itself returns rc 0 when pytest or
+   tests/eval is missing. The guardrail silently disables exactly where it is
+   load-bearing. Also: it covers 7 of 1,028 tests (0.7%).
+3. §3.2 — `toolstats.CAPABILITIES["diff"]["tool"]` still names `diff_files`,
+   deleted at v303. `/stats` prints a live 100%-bypass row for a tool that
+   does not exist. No test asserts telemetry's named specialists are in the
+   registry — the 4th registry consumer is the only unpinned one.
+4. §3.3 — `default_package: venice` (v326) outranks explicit config.
+   Reproduced: config saying `backend: claude-code, model: opus` constructs as
+   compat/deepseek-v4-1-flash/venice. It also clobbers a narrowed tool surface
+   (explicit 2-tool config -> 26 tools, incl. finish/upgrade).
+
+ALSO CORRECTED IN MY OWN WORK: an early draft table claimed
+`str_replace_based_edittool` got no suggestion; verified false (it resolves
+correctly). The real split is that difflib handles character typos (5/6
+correct) and fails semantic aliases (`read`->`upgrade`, `grep`->`upgrade`,
+`cat`->`compact`, `edit`->`lint`), which is what models actually emit. Fixed
+before commit and the sharper finding recorded.
+
+UNRESOLVED, PRESENTED AS SUCH: §3.5. v294 claims a shipped redundant-cd fix;
+toolstats reports 65.7% redundant. My replication on the snapshot gives 53.0%
+all-time, but 63.5% tagged vs 47.5% untagged, because 2,760 of 4,222 bash
+records carry no session id. The log yields three different numbers depending
+only on which records are admitted. Did not pick a side; it needs the
+experiment in §6.
+
+UNCHANGED, THIRD CYCLE: `freebie` — 1,445 LOC of ranked free-model failover,
+`free_auto_failover` set by /free auto and asserted by 3 tests, read by nothing
+on the send path. Now cross-checked against the new §3.11 framing: the project
+gates code-breakage rigorously and gates secret-publication not at all.
 - **[326]** (2026-10-16) defaults: `default_package: venice` + `deepseek-v4-1-flash` — a fresh Ryu() now lands on the Venice compat provider, not claude-code
 
 Changed `Config.default_package` from `""` to `"venice"`, the `venice` package
