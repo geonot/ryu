@@ -779,7 +779,7 @@
       "properties": {
         "action": {
           "type": "string",
-          "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear'"
+          "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear' (deletes ALL memories; a backup file is written first)"
         },
         "key": {
           "type": "string",
@@ -807,10 +807,6 @@
         "confidence": {
           "type": "number",
           "description": "For 'set': confidence in [0,1]. Default 0.9."
-        },
-        "scope": {
-          "type": "string",
-          "description": "For 'clear': 'all' also wipes the store on disk. Default clears this session only."
         }
       },
       "required": [

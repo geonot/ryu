@@ -402,24 +402,33 @@ class TestMemoryStore:
         ms.delete("x")
         assert ms.get("x").endswith("not found.")
 
-    def test_clear_session_wipes_in_memory(self, tmp_path):
+    def test_clear_wipes_memory_and_disk_with_backup(self, tmp_path):
         from ryu_ai.memory import MemoryStore
 
         ms = MemoryStore(tmp_path)
         ms.set("a", "b")
-        ms.clear(scope="session")
-        assert ms.list_all() == "Memory is empty."
-        ms2 = MemoryStore(tmp_path)
-        assert ms2.entry("a") is not None
+        out = ms.clear()
+        assert "1 entry deleted" in out
+        assert len(ms) == 0
+        assert len(MemoryStore(tmp_path)) == 0, "clear must persist to disk"
+        backups = list(tmp_path.glob("memory.backup-*.json"))
+        assert len(backups) == 1 and '"a"' in backups[0].read_text()
 
-    def test_clear_all_wipes_disk(self, tmp_path):
+    def test_clear_empty_store(self, tmp_path):
         from ryu_ai.memory import MemoryStore
 
-        ms = MemoryStore(tmp_path)
-        ms.set("a", "b")
-        ms.clear(scope="all")
-        ms2 = MemoryStore(tmp_path)
-        assert ms2.list_all() == "Memory is empty."
+        assert MemoryStore(tmp_path).clear() == "Memory is already empty."
+
+    def test_slash_memory_clear(self, tmp_path):
+        from ryu_ai.core import Ryu
+        from ryu_ai.memory import MemoryStore
+
+        ryu = Ryu.__new__(Ryu)
+        ryu.memory = MemoryStore(tmp_path)
+        ryu.memory.set("x", "y")
+        assert "deleted" in ryu._cmd_memory("clear")
+        assert len(MemoryStore(tmp_path)) == 0
+
 
     def test_persistence_across_instances(self, tmp_path):
         from ryu_ai.memory import MemoryStore

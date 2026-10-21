@@ -2125,7 +2125,7 @@ class ToolExecutor:
             removed = mem.consolidate()
             return f"Consolidated memory: merged {removed} near-duplicate entr{'y' if removed == 1 else 'ies'}."
         if action == "clear":
-            return mem.clear(scope=inp.get("scope", "session"))
+            return mem.clear()
         if action in ("get", "list", "search"):
             return f"Error: '{action}' moved — use memory_list (key + summary) or memory_get (full data)."
         return f"Error: Unknown action {action!r}. Use 'set', 'delete', 'pin', 'unpin', 'consolidate', or 'clear'."

@@ -357,14 +357,29 @@ class MemoryStore:
         self._flush()
         return f"Memory key {key!r} {'pinned (listed first)' if pinned else 'unpinned'}."
 
-    def clear(self, scope: str = "session") -> str:
+    def clear(self) -> str:
+        """Delete every memory, in memory and on disk.
+
+        The previous file is first copied to ``memory.backup-<UTC ts>.json``
+        next to it, so an accidental clear is recoverable.
+        """
         count = len(self._entries)
+        if count == 0 and not self._path.exists():
+            return "Memory is already empty."
+        backup = None
+        if self._path.exists():
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = self._path.with_name(f"memory.backup-{ts}.json")
+            try:
+                backup.write_bytes(self._path.read_bytes())
+            except OSError:
+                log.debug("memory backup before clear failed", exc_info=True)
+                backup = None
         self._entries.clear()
         self._index_dirty = True
-        if scope == "all":
-            self._flush()
-            return f"Memory cleared ({count} entries removed from store and disk)."
-        return f"Memory cleared ({count} entries removed from in-memory store)."
+        self._flush()
+        note = f" Backup: {backup}" if backup else ""
+        return f"Memory cleared — {count} entr{'y' if count == 1 else 'ies'} deleted.{note}"
 
     # ── reads ──────────────────────────────────────────────────────────
     def get(self, key: str, *, record_access: bool = True) -> str:

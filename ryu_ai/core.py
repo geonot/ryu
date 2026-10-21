@@ -2519,7 +2519,7 @@ class Ryu:
                 return "Usage: /memory delete <key>"
             return self.memory.delete(rest)
         if sub == "clear":
-            return self.memory.clear(scope=rest or "session")
+            return self.memory.clear()
         if sub == "set":
             if "=" in rest:
                 k, _, v = rest.partition("=")

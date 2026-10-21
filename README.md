@@ -637,7 +637,7 @@ Three conventions hold everywhere:
 | `/advisory` | agent | Cross-agent steering blackboard (alias `/adv`) |
 | `/ensemble` | agent | Fan one prompt across N models and compare |
 | `/project` | project | Project identity and build/run/test commands |
-| `/memory` | project | Persistent memory — `list [query]` (key + summary), `get` (full data), `set`, `pin` |
+| `/memory` | project | Persistent memory — `list [query]` (key + summary), `get` (full data), `set`, `pin`, `clear` (deletes all, writes a backup first) |
 | `/cost` | project | Spend breakdown, burn rate, cheaper-alternative comparison |
 | `/credits` | project | Remaining balance on providers you hold keys for (Venice, OpenRouter) |
 | `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix |

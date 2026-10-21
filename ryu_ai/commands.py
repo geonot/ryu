@@ -406,7 +406,7 @@ COMMANDS: list[Command] = [
             Sub("pin", "List an entry first", "pin <key>"),
             Sub("unpin", "Remove the pin", "unpin <key>"),
             Sub("delete", "Remove an entry", "delete <key>", ("rm", "del")),
-            Sub("clear", "Wipe session (or `clear all` for persistent)", "clear [all]"),
+            Sub("clear", "Delete all memories (auto-backup written first)", "clear"),
         ),
         detail=(
             "Entries are typed (decision | pitfall | convention | glossary |\n"
