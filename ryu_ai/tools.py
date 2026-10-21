@@ -118,6 +118,8 @@ class ToolExecutor:
             "apply_patch": self._exec_apply_patch,
             "task_notes": self._exec_task_notes,
             "memory": self._exec_memory,
+            "memory_list": self._exec_memory_list,
+            "memory_get": self._exec_memory_get,
             "checkpoint": self._exec_checkpoint,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
             "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
@@ -267,6 +269,8 @@ class ToolExecutor:
             "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
             "task_notes": lambda i: f"task_notes: {i.get('action', '')} {i.get('task_id', '')}",
             "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
+            "memory_list": lambda i: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
+            "memory_get": lambda i: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
             "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
             "agent_create": lambda i: f"agent_create: {_trunc(i.get('name', ''), 40)}",
             "agent_dispatch": lambda i: (
@@ -2090,76 +2094,64 @@ class ToolExecutor:
         return f"Error: Unknown action {action!r}. Use 'add', 'list', or 'clear'."
 
     def _exec_memory(self, inp: dict) -> str:
+        """Write/manage memories. Reads go through memory_list / memory_get."""
         mem = self.agent.memory
         action = inp.get("action", "")
         key = inp.get("key", "")
-        value = inp.get("value")
-        scope = inp.get("scope", "persistent")
-        kind = inp.get("kind")
-        tags = inp.get("tags")
-        if isinstance(tags, str):
-            tags = [t.strip() for t in tags.split(",") if t.strip()]
-        confidence = inp.get("confidence")
-        try:
-            conf = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            conf = None
-
         if action == "set":
             if not key:
                 return "Error: key is required for 'set'"
-            if value is None:
-                return "Error: value is required for 'set'"
-            result = mem.set(
-                key,
-                str(value),
-                kind=kind,
-                tags=tags,
-                confidence=conf,
-            )
-            self.agent._build_system_prompt()
-            return result
-        elif action == "get":
+            data = inp.get("data")
+            if data is None:
+                data = inp.get("value")  # tolerate the pre-v3 argument name
+            if data is None or not str(data).strip():
+                return "Error: data is required for 'set'"
+            tags = inp.get("tags")
+            if isinstance(tags, str):
+                tags = [t.strip() for t in tags.split(",") if t.strip()]
+            confidence = inp.get("confidence")
+            try:
+                conf = float(confidence) if confidence is not None else None
+            except (TypeError, ValueError):
+                conf = None
+            return mem.set(key, str(data), summary=inp.get("summary"), kind=inp.get("kind"), tags=tags, confidence=conf)
+        if action in ("delete", "pin", "unpin"):
             if not key:
-                return "Error: key is required for 'get'"
-            return mem.get(key)
-        elif action == "search":
-            q = (value if value is not None else key) or inp.get("query", "")
-            if not q:
-                return "Error: provide a query (use 'value' or 'key') for 'search'"
-            return mem.search(str(q))
-        elif action == "pin":
-            if not key:
-                return "Error: key is required for 'pin'"
-            result = mem.pin(key, pinned=True)
-            self.agent._build_system_prompt()
-            return result
-        elif action == "unpin":
-            if not key:
-                return "Error: key is required for 'unpin'"
-            result = mem.pin(key, pinned=False)
-            self.agent._build_system_prompt()
-            return result
-        elif action == "consolidate":
+                return f"Error: key is required for '{action}'"
+            if action == "delete":
+                return mem.delete(key)
+            return mem.pin(key, pinned=(action == "pin"))
+        if action == "consolidate":
             removed = mem.consolidate()
-            self.agent._build_system_prompt()
             return f"Consolidated memory: merged {removed} near-duplicate entr{'y' if removed == 1 else 'ies'}."
-        elif action == "list":
-            return mem.list_all(kind=kind, tag=(tags[0] if tags else None))
-        elif action == "delete":
-            if not key:
-                return "Error: key is required for 'delete'"
-            result = mem.delete(key)
-            self.agent._build_system_prompt()
-            return result
-        elif action == "clear":
-            result = mem.clear(scope=scope)
-            self.agent._build_system_prompt()
-            return result
-        return (
-            f"Error: Unknown action {action!r}. Use 'set', 'get', 'search', 'pin', "
-            "'unpin', 'consolidate', 'list', 'delete', or 'clear'."
+        if action == "clear":
+            return mem.clear(scope=inp.get("scope", "session"))
+        if action in ("get", "list", "search"):
+            return f"Error: '{action}' moved — use memory_list (key + summary) or memory_get (full data)."
+        return f"Error: Unknown action {action!r}. Use 'set', 'delete', 'pin', 'unpin', 'consolidate', or 'clear'."
+
+    def _exec_memory_list(self, inp: dict) -> str:
+        limit = inp.get("limit")
+        try:
+            limit = int(limit) if limit not in (None, "") else None
+        except (TypeError, ValueError):
+            return "Error: limit must be an integer"
+        return self.agent.memory.index(
+            inp.get("query") or None,
+            kind=inp.get("kind") or None,
+            tag=inp.get("tag") or None,
+            limit=limit,
         )
+
+    def _exec_memory_get(self, inp: dict) -> str:
+        keys = inp.get("keys") or []
+        if isinstance(keys, str):
+            keys = [k.strip() for k in keys.split(",") if k.strip()]
+        if inp.get("key"):
+            keys = [inp["key"], *[k for k in keys if k != inp["key"]]]
+        if not keys:
+            return "Error: provide 'key' or 'keys'"
+        return self.agent.memory.get_many(keys)
 
     def _exec_checkpoint(self, inp: dict) -> str:
         import json as _json

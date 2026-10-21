@@ -1813,9 +1813,6 @@ class Ryu:
             f"  hard limit        {cfg.max_context_token_count:,}",
             f"  compaction budget {cfg.max_compaction_token_count:,}",
             "",
-            "Injection budgets",
-            f"  memory            {cfg.memory_inject_token_budget:,} tok / {cfg.memory_inject_max_entries} entries max",
-            "",
             "Prompt cache",
             f"  enabled           {'yes' if cfg.prompt_cache else 'no'}",
         ]
@@ -2502,50 +2499,40 @@ class Ryu:
         return "\n".join(lines)
 
     def _cmd_memory(self, arg: str) -> str:
-        """/memory [list | set key=value | get key | delete key | clear]"""
+        """/memory [list [query] | get key | set key=data | pin/unpin key | delete key | clear]"""
         parts = arg.strip().split(None, 1)
         sub = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
 
-        if sub in ("", "list", "ls"):
-            return self.memory.list_all()
+        if sub in ("", "list", "ls", "search", "find"):
+            return self.memory.index(rest or None)
         if sub == "get":
             if not rest:
                 return "Usage: /memory get <key>"
             return self.memory.get(rest)
-        if sub in ("search", "find"):
-            if not rest:
-                return "Usage: /memory search <query>"
-            return self.memory.search(rest)
         if sub in ("pin", "unpin"):
             if not rest:
                 return f"Usage: /memory {sub} <key>"
-            result = self.memory.pin(rest, pinned=(sub == "pin"))
-            self._build_system_prompt()
-            return result
+            return self.memory.pin(rest, pinned=(sub == "pin"))
         if sub in ("delete", "rm", "del"):
             if not rest:
                 return "Usage: /memory delete <key>"
-            result = self.memory.delete(rest)
-            self._build_system_prompt()
-            return result
+            return self.memory.delete(rest)
         if sub == "clear":
-            result = self.memory.clear(scope=rest or "session")
-            self._build_system_prompt()
-            return result
+            return self.memory.clear(scope=rest or "session")
         if sub == "set":
             if "=" in rest:
                 k, _, v = rest.partition("=")
-                key, value = k.strip(), v.strip()
+                key, data = k.strip(), v.strip()
             else:
                 kv = rest.split(None, 1)
                 if len(kv) < 2:
-                    return "Usage: /memory set key=value"
-                key, value = kv[0], kv[1]
-            result = self.memory.set(key, value)
-            self._build_system_prompt()
-            return result
-        return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, delete, clear"
+                    return "Usage: /memory set key=data"
+                key, data = kv[0], kv[1]
+            if not key or not data:
+                return "Usage: /memory set key=data"
+            return self.memory.set(key, data)
+        return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, pin, unpin, delete, clear"
 
     def _cmd_reload(self, arg: str = "") -> str:
         """Reinstall ryu from source then exec-replace the current process."""
@@ -2782,8 +2769,9 @@ class Ryu:
         provider reuse it on every subsequent request.
 
         The *volatile tail* holds the handful of things that legitimately
-        change every turn — the live context-usage snapshot, the
-        relevance-gated memory digest, and cross-agent advisories. It is
+        change every turn — the live context-usage snapshot and cross-agent
+        advisories. Memories are never injected; the agent fetches them with
+        ``memory_list`` / ``memory_get``. It is
         small and deliberately placed *after* the cache breakpoint so it
         never invalidates the cached body.
         """
@@ -2817,18 +2805,13 @@ class Ryu:
         tail_parts: list[str] = []
 
         ctx_tokens = self.api.count_tokens_estimate(self.messages)
-        tail_parts.append(f"## Live Status\n- Current context token count: ~{ctx_tokens}")
-
-        query_text = self._recent_context_query()
-        budget = getattr(self.config, "memory_inject_token_budget", 0) or 700
-        max_entries = getattr(self.config, "memory_inject_max_entries", 0) or 24
-        memory_section = self.memory.build_prompt_section(
-            query_text,
-            token_budget=budget,
-            max_entries=max_entries,
-        )
-        if memory_section:
-            tail_parts.append(memory_section)
+        window = self.config.max_context_token_count
+        pct = f" ({ctx_tokens / window:.0%} of {window:,})" if window else ""
+        status = f"## Live Status\n- Current context token count: ~{ctx_tokens:,}{pct}"
+        n_mem = len(self.memory) if getattr(self, "memory", None) is not None else 0
+        if n_mem:
+            status += f"\n- Memories stored: {n_mem} (memory_list to browse, memory_get to read)"
+        tail_parts.append(status)
 
         orch = getattr(self, "orchestrator", None)
         if orch is not None:
@@ -2873,8 +2856,7 @@ class Ryu:
     def messages_with_status(self) -> list[dict[str, Any]]:
         """``self.messages`` with the per-turn status tail appended.
 
-        The tail (live token count, relevance-gated memory digest, cross-agent
-        advisories) legitimately changes every turn. Kept in ``system`` it sat
+        The tail (live token count, cross-agent advisories) legitimately changes every turn. Kept in ``system`` it sat
         *inside* the cached prefix and forced a ~2,300-token cache re-write on
         every single request (measured; see ``_build_system_blocks``). Appended
         here instead it lands after the moving message-tail breakpoint, so the
@@ -2906,27 +2888,6 @@ class Ryu:
                 STATUS_MESSAGE_KEY: True,
             },
         ]
-
-    def _recent_context_query(self, window: int = 6) -> str:
-        """Derive a relevance query from the recent working context.
-
-        Concatenates the text of the last *window* conversation messages plus
-        the focused/active task title (if any) so memory retrieval is steered
-        by what the agent is doing right now rather than the whole history.
-        """
-        chunks: list[str] = []
-        for msg in self.messages[-window:]:
-            content = msg.get("content", [])
-            if isinstance(content, str):
-                chunks.append(content)
-            elif isinstance(content, list):
-                for b in content:
-                    if isinstance(b, dict) and b.get("type") == "text":
-                        chunks.append(b.get("text", ""))
-        task_title = getattr(self, "_focus_task_title", "") or ""
-        if task_title:
-            chunks.append(task_title)
-        return " ".join(chunks)[-4000:]
 
     def _build_project_commands_section(self) -> str:
         """Build a compact project identity + commands section for the system prompt."""
@@ -3248,7 +3209,8 @@ class Ryu:
 
         try:
             self.memory.capture(
-                summary[:2000],
+                summary,
+                summary=f"Compaction summary {ts}: " + summary.strip().splitlines()[0][:110] if summary.strip() else None,
                 kind="summary",
                 tags=["compaction"],
                 source="compaction",

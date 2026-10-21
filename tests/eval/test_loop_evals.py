@@ -119,13 +119,14 @@ def test_eval_memory_roundtrip(eval_ryu):
                     "m1",
                     action="set",
                     key="eval_probe",
-                    value="the capital of eval-land is regression",
+                    summary="eval-land capital fact",
+                    data="the capital of eval-land is regression",
                     kind="fact",
                     tags=["eval"],
                 ),
             ),
-            assistant_turn(tool_use("memory", "m2", action="get", key="eval_probe")),
-            assistant_turn(tool_use("memory", "m3", action="search", value="eval-land capital")),
+            assistant_turn(tool_use("memory_get", "m2", key="eval_probe")),
+            assistant_turn(tool_use("memory_list", "m3", query="eval-land capital")),
             end_turn("memory verified"),
         ]
     )

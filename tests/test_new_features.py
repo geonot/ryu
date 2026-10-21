@@ -430,57 +430,70 @@ class TestMemoryStore:
         result = ms2.get("persistent_key")
         assert "persistent_value" in result
 
-    def test_prompt_section_empty_when_no_entries(self, tmp_path):
+    def test_index_empty(self, tmp_path):
         from ryu_ai.memory import MemoryStore
 
-        ms = MemoryStore(tmp_path)
-        assert ms.build_prompt_section() == ""
-
-    def test_prompt_section_contains_entries(self, tmp_path):
-        from ryu_ai.memory import MemoryStore
-
-        ms = MemoryStore(tmp_path)
-        ms.set("style", "concise Python")
-        section = ms.build_prompt_section()
-        assert "## Memory" in section
-        assert "style" in section
-        assert "concise Python" in section
+        assert MemoryStore(tmp_path).index() == "Memory is empty."
 
 
 class TestMemoryTool:
-    def test_set_and_get_via_tool(self, tmp_path):
+    def test_set_then_get_via_tools(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        out = te._exec_memory({"action": "set", "key": "foo", "summary": "foo summary", "data": "bar body"})
+        assert not out.startswith("Error")
+        got = te._exec_memory_get({"key": "foo"})
+        assert "bar body" in got and "foo summary" in got
+
+    def test_legacy_value_argument_still_accepted(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         te._exec_memory({"action": "set", "key": "foo", "value": "bar"})
-        result = te._exec_memory({"action": "get", "key": "foo"})
-        assert "bar" in result
+        assert "bar" in te._exec_memory_get({"key": "foo"})
 
-    def test_list_via_tool(self, tmp_path):
+    def test_list_shows_key_and_summary_only(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        te._exec_memory({"action": "set", "key": "a", "value": "1"})
-        result = te._exec_memory({"action": "list"})
-        assert "a" in result
+        te._exec_memory({"action": "set", "key": "a", "summary": "sum-a", "data": "BODY-A"})
+        out = te._exec_memory_list({})
+        assert "a — sum-a" in out and "BODY-A" not in out
+
+    def test_list_query_and_limit(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        te._exec_memory({"action": "set", "key": "pod", "data": "podman grading"})
+        te._exec_memory({"action": "set", "key": "tui", "data": "textual widgets"})
+        out = te._exec_memory_list({"query": "podman", "limit": 5})
+        assert "pod —" in out and "tui —" not in out
+        assert te._exec_memory_list({"limit": "x"}).startswith("Error")
+
+    def test_get_many_keys(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        te._exec_memory({"action": "set", "key": "a", "data": "alpha"})
+        te._exec_memory({"action": "set", "key": "b", "data": "beta"})
+        out = te._exec_memory_get({"keys": ["a", "b"]})
+        assert "alpha" in out and "beta" in out
+        assert te._exec_memory_get({}).startswith("Error")
 
     def test_delete_via_tool(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        te._exec_memory({"action": "set", "key": "z", "value": "99"})
+        te._exec_memory({"action": "set", "key": "z", "data": "99"})
         te._exec_memory({"action": "delete", "key": "z"})
-        result = te._exec_memory({"action": "get", "key": "z"})
-        assert "not found" in result
+        assert "not found" in te._exec_memory_get({"key": "z"})
+
+    def test_old_read_actions_point_to_new_tools(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        for action in ("get", "list", "search"):
+            out = te._exec_memory({"action": action, "key": "x"})
+            assert out.startswith("Error") and "memory_get" in out
 
     def test_set_missing_key_is_error(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        result = te._exec_memory({"action": "set", "value": "oops"})
-        assert result.startswith("Error")
+        assert te._exec_memory({"action": "set", "data": "oops"}).startswith("Error")
 
-    def test_set_missing_value_is_error(self, tmp_path):
+    def test_set_missing_data_is_error(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        result = te._exec_memory({"action": "set", "key": "k"})
-        assert result.startswith("Error")
+        assert te._exec_memory({"action": "set", "key": "k"}).startswith("Error")
 
     def test_unknown_action_is_error(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        result = te._exec_memory({"action": "fly"})
-        assert result.startswith("Error")
+        assert te._exec_memory({"action": "fly"}).startswith("Error")
 
 
 class TestCheckpoint:

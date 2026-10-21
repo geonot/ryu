@@ -193,7 +193,7 @@ def test_kit_slots_between_min_and_coding():
     c = toolsets.expand(toolsets.CODING)
     m = toolsets.expand(toolsets.MINIMAL)
     assert m < k < c
-    assert k - m == {"memory", "sequence",
+    assert k - m == {"memory", "memory_list", "memory_get", "sequence",
                      "task_create", "task_list", "task_get", "task_update", "task_complete"}
 
 

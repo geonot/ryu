@@ -1,43 +1,27 @@
-"""Knowledge-dense, context-lean persistent memory for the Ryu agent.
+"""Persistent, on-demand memory for the Ryu agent.
 
-Design goals
-------------
-*Maximize retrievable knowledge while minimizing resident (in-context) tokens.*
+Model
+-----
+Every memory has three parts:
 
-The store decouples **storage** (unbounded, structured, on disk) from the
-**working set** (a tiny, relevance-ranked slice injected into the system
-prompt each turn).  This lets the agent accumulate thousands of memories yet
-spend only a few hundred tokens of context on the ones that matter *right now*.
+* ``key``     — stable identifier
+* ``summary`` — one line (<= 160 chars) saying what the memory is about
+* ``data``    — the full content, unbounded
 
-Techniques
-----------
-1. **Structured, typed entries.**  Each memory carries a ``kind``
-   (fact / decision / convention / pitfall / glossary / preference / todo),
-   free-form ``tags``, a ``confidence`` in [0, 1], a ``source``, and access
-   statistics.  High-reuse kinds (decisions, pitfalls, conventions) are
-   weighted above transient facts.
+Nothing is injected into the prompt. The agent browses ``key + summary``
+with ``memory_list`` (optionally relevance-ranked by a query) and pulls the
+full ``data`` with ``memory_get`` only when it needs it. This keeps resident
+context at zero while making every memory discoverable, and avoids the old
+failure mode of truncated bodies being shown every turn.
 
-2. **Salience scoring.**  A deterministic blend of kind-weight, recency decay,
-   access frequency (LFU), and an explicit pin boost ranks entries for
-   eviction-free prioritization.
+Entries also carry ``kind``, ``tags``, ``confidence``, ``pinned`` and access
+stats; these drive ordering in ``memory_list`` (salience) and ranking for
+queries (TF-IDF relevance blended with salience).
 
-3. **Dependency-free TF-IDF retrieval.**  A small in-process inverted index
-   scores entries against the current working context (a sliding window of
-   recent conversation text + active task).  This yields RAG-quality recall
-   with zero network calls and full determinism.
-
-4. **Token-budgeted injection.**  ``build_prompt_section`` fills a *token
-   budget* (not a fixed entry count) with the most salient + relevant
-   entries, always including pinned items and high-confidence
-   decisions/pitfalls.  Everything else stays on disk, recalled on demand via
-   ``search``.
-
-5. **Consolidation.**  Near-duplicate entries are merged; this is the hook
-   generative consolidation (distilling evicted/compacted context into durable
-   memories) writes through.
-
-Entries are stored in ``.ryu/memory.json``.  The loader is backward compatible
-with the previous flat ``{key: {value, ts}}`` schema.
+Stored in ``.ryu/memory.json`` (envelope version 3). Older files — v2
+``value`` entries and the legacy flat ``{key: {value, ts}}`` schema — load
+transparently; missing summaries are derived from the first line of data and
+written back on load.
 """
 
 from __future__ import annotations
@@ -70,10 +54,7 @@ _RECENCY_HALFLIFE_DAYS = 14.0
 _FREQ_WEIGHT = 0.25
 _PIN_BOOST = 0.50
 
-_DEFAULT_INJECT_TOKEN_BUDGET = 700
-_DEFAULT_INJECT_MAX_ENTRIES = 24
-_CHARS_PER_TOKEN = 4
-_RELEVANCE_FLOOR = 1e-6
+_SUMMARY_MAX = 160
 
 _VALID_KINDS = set(_KIND_WEIGHT)
 
@@ -127,12 +108,37 @@ def _content_tokens(text: str) -> list[str]:
     return [_stem(t) for t in _tokenize(text) if t not in _STOPWORDS]
 
 
+def derive_summary(data: str, limit: int = _SUMMARY_MAX) -> str:
+    """First non-empty line of *data*, cut at a word boundary to *limit*."""
+    for line in data.splitlines():
+        line = line.strip().lstrip("#").strip()
+        if line:
+            break
+    else:
+        return ""
+    line = re.sub(r"\s+", " ", line)
+    if len(line) <= limit:
+        return line
+    cut = line[: limit - 1].rsplit(" ", 1)[0] or line[: limit - 1]
+    return cut.rstrip(" ,;:-—") + "…"
+
+
+def _clean_summary(summary: str | None, data: str) -> str:
+    s = re.sub(r"\s+", " ", (summary or "").strip())
+    if not s:
+        return derive_summary(data)
+    if len(s) > _SUMMARY_MAX:
+        s = s[: _SUMMARY_MAX - 1].rstrip() + "…"
+    return s
+
+
 @dataclass
 class MemoryEntry:
-    """A single structured memory."""
+    """A single structured memory: key + one-line summary + full data."""
 
     key: str
-    value: str
+    summary: str
+    data: str
     kind: str = _DEFAULT_KIND
     tags: list[str] = field(default_factory=list)
     confidence: float = 0.9
@@ -162,9 +168,11 @@ class MemoryEntry:
         except (TypeError, ValueError):
             access_count = 0
         ts_created = data.get("ts_created") or data.get("ts") or _now_iso()
+        body = str(data["data"] if "data" in data else data.get("value", ""))
         return cls(
             key=key,
-            value=str(data.get("value", "")),
+            summary=_clean_summary(data.get("summary"), body),
+            data=body,
             kind=kind,
             tags=[str(t) for t in tags],
             confidence=max(0.0, min(1.0, confidence)),
@@ -186,17 +194,13 @@ class MemoryEntry:
         return max(0.0, (now - created).total_seconds() / 86400.0)
 
     def search_text(self) -> str:
-        return f"{self.key} {self.value} {' '.join(self.tags)} {self.kind}"
+        # Summary and key are weighted by repetition: they are the curated,
+        # high-signal part of the entry.
+        return f"{self.key} {self.key} {self.summary} {self.summary} {self.data} {' '.join(self.tags)} {self.kind}"
 
 
 class MemoryStore:
-    """Tiered, salience-ranked, relevance-retrievable memory.
-
-    Public surface kept backward compatible with the previous version
-    (``set``/``get``/``list_all``/``delete``/``clear``/``build_prompt_section``)
-    while adding structured kinds, tags, relevance search, and token-budgeted
-    injection.
-    """
+    """On-demand memory: browse key+summary, fetch full data by key."""
 
     def __init__(self, data_root: Path) -> None:
         self._path = data_root / "memory.json"
@@ -205,6 +209,7 @@ class MemoryStore:
         self._index_dirty = True
         self._load()
 
+    # ── persistence ────────────────────────────────────────────────────
     def _load(self) -> None:
         if not self._path.exists():
             return
@@ -216,23 +221,29 @@ class MemoryStore:
         if not isinstance(raw, dict):
             return
         items = raw.get("entries") if "entries" in raw and isinstance(raw["entries"], dict) else raw
+        needs_migration = raw.get("version") != 3
         for key, data in items.items():
             if not isinstance(data, dict):
                 data = {"value": str(data)}
+            if "summary" not in data or "data" not in data:
+                needs_migration = True
             self._entries[key] = MemoryEntry.from_dict(key, data)
         self._index_dirty = True
+        if needs_migration and self._entries:
+            self._flush()
 
     def _flush(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "version": 2,
+                "version": 3,
                 "entries": {k: e.to_dict() for k, e in self._entries.items()},
             }
             self._path.write_text(json.dumps(payload, indent=2))
         except OSError:
             log.debug("Failed to persist memory store", exc_info=True)
 
+    # ── ranking ────────────────────────────────────────────────────────
     def _rebuild_index(self) -> None:
         index: dict[str, dict[str, int]] = {}
         for key, entry in self._entries.items():
@@ -247,12 +258,7 @@ class MemoryStore:
             self._rebuild_index()
 
     def _relevance_scores(self, query: str) -> dict[str, float]:
-        """TF-IDF cosine-ish relevance of every entry to *query*.
-
-        Uses smoothed IDF over the entry corpus and length-normalizes by the
-        number of matched query terms so longer entries are not unfairly
-        favored.  Returns ``{key: score}`` (only entries with score > 0).
-        """
+        """TF-IDF relevance of every entry to *query* (only scores > 0)."""
         if not self._entries:
             return {}
         self._ensure_index()
@@ -261,51 +267,65 @@ class MemoryStore:
             return {}
         n_docs = len(self._entries)
         scores: dict[str, float] = {}
-        q_counts = Counter(q_tokens)
-        for tok, qtf in q_counts.items():
+        for tok, qtf in Counter(q_tokens).items():
             postings = self._index.get(tok)
             if not postings:
                 continue
-            df = len(postings)
-            idf = math.log((n_docs + 1) / (df + 0.5)) + 1.0
+            idf = math.log((n_docs + 1) / (len(postings) + 0.5)) + 1.0
             qw = (1.0 + math.log(qtf)) * idf
             for key, tf in postings.items():
-                dw = (1.0 + math.log(tf)) * idf
-                scores[key] = scores.get(key, 0.0) + qw * dw
+                scores[key] = scores.get(key, 0.0) + qw * (1.0 + math.log(tf)) * idf
         return scores
 
     def _salience(self, entry: MemoryEntry, now: datetime | None = None) -> float:
         """Time-/usage-aware base importance independent of any query."""
         now = now or datetime.now(timezone.utc)
         kind_w = _KIND_WEIGHT.get(entry.kind, _KIND_WEIGHT[_DEFAULT_KIND])
-        age = entry.age_days(now)
-        recency = math.pow(0.5, age / _RECENCY_HALFLIFE_DAYS)
+        recency = math.pow(0.5, entry.age_days(now) / _RECENCY_HALFLIFE_DAYS)
         freq = _FREQ_WEIGHT * math.log1p(entry.access_count)
-        base = kind_w * (0.55 + 0.45 * recency) * (0.5 + 0.5 * entry.confidence)
-        score = base + freq
+        score = kind_w * (0.55 + 0.45 * recency) * (0.5 + 0.5 * entry.confidence) + freq
         if entry.pinned:
             score += _PIN_BOOST
         return score
 
+    def _touch(self, entries: Iterable[MemoryEntry]) -> None:
+        touched = False
+        for e in entries:
+            e.access_count += 1
+            e.ts_accessed = _now_iso()
+            touched = True
+        if touched:
+            self._flush()
+
+    # ── writes ─────────────────────────────────────────────────────────
     def set(
         self,
         key: str,
-        value: str,
+        data: str,
         *,
+        summary: str | None = None,
         kind: str | None = None,
         tags: Iterable[str] | None = None,
         confidence: float | None = None,
         source: str | None = None,
         pinned: bool | None = None,
     ) -> str:
-        """Create or update an entry. Unspecified fields preserve prior values."""
+        """Create or update an entry. Unspecified fields preserve prior values.
+
+        On update with new *data* but no *summary*, the previous summary is
+        kept only if the data is unchanged; otherwise it is re-derived so the
+        summary never describes stale content.
+        """
         existing = self._entries.get(key)
         norm_kind = (kind or (existing.kind if existing else _DEFAULT_KIND)).lower()
         if norm_kind not in _VALID_KINDS:
             norm_kind = _DEFAULT_KIND
+        if summary is None and existing is not None and existing.data == data:
+            summary = existing.summary
         entry = MemoryEntry(
             key=key,
-            value=value,
+            summary=_clean_summary(summary, data),
+            data=data,
             kind=norm_kind,
             tags=list(tags) if tags is not None else (existing.tags if existing else []),
             confidence=(confidence if confidence is not None else (existing.confidence if existing else 0.9)),
@@ -318,102 +338,8 @@ class MemoryStore:
         self._entries[key] = entry
         self._index_dirty = True
         self._flush()
-        preview = value[:60] + ("…" if len(value) > 60 else "")
-        tag_str = f" tags={list(entry.tags)}" if entry.tags else ""
-        return f"Memory set [{entry.kind}]: {key!r} = {preview!r}{tag_str}"
-
-    def get(self, key: str, *, record_access: bool = True) -> str:
-        entry = self._entries.get(key)
-        if entry is None:
-            hits = self.search(key, limit=3, record_access=False, _as_text=False)
-            if hits:
-                sugg = ", ".join(k for k, _ in hits)
-                return f"Memory key {key!r} not found. Did you mean: {sugg}? (use memory search)"
-            return f"Memory key {key!r} not found."
-        if record_access:
-            entry.access_count += 1
-            entry.ts_accessed = _now_iso()
-            self._flush()
-        meta = f"[{entry.kind}"
-        if entry.tags:
-            meta += f", tags={list(entry.tags)}"
-        meta += f", conf={entry.confidence:.2f}]"
-        return f"{key} {meta}: {entry.value}  (set {entry.ts_created}, used {entry.access_count}x)"
-
-    def search(
-        self,
-        query: str,
-        *,
-        limit: int = 8,
-        record_access: bool = True,
-        _as_text: bool = True,
-    ) -> Any:
-        """Relevance + salience ranked recall over *all* stored memories.
-
-        Combined score = relevance (TF-IDF) blended with salience so that a
-        weakly-matching but high-value decision can still surface above a
-        strongly-matching trivial fact.
-        """
-        rel = self._relevance_scores(query)
-        now = datetime.now(timezone.utc)
-        ranked: list[tuple[str, float]] = []
-        if rel:
-            max_rel = max(rel.values()) or 1.0
-            for key, r in rel.items():
-                entry = self._entries[key]
-                norm_rel = r / max_rel
-                combined = 0.7 * norm_rel + 0.3 * min(1.0, self._salience(entry, now))
-                ranked.append((key, combined))
-        ranked.sort(key=lambda x: x[1], reverse=True)
-        ranked = ranked[:limit]
-
-        if record_access:
-            for key, _ in ranked:
-                e = self._entries[key]
-                e.access_count += 1
-                e.ts_accessed = _now_iso()
-            if ranked:
-                self._flush()
-
-        if not _as_text:
-            return ranked
-        if not ranked:
-            return f"No memories matching {query!r}."
-        lines = [f"Memory search {query!r} ({len(ranked)} hits):"]
-        for key, score in ranked:
-            e = self._entries[key]
-            val = e.value if len(e.value) <= 140 else e.value[:140] + "…"
-            lines.append(f"  [{e.kind}|{score:.2f}] {key}: {val}")
-        return "\n".join(lines)
-
-    def list_all(self, *, kind: str | None = None, tag: str | None = None) -> str:
-        entries = self._filtered(kind=kind, tag=tag)
-        if not entries:
-            scope = ""
-            if kind:
-                scope = f" of kind {kind!r}"
-            elif tag:
-                scope = f" tagged {tag!r}"
-            return f"Memory is empty{scope}."
-        now = datetime.now(timezone.utc)
-        ranked = sorted(entries, key=lambda e: self._salience(e, now), reverse=True)
-        lines = [f"Memory ({len(ranked)} entries, ranked by salience):"]
-        for e in ranked:
-            preview = e.value if len(e.value) <= 80 else e.value[:80] + "…"
-            pin = "📌 " if e.pinned else ""
-            tag_str = f" #{','.join(e.tags)}" if e.tags else ""
-            lines.append(f"  {pin}[{e.kind}] {e.key}: {preview}{tag_str}")
-        return "\n".join(lines)
-
-    def _filtered(self, *, kind: str | None = None, tag: str | None = None) -> list[MemoryEntry]:
-        out = list(self._entries.values())
-        if kind:
-            k = kind.lower()
-            out = [e for e in out if e.kind == k]
-        if tag:
-            t = tag.lower()
-            out = [e for e in out if any(t == x.lower() for x in e.tags)]
-        return out
+        verb = "updated" if existing else "saved"
+        return f"Memory {verb} [{entry.kind}] {key}: {entry.summary}  ({len(data):,} chars)"
 
     def delete(self, key: str) -> str:
         if key not in self._entries:
@@ -429,7 +355,7 @@ class MemoryStore:
             return f"Memory key {key!r} not found."
         entry.pinned = pinned
         self._flush()
-        return f"Memory key {key!r} {'pinned' if pinned else 'unpinned'}."
+        return f"Memory key {key!r} {'pinned (listed first)' if pinned else 'unpinned'}."
 
     def clear(self, scope: str = "session") -> str:
         count = len(self._entries)
@@ -440,15 +366,113 @@ class MemoryStore:
             return f"Memory cleared ({count} entries removed from store and disk)."
         return f"Memory cleared ({count} entries removed from in-memory store)."
 
+    # ── reads ──────────────────────────────────────────────────────────
+    def get(self, key: str, *, record_access: bool = True) -> str:
+        """Full record for *key*: summary, metadata, and complete data."""
+        entry = self._entries.get(key)
+        if entry is None:
+            hits = self.rank(key, limit=3)
+            if hits:
+                sugg = ", ".join(e.key for e in hits)
+                return f"Memory key {key!r} not found. Did you mean: {sugg}?"
+            return f"Memory key {key!r} not found."
+        if record_access:
+            self._touch([entry])
+        meta = [entry.kind, f"conf={entry.confidence:.2f}"]
+        if entry.pinned:
+            meta.append("pinned")
+        if entry.tags:
+            meta.append("tags=" + ",".join(entry.tags))
+        meta.append(f"created {entry.ts_created[:10]}")
+        meta.append(f"used {entry.access_count}x")
+        return f"## {key}\nsummary: {entry.summary}\nmeta: {' | '.join(meta)}\n\n{entry.data}"
+
+    def get_many(self, keys: Iterable[str]) -> str:
+        return "\n\n---\n\n".join(self.get(k) for k in keys)
+
+    def rank(
+        self,
+        query: str | None = None,
+        *,
+        kind: str | None = None,
+        tag: str | None = None,
+        limit: int | None = None,
+    ) -> list[MemoryEntry]:
+        """Filtered entries ordered by salience, or by relevance+salience when
+        *query* is given (non-matching entries are dropped in that case)."""
+        entries = self._filtered(kind=kind, tag=tag)
+        now = datetime.now(timezone.utc)
+        if query:
+            rel = self._relevance_scores(query)
+            if not rel:
+                return []
+            max_rel = max(rel.values()) or 1.0
+            scored = [
+                (0.7 * rel[e.key] / max_rel + 0.3 * min(1.0, self._salience(e, now)), e)
+                for e in entries
+                if e.key in rel
+            ]
+        else:
+            # Pinned entries always lead the unqueried index, regardless of score.
+            scored = [((1 if e.pinned else 0, self._salience(e, now)), e) for e in entries]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        out = [e for _, e in scored]
+        return out[:limit] if limit else out
+
+    def index(
+        self,
+        query: str | None = None,
+        *,
+        kind: str | None = None,
+        tag: str | None = None,
+        limit: int | None = None,
+    ) -> str:
+        """``key — summary`` lines for browsing. Never includes data."""
+        total = len(self._entries)
+        hits = self.rank(query, kind=kind, tag=tag, limit=limit)
+        scope = []
+        if query:
+            scope.append(f"query {query!r}")
+        if kind:
+            scope.append(f"kind={kind}")
+        if tag:
+            scope.append(f"tag={tag}")
+        scope_s = f" matching {', '.join(scope)}" if scope else ""
+        if not hits:
+            return f"No memories{scope_s} ({total} stored)." if total else "Memory is empty."
+        lines = [f"Memory index — {len(hits)} of {total}{scope_s}. Fetch full data with memory_get."]
+        for e in hits:
+            pin = "📌 " if e.pinned else ""
+            tag_s = f"  #{','.join(e.tags)}" if e.tags else ""
+            lines.append(f"- {pin}[{e.kind}] {e.key} — {e.summary}{tag_s}")
+        return "\n".join(lines)
+
+    # Back-compat aliases for callers that predate the index/get split.
+    def list_all(self, *, kind: str | None = None, tag: str | None = None) -> str:
+        return self.index(kind=kind, tag=tag)
+
+    def search(self, query: str, *, limit: int = 8) -> str:
+        return self.index(query, limit=limit)
+
+    def _filtered(self, *, kind: str | None = None, tag: str | None = None) -> list[MemoryEntry]:
+        out = list(self._entries.values())
+        if kind:
+            k = kind.lower()
+            out = [e for e in out if e.kind == k]
+        if tag:
+            t = tag.lower()
+            out = [e for e in out if any(t == x.lower() for x in e.tags)]
+        return out
+
+    # ── maintenance ────────────────────────────────────────────────────
     def consolidate(self, *, similarity: float = 0.85) -> int:
         """Merge near-duplicate entries (Jaccard over content tokens).
 
         Keeps the higher-confidence / more-accessed entry, unions tags, and
-        bumps access_count. Returns the number of entries removed.
+        sums access counts. Returns the number of entries removed.
         """
         keys = list(self._entries)
-        token_sets = {k: set(_content_tokens(self._entries[k].search_text())) for k in keys}
-        removed = 0
+        token_sets = {k: set(_content_tokens(self._entries[k].data + " " + self._entries[k].summary)) for k in keys}
         dropped: set[str] = set()
         for i, ka in enumerate(keys):
             if ka in dropped:
@@ -457,10 +481,7 @@ class MemoryStore:
                 if kb in dropped:
                     continue
                 sa, sb = token_sets[ka], token_sets[kb]
-                if not sa or not sb:
-                    continue
-                jac = len(sa & sb) / len(sa | sb)
-                if jac < similarity:
+                if not sa or not sb or len(sa & sb) / len(sa | sb) < similarity:
                     continue
                 ea, eb = self._entries[ka], self._entries[kb]
                 keep, drop = (
@@ -470,129 +491,37 @@ class MemoryStore:
                 keep.access_count += drop.access_count
                 keep.pinned = keep.pinned or drop.pinned
                 dropped.add(drop.key)
-                removed += 1
+                if drop.key == ka:
+                    break
         for k in dropped:
             self._entries.pop(k, None)
-        if removed:
+        if dropped:
             self._index_dirty = True
             self._flush()
-        return removed
+        return len(dropped)
 
     def capture(
         self,
-        value: str,
+        data: str,
         *,
+        summary: str | None = None,
         kind: str = "summary",
         tags: Iterable[str] | None = None,
         source: str = "consolidation",
         confidence: float = 0.7,
         key: str | None = None,
     ) -> str:
-        """Distill an observation into a durable memory.
+        """Store an automatically generated memory (e.g. a compaction summary).
 
-        Used by generative consolidation (evicted/compacted context → memory).
-        Auto-generates a stable key from a content hash when none is given so
-        repeated captures of the same insight dedupe naturally.
+        Auto-generates a stable content-hash key when none is given so repeated
+        captures of the same insight dedupe naturally.
         """
         if key is None:
             import hashlib
 
-            digest = hashlib.sha1(value.strip().lower().encode()).hexdigest()[:8]
+            digest = hashlib.sha1(data.strip().lower().encode()).hexdigest()[:8]
             key = f"{kind}:{digest}"
-        return self.set(key, value, kind=kind, tags=tags, confidence=confidence, source=source)
-
-    def build_prompt_section(
-        self,
-        query_text: str = "",
-        *,
-        token_budget: int = _DEFAULT_INJECT_TOKEN_BUDGET,
-        max_entries: int = _DEFAULT_INJECT_MAX_ENTRIES,
-    ) -> str:
-        """Return a ``## Memory`` block tuned to the current working context.
-
-        Selection strategy
-        -------------------
-        * **Always include** pinned entries and high-confidence
-          decisions/pitfalls — these are durable, high-leverage knowledge.
-        * **Relevance-gate the rest**: when ``query_text`` is supplied, rank
-          remaining entries by a blend of relevance (to the current work) and
-          salience; otherwise fall back to pure salience.
-        * **Fill a token budget**, not a fixed count — adapts to model size and
-          keeps context lean.  Non-injected memories remain fully recallable
-          via ``memory search``.
-        """
-        if not self._entries:
-            return ""
-        now = datetime.now(timezone.utc)
-
-        always: list[MemoryEntry] = []
-        rest: list[MemoryEntry] = []
-        for e in self._entries.values():
-            if e.pinned or (e.kind in ("decision", "pitfall") and e.confidence >= 0.8):
-                always.append(e)
-            else:
-                rest.append(e)
-
-        rel = self._relevance_scores(query_text) if query_text else {}
-        max_rel = max(rel.values()) if rel else 1.0
-
-        def rank_key(e: MemoryEntry) -> float:
-            sal = min(1.0, self._salience(e, now))
-            if rel:
-                norm_rel = rel.get(e.key, 0.0) / max_rel
-                return 0.6 * norm_rel + 0.4 * sal
-            return sal
-
-        if rel:
-            rest = [e for e in rest if rel.get(e.key, 0.0) > _RELEVANCE_FLOOR or self._salience(e, now) >= 0.6]
-        rest.sort(key=rank_key, reverse=True)
-        always.sort(key=lambda e: (e.pinned, self._salience(e, now)), reverse=True)
-
-        chosen: list[MemoryEntry] = []
-        used_tokens = len("## Memory\n\n") // _CHARS_PER_TOKEN
-        total_pool = len(self._entries)
-
-        def fits(e: MemoryEntry) -> bool:
-            line = self._format_line(e)
-            return (used_tokens + len(line) // _CHARS_PER_TOKEN) <= token_budget
-
-        for e in always:
-            if len(chosen) >= max_entries:
-                break
-            chosen.append(e)
-            used_tokens += len(self._format_line(e)) // _CHARS_PER_TOKEN
-        for e in rest:
-            if len(chosen) >= max_entries or used_tokens >= token_budget:
-                break
-            if not fits(e):
-                continue
-            chosen.append(e)
-            used_tokens += len(self._format_line(e)) // _CHARS_PER_TOKEN
-
-        if not chosen:
-            return ""
-
-        chosen.sort(key=lambda e: list(_KIND_WEIGHT).index(e.kind) if e.kind in _KIND_WEIGHT else 99)
-        lines = ["## Memory", ""]
-        current_kind: str | None = None
-        for e in chosen:
-            if e.kind != current_kind:
-                current_kind = e.kind
-                lines.append(f"_{current_kind}_")
-            lines.append(self._format_line(e))
-        shown = len(chosen)
-        if shown < total_pool:
-            lines.append("")
-            lines.append(f"- *(+{total_pool - shown} more memories not shown — use `memory search <query>` to recall)*")
-        lines.append("")
-        return "\n".join(lines)
-
-    @staticmethod
-    def _format_line(e: MemoryEntry) -> str:
-        val = e.value if len(e.value) <= 160 else e.value[:160] + "…"
-        pin = "📌 " if e.pinned else ""
-        tag_str = f"  #{','.join(e.tags)}" if e.tags else ""
-        return f"- {pin}**{e.key}**: {val}{tag_str}"
+        return self.set(key, data, summary=summary, kind=kind, tags=tags, confidence=confidence, source=source)
 
     def __len__(self) -> int:
         return len(self._entries)

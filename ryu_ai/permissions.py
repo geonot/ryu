@@ -83,6 +83,8 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "task_notes": "state",
     "focus_task": "state",
     "memory": "state",
+    "memory_list": "read",
+    "memory_get": "read",
     "checkpoint": "state",
     "set_system": "state",
     "advisory": "state",

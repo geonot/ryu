@@ -20,6 +20,7 @@ from ryu_ai.backends import (
     _AnthropicNativeBackend,
     strip_internal_keys,
 )
+from ryu_ai.core import Ryu
 
 
 def _stub_ryu(base_config, messages, parts):
@@ -193,3 +194,38 @@ def test_status_tail_failure_never_breaks_a_send(base_config):
 
     ryu = _stub_ryu(base_config, [_msg("user", "hi")], boom)
     assert ryu.messages_with_status() is ryu.messages
+
+
+def test_status_tail_has_no_memory_digest_and_reports_window(base_config, tmp_path, monkeypatch):
+    """Memories are fetched on demand (memory_list / memory_get), never injected.
+    Outcome check: build the REAL tail from a populated store and inspect it."""
+    from ryu_ai.memory import MemoryStore
+
+    monkeypatch.chdir(tmp_path)
+    store = MemoryStore(tmp_path)
+    store.set("secret_decision", "BODY-SHOULD-NOT-APPEAR", summary="SUMMARY-SHOULD-NOT-APPEAR", kind="decision")
+    store.pin("secret_decision")
+
+    class _R(Ryu):
+        messages = property(lambda self: [])
+        system_mode = property(lambda self: "code", lambda self, v: None)
+
+    ryu = _R.__new__(_R)
+    ryu.config = base_config
+    ryu.config.max_context_token_count = 200_000
+    ryu.memory = store
+    ryu.orchestrator = None
+
+    class _Api:
+        def count_tokens_estimate(self, _m):
+            return 50_000
+
+    ryu.api = _Api()
+    ryu._load_project_metadata = lambda: ""
+    ryu._build_project_commands_section = lambda: ""
+    _stable, tail = ryu._build_system_parts()
+    whole = _stable + tail
+    assert "## Memory" not in whole
+    assert "BODY-SHOULD-NOT-APPEAR" not in whole and "SUMMARY-SHOULD-NOT-APPEAR" not in whole
+    assert "~50,000 (25% of 200,000)" in tail
+    assert "Memories stored: 1" in tail

@@ -27,7 +27,7 @@ another toward a goal.
   | Search | `search_files` |
   | Shell & project | `bash`, `build`, `run`, `test` |
   | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
-  | Memory & checkpoints | `memory`, `checkpoint` |
+  | Memory & checkpoints | `memory`, `memory_list`, `memory_get`, `checkpoint` |
   | Context management | `context_status`, `context_evict`, `evict_file`, `compact`, `clear_context`, `effort` |
   | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
   | Background drive units | `drive_start`, `drive_status`, `drive_close` |
@@ -419,7 +419,7 @@ Guarantees worth knowing:
 
 ### Tool sets
 
-Ryu ships 48 tools. All of them ride in the system prompt on every turn —
+Ryu ships 49 tools. All of them ride in the system prompt on every turn —
 **7,570 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
 each is a branch the model can take. That is right for a frontier model driving
 a self-modifying harness and wrong for a small local model that starts
@@ -432,14 +432,14 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 |----------------|------:|-------:|--------------------------------------------------------|
 | `base`         |     6 |  −86%  | Shell + file/multifile reads + writes — the minimum     |
 | `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    15 |  −61%  | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    26 |  −39%  | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    32 |  −30%  | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    34 |  −30%  | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    37 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    45 |   −4%  | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    14 |  −75%  | Inspection only; derived from permission capabilities   |
-| `max`          |    47 |    —   | The raw registry, including plugins (**the default**)    |
+| `kit`          |    17 |  −59%  | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    28 |  −38%  | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    34 |  −29%  | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    36 |  −30%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    39 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    47 |   −3%  | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    16 |  −73%  | Inspection only; derived from permission capabilities   |
+| `max`          |    49 |     —  | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -481,7 +481,7 @@ surface is a function of exactly that — so packages carry a `tool_set`:
 /package sonnet   →  model + backend + tool_set: base      (6 tools, −86%)
 /package free     →  model + backend + tool_set: min       (8 tools, −82%)
 /package local    →  ...                       min
-/package deepseek-flash → ...                  kit        (15 tools, −61%)
+/package deepseek-flash → ...                  kit        (17 tools)
 /package kimi     →  ...                       coding      (26 tools, −41%)
 ```
 
@@ -507,7 +507,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
-| `+knowledge` |  2 | `memory`, `checkpoint` |
+| `+knowledge` |  4 | `memory`, `memory_list`, `memory_get`, `checkpoint` |
 | `+agents`    |  8 | Subagent creation, dispatch, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
@@ -637,7 +637,7 @@ Three conventions hold everywhere:
 | `/advisory` | agent | Cross-agent steering blackboard (alias `/adv`) |
 | `/ensemble` | agent | Fan one prompt across N models and compare |
 | `/project` | project | Project identity and build/run/test commands |
-| `/memory` | project | Persistent knowledge store — `set`, `get`, `search`, `pin` |
+| `/memory` | project | Persistent memory — `list [query]` (key + summary), `get` (full data), `set`, `pin` |
 | `/cost` | project | Spend breakdown, burn rate, cheaper-alternative comparison |
 | `/credits` | project | Remaining balance on providers you hold keys for (Venice, OpenRouter) |
 | `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix |

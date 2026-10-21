@@ -359,8 +359,6 @@ class Config:
     max_context_token_count: int = 180_000
     max_response_token_count: int = 16_000
     max_compaction_token_count: int = 8_000
-    memory_inject_token_budget: int = 700
-    memory_inject_max_entries: int = 24
     prompt_cache: bool = True
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""

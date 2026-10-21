@@ -97,6 +97,8 @@ LEADER_EXTRA_TOOLS = {
     "task_complete",
     "task_next",
     "memory",
+    "memory_list",
+    "memory_get",
     "tool_help",
     "apply_patch",
     "checkpoint",
