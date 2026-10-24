@@ -2,7 +2,7 @@
 
 These exercise the pure conversion functions without instantiating any
 network-bound backend.  Round-trip fidelity of tool_use/tool_result pairing
-across Anthropic <-> OpenAI <-> Bedrock formats is the key concern.
+across Anthropic <-> OpenAI formats is the key concern.
 """
 
 from __future__ import annotations
@@ -14,12 +14,13 @@ import pytest
 
 from ryu_ai.backends import (
     AnthropicAWSBackend,
-    BedrockBackend,
     ClaudeCodeBackend,
     _openai_format_messages,
     _openai_format_response,
     _openai_format_tools,
 )
+from ryu_ai.dialects.anthropic import AnthropicDialect
+from ryu_ai.ir import SystemPrompt
 
 
 def test_openai_format_plain_user_and_assistant():
@@ -122,52 +123,13 @@ def test_openai_response_malformed_tool_args_default_empty():
     assert out["content"][0]["input"] == {}
 
 
-def test_to_bedrock_messages_text():
-    out = _DummyBedrock()._to_bedrock_messages([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
-    assert out == [{"role": "user", "content": [{"text": "hi"}]}]
-
-
-def test_to_bedrock_tool_use_and_result_roundtrip():
-    bed = _DummyBedrock()
-    anthropic_msgs = [
-        {"role": "user", "content": [{"type": "text", "text": "go"}]},
-        {
-            "role": "assistant",
-            "content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {"c": "ls"}}],
-        },
-        {
-            "role": "user",
-            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "out"}],
-        },
-    ]
-    out = bed._to_bedrock_messages(anthropic_msgs)
-    assert out[1]["content"][0]["toolUse"]["toolUseId"] == "t1"
-    assert out[1]["content"][0]["toolUse"]["name"] == "bash"
-    assert out[2]["content"][0]["toolResult"]["toolUseId"] == "t1"
-
-
-def test_validate_bedrock_tool_pairs_drops_orphan_use():
-    bed = _DummyBedrock()
-    bedrock_msgs = [
-        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "bash", "input": {}}}]},
-        {"role": "user", "content": [{"text": "no matching result"}]},
-    ]
-    out = bed._validate_bedrock_tool_pairs(bedrock_msgs)
-    assert all(not any("toolUse" in b for b in m.get("content", [])) for m in out)
-
-
-class _DummyBedrock:
-    """Bind the conversion methods without running BedrockBackend.__init__."""
-
-    _to_bedrock_messages = BedrockBackend._to_bedrock_messages
-    _validate_bedrock_tool_pairs = BedrockBackend._validate_bedrock_tool_pairs
-
-
 class _DummyAnthropicAWS:
     """Bind _to_ryu_response without constructing the SDK-backed backend
     (which requires the optional ``anthropic`` package + API key + workspace)."""
 
     _to_ryu_response = AnthropicAWSBackend._to_ryu_response
+    dialect = AnthropicDialect()
+    auth = "api_key"
 
 
 def _fake_anthropic_response(content_blocks, stop_reason="end_turn", usage=None):
@@ -271,9 +233,9 @@ def test_system_to_text_flattens_structured_blocks():
         {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": "volatile"},
     ]
-    assert AnthropicAWSBackend._system_to_text(blocks) == "stable\n\nvolatile"
-    assert AnthropicAWSBackend._system_to_text("plain") == "plain"
-    assert AnthropicAWSBackend._system_to_text(None) is None
+    assert SystemPrompt.coerce(blocks).to_text() == "stable\n\nvolatile"
+    assert SystemPrompt.coerce("plain").to_text() == "plain"
+    assert SystemPrompt.coerce(None).to_text() == ""
 
 
 def test_split_system_separates_stable_and_volatile():
@@ -281,15 +243,15 @@ def test_split_system_separates_stable_and_volatile():
         {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": "volatile"},
     ]
-    stable, volatile = AnthropicAWSBackend._split_system(blocks)
+    stable, volatile = SystemPrompt.coerce(blocks).as_tuple()
     assert stable == "stable"
     assert volatile == "volatile"
-    assert AnthropicAWSBackend._split_system("all") == ("all", "")
+    assert SystemPrompt.coerce("all").as_tuple() == ("all", "")
 
 
 def test_tools_cache_breakpoint_marks_last_tool_only():
     tools = [{"name": "a"}, {"name": "b"}, {"name": "c"}]
-    out = AnthropicAWSBackend._with_tools_cache_breakpoint(tools)
+    out = AnthropicDialect.with_tools_cache_breakpoint(tools)
     assert "cache_control" not in out[0]
     assert "cache_control" not in out[1]
     assert out[-1]["cache_control"] == {"type": "ephemeral"}
@@ -307,7 +269,7 @@ def test_message_cache_breakpoint_marks_last_block_of_last_message():
             ],
         },
     ]
-    out = AnthropicAWSBackend._with_message_cache_breakpoint(messages)
+    out = AnthropicDialect.with_message_cache_breakpoint(messages)
     assert out[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in out[0]["content"][0]
     assert "cache_control" not in messages[-1]["content"][-1]
@@ -315,7 +277,7 @@ def test_message_cache_breakpoint_marks_last_block_of_last_message():
 
 def test_message_cache_breakpoint_normalises_string_content():
     messages = [{"role": "user", "content": "plain string turn"}]
-    out = AnthropicAWSBackend._with_message_cache_breakpoint(messages)
+    out = AnthropicDialect.with_message_cache_breakpoint(messages)
     block = out[-1]["content"][0]
     assert block["type"] == "text"
     assert block["text"] == "plain string turn"
@@ -329,6 +291,7 @@ def _claude_code_stub(subscription_type="max"):
     so the optional ``anthropic`` package is never imported.
     """
     be = object.__new__(ClaudeCodeBackend)
+    be.auth = "subscription"
     be._creds = SimpleNamespace(subscription_type=subscription_type)
     be.config = SimpleNamespace(model="opus", tools=[], prompt_cache=True)
     return be
@@ -345,10 +308,9 @@ def test_claude_code_prepends_identity_block():
     """OAuth tokens are rejected unless the first system block is the Claude
     Code identity line, so it must lead regardless of what core supplies."""
     be = _claude_code_stub()
-    blocks = be._system_param(
-        [{"type": "text", "text": "RYU PROMPT", "cache_control": {"type": "ephemeral"}}],
-        cache_on=True,
-    )
+    blocks = AnthropicDialect.encode(
+        [], SystemPrompt(stable="RYU PROMPT"), [], "m", 100, cache_on=True, system_prefix=be.IDENTITY
+    )["system"]
     assert blocks[0] == {"type": "text", "text": ClaudeCodeBackend.IDENTITY}
     assert "cache_control" not in blocks[0]
     assert blocks[1]["text"] == "RYU PROMPT"
@@ -357,15 +319,16 @@ def test_claude_code_prepends_identity_block():
 
 def test_claude_code_identity_present_even_without_a_system_prompt():
     be = _claude_code_stub()
-    assert be._system_param(None, cache_on=True) == [{"type": "text", "text": ClaudeCodeBackend.IDENTITY}]
+    assert AnthropicDialect.encode([], None, [], "m", 100, cache_on=True, system_prefix=be.IDENTITY)[
+        "system"
+    ] == [{"type": "text", "text": ClaudeCodeBackend.IDENTITY}]
 
 
 def test_claude_code_strips_cache_markers_when_caching_disabled():
     be = _claude_code_stub()
-    blocks = be._system_param(
-        [{"type": "text", "text": "RYU", "cache_control": {"type": "ephemeral"}}],
-        cache_on=False,
-    )
+    blocks = AnthropicDialect.encode(
+        [], SystemPrompt(stable="RYU"), [], "m", 100, cache_on=False, system_prefix=be.IDENTITY
+    )["system"]
     assert blocks == [
         {"type": "text", "text": ClaudeCodeBackend.IDENTITY},
         {"type": "text", "text": "RYU"},
@@ -374,7 +337,9 @@ def test_claude_code_strips_cache_markers_when_caching_disabled():
 
 def test_claude_code_accepts_a_plain_string_system_prompt():
     be = _claude_code_stub()
-    blocks = be._system_param("be terse", cache_on=True)
+    blocks = AnthropicDialect.encode([], "be terse", [], "m", 100, cache_on=True, system_prefix=be.IDENTITY)[
+        "system"
+    ]
     assert [b["text"] for b in blocks] == [ClaudeCodeBackend.IDENTITY, "be terse"]
 
 

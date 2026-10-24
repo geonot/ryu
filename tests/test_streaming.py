@@ -108,7 +108,7 @@ def test_anthropic_stream_uses_final_message_for_tool_blocks():
     streaming breaks tool_use/tool_result pairing; this pins that we run the
     final message through the same _to_ryu_response as the blocking path.
     """
-    from ryu_ai.backends import _AnthropicNativeBackend
+    from ryu_ai.backends import AnthropicBackend
 
     class FinalMsg:
         content = [
@@ -130,7 +130,7 @@ def test_anthropic_stream_uses_final_message_for_tool_blocks():
         def get_final_message(self):
             return FinalMsg()
 
-    class Native(_AnthropicNativeBackend):
+    class Native(AnthropicBackend):
         @property
         def backend_name(self) -> str:
             return "test-native"

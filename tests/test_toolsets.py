@@ -405,10 +405,10 @@ def test_free_and_local_packages_ship_a_small_tool_set():
     these models are billed per turn for schema and degrade on a 48-way choice."""
     from ryu_ai.config import DEFAULT_PACKAGES
 
-    for name in ("free", "local", "fast"):
-        assert DEFAULT_PACKAGES[name].get("tool_set") == "min", name
-    for name in ("kimi", "glm", "deepseek"):
-        assert DEFAULT_PACKAGES[name].get("tool_set") == "coding", name
+    assert DEFAULT_PACKAGES["free"].get("tool_set") == "min"
+    # Per-turn-billed endpoints pair a competent tool-caller with `coding`
+    # rather than the full surface: schema is paid for on every turn.
+    assert DEFAULT_PACKAGES["venice"].get("tool_set") == "coding"
 
 
 def test_frontier_packages_do_not_pin_a_tool_set():
@@ -425,7 +425,7 @@ def test_sonnet_package_wires_the_base_tool_chain():
 
     pkg = DEFAULT_PACKAGES["sonnet"]
     assert pkg["model"] == "claude-sonnet-4-6"
-    assert pkg["backend"] == "claude-code"
+    assert pkg["backend"] == "anthropic"
     assert pkg.get("tool_set") == "base"
 
 
@@ -436,8 +436,9 @@ def test_venice_package_pairs_the_provider_with_a_coding_surface():
     from ryu_ai.config import DEFAULT_PACKAGES
 
     pkg = DEFAULT_PACKAGES["venice"]
-    assert pkg["backend"] == "compat"
-    assert pkg["provider"] == "venice"
+    # Venice is an endpoint now, not a provider under `compat`.
+    assert pkg["backend"] == "venice"
+    assert "provider" not in pkg
     assert pkg["model"] == "deepseek-v4-1-flash"
     assert pkg.get("tool_set") == "coding"
 
@@ -477,8 +478,8 @@ def test_default_package_applies_on_construction(tmp_path, monkeypatch):
 
     ryu = Ryu(allow_user_input=False)
     assert ryu.active_package == "venice"
-    assert ryu.api.backend_name == "compat"
-    assert ryu.api.provider.name == "venice"
+    assert ryu.api.backend_name == "venice"
+    assert ryu.api.profile.name == "venice"
     assert ryu.config.model == "deepseek-v4-1-flash"
     assert ryu.config.tool_set == "coding"
 
@@ -550,13 +551,14 @@ def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monk
     monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
 
     ryu = Ryu(allow_user_input=False)
-    assert ryu.api.provider.name == "moonshot"
+    # A legacy `compat` + provider spelling still resolves to a live endpoint.
+    assert ryu.api.backend_name == "moonshot"
 
-    out = ryu._apply_package(Package(name="venice", model="deepseek-v4-1-flash", provider="venice"))
-    assert ryu.config.provider == "venice", out
+    out = ryu._apply_package(Package(name="venice", backend="venice", model="deepseek-v4-1-flash"))
+    assert ryu.config.backend == "venice", out
     # The live client must be rebuilt, not merely the config label.
-    assert ryu.api.provider.name == "venice", out
-    assert "api.venice.ai" in ryu.api.provider.base_url
+    assert ryu.api.backend_name == "venice", out
+    assert "api.venice.ai" in ryu.api.profile.base_url
 
 
 def test_readme_group_sizes_match_code():

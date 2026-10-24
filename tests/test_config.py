@@ -10,18 +10,17 @@ import pytest
 from ryu_ai.config import (
     ANTHROPIC_AWS_PRICING,
     BACKEND_NAMES,
-    BEDROCK_PRICING,
     Config,
     Package,
 )
 
 
 def test_package_from_dict_partial():
-    pkg = Package.from_dict("fast", {"backend": "bedrock", "model": "haiku"})
+    pkg = Package.from_dict("fast", {"backend": "openai", "model": "haiku"})
     assert pkg.name == "fast"
-    assert pkg.backend == "bedrock"
+    assert pkg.backend == "openai"
     assert pkg.model == "haiku"
-    assert pkg.provider is None
+    assert pkg.auth is None
 
 
 def test_package_from_dict_coerces_max_tokens():
@@ -64,12 +63,15 @@ def test_effective_commands_unknown_type_is_empty():
 
 
 def test_backend_names_present():
-    for name in ("openrouter", "bedrock", "google", "anthropic-aws"):
-        assert name in BACKEND_NAMES
+    """The five supported backends. Bedrock/compat/anthropic-aws are gone: the
+    first was removed, the other two were not endpoints."""
+    assert BACKEND_NAMES == ["openai", "google", "openrouter", "venice", "anthropic"]
+    for gone in ("bedrock", "compat", "anthropic-aws", "claude-code"):
+        assert gone not in BACKEND_NAMES
 
 
 def test_pricing_tables_have_required_keys():
-    for table in (ANTHROPIC_AWS_PRICING, BEDROCK_PRICING):
+    for table in (ANTHROPIC_AWS_PRICING,):
         for model, rates in table.items():
             assert {"input", "output"} <= set(rates), model
             assert rates["output"] >= rates["input"], model
@@ -127,10 +129,18 @@ def test_load_project_overrides_user(tmp_path, monkeypatch):
     assert cfg.project_type == "rust"
 
 
-def test_defaults_are_claude_code_fable():
+def test_defaults_are_a_single_endpoint():
+    """One endpoint per backend: no provider/geo/region to disaggregate."""
     cfg = Config()
-    assert cfg.backend == "claude-code"
-    assert cfg.model == "claude-fable-5"
+    assert cfg.backend == "venice"
+    assert cfg.model == ""  # resolved from the profile at backend construction
+    # ``provider`` survives ONLY as a deprecated key, so an existing
+    # `backend: compat` + `provider: <vendor>` config still loads. It is folded
+    # into `backend` and never consulted by any backend afterwards.
+    assert cfg.provider == ""
+    assert not hasattr(cfg, "bedrock_provider")
+    assert not hasattr(cfg, "geo")
+    assert not hasattr(cfg, "bedrock_geo")
 
 
 def test_builtin_opus_package_seeded(tmp_path, monkeypatch):
@@ -140,7 +150,8 @@ def test_builtin_opus_package_seeded(tmp_path, monkeypatch):
     cfg = Config.load(project_config_path=tmp_path / "absent.yml")
     assert "opus" in cfg.packages
     pkg = cfg.packages["opus"]
-    assert pkg.backend == "anthropic-aws"
+    assert pkg.backend == "anthropic"
+    assert pkg.auth == "api_key"
     assert pkg.model == "claude-opus-4-8"
 
 

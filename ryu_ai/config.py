@@ -36,8 +36,7 @@ class Package:
     name: str
     backend: str | None = None
     model: str | None = None
-    provider: str | None = None
-    geo: str | None = None
+    auth: str | None = None
     region: str | None = None
     max_tokens: int | None = None
     tool_set: str | None = None
@@ -48,8 +47,7 @@ class Package:
             name=name,
             backend=data.get("backend"),
             model=data.get("model"),
-            provider=data.get("provider"),
-            geo=data.get("geo"),
+            auth=data.get("auth"),
             region=data.get("region"),
             max_tokens=int(data["max_tokens"]) if "max_tokens" in data else None,
             tool_set=data.get("tool_set"),
@@ -62,10 +60,8 @@ class Package:
             parts.append(f"backend={self.backend}")
         if self.model:
             parts.append(f"model={self.model}")
-        if self.provider:
-            parts.append(f"provider={self.provider}")
-        if self.geo:
-            parts.append(f"geo={self.geo}")
+        if self.auth:
+            parts.append(f"auth={self.auth}")
         if self.region:
             parts.append(f"region={self.region}")
         if self.max_tokens:
@@ -216,22 +212,8 @@ ANTHROPIC_AWS_PRICING: dict[str, dict[str, float]] = {
     "claude-3-5-haiku-20241022": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
 }
 
-BEDROCK_GEOGRAPHIES: list[str] = ["none", "us", "global"]
-BEDROCK_REGIONS: list[str] = ["us-east-1", "us-east-2", "us-west-1", "us-west-2"]
-BEDROCK_DEFAULT_GEO = "global"
-BEDROCK_DEFAULT_REGION = "us-east-2"
-BEDROCK_DEFAULT_PROVIDER = "anthropic"
-BEDROCK_DEFAULT_MODEL = "claude-sonnet-4-6"
-
-BEDROCK_PRICING: dict[str, dict[str, float]] = {
-    "anthropic.claude-opus-4-6-v1": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75},
-    "anthropic.claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
-    "anthropic.claude-3-5-haiku-20241022-v1": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
-}
-
 MODEL_ALIASES: dict[str, dict[str, str]] = {
     "openrouter": dict(_OPENROUTER_FALLBACK_ALIASES),
-    "bedrock": dict(_MODEL_BEDROCK_ALIASES),
     "google": dict(_GOOGLE_ALIASES),
     "anthropic-aws": dict(_ANTHROPIC_AWS_ALIASES),
     "claude-code": dict(_CLAUDE_CODE_ALIASES),
@@ -251,85 +233,32 @@ THINK_BUDGETS: dict[str, int] = {
 }
 
 DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
-    "fable": {
-        "backend": "claude-code",
-        "model": "claude-fable-5",
-        "provider": "anthropic",
-    },
-    "fable-api": {
-        "backend": "anthropic-aws",
-        "model": "claude-fable-5",
-        "provider": "anthropic",
-    },
-    "opus": {
-        "backend": "anthropic-aws",
-        "model": "claude-opus-4-8",
-        "provider": "anthropic",
-    },
-    "claude-code": {
-        "backend": "claude-code",
-        "model": "claude-opus-5",
-        "provider": "anthropic",
-    },
-    "sonnet": {
-        "backend": "claude-code",
-        "model": "claude-sonnet-4-6",
-        "provider": "anthropic",
-        "tool_set": "base",
-    },
-    "kimi": {
-        "backend": "compat",
-        "model": "kimi-k2-thinking",
-        "provider": "moonshot",
-        "tool_set": "coding",
-    },
-    "glm": {
-        "backend": "compat",
-        "model": "glm-4.6",
-        "provider": "zai",
-        "tool_set": "coding",
-    },
-    "deepseek": {
-        "backend": "compat",
-        "model": "deepseek-chat",
-        "provider": "deepseek",
-        "tool_set": "coding",
-    },
-    "venice": {
-        "backend": "compat",
-        "model": "deepseek-v4-1-flash",
-        "provider": "venice",
-        "tool_set": "coding",
-    },
-    "fast": {
-        "backend": "compat",
-        "model": "llama-3.3-70b-versatile",
-        "provider": "groq",
-        "tool_set": "min",
-    },
-    "local": {
-        "backend": "compat",
-        "model": "qwen2.5-coder:14b",
-        "provider": "ollama",
-        "tool_set": "min",
-    },
-    "free": {
-        "backend": "openrouter",
-        "model": "nvidia/nemotron-3-super-120b-a12b:free",
-        "tool_set": "min",
-    },
-    "deepseek-flash": {
-        "backend": "openrouter",
-        "model": "deepseek/deepseek-v4-flash-0731",
-        "tool_set": "kit",
-    },
+    # Anthropic, metered per token.
+    "opus": {"backend": "anthropic", "auth": "api_key", "model": "claude-opus-4-8"},
+    "sonnet": {"backend": "anthropic", "auth": "api_key", "model": "claude-sonnet-4-6", "tool_set": "base"},
+    # Anthropic via a Claude Pro/Max subscription: same wire format, billed
+    # against the usage window instead of per token.
+    "claude-code": {"backend": "anthropic", "auth": "subscription", "model": "claude-opus-5"},
+    "fable": {"backend": "anthropic", "auth": "subscription", "model": "claude-fable-5"},
+    "fable-api": {"backend": "anthropic", "auth": "api_key", "model": "claude-fable-5"},
+    # OpenAI-dialect endpoints: the backend *is* the endpoint now.
+    "venice": {"backend": "venice", "model": "deepseek-v4-1-flash", "tool_set": "coding"},
+    "openai": {"backend": "openai", "model": "gpt-4o"},
+    "google": {"backend": "google", "model": "gemini-2.5-pro"},
+    "free": {"backend": "openrouter", "model": "nvidia/nemotron-3-super-120b-a12b:free", "tool_set": "min"},
+    "deepseek-flash": {"backend": "openrouter", "model": "deepseek/deepseek-v4-flash-0731", "tool_set": "kit"},
 }
+
+#: Backends a user may select. ``anthropic`` carries both credential modes.
+BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic"]
+
+AUTH_MODES = ["api_key", "subscription"]
 
 
 @dataclass
 class Config:
-    backend: str = "claude-code"
-    model: str = "claude-fable-5"
+    backend: str = "venice"
+    model: str = ""
     openrouter_api_key: str = ""
     anthropic_api_key: str = ""
     anthropic_workspace_id: str = ""
@@ -337,24 +266,28 @@ class Config:
     claude_code_credentials_path: str = ""
     claude_code_write_credentials: bool = True
     google_api_key: str = ""
-    google_api_keys: list[str] = field(default_factory=list)
-    bedrock_api_key: str = ""
+    openai_api_key: str = ""
+    venice_api_key: str = ""
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
     aws_session_token: str = ""
     aws_region: str = ""
-    bedrock_endpoint_url: str = ""
-    bedrock_regions: list[str] = field(default_factory=list)
     compat_api_keys: dict[str, str] = field(default_factory=dict)
     reasoning_effort: str = ""
     thinking_budget_tokens: int = 0
     agent_dispatch_timeout: float = 60.0
     free_auto_failover: bool = False
     ensemble: list[str] = field(default_factory=list)
-    provider: str = "anthropic"
-    geo: str = "global"
-    bedrock_provider: str = ""
-    bedrock_geo: str = ""
+    #: Anthropic credential strategy: "api_key" (metered) or
+    #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.
+    auth: str = ""
+    #: Deprecated. Only accepted so an existing
+    #: ``backend: compat`` + ``provider: <vendor>`` config keeps working; the
+    #: loader folds it into ``backend``.
+    provider: str = ""
+    #: Fields explicitly present in user/project config. A default_package
+    #: must not override an explicit choice.
+    explicit: set[str] = field(default_factory=set)
     max_tokens: int = 16_000
     max_context_token_count: int = 180_000
     max_response_token_count: int = 16_000
@@ -524,6 +457,7 @@ class Config:
                     cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
                 elif hasattr(cfg, k):
                     setattr(cfg, k, v)
+                    cfg.explicit.add(k)
 
         package_templates = Path(__file__).parent / "templates"
         system_template = package_templates / "system_prompt.txt"
@@ -563,21 +497,27 @@ class Config:
         )
         log.setLevel(level)
 
-        effective_provider = (cfg.bedrock_provider or cfg.provider or BEDROCK_DEFAULT_PROVIDER).strip().lower()
-        cfg.provider = effective_provider
-        cfg.bedrock_provider = effective_provider
+        # Legacy translation: `backend: compat` + `provider: venice` was the
+        # only way to name an endpoint before endpoints *were* backends. Fold
+        # it into `backend` rather than letting the two drift apart -- that
+        # drift is what produced "Unknown compat provider 'anthropic'".
+        if (cfg.backend or "").strip().lower() in ("compat", "openai-compat", "oai"):
+            legacy = (cfg.provider or "").strip().lower()
+            if legacy:
+                cfg.backend = {"moonshot": "moonshot", "kimi": "moonshot"}.get(legacy, legacy)
+                log.warning(
+                    "Config: 'backend: compat' + 'provider: %s' is deprecated; use 'backend: %s'.",
+                    cfg.provider,
+                    cfg.backend,
+                )
 
-        effective_geo = (cfg.bedrock_geo or cfg.geo or BEDROCK_DEFAULT_GEO).strip().lower()
-        if effective_geo not in BEDROCK_GEOGRAPHIES:
-            log.warning(
-                "Config: geo '%s' is not valid (must be one of %s), defaulting to '%s'",
-                effective_geo,
-                BEDROCK_GEOGRAPHIES,
-                BEDROCK_DEFAULT_GEO,
-            )
-            effective_geo = BEDROCK_DEFAULT_GEO
-        cfg.geo = effective_geo
-        cfg.bedrock_geo = effective_geo
+        # ``provider``/``geo``/``bedrock_provider`` used to be coerced into each
+        # other here, defaulting to the Bedrock vendor prefix "anthropic". That
+        # single block is why switching to a compat endpoint without setting a
+        # provider failed with "Unknown compat provider 'anthropic'".
+        if (cfg.auth or "").strip().lower() not in ("", *AUTH_MODES):
+            log.warning("Config: auth '%s' is not valid (%s); ignoring", cfg.auth, ", ".join(AUTH_MODES))
+            cfg.auth = ""
 
         _numeric_floors = {
             "max_tokens": 16_000,

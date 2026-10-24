@@ -82,11 +82,19 @@ def test_coerce_legacy_shapes(value, stable, volatile):
     assert (p.stable, p.volatile) == (stable, volatile)
 
 
-def test_coerce_anthropic_blocks_flattens_to_stable():
+def test_coerce_splits_blocks_at_the_cache_marker():
+    """A breakpoint marks the end of the cacheable prefix, so marked blocks are
+    stable and everything after them is volatile."""
     blocks = [
         {"type": "text", "text": "ONE", "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": "TWO"},
     ]
+    p = SystemPrompt.coerce(blocks)
+    assert (p.stable, p.volatile) == ("ONE", "TWO")
+
+
+def test_coerce_without_a_marker_treats_everything_as_stable():
+    blocks = [{"type": "text", "text": "ONE"}, {"type": "text", "text": "TWO"}]
     assert SystemPrompt.coerce(blocks).stable == "ONE\n\nTWO"
 
 

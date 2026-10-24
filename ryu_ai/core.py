@@ -22,8 +22,6 @@ from .agents import AgentOrchestrator
 from .backends import Backend, create_backend
 from .config import (
     BACKEND_NAMES,
-    BEDROCK_GEOGRAPHIES,
-    BEDROCK_REGIONS,
     MODEL_ALIASES,
     PROJECT_TYPE_PRESETS,
     Config,
@@ -339,7 +337,10 @@ class Ryu:
 
         self.active_package: str | None = None
 
-        if self.config.default_package:
+        # ``default_package`` is a convenience default, not an override.
+        # It used to win over an explicit backend/model in config.yml.
+        user_chose = bool(self.config.explicit & {"backend", "model", "default_package"})
+        if self.config.default_package and not user_chose:
             pkg = self.config.packages.get(self.config.default_package)
             if pkg:
                 self._apply_package(pkg)
@@ -723,21 +724,13 @@ class Ryu:
             return self._cmd_model_rank(rest)
 
         if not arg:
-            from .backends import BedrockBackend, CompatBackend
-
-            if isinstance(self.api, BedrockBackend):
-                return (
-                    f"Current model: {self.config.model}\n"
-                    f"Full model ID: {self.api.build_model_id()}\n"
-                    f"Provider: {self.api.provider} | Geo: {self.api.geo} | Region: {self.api.region}"
-                )
-            if isinstance(self.api, CompatBackend):
-                p = self.api.provider
-                return (
-                    f"Current model: {self.config.model}\n"
-                    f"Provider: {p.name} ({p.label})  endpoint {p.base_url}\n"
-                    f"Price hint: ${p.price_in:g}/${p.price_out:g} per Mtok"
-                )
+            profile = getattr(self.api, "profile", None)
+            if profile is not None:
+                detail = f"Backend: {profile.name} ({profile.label})  endpoint {profile.base_url}"
+                auth = getattr(self.api, "auth", "")
+                if auth:
+                    detail += f"  auth {auth}"
+                return f"Current model: {self.config.model}\n{detail}"
             return f"Current model: {self.config.model} (backend: {self.api.backend_name})"
         arg = arg.strip()
         backend_key = self.api.backend_name
@@ -751,16 +744,8 @@ class Ryu:
         if arg in aliases:
             resolved = aliases[arg]
             self.config.model = resolved
-            from .backends import BedrockBackend
-
-            if isinstance(self.api, BedrockBackend):
-                return f"Model set to {resolved} (alias '{arg}')\nFull ID: {self.api.build_model_id()}"
             return f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
         self.config.model = arg
-        from .backends import BedrockBackend
-
-        if isinstance(self.api, BedrockBackend):
-            return f"Model set to {arg}\nFull ID: {self.api.build_model_id()}"
         return f"Model set to {arg} (raw, backend: {backend_key})"
 
     def _cmd_models(self, arg: str = "") -> str:
@@ -997,20 +982,25 @@ class Ryu:
         if not arg:
             return f"Current backend: {self.api.backend_name}"
 
-        # A provider (Venice, Moonshot, Z.ai…) is not a backend; it lives under
-        # ``compat``. ``/model venice`` already repairs this; ``/backend venice``
-        # used to dead-end at "Unknown backend" with no way forward.
-        if arg.lower() not in BACKEND_NAMES:
-            from .providers import get_provider
-
-            provider = get_provider(arg)
-            if provider is not None:
+        # Legacy spellings, mapped once so old muscle memory keeps working.
+        aliases = {
+            "anthropic-aws": "anthropic",
+            "claude-code": "anthropic",
+            "claude": "anthropic",
+            "cc": "anthropic",
+            "compat": "venice",
+            "bedrock": None,
+        }
+        if arg.lower() in aliases:
+            target = aliases[arg.lower()]
+            if target is None:
                 return (
-                    f"'{arg}' is a provider, not a backend — providers are selected "
-                    f"under the `compat` backend.\n"
-                    f"  /backend compat        then  /provider {provider.name}\n"
-                    f"  or, in one step:       /package {provider.name} (if defined)"
+                    "The 'bedrock' backend has been removed.\n"
+                    f"Available: {', '.join(BACKEND_NAMES)}"
                 )
+            if arg.lower() in ("anthropic-aws", "claude-code", "claude", "cc"):
+                self.config.auth = "subscription" if arg.lower() in ("claude-code", "cc", "claude") else "api_key"
+            arg = target
 
         old_backend = self.api.backend_name
         old_model = self.config.model
@@ -1044,295 +1034,129 @@ class Ryu:
         return f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
 
     def _cmd_backends(self, arg: str = "") -> str:
-        """Backend list annotated with auth status, so the answer to "why did
-        that fail" is visible before the call rather than after."""
+        """Backend list annotated with credential status.
+
+        The answer to "why did that fail" should be visible before the call,
+        not after it.
+        """
         import os
 
-        descriptions = {
-            "anthropic-aws": "Anthropic native API (workspace key)",
-            "claude-code": "Anthropic via Claude Pro/Max subscription OAuth",
-            "bedrock": "AWS Bedrock Converse API",
-            "google": "Gemini via OpenAI-compatible shim",
-            "openrouter": "OpenRouter aggregator (incl. free tier)",
-            "compat": "Any OpenAI-compatible endpoint (see /provider list)",
-        }
-        auth = {
-            "anthropic-aws": bool(self.config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")),
-            "claude-code": bool(
-                self.config.claude_code_oauth_token
-                or (Path.home() / ".claude" / ".credentials.json").exists()
-                or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
-            ),
-            "bedrock": bool(
-                self.config.bedrock_api_key or self.config.aws_access_key_id or os.environ.get("AWS_ACCESS_KEY_ID")
-            ),
-            "google": bool(
-                self.config.google_api_key or self.config.google_api_keys or os.environ.get("GOOGLE_API_KEY")
-            ),
-            "openrouter": bool(self.config.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY")),
-            "compat": bool(getattr(self.config, "compat_api_keys", None))
-            or any(os.environ.get(v) for v in ("MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ZAI_API_KEY", "GROQ_API_KEY")),
-        }
+        from .profiles import PROFILES
+
         lines = ["Backends:", ""]
         for name in BACKEND_NAMES:
+            profile = PROFILES.get(name)
+            if profile is None:
+                continue
             marker = "→" if name == self.api.backend_name else " "
-            state = "✓" if auth.get(name) else "✗"
-            lines.append(f"{marker} {state} {name:<14} {descriptions.get(name, '')}")
+            if profile.env_var:
+                keyed = bool(
+                    (getattr(self.config, "compat_api_keys", None) or {}).get(name)
+                    or os.environ.get(profile.env_var)
+                    or getattr(self.config, f"{name}_api_key", "")
+                )
+                state = "✓" if keyed else "✗"
+                cred = profile.env_var
+            else:
+                state = "✓"
+                cred = "no key"
+            lines.append(f"{marker} {state} {name:<12} {profile.label:<26} {cred}")
         lines.append("")
-        lines.append("✓ credentials found   ✗ not configured   → active")
-        lines.append("Switch with /backend <name>; /provider list for compat endpoints.")
+        lines.append("✓ credential found   ✗ not configured   → active")
+        auth = getattr(self.api, "auth", "")
+        if auth:
+            lines.append(f"Credential mode: {auth}  (change with /auth)")
+        lines.append("Switch with /backend <name>.")
         return "\n".join(lines)
 
     def _cmd_provider(self, arg: str) -> str:
-        """``/provider`` — Bedrock model-vendor prefix, or compat endpoint.
+        """``/provider`` — deprecated. One meaning: which backend endpoint.
 
-        The two backends mean different things by "provider", and the command
-        dispatches on the live backend rather than making the user remember
-        which spelling applies where.
+        Historically three things: a Bedrock model-ID vendor prefix, a compat
+        endpoint selector, and an Anthropic credential mode. Those are now a
+        backend choice plus ``auth``, so the command forwards to ``/backend``.
         """
-        import os
-
-        from .backends import BedrockBackend, CompatBackend
-        from .providers import (
-            format_provider_detail,
-            format_provider_table,
-            get_provider,
-            provider_names,
-        )
-
         arg = arg.strip()
-
-        if isinstance(self.api, CompatBackend) or arg.lower() in ("list", "ls") or get_provider(arg):
-
-            def _has_key(env: str) -> bool:
-                keys = getattr(self.config, "compat_api_keys", None) or {}
-                if isinstance(keys, dict) and any(keys.get(k) for k in (env,)):
-                    return True
-                return bool(os.environ.get(env, ""))
-
-            active = self.api.provider.name if isinstance(self.api, CompatBackend) else ""
-            if not arg or arg.lower() in ("list", "ls"):
-                return format_provider_table(active=active, key_lookup=_has_key)
-
-            p = get_provider(arg)
-            if p is None:
-                return f"Unknown provider '{arg}'.\nAvailable: {', '.join(provider_names())}"
-            if isinstance(self.api, CompatBackend):
-                old = self.api.provider.name
-                self.config.provider = p.name
-                self.config.model = p.default_model
-                try:
-                    self.api = create_backend(self.config)
-                    self.context_mgr = ContextManager(self.config, self.api)
-                except (ValueError, ImportError) as e:
-                    self.config.provider = old
-                    return f"Failed to switch provider: {e}"
-                return f"Provider switched to {p.name} ({p.label}).\nModel: {self.config.model}\nEndpoint: {p.base_url}"
-            return (
-                format_provider_detail(p, _has_key(p.env_var))
-                + "\n\nSwitch to it with:  /backend compat  then  /provider "
-                + p.name
-            )
-
-        if not isinstance(self.api, BedrockBackend):
-            return (
-                "Provider applies to the Bedrock backend (model-ID vendor) and "
-                "the compat backend (endpoint selection).\n"
-                "Use /provider list to see the compat provider table."
-            )
-        be = self.api
         if not arg:
-            return f"Current provider: {be.provider}\nFull model ID: {be.build_model_id()}"
-        be.provider = arg
-        return f"Provider set to {arg}\nFull model ID: {be.build_model_id()}"
+            return (
+                f"Backends carry their own endpoint now; the active one is "
+                f"'{self.api.backend_name}'.\n"
+                f"  /backend list        all backends\n"
+                f"  /backend <name>      switch\n"
+                f"  /auth                credential mode (anthropic only)"
+            )
+        return self._cmd_backend(arg)
 
     def _cmd_route(self, arg: str) -> str:
-        """``/route`` — unified geo/region/rotation control.
+        """``/route`` — deprecated; routing is a Bedrock concept.
 
-        Previously three separate top-level commands (``/geo``, ``/region``,
-        and rotation hidden inside ``/region rotate``) that all did one thing:
-        decide where the request lands. Old spellings still work as aliases.
+        Geo/region rotation existed to spread Bedrock quota across AWS
+        regions. With Bedrock gone there is no region axis to route over, and
+        an aggregator's per-request routing preferences are a different
+        feature entirely (``routing:`` on the openrouter profile).
         """
-        from . import commands as cmdreg
-
-        cmd = cmdreg.get("route")
-        sub, rest = cmdreg.resolve_sub(cmd, arg)
-
-        if sub == "geo":
-            return self._cmd_geo(rest)
-        if sub == "region":
-            return self._cmd_region(rest)
-        if sub == "rotate":
-            return self._cmd_region("rotate")
-
-        from .backends import BedrockBackend
-
-        if not isinstance(self.api, BedrockBackend):
-            return (
-                f"Routing is Bedrock-only; active backend is "
-                f"{self.api.backend_name}.\n"
-                "Use /backend bedrock to enable geo/region routing."
-            )
-        be = self.api
         return (
-            f"Routing:\n"
-            f"  geo     {be.geo}   (options: {', '.join(BEDROCK_GEOGRAPHIES)})\n"
-            f"  region  {be.region}\n"
-            f"  full ID {be.build_model_id()}\n\n"
-            "  /route geo <g> | /route region <r> | /route region list | /route rotate"
+            "Routing/geo/region were Bedrock-specific and are gone with it.\n"
+            "  /backend            switch endpoints\n"
+            "  /auth               credential mode (anthropic: api_key | subscription)"
         )
 
-    def _cmd_geo(self, arg: str) -> str:
-        from .backends import BedrockBackend
+    def _cmd_auth(self, arg: str) -> str:
+        """``/auth`` — credential mode for the anthropic backend.
 
-        if not isinstance(self.api, BedrockBackend):
-            return "Geography setting is only available for the Bedrock backend."
-        be = self.api
+        ``api_key`` bills per token; ``subscription`` bills against a Claude
+        Pro/Max usage window. Same wire format, same class, one field.
+        """
+        from .backends import AnthropicBackend
+
+        modes = ("api_key", "subscription")
+        if not isinstance(self.api, AnthropicBackend):
+            return (
+                f"Auth mode applies to the anthropic backend only; active backend is "
+                f"'{self.api.backend_name}'.\n  /backend anthropic"
+            )
         if not arg:
             return (
-                f"Current geography: {be.geo}\n"
-                f"Available: {', '.join(BEDROCK_GEOGRAPHIES)}\n"
-                f"Full model ID: {be.build_model_id()}"
+                f"Current auth: {self.api.auth}\n"
+                f"Available: {', '.join(modes)}\n"
+                f"  /auth api_key        metered, per-token\n"
+                f"  /auth subscription   Claude Pro/Max usage window"
             )
-        if arg not in BEDROCK_GEOGRAPHIES:
-            return f"Unknown geography '{arg}'. Available: {', '.join(BEDROCK_GEOGRAPHIES)}"
-        be.geo = arg
-        return f"Geography set to {arg}\nFull model ID: {be.build_model_id()}"
-
-    def _cmd_region(self, arg: str) -> str:
-        from .backends import BedrockBackend
-
-        if not isinstance(self.api, BedrockBackend):
-            return "Region setting is only available for the Bedrock backend."
-        be = self.api
-        current_region = be.region
-        current_geo = be.geo
-        if not arg:
-            return (
-                f"Current region: {current_region}\n"
-                f"Current geo: {current_geo}\n"
-                f"Available regions: {', '.join(BEDROCK_REGIONS)}\n"
-                f"Full model ID: {be.build_model_id()}"
-            )
-        if arg == "list":
-            lines = ["Bedrock regions:"]
-            for r in be._regions:
-                marker = " ← active" if r == current_region else ""
-                lines.append(f"  {r}{marker}")
-            lines.append(f"\nGeography: {current_geo}")
-            lines.append(f"Full model ID: {be.build_model_id()}")
-            return "\n".join(lines)
-        if arg == "rotate":
-            new_region, new_geo, new_model_id = be._rotate_on_throttle()
-            return (
-                f"Rotated: region={new_region} geo={new_geo}\n"
-                f"Full model ID: {new_model_id}\n"
-                f"(was: region={current_region} geo={current_geo})"
-            )
-        if arg in BEDROCK_REGIONS or arg.startswith(("us-", "eu-", "ap-")):
-            be.region = arg
-            return f"Region set to {arg}\nFull model ID: {be.build_model_id()}"
-        return (
-            f"Unknown region '{arg}'.\n"
-            f"Available: {', '.join(BEDROCK_REGIONS)}\n"
-            f"  /region              Show current region\n"
-            f"  /region <region>     Set region (e.g., us-east-2)\n"
-            f"  /region list         List all regions\n"
-            f"  /region rotate       Force rotate geo/region"
-        )
+        mode = arg.strip().lower()
+        if mode not in modes:
+            return f"Unknown auth mode '{arg}'. Available: {', '.join(modes)}"
+        if mode == self.api.auth:
+            return f"Already using auth mode '{mode}'."
+        self.config.auth = mode
+        try:
+            self.api = create_backend(self.config)
+            self.context_mgr = ContextManager(self.config, self.api)
+        except (ValueError, ImportError) as e:
+            self.config.auth = self.api.auth
+            return f"Failed to switch auth mode: {e}"
+        return f"Auth mode set to {mode}.\nModel: {self.config.model}"
 
     def _apply_package(self, pkg: Package) -> str:
         """Apply a Package's settings to the live config + backend.
 
-        Returns a multi-line status string describing what changed.
+        Packages used to disambiguate a three-field mess (backend + provider +
+        geo/region). With one endpoint per backend they are a plain
+        backend+model+tool_set bundle again.
         """
         lines: list[str] = [f"Package '{pkg.name}' applied:"]
-
-        from .backends import BedrockBackend, CompatBackend
-        from .providers import get_provider
-
-        # ``provider`` means two different things by backend: for Bedrock it is
-        # a model-ID vendor prefix; for compat it selects the upstream base URL
-        # and API key. Resolve it into ``config.provider`` *before* the backend
-        # is built — a compat package whose provider is applied after the switch
-        # silently inherits whatever ``config.provider`` held (often the leftover
-        # Bedrock ``anthropic`` prefix), which either constructs the wrong client
-        # or raises "Unknown compat provider 'anthropic'".
-        target_backend = (pkg.backend or self.api.backend_name).lower()
-        compat_provider: str | None = None
-        if pkg.provider and target_backend == "compat":
-            resolved = get_provider(pkg.provider)
-            compat_provider = resolved.name if resolved is not None else pkg.provider
-            self.config.provider = compat_provider
-
-        backend_changed = bool(pkg.backend and pkg.backend != self.api.backend_name)
-        if backend_changed:
+        if pkg.backend and pkg.backend != self.api.backend_name:
             result = self._cmd_backend(pkg.backend)
             lines.append(f"  {result.splitlines()[0]}")
-        elif compat_provider is not None and isinstance(self.api, CompatBackend):
-            # Same backend, different upstream: the client bakes in base_url and
-            # key at construction, so rebuild it or the switch is cosmetic.
-            try:
-                self.api = create_backend(self.config)
-                self.context_mgr = ContextManager(self.config, self.api)
-            except (ValueError, ImportError) as e:
-                self.config.provider = self.api.provider.name
-                lines.append(f"  provider → '{pkg.provider}' failed: {e}")
-
-        if compat_provider is not None and isinstance(self.api, CompatBackend):
-            if self.api.provider.name == compat_provider:
-                lines.append(f"  provider → {compat_provider} ({self.api.provider.base_url})")
-        elif pkg.provider:
-            if isinstance(self.api, BedrockBackend):
-                self.api.provider = pkg.provider
-                self.config.provider = pkg.provider
-                lines.append(f"  provider → {pkg.provider}")
-
-        if pkg.geo:
-            from .backends import BedrockBackend
-
-            if isinstance(self.api, BedrockBackend):
-                from .config import BEDROCK_GEOGRAPHIES
-
-                if pkg.geo in BEDROCK_GEOGRAPHIES:
-                    self.api.geo = pkg.geo
-                    self.config.geo = pkg.geo
-                    lines.append(f"  geo      → {pkg.geo}")
-                else:
-                    lines.append(f"  geo      → '{pkg.geo}' invalid (ignored)")
-
-        if pkg.region:
-            from .backends import BedrockBackend
-
-            if isinstance(self.api, BedrockBackend):
-                self.api.region = pkg.region
-                self.config.aws_region = pkg.region
-                lines.append(f"  region   → {pkg.region}")
-
         if pkg.model:
-            result = self._cmd_model(pkg.model)
-            lines.append(f"  {result.splitlines()[0]}")
-
+            self.config.model = pkg.model
+            lines.append(f"  model    → {pkg.model}")
+        if pkg.tool_set:
+            self.config.tool_set = pkg.tool_set
+            self.config.apply_tool_set()
+            lines.append(f"  tool_set → {pkg.tool_set}")
         if pkg.max_tokens:
             self.config.max_tokens = pkg.max_tokens
             lines.append(f"  max_tokens → {pkg.max_tokens}")
-
-        if pkg.tool_set:
-            from . import toolsets
-
-            self.config.apply_tool_set(pkg.tool_set)
-            self.tool_executor._rebuild_tool_def_index()
-            n = len(self.config.tools)
-            saved = toolsets._pct_saved(self.config.tools, self.config.all_tools or self.config.tools)
-            lines.append(f"  tool_set → {toolsets.canonical(pkg.tool_set)} ({n} tools, -{saved}% schema)")
-            for w in self.config.tool_set_warnings:
-                lines.append(f"  ⚠ {w}")
-
-        from .backends import BedrockBackend
-
-        if isinstance(self.api, BedrockBackend):
-            lines.append(f"  full ID  → {self.api.build_model_id()}")
-
         self.active_package = pkg.name
         return "\n".join(lines)
 
@@ -1475,14 +1299,12 @@ class Ryu:
             f"backend: {self.api.backend_name}",
             f"model:   {self.config.model}",
         ]
-        from .backends import BedrockBackend
-
-        if isinstance(self.api, BedrockBackend):
-            be = self.api
-            lines.append(f"provider: {be.provider}")
-            lines.append(f"geo:     {be.geo}")
-            lines.append(f"region:  {be.region}")
-            lines.append(f"full ID: {be.build_model_id()}")
+        profile = getattr(self.api, "profile", None)
+        if profile is not None:
+            lines.append(f"endpoint: {profile.base_url}")
+        auth = getattr(self.api, "auth", "")
+        if auth:
+            lines.append(f"auth:    {auth}")
         lines.extend(
             [
                 f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",

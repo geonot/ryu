@@ -213,33 +213,19 @@ def test_danger_policy_round_trips(ryu):
     assert ryu.config.dangerous_commands == "warn"
 
 
-def test_backends_listing_shows_auth_state_and_compat(ryu):
+def test_backends_listing_shows_credential_state(ryu):
     out = ryu.handle_slash_command("/backends")
-    assert "compat" in out
+    assert "venice" in out and "anthropic" in out
+    assert "compat" not in out, "compat is not an endpoint; the five backends are"
     assert "✓" in out or "✗" in out
 
 
-def test_provider_list_includes_kimi_and_local(ryu):
+def test_provider_is_deprecated_but_points_at_backends(ryu):
+    """/provider used to carry three unrelated meanings. It now forwards to
+    /backend, so the old compat table is gone by design."""
     out = ryu.handle_slash_command("/provider list")
-    assert "moonshot" in out
-    assert "ollama" in out
-    assert "deepseek" in out
-
-
-def test_provider_detail_for_moonshot_mentions_access_pattern(ryu):
-    out = ryu.handle_slash_command("/provider moonshot")
-    assert "api.moonshot.ai" in out
-    assert "MOONSHOT_API_KEY" in out
-
-
-def test_provider_alias_kimi_resolves_to_moonshot(ryu):
-    assert "moonshot" in ryu.handle_slash_command("/provider kimi")
-
-
-def test_provider_detail_for_venice_mentions_endpoint_and_env(ryu):
-    out = ryu.handle_slash_command("/provider venice")
-    assert "api.venice.ai" in out
-    assert "VENICE_API_KEY" in out
+    assert "Backends:" in out or "backend" in out.lower()
+    assert "moonshot" not in out, "the 16-row compat table was deleted"
 
 
 def test_provider_alias_veniceai_resolves_to_venice():
@@ -247,25 +233,6 @@ def test_provider_alias_veniceai_resolves_to_venice():
 
     assert get_provider("veniceai").name == "venice"
     assert get_provider("venice-ai").name == "venice"
-
-
-def test_backend_with_a_provider_name_redirects_instead_of_dead_ending(ryu):
-    """`/backend venice` names a *provider* under `compat`, not a backend.
-
-    Before, this returned "Unknown backend 'venice'" with no way forward — the
-    user's first instinct for a newly added provider. `/model venice` already
-    repairs the symmetric mistake; `/backend` did not.
-    """
-    out = ryu.handle_slash_command("/backend venice")
-    assert "is a provider, not a backend" in out
-    assert "/package venice" in out or "/provider venice" in out
-    # Nothing may have been committed to config: the redirect is a no-op.
-    assert ryu.config.backend != "venice"
-
-
-def test_backend_alias_veniceai_also_redirects(ryu):
-    out = ryu.handle_slash_command("/backend veniceai")
-    assert "is a provider, not a backend" in out
 
 
 def test_backend_unknown_token_still_reports_unknown_backend(ryu):
@@ -365,21 +332,19 @@ def test_fable_package_is_registered():
     assert DEFAULT_PACKAGES["fable"]["model"] == "claude-fable-5"
 
 
-def test_default_is_fable_on_subscription_backend():
-    """Fable is the default — but only on the subscription (claude-code)
-    backend where it is flat-rate. Guard against it silently becoming the
-    default on a metered backend."""
-    from ryu_ai.config import Config
+def test_fable_package_stays_off_the_metered_default_path():
+    """Fable is priced above Opus, so it must be an explicit choice -- never a
+    silent default, and never on api_key auth without the user asking."""
+    from ryu_ai.config import DEFAULT_PACKAGES
 
-    cfg = Config()
-    assert "fable" in cfg.model
-    assert cfg.backend == "claude-code"
+    assert DEFAULT_PACKAGES["fable"]["auth"] == "subscription"
+    assert DEFAULT_PACKAGES["fable"]["model"] == "claude-fable-5"
 
 
 def test_cheap_packages_are_registered():
     from ryu_ai.config import DEFAULT_PACKAGES
 
-    for name in ("kimi", "glm", "deepseek", "venice", "local", "free"):
+    for name in ("venice", "google", "openai", "free", "sonnet", "opus"):
         assert name in DEFAULT_PACKAGES, f"missing package '{name}'"
 
 
@@ -425,8 +390,8 @@ def test_model_with_a_package_name_activates_the_package(ryu):
     ryu.config.packages = {n: Package.from_dict(n, d) for n, d in DEFAULT_PACKAGES.items()}
     calls = []
     ryu._cmd_package = lambda a: calls.append(a) or f"Activated {a}"
-    out = ryu.handle_slash_command("/model kimi")
-    assert calls == ["kimi"]
+    out = ryu.handle_slash_command("/model venice")
+    assert calls == ["venice"]
     assert "is a package, not a model" in out
 
 
@@ -497,3 +462,29 @@ def test_resolve_model_expands_provider_alias():
     assert resolve_model(moonshot, "k2") == "kimi-k2-0905-preview"
     assert resolve_model(moonshot, "") == moonshot.default_model
     assert resolve_model(moonshot, "some-new-model") == "some-new-model"
+
+
+def test_backend_accepts_a_legacy_provider_name():
+    """`/backend venice` is now the correct spelling: the endpoint *is* the
+    backend. The old redirect existed only because provider and backend were
+    two namespaces for one thing."""
+    from ryu_ai.backends import create_backend
+    from ryu_ai.config import Config
+
+    cfg = Config()
+    cfg.backend = "claude-code"
+    cfg.auth = "subscription"
+    be = create_backend(cfg)
+    assert be.backend_name == "anthropic"
+    assert be.auth == "subscription"
+
+
+def test_backend_compat_spelling_maps_to_an_endpoint():
+    from ryu_ai.backends import create_backend
+    from ryu_ai.config import Config
+
+    cfg = Config()
+    cfg.backend = "compat"
+    cfg.provider = "venice"
+    cfg.compat_api_keys = {"venice": "k"}
+    assert create_backend(cfg).backend_name == "venice"

@@ -1,7 +1,7 @@
 # Backend architecture
 
-Status: **proposal**. Step 1 (`ir.py` + `SystemPrompt`) is implemented; the
-rest is a checklist, not a description of current code.
+Status: **implemented** (v330). All six migration steps below are done; the
+"Deletes once dialects exist" notes describe what was actually removed.
 
 ## 1. The supported set
 
@@ -168,19 +168,18 @@ one backend and `routing` on one backend.
 Each step independently shippable. Steps 1–3 are behaviour-preserving.
 
 1. ✅ **`ir.py` + `SystemPrompt`** — fixes the type lie; core routes through
-   `_system_prompt_ir()`. *Done: `ryu_ai/ir.py`, `tests/test_ir.py`, 1,067
-   tests green.*
-2. **`dialects/openai.py`** absorbing the three free helpers;
+   `_system_prompt_ir()`. `ryu_ai/ir.py`, `tests/test_ir.py`.
+2. ✅ **`dialects/openai.py`** absorbing the three free helpers;
    `OpenAIBackend(profile)`. Migrate `google`, `openrouter`, `venice`, `openai`
    onto it. **Delete key rotation here** (`google_api_keys`, `~/.gemini/valid.keys`).
    Google collapses from a class to a row.
-3. **`Policy`** — collapse the three retry loops into one.
-4. **`dialects/anthropic.py`**; `AnthropicBackend(profile, auth)`; fold in
+3. ✅ **`Policy`** — collapse the three retry loops into one.
+4. ✅ **`dialects/anthropic.py`**; `AnthropicBackend(profile, auth)`; fold in
    `claude-code` (auth=subscription) and `anthropic-aws` (auth=api_key +
    workspace header).
-5. **Delete Bedrock** — −481 lines, 127 refs across 14 files, 12 config fields,
+5. ✅ **Delete Bedrock** — −481 lines, 127 refs across 14 files, 12 config fields,
    `/route`, the throttle-rotation handler.
-6. **Delete `config.provider`**, the 16-row table, and the redirect paths. Add
+6. ✅ **Delete `config.provider`**, the 16-row table, and the redirect paths. Add
    `routing` to openrouter.
 
 ## 7. Open questions
@@ -201,3 +200,33 @@ Each step independently shippable. Steps 1–3 are behaviour-preserving.
   `choices`/`usage`/`cost` and discards *which upstream served the request*.
   A routing policy cannot be debugged if it cannot be observed. Capture the
   serving provider before adding `routing`.
+
+## 8. Post-implementation notes
+
+Measured after the migration:
+
+| | before | after |
+|---|---|---|
+| `backends.py` | 2,010 lines, 6 backend classes | 871 lines, 2 + 4 legacy aliases |
+| compat table | 16 hand-maintained rows | 5 profiles (+ `providers.py` kept as a legacy base_url fallback) |
+| retry loops | 3, drifted | 1 (`policy.py`) |
+| dead dialect helpers | 4 methods, 0 call sites | gone |
+| `_to_anthropic_response` | 3 definitions | 1 |
+| config fields | `provider`, `geo`, `bedrock_*` (12) | `auth` (+ `provider` as a deprecated legacy key) |
+
+Three things the implementation changed relative to the plan:
+
+- **`provider` survives as a deprecated config key, not a live field.** It is
+  folded into `backend` during `Config.load()` and never consulted afterwards.
+  Deleting it outright would have broken every existing `backend: compat` +
+  `provider: <vendor>` config on upgrade; folding it costs one block and keeps
+  the escape hatch working.
+- **The 16 legacy endpoints still resolve**, through `providers.py`, via
+  `CompatBackend`. Deliberately *not* mapped onto a different live endpoint:
+  an early version mapped moonshot→venice, which would send a Kimi model to
+  Venice's base URL and bill the wrong account.
+- **`_import_anthropic` was kept as a static seam.** Removing it broke the
+  ability to test the backend without the optional `anthropic` package.
+
+Known flake (pre-existing, unrelated): `test_tui_process_message.py` is
+order-dependent and fails only in full-suite runs.

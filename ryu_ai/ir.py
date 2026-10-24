@@ -141,13 +141,18 @@ class SystemPrompt:
             # Anthropic-shaped blocks, or a legacy (stable, volatile) pair.
             if len(value) == 2 and all(isinstance(v, str) for v in value):
                 return cls(stable=value[0], volatile=value[1])
-            parts: list[str] = []
+            pairs: list[tuple[str, bool]] = []
             for block in value:
                 if isinstance(block, dict) and block.get("type") == "text":
-                    parts.append(block.get("text", ""))
+                    pairs.append((block.get("text", ""), bool(block.get("cache_control"))))
                 elif isinstance(block, str):
-                    parts.append(block)
-            return cls(stable="\n\n".join(p for p in parts if p))
+                    pairs.append((block, False))
+            if not any(marked for _text, marked in pairs):
+                # No breakpoint anywhere: nothing distinguishes the halves.
+                return cls(stable="\n\n".join(t for t, _ in pairs if t))
+            stable = "\n\n".join(t for t, marked in pairs if marked and t)
+            volatile = "\n\n".join(t for t, marked in pairs if not marked and t)
+            return cls(stable=stable, volatile=volatile)
         return cls(stable=str(value))
 
 

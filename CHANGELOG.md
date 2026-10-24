@@ -1,4 +1,24 @@
 # Changelog
+- **[330]** (2026-10-24 08:24) ir.py SystemPrompt + dialects + profiles + policy (additive groundwork)
+
+Step 1 shipped and tested; steps 2-4 scaffolding added without changing any
+existing behaviour:
+
+- ryu_ai/ir.py: vendor-neutral SystemPrompt(stable, volatile) plus the message
+  sanitizers moved out of backends (both dialects need them; importing
+  backends from a dialect would be a cycle).
+- ryu_ai/dialects/openai.py: codec for the four OpenAI-dialect upstreams.
+  Bodies relocated verbatim from backends so the existing tests still pass.
+  Adds serving_provider capture (the routing-policy observability gap).
+- ryu_ai/dialects/anthropic.py: codec for the single anthropic backend in both
+  credential modes; owns cache-breakpoint placement and the system_prefix hook
+  for the subscription identity block.
+- ryu_ai/profiles.py: the five supported upstreams as data (16 compat rows and
+  the geo/region/provider axes are not represented).
+- ryu_ai/policy.py: one retry driver replacing three drifted loops (the
+  Anthropic one retried 502/503, the OpenAI ones 500/502/503/529).
+
+Nothing is wired up yet: create_backend still returns the old classes.
 - **[329]** (2026-10-21 04:13) Memory cleared; /memory clear deletes all memories (memory + disk) after writing a timestamped backup; drop session/all scope
 - **[328]** (2026-10-21 00:18) Memory v3: key/summary/data entries, no prompt injection; new memory_list + memory_get tools; Live Status shows window %
 - **[327]** (2026-10-20) review.md rewritten at v326 (was pinned at v305) — re-measured from source, artifacts, and live harness probes

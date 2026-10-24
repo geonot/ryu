@@ -15,12 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from ryu_ai.backends import (
-    STATUS_MESSAGE_KEY,
-    _AnthropicNativeBackend,
-    strip_internal_keys,
-)
+from ryu_ai.backends import STATUS_MESSAGE_KEY, strip_internal_keys
 from ryu_ai.core import Ryu
+from ryu_ai.dialects.anthropic import AnthropicDialect
 
 
 def _stub_ryu(base_config, messages, parts):
@@ -63,26 +60,26 @@ def test_breakpoint_anchors_before_the_status_tail():
     guaranteed to differ next request — measured at ~1,977 wasted cache-write
     tokens/turn."""
     msgs = [_msg("user", "real work"), _status()]
-    out = _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    out = AnthropicDialect.with_message_cache_breakpoint(msgs)
     assert _cache_marked(out[-2]), "durable message should carry the breakpoint"
     assert not _cache_marked(out[-1]), "status tail must stay outside the cached prefix"
 
 
 def test_breakpoint_marks_the_last_message_when_there_is_no_status_tail():
     msgs = [_msg("user", "a"), _msg("assistant", "b")]
-    out = _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    out = AnthropicDialect.with_message_cache_breakpoint(msgs)
     assert _cache_marked(out[-1])
 
 
 def test_lone_status_message_still_gets_marked():
     """Degenerate case: never leave a request with no breakpoint at all."""
-    out = _AnthropicNativeBackend._with_message_cache_breakpoint([_status()])
+    out = AnthropicDialect.with_message_cache_breakpoint([_status()])
     assert _cache_marked(out[-1])
 
 
 def test_breakpoint_does_not_mutate_the_caller_list():
     msgs = [_msg("user", "a"), _status()]
-    _AnthropicNativeBackend._with_message_cache_breakpoint(msgs)
+    AnthropicDialect.with_message_cache_breakpoint(msgs)
     assert not _cache_marked(msgs[0])
     assert not _cache_marked(msgs[1])
 

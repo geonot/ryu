@@ -107,7 +107,9 @@ def test_claude_code_backend_does_not_block_startup_when_credentials_missing(mon
     )
 
     backend = __import__("ryu_ai.backends", fromlist=["ClaudeCodeBackend"]).ClaudeCodeBackend(Config())
-    assert backend.backend_name == "claude-code"
+    # One backend, two credential modes: the name is the endpoint, not the auth.
+    assert backend.backend_name == "anthropic"
+    assert backend.auth == "subscription"
     with pytest.raises(RuntimeError, match="No Claude Code credentials"):
         backend._prepare_request()
 
