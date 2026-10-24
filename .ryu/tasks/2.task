@@ -1,11 +1,13 @@
 title: 'Step 1: ir.py + SystemPrompt(stable, volatile)'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-10-24T00:59:08'
-updated_at: '2026-10-24T00:59:08'
-result: ''
+updated_at: '2026-10-24T01:49:31'
+result: ryu_ai/ir.py with SystemPrompt(stable, volatile) + sanitizers; core routes
+  through _system_prompt_ir(); tests/test_ir.py (25 tests). Steps 2-6 also completed
+  in this run.
 description: 'Add ryu_ai/ir.py with neutral SystemPrompt(stable, volatile) IR. Convert
   core._build_system_parts to produce it, keep _build_system_prompt/_build_system_blocks
   as backward-compatible adapters so behavior is unchanged. Fix the system: str|None
