@@ -1,4 +1,49 @@
 # Changelog
+- **[336]** (2026-10-24) generic OpenAI-compatible endpoint via `base_url:`
+
+The design doc asked for "one generic `openai-compat` profile with required
+base_url". Implemented as a config field instead, because a sixth profile would
+have been a sixth special case:
+
+    backend: openai          # dialect + credential shape
+    base_url: https://gw.internal/v1   # where it actually goes
+    model: qwen3-coder
+
+`backend:` already selects the wire dialect and credential shape; `base_url:`
+selects the endpoint. `profiles.with_base_url()` re-points the chosen profile
+via dataclasses.replace, so identity, aliases and feature flags are preserved
+and no profile has to carry empty strings for fields it cannot know. A curated
+`openai-compat` row would be the only profile whose identity is a shape rather
+than a vendor.
+
+Details that matter:
+- `needs_key` becomes False for a custom URL. Refusing to start with "No API
+  key for backend 'venice'" would name a vendor the request is not going to;
+  a keyless gateway must start. A configured key is still sent, so keyed
+  gateways work — a missing one surfaces as a 401 at request time instead of a
+  misleading startup error.
+- URL is passed verbatim (no trailing-slash rewriting). /v1 and /v1/ differ at
+  some gateways, and guessing which was meant is how base URLs get broken
+  silently. Validation is limited to scheme (http/https required — a bare host
+  does not get an implicit https in an HTTP client) and stray space/fragment.
+
+Also fixed:
+- `/cost rate` was inert on 4 of 5 backends. ANTHROPIC_AWS_PRICING only covers
+  Claude models, so the shipped default (venice) hit the else branch and printed
+  "No pricing table for ." -- config.model is resolved from the profile at
+  backend construction, so the field was empty at print time. It now falls back
+  to modelrank's measured price for the current model. Note the guard:
+  `.profile` is on the concrete backends, not the Backend ABC, so a test double
+  without one must not crash the command (caught by the suite).
+
+Tests: +9 in tests/test_routing.py. Full suite green; ruff clean.
+
+Deferred, stated rather than silently dropped: `_recover_auth_error` still runs
+credential refresh from inside the retry classifier (`_classify`). The clean
+shape is `CredentialSource.refresh()` consulted by the policy's `before` hook.
+It is a real refactor of live OAuth recovery -- the one path that cannot be
+exercised offline -- so it wants its own change with the subscription flow to
+test against, not a tail-end edit.
 - **[335]** (2026-10-24) stream through the request builder; remove Bedrock cruft
 
 Four defects found by auditing the refactor's leftovers, not by a test failing.

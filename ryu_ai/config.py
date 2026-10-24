@@ -275,6 +275,11 @@ class Config:
     #: Anthropic credential strategy: "api_key" (metered) or
     #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.
     auth: str = ""
+    #: Point the selected backend at a different OpenAI-compatible endpoint.
+    #: ``backend:`` chooses the wire dialect and credential shape; this chooses
+    #: the URL. Empty means "use the backend's own endpoint". The escape hatch
+    #: for self-hosted gateways that are not in the shipped endpoint table.
+    base_url: str = ""
     #: Per-request upstream routing (openrouter only). OpenRouter's ``provider``
     #: object, sent verbatim as ``extra_body={"provider": ...}``::
     #:

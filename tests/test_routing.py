@@ -316,3 +316,88 @@ def test_unknown_backend_lists_the_supported_set():
     cfg.backend = "nope"
     with pytest.raises(ValueError, match="Available"):
         create_backend(cfg)
+
+
+# ---------------------------------------------------------------------------
+# Generic OpenAI-compatible endpoint (base_url)
+# ---------------------------------------------------------------------------
+
+
+def test_base_url_repoints_the_selected_backend():
+    from ryu_ai.backends import create_backend
+
+    cfg = Config()
+    cfg.backend = "venice"
+    cfg.base_url = "https://gw.internal/v1"
+    cfg.compat_api_keys = {"venice": "k"}
+    be = create_backend(cfg)
+    assert be.profile.base_url == "https://gw.internal/v1"
+    # Identity stays venice: the backend still means dialect + credential shape.
+    assert be.backend_name == "venice"
+
+
+def test_base_url_does_not_require_an_api_key():
+    """A keyless gateway must not be rejected with "No API key for backend
+    'venice'" -- which names a vendor the request is not going to."""
+    from ryu_ai.backends import create_backend
+
+    cfg = Config()
+    cfg.backend = "openai"
+    cfg.base_url = "http://127.0.0.1:8001/v1"
+    cfg.openai_api_key = ""
+    be = create_backend(cfg)
+    assert be.profile.base_url == "http://127.0.0.1:8001/v1"
+
+
+def test_base_url_still_sends_a_configured_key():
+    from ryu_ai.backends import create_backend
+
+    cfg = Config()
+    cfg.backend = "openai"
+    cfg.base_url = "https://gw.internal/v1"
+    cfg.openai_api_key = "gw-key"
+    be = create_backend(cfg)
+    assert be._find_key() == "gw-key"
+
+
+def test_base_url_rejects_a_bare_host():
+    from ryu_ai.profiles import get_profile, with_base_url
+
+    with pytest.raises(ValueError, match="http"):
+        with_base_url(get_profile("openai"), "gw.internal/v1")
+
+
+def test_base_url_rejects_stray_quotes():
+    from ryu_ai.profiles import get_profile, with_base_url
+
+    with pytest.raises(ValueError, match="fragment|space"):
+        with_base_url(get_profile("openai"), "https://gw.internal/v1 '")
+
+
+def test_empty_base_url_leaves_the_profile_untouched():
+    from ryu_ai.profiles import get_profile, with_base_url
+
+    p = get_profile("venice")
+    assert with_base_url(p, "") is p
+
+
+def test_base_url_from_config_file(tmp_path, monkeypatch):
+    cfg = _load(
+        tmp_path,
+        monkeypatch,
+        """
+        backend: openai
+        model: qwen3-coder
+        base_url: https://gw.internal/v1
+        default_package: ""
+        """,
+    )
+    assert cfg.base_url == "https://gw.internal/v1"
+
+
+def test_trailing_slash_is_preserved_verbatim():
+    """No URL rewriting: /v1 and /v1/ differ at some gateways, and guessing
+    which one the user meant is how base URLs get silently broken."""
+    from ryu_ai.profiles import get_profile, with_base_url
+
+    assert with_base_url(get_profile("openai"), "https://gw.internal/v1/").base_url.endswith("/")

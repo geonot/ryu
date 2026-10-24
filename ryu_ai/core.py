@@ -1796,8 +1796,27 @@ class Ryu:
                 lines.append("")
                 lines.append("  No measured prices yet — /model rank refresh to probe.")
         else:
-            lines.append(f"  No pricing table for {self.config.model}.")
-            lines.append("  /free cheap ranks the live catalogue by price.")
+            # 4 of 5 backends have no entry in ANTHROPIC_AWS_PRICING, so this
+            # branch is the COMMON path, not the edge case: the shipped default
+            # (venice) landed here and printed "No pricing table for ." because
+            # config.model is resolved from the profile at backend construction.
+            # modelrank measures the same figure, so ask it rather than
+            # maintaining a second price table.
+            # ``profile`` lives on the concrete backends, not on the Backend
+            # ABC, so a third-party or test backend may not have one.
+            profile = getattr(self.api, "profile", None)
+            model_id = self.config.model or getattr(profile, "default_model", "")
+            measured = modelrank.price_index().get(model_id)
+            if measured is not None and measured.price_in > 0:
+                cur_in = measured.price_in
+                lines.append(f"  current  {model_id:<36} {cur_in:>8.2f}")
+                cheaper = [m for m in modelrank.cheapest(20) if m.price_in < cur_in][:4]
+                for m in cheaper:
+                    lines.append(f"  {m.id:<36} {m.price_in:>8.2f}   {cur_in / m.price_in:.0f}x cheaper")
+            else:
+                lines.append(f"  No measured price for {model_id or '(unknown model)'}.")
+                lines.append("  Prices come from a real probe: /model rank refresh.")
+                lines.append("  /free cheap ranks the live catalogue by price (openrouter).")
         return "\n".join(lines)
 
     def _cmd_credits(self, arg: str) -> str:

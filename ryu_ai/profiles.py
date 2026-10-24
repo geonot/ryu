@@ -325,6 +325,43 @@ def get_endpoint(name: str) -> Profile | None:
 
 
 # ---------------------------------------------------------------------------
+# Custom endpoints
+# ---------------------------------------------------------------------------
+
+
+def with_base_url(profile: Profile, base_url: str) -> Profile:
+    """Re-point ``profile`` at a user-supplied OpenAI-compatible endpoint.
+
+    This is the generic escape hatch the design doc asked for, and it
+    deliberately adds no sixth profile. ``backend:`` already selects the
+    *dialect and credential shape*; ``base_url:`` selects the *endpoint*. A
+    synthetic ``openai-compat`` profile would have to carry empty strings for
+    every field it does not know (env var, default model, aliases) and would
+    be the only profile whose identity is a shape rather than a vendor —
+    i.e. a sixth special case, not a generalisation.
+
+    ``needs_key`` is set False because the endpoint is unknown to us. A
+    corporate gateway that wants no key must not be rejected at startup with
+    "No API key for backend 'venice'", which names the wrong thing entirely;
+    a key is still sent when one is configured. The cost is that a missing key
+    on a gateway that *does* want one surfaces as a 401 at request time.
+    """
+    import dataclasses
+
+    url = (base_url or "").strip()
+    if not url:
+        return profile
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(
+            f"base_url must start with http:// or https://, got '{url}'. "
+            "A bare host defaults to https in a browser but not in an HTTP client."
+        )
+    if "#" in url or " " in url:
+        raise ValueError(f"base_url '{url}' contains a space or fragment — check for a stray quote.")
+    return dataclasses.replace(profile, base_url=url, needs_key=False)
+
+
+# ---------------------------------------------------------------------------
 # Routing
 # ---------------------------------------------------------------------------
 

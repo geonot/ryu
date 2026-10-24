@@ -215,10 +215,16 @@ class OpenAIBackend(Backend):
     policy = RetryPolicy(label="openai")
 
     def __init__(self, config: Config, profile: Any = None):
-        from .profiles import CATALOG, get_profile
+        from .profiles import CATALOG, get_profile, with_base_url
 
         self.config = config
         self.profile = profile or get_profile(config.backend) or get_profile(config.provider) or get_profile("openai")
+        # ``base_url`` re-points the chosen backend rather than introducing a
+        # backend per gateway: the backend still decides dialect + credential
+        # shape, the URL decides where it goes.
+        custom_url = (getattr(config, "base_url", "") or "").strip()
+        if custom_url:
+            self.profile = with_base_url(self.profile, custom_url)
         self.policy = RetryPolicy(label=self.profile.name)
 
         try:
@@ -230,11 +236,16 @@ class OpenAIBackend(Backend):
         self._openai = _openai
 
         api_key = self._find_key()
-        if self.profile.env_var and not api_key:
+        # Only demand a key for endpoints whose credential shape we know. A
+        # custom base_url sets needs_key=False: refusing to start with "No API
+        # key for backend 'venice'" would name the wrong thing, since the
+        # request is not going to Venice. A key that IS configured is still
+        # sent, so a keyed gateway works; a missing one surfaces as a 401.
+        if self.profile.needs_key and not api_key:
+            env_hint = f"Set ${self.profile.env_var}, or " if self.profile.env_var else "Set "
             raise ValueError(
                 f"No API key for backend '{self.profile.name}'.\n"
-                f"Set ${self.profile.env_var}, or 'compat_api_keys: {{{self.profile.name}: ...}}' "
-                "in ~/.ryu/config.yml."
+                f"{env_hint}'compat_api_keys: {{{self.profile.name}: ...}}' in ~/.ryu/config.yml."
             )
 
         headers: dict[str, str] = {}
