@@ -1,4 +1,47 @@
 # Changelog
+- **[335]** (2026-10-24) stream through the request builder; remove Bedrock cruft
+
+Four defects found by auditing the refactor's leftovers, not by a test failing.
+
+1. RyuClient.stream bypassed the request builder (the real bug)
+   `_stream_openrouter` and `_stream_google` were two near-identical copies that
+   hand-built `chat.completions.create(model=..., messages=..., max_tokens=...)`.
+   That is a second encode path, and it had already drifted: streamed calls
+   dropped `routing`, `reasoning_effort`, the tool schema, and profile alias
+   expansion (`glm-flash` never resolved). Same defect class as the three retry
+   loops the backend refactor deleted, so both copies are gone and streaming now
+   calls `Backend._build_request(tools_override=[])`.
+   `tools_override=[]` is deliberate: the caller consumes only `delta.content`
+   and never reassembles tool calls, and rebuilding tool_use blocks from partial
+   JSON is where ad-hoc streaming breaks. Dispatch is now
+   `isinstance(OpenAIBackend)`. The old chain tested
+   `backend_name == "openrouter" / "google"`, i.e. two of the four
+   OpenAI-dialect endpoints by name; `venice` and `openai` fell through to the
+   blocking path and streamed nothing, which is why the two copies existed at
+   all. A feature test on the class cannot miss an endpoint added later.
+   Latent rather than active: nothing in ryu_ai/ called RyuClient.stream, which
+   is why it survived three rounds of refactoring. It also blocked deleting the
+   deprecated `_openai_format_*` wrappers, whose only remaining caller it was.
+
+2. Profile.backend_name deleted
+   Returned "openai" for google/openrouter/venice (dialect-derived) while
+   OpenAIBackend.backend_name returns profile.name. Zero call sites. Two things
+   named backend_name that disagree is a trap for the next reader.
+
+3. BACKEND_NAMES defined twice in config.py
+   `list(MODEL_ALIASES.keys())` at line 223, then the explicit five below it.
+   The second silently won.
+
+4. Bedrock config surface removed
+   setup_wizard still PROMPTED for aws_access_key_id, aws_secret_access_key and
+   aws_region under a "bedrock" catalog entry, and Config/Settings still carried
+   the fields. No backend reads any of them. Asking a user for three AWS
+   credentials that do nothing is worse than dead code. Settings.backend also
+   defaulted to "bedrock", sending a fresh RyuClient into "Unknown backend".
+
+Tests: +5 in tests/test_streaming.py covering routing survival, tool omission,
+history bookkeeping, failure cleanup, and the non-OpenAI fallback. Full suite
+green; ruff clean.
 - **[334]** (2026-10-24) openrouter `routing:` + delete `providers.py`
 
 Two remaining items from docs/backends.md.

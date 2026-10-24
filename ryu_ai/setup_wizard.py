@@ -53,16 +53,6 @@ BACKEND_CATALOG: list[dict[str, Any]] = [
         "default_model": "",
     },
     {
-        "name": "bedrock",
-        "summary": "AWS Bedrock (uses AWS credentials)",
-        "fields": [
-            ("aws_access_key_id", "AWS access key id (empty to use ambient AWS creds)", False),
-            ("aws_secret_access_key", "AWS secret access key", False),
-            ("aws_region", "AWS region [us-east-2]", False),
-        ],
-        "default_model": "claude-sonnet-4-6",
-    },
-    {
         "name": "google",
         "summary": "Google Gemini API",
         "fields": [

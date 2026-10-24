@@ -327,3 +327,134 @@ def test_scrollback_records_streamed_text_once(tui_app):
         assert sum(1 for r in recs if r.get("content") == "Hello, world!") == 1, recs
 
     _run(main())
+
+
+# ---------------------------------------------------------------------------
+# RyuClient.stream must go through Backend._build_request
+# ---------------------------------------------------------------------------
+
+
+class _FakeCompletions:
+    """Records the kwargs the SDK would have received, then streams two chunks."""
+
+    def __init__(self):
+        self.kwargs = []
+
+    def create(self, **kwargs):
+        self.kwargs.append(kwargs)
+        chunks = [
+            _chunk("hel"),
+            _chunk("lo"),
+        ]
+        return _StreamCtx(chunks)
+
+
+def _chunk(text):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=None)]
+    )
+
+
+class _StreamCtx:
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    def __enter__(self):
+        return iter(self._chunks)
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _stream_client(routing=None, model="glm-flash", profile="venice"):
+    """An RyuClient whose backend is an OpenAIBackend with a stub SDK client."""
+    from types import SimpleNamespace
+
+    from ryu_ai.backends import OpenAIBackend
+    from ryu_ai.client import RyuClient
+    from ryu_ai.profiles import get_profile
+
+    backend = object.__new__(OpenAIBackend)
+    backend.profile = get_profile(profile)
+    backend.config = SimpleNamespace(
+        model=model,
+        max_tokens=100,
+        tools=[],
+        reasoning_effort="",
+        routing=routing or {},
+    )
+    backend.supports_tools = True
+    completions = _FakeCompletions()
+    backend.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    client = object.__new__(RyuClient)
+    client._messages = []
+    client._settings = SimpleNamespace(system="")
+    client._backend = backend
+    client._ensure_backend = lambda: backend
+    return client, completions
+
+
+def test_client_stream_uses_the_request_builder():
+    """Streaming used to hand-roll its own payload, so it silently dropped
+    routing, reasoning_effort, tools and alias expansion. Two encode paths is
+    the same drift class as the three retry loops the refactor deleted."""
+    client, completions = _stream_client(routing={"order": ["anthropic"]}, profile="openrouter")
+    assert "".join(client.stream("hi")) == "hello"
+    kwargs = completions.kwargs[0]
+    assert kwargs["stream"] is True
+    # The routing block survives -- it did not before.
+    assert kwargs["extra_body"] == {"provider": {"order": ["anthropic"]}}
+
+
+def test_client_stream_does_not_send_tools():
+    """The caller only consumes delta.content and never rebuilds tool calls."""
+    client, completions = _stream_client()
+    list(client.stream("hi"))
+    assert "tools" not in completions.kwargs[0]
+
+
+def test_client_stream_records_history_without_an_empty_turn():
+    client, _ = _stream_client()
+    list(client.stream("hi"))
+    assert client._messages[0] == {"role": "user", "content": "hi"}
+    assert client._messages[1]["content"][0]["text"] == "hello"
+
+
+def test_client_stream_failure_drops_the_unanswered_user_turn():
+    client, completions = _stream_client()
+
+    def boom(**kwargs):
+        raise RuntimeError("upstream died")
+
+    completions.create = boom
+    try:
+        list(client.stream("hi"))
+    except RuntimeError:
+        pass
+    assert client._messages == []
+
+
+def test_client_stream_falls_back_for_non_openai_backends():
+    """Anthropic and test doubles stream via the base single-shot path."""
+    from types import SimpleNamespace
+
+    from ryu_ai.client import ChatResponse, RyuClient
+
+    class _NonOpenAI:
+        backend_name = "anthropic"
+
+        def send_message(self, messages, system=None, tools_override=None):
+            return {"content": [{"type": "text", "text": "whole"}], "stop_reason": "end_turn"}
+
+    client = object.__new__(RyuClient)
+    client._messages = []
+    client._settings = SimpleNamespace(system="")
+    client._backend = _NonOpenAI()
+    client._ensure_backend = client._backend
+    client._ensure_backend = lambda: client._backend
+    assert "".join(client.stream("hi")) == "whole"
+    assert isinstance(client._messages[-1], dict)
+    assert ChatResponse is not None

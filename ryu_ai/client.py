@@ -48,13 +48,11 @@ class Settings:
                       : Claude Pro/Max OAuth token. Usually left empty — the
                         claude-code backend discovers the token the Claude Code
                         CLI already stores (or $CLAUDE_CODE_OAUTH_TOKEN).
-    aws_region        : AWS region used by the Bedrock backend.
-    aws_profile       : AWS named profile (passed to boto3.Session).
     timeout_connect   : HTTP connect timeout in seconds.
     timeout_read      : HTTP read timeout in seconds.
     """
 
-    backend: str = "bedrock"
+    backend: str = "venice"
     model: str = "sonnet"
     system: str = ""
     max_tokens: int = 8192
@@ -63,8 +61,6 @@ class Settings:
     openrouter_api_key: str = ""
     google_api_key: str = ""
     claude_code_oauth_token: str = ""
-    aws_region: str = ""
-    aws_profile: str = ""
     timeout_connect: float = 30.0
     timeout_read: float = 300.0
 
@@ -93,7 +89,7 @@ class Settings:
     def _from_cfg(cls, cfg: Any) -> Settings:
         """Convert a ryu_ai.config.Config object → Settings (internal helper)."""
         return cls(
-            backend=getattr(cfg, "backend", "bedrock"),
+            backend=getattr(cfg, "backend", "venice"),
             model=getattr(cfg, "model", "sonnet"),
             system=getattr(cfg, "system_prompt_template", ""),
             max_tokens=getattr(cfg, "max_tokens", 8192) or 8192,
@@ -101,8 +97,6 @@ class Settings:
             api_key="",
             openrouter_api_key=getattr(cfg, "openrouter_api_key", ""),
             google_api_key=getattr(cfg, "google_api_key", ""),
-            aws_region=getattr(cfg, "aws_region", ""),
-            aws_profile="",
             timeout_connect=getattr(cfg, "api_connect_timeout", 30.0),
             timeout_read=getattr(cfg, "api_read_timeout", 300.0),
         )
@@ -130,9 +124,6 @@ class Settings:
         cfg.claude_code_oauth_token = self.claude_code_oauth_token or (
             self.api_key if self.backend in ("claude-code", "claude_code") else ""
         )
-        if self.aws_region:
-            cfg.aws_region = self.aws_region
-
         return cfg
 
     def merge(self, overrides: dict[str, Any]) -> Settings:
@@ -341,120 +332,77 @@ class RyuClient:
     ) -> Iterator[str]:
         """Stream *prompt* response as an iterator of text chunks.
 
-        Attempts native HTTP streaming when the backend supports it (currently
-        OpenRouter via the OpenAI SDK's streaming API).  Falls back to a single
-        blocking ``chat()`` call that yields the complete text in one chunk,
-        preserving a uniform interface for callers.
+        OpenAI-dialect endpoints (openai, google, openrouter, venice) stream
+        natively through the SDK. Everything else falls back to a single
+        blocking ``chat()`` that yields the whole text in one chunk, so callers
+        get a uniform interface regardless of backend.
 
         The conversation history is updated after the full response has been
-        collected (matching the behaviour of ``chat()``).
-
-        Parameters
-        ----------
-        prompt : str
-            User message to send.
-        system : str | None
-            System prompt override for this specific call.
+        collected (matching ``chat()``).
 
         Yields
         ------
         str
-            Incremental text chunks (or full response as single chunk on
-            non-streaming backends).
+            Incremental text chunks, or the full response as one chunk on a
+            non-streaming backend.
         """
         backend = self._ensure_backend()
-        backend_name = getattr(backend, "backend_name", "")
+        from .backends import OpenAIBackend
 
-        if backend_name == "openrouter":
-            yield from self._stream_openrouter(backend, prompt, system)
-        elif backend_name == "google":
-            yield from self._stream_google(backend, prompt, system)
+        if isinstance(backend, OpenAIBackend):
+            yield from self._stream_openai_dialect(backend, prompt, system)
         else:
             resp = self.chat(prompt, system)
             yield resp.text
 
-    def _stream_openrouter(
+    def _stream_openai_dialect(
         self,
         backend: Any,
         prompt: str,
         system: str | None,
     ) -> Iterator[str]:
-        """Native streaming via the OpenAI SDK's stream context manager."""
-        from .backends import _openai_format_messages
+        """Stream via the SDK, encoding the request through ``_build_request``.
 
-        self._messages.append({"role": "user", "content": prompt})
-        effective_system = self._effective_system(system)
-        oai_messages = _openai_format_messages(self._messages, effective_system)
+        This used to hand-roll ``chat.completions.create(model=..., messages=...)``
+        in two near-identical copies. That is a second encode path, and it had
+        already drifted: streamed calls silently dropped ``routing``,
+        ``reasoning_effort``, profile alias expansion and the tool schema,
+        because none of those existed in the hand-built payload. Same defect
+        class as the three retry loops the backend refactor deleted, so the
+        builder is now the only thing that shapes a request.
 
-        collected_text: list[str] = []
-        try:
-            with backend.client.chat.completions.create(
-                model=backend.config.model,
-                messages=oai_messages,
-                max_tokens=backend.config.max_tokens,
-                stream=True,
-            ) as stream_resp:
-                for chunk in stream_resp:
-                    delta = chunk.choices[0].delta if chunk.choices else None
-                    if delta and delta.content:
-                        collected_text.append(delta.content)
-                        yield delta.content
-                    if chunk.choices and chunk.choices[0].finish_reason:
-                        pass
-        except Exception:
-            if self._messages and self._messages[-1]["role"] == "user":
-                self._messages.pop()
-            raise
-
-        full_text = "".join(collected_text)
-        self._messages.append(
-            {
-                "role": "assistant",
-                "content": [{"type": "text", "text": full_text}],
-            }
-        )
-
-    def _stream_google(
-        self,
-        backend: Any,
-        prompt: str,
-        system: str | None,
-    ) -> Iterator[str]:
-        """Native streaming for the Google backend (OpenAI-compat endpoint).
-
-        Google's OpenAI-compatibility layer supports streaming.  We use the
-        same openai client stored on the backend.
+        ``tools_override=[]`` keeps this text-only: the caller consumes
+        ``delta.content`` and never reassembles tool calls, and hand-rebuilding
+        ``tool_use`` blocks from partial JSON is precisely where ad-hoc
+        streaming implementations break.
         """
-        from .backends import _openai_format_messages
-
         self._messages.append({"role": "user", "content": prompt})
-        effective_system = self._effective_system(system)
-        oai_messages = _openai_format_messages(self._messages, effective_system)
+        kwargs = backend._build_request(
+            self._messages,
+            self._effective_system(system),
+            tools_override=[],
+        )
+        kwargs["stream"] = True
 
-        collected_text: list[str] = []
-
+        collected: list[str] = []
         try:
-            with backend.client.chat.completions.create(
-                model=backend.config.model,
-                messages=oai_messages,
-                max_tokens=backend.config.max_tokens,
-                stream=True,
-            ) as stream_resp:
+            with backend.client.chat.completions.create(**kwargs) as stream_resp:
                 for chunk in stream_resp:
                     delta = chunk.choices[0].delta if chunk.choices else None
                     if delta and delta.content:
-                        collected_text.append(delta.content)
+                        collected.append(delta.content)
                         yield delta.content
         except Exception:
+            # Drop the unanswered user turn so a failed stream does not leave
+            # the history in a state where an assistant reply is missing.
             if self._messages and self._messages[-1]["role"] == "user":
                 self._messages.pop()
             raise
 
-        full_text = "".join(collected_text)
         self._messages.append(
             {
                 "role": "assistant",
-                "content": [{"type": "text", "text": full_text}],
+                "content": [{"type": "text", "text": "".join(collected)}],
             }
         )
 

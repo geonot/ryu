@@ -220,8 +220,6 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     "compat": dict(_COMPAT_ALIASES),
 }
 
-BACKEND_NAMES = list(MODEL_ALIASES.keys())
-
 THINK_LEVELS: list[str] = ["off", "low", "medium", "high", "max"]
 
 THINK_BUDGETS: dict[str, int] = {
@@ -268,10 +266,6 @@ class Config:
     google_api_key: str = ""
     openai_api_key: str = ""
     venice_api_key: str = ""
-    aws_access_key_id: str = ""
-    aws_secret_access_key: str = ""
-    aws_session_token: str = ""
-    aws_region: str = ""
     compat_api_keys: dict[str, str] = field(default_factory=dict)
     reasoning_effort: str = ""
     thinking_budget_tokens: int = 0

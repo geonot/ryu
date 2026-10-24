@@ -69,11 +69,6 @@ class Profile:
     needs_key: bool = True
     notes: str = ""
 
-    @property
-    def backend_name(self) -> str:
-        """``anthropic`` is one backend with two credential modes."""
-        return "anthropic" if self.dialect == "anthropic" else "openai"
-
     def has(self, feature: str) -> bool:
         return feature in self.features
 
