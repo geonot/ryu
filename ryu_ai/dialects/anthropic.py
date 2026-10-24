@@ -1,0 +1,173 @@
+"""Anthropic Messages API codec.
+
+Serves the single ``anthropic`` backend in both credential modes (metered API
+key and Claude Pro/Max subscription OAuth). Credentials are *not* this
+module's concern: it shapes the request and reads the reply.
+
+The one substantive difference from the OpenAI dialect is where the system
+prompt goes. Anthropic takes a top-level ``system`` parameter as structured
+blocks, which is what makes an explicit cache breakpoint expressible. The
+stable/volatile split is therefore honoured here and only here -- see
+:class:`ryu_ai.ir.SystemPrompt`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from ..ir import STATUS_MESSAGE_KEY, SystemPrompt, drop_empty_text_blocks, is_status_message, strip_internal_keys
+
+log = logging.getLogger("ryu")
+
+#: Anthropic stop_reason -> ryu stop reason. ``stop_sequence`` ends a turn.
+STOP_MAP = {
+    "end_turn": "end_turn",
+    "tool_use": "tool_use",
+    "max_tokens": "max_tokens",
+    "stop_sequence": "end_turn",
+}
+
+
+class AnthropicDialect:
+    """Encodes ryu's internal message list to a Messages API payload."""
+
+    name = "anthropic"
+    supports_tools = True
+    #: Honours an explicit breakpoint, and ignores one below the prefix
+    #: minimum -- which is why the marker goes on the stable block, whose
+    #: prefix only clears 1,024 tokens once ``tools`` is included.
+    supports_explicit_cache = True
+
+    # -- cache marker placement -----------------------------------------
+
+    @staticmethod
+    def with_tools_cache_breakpoint(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Mark the final tool so the whole schema block caches as one prefix.
+
+        The schema block is large and fully static -- the single biggest
+        cacheable asset in the request.
+        """
+        if not tools:
+            return tools
+        out = [dict(t) for t in tools]
+        out[-1] = {**out[-1], "cache_control": {"type": "ephemeral"}}
+        return out
+
+    @staticmethod
+    def with_message_cache_breakpoint(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Place a single *moving* breakpoint at the tail of the last message.
+
+        Anthropic caches the longest matching prefix up to and including a
+        marked block. Marking the last content block of the last real message
+        means the next request finds the entire prior conversation cached and
+        only the freshly-appended turn is processed at full price -- the single
+        highest-leverage cost change for a long agent loop.
+
+        The status tail is skipped when locating the tail: it changes every
+        turn, so marking it would move the breakpoint past the stable prefix.
+        """
+        if not messages:
+            return messages
+        out = list(messages)
+        idx = -1
+        if len(out) >= 2 and is_status_message(out[-1]):
+            idx = -2
+        last = dict(out[idx])
+        last.pop(STATUS_MESSAGE_KEY, None)
+        content = last.get("content")
+        if isinstance(content, list) and content:
+            new_content = list(content)
+            tail = new_content[-1]
+            if isinstance(tail, dict) and tail.get("type") in ("text", "tool_result", "tool_use", "image"):
+                new_content[-1] = {**tail, "cache_control": {"type": "ephemeral"}}
+                last["content"] = new_content
+                out[idx] = last
+        elif isinstance(content, str) and content:
+            last["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+            out[idx] = last
+        return out
+
+    # -- encode ----------------------------------------------------------
+
+    @classmethod
+    def encode(
+        cls,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools: list[dict[str, Any]],
+        model: str,
+        max_tokens: int,
+        cache_on: bool = True,
+        system_prefix: str = "",
+    ) -> dict[str, Any]:
+        """Full request payload for one attempt.
+
+        ``system_prefix`` exists for the subscription credential, whose API
+        rejects calls that do not identify the caller as Claude Code. It is
+        prepended as an uncached block: the breakpoint on the stable block
+        already covers it, keeping us inside the four-breakpoint budget
+        (identity+system / tools / message tail).
+        """
+        prompt = SystemPrompt.coerce(system)
+        blocks: list[dict[str, Any]] = []
+        if system_prefix:
+            blocks.append({"type": "text", "text": system_prefix})
+        if prompt.stable:
+            if cache_on:
+                blocks.extend(prompt.to_anthropic_blocks())
+            else:
+                blocks.append({"type": "text", "text": prompt.stable})
+
+        body = drop_empty_text_blocks(
+            strip_internal_keys(cls.with_message_cache_breakpoint(messages) if cache_on else messages)
+        )
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": body,
+            "max_tokens": max_tokens,
+        }
+        if blocks:
+            kwargs["system"] = blocks
+        if tools:
+            kwargs["tools"] = cls.with_tools_cache_breakpoint(tools) if cache_on else tools
+        return kwargs
+
+    # -- decode ----------------------------------------------------------
+
+    @staticmethod
+    def decode(resp: Any, model: str) -> dict[str, Any]:
+        """Native SDK response object -> ryu response dict (no pricing here).
+
+        Cost is computed by the caller, which knows whether the credential is
+        metered or subscription-billed -- the wire format cannot tell you.
+        """
+        content: list[dict[str, Any]] = []
+        for block in resp.content:
+            btype = getattr(block, "type", None)
+            if btype == "text":
+                content.append({"type": "text", "text": block.text})
+            elif btype == "tool_use":
+                content.append(
+                    {
+                        "type": "tool_use",
+                        "id": block.id,
+                        "name": block.name,
+                        "input": block.input,
+                    }
+                )
+        result: dict[str, Any] = {
+            "content": content if content else [{"type": "text", "text": ""}],
+            "stop_reason": STOP_MAP.get(resp.stop_reason or "", "end_turn"),
+        }
+        usage = getattr(resp, "usage", None)
+        if usage:
+            result["usage"] = {
+                "input_tokens": getattr(usage, "input_tokens", 0) or 0,
+                "output_tokens": getattr(usage, "output_tokens", 0) or 0,
+            }
+            result["_cache"] = {
+                "read": getattr(usage, "cache_read_input_tokens", 0) or 0,
+                "write": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            }
+        return result

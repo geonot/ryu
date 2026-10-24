@@ -1,15 +1,12 @@
-title: Create base tool set (shell + file/multifile reads + writes)
-status: complete
-atomic: false
-priority: medium
+title: Write docs/backends.md design doc
+status: pending
+atomic: true
+priority: high
 blocked_by: []
-created_at: '2026-08-19T23:33:28'
-updated_at: '2026-08-19T23:39:56'
-result: 'Added `base` tool set to ryu_ai/toolsets.py: shell (bash) + file/multifile
-  reads (multi_file_read, file_overview) + writes (multi_file_edit, str_replace_based_edit_tool)
-  + save. 6 tools, -86% schema. Registered in _STATIC_SETS, aliases (baseline/bare),
-  description. Exposed in TUI _TOOLSET_CHOICES.'
-description: 'Define a minimal ''base'' tool set in ryu_ai/toolsets.py: shell (bash)
-  + file/multifile reads (multi_file_read, file_overview) + writes (multi_file_edit,
-  str_replace_based_edit_tool). Register it in _STATIC_SETS, add aliases and a description.
-  Must be a strict subset of MINIMAL so it does not break the ladder test.'
+created_at: '2026-10-24T00:59:08'
+updated_at: '2026-10-24T00:59:08'
+result: ''
+description: 'Capture the reconsidered backend architecture: 5 backends (openai, google,
+  openrouter, venice, anthropic), 2 dialects, Profile as data, delete provider/bedrock/compat
+  table. Include interface sketches, hack inventory with file:line evidence, deletion
+  checklist, migration order.'

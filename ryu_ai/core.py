@@ -31,6 +31,7 @@ from .config import (
 )
 from .context import ContextManager
 from .conversations import ConversationStore
+from .ir import SystemPrompt
 from .memory import MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
@@ -2749,12 +2750,20 @@ class Ryu:
             self._system_prompt_mtime = mtime
         return self._system_prompt_cache
 
+    def _system_prompt_ir(self) -> SystemPrompt:
+        """The system prompt as the neutral IR (see :mod:`ryu_ai.ir`).
+
+        Single entry point for the stable/volatile split. Backends no longer
+        receive Anthropic-shaped blocks unless they are the Anthropic codec --
+        they receive this and place it themselves.
+        """
+        return SystemPrompt.coerce(self._build_system_parts())
+
     def _build_system_prompt(self) -> str:
         """Backward-compatible flat system prompt (stable body + volatile tail).
 
-        Most callers want a single string; the cache-aware send path uses
-        :meth:`_build_system_blocks` instead, which keeps the stable and
-        volatile parts separate so a cache breakpoint can sit between them.
+        To build the flat string, dialects concatenate via
+        :meth:`ryu_ai.ir.SystemPrompt.to_text`.
         """
         stable, volatile = self._build_system_parts()
         return stable if not volatile else f"{stable}\n\n{volatile}"
@@ -2848,7 +2857,7 @@ class Ryu:
         Backends that understand structured ``system`` apply the marker;
         others flatten (see ``Backend._system_to_text``).
         """
-        stable, _volatile = self._build_system_parts()
+        stable, _volatile = self._system_prompt_ir().as_tuple()
         return [
             {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
         ]
@@ -2867,7 +2876,7 @@ class Ryu:
         if not self.messages:
             return self.messages
         try:
-            _stable, volatile = self._build_system_parts()
+            _stable, volatile = self._system_prompt_ir().as_tuple()
         except Exception:
             log.debug("status tail unavailable; sending without it", exc_info=True)
             return self.messages

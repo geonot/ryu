@@ -1,0 +1,219 @@
+"""OpenAI chat-completions codec.
+
+Serves openai, google, openrouter and venice. All four speak the same wire
+format; they differ only in ``base_url``, credential env var and optional
+features (a model catalogue, routing preferences, traits). Those differences
+live in :mod:`ryu_ai.profiles`, not here.
+
+Nothing in this module performs I/O. It is pure encode/decode, so every rule
+below is testable without a network or an API key.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from ..ir import SystemPrompt, drop_empty_text_blocks, strip_internal_keys
+
+log = logging.getLogger("ryu")
+
+#: finish_reason -> ryu stop reason.
+STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
+
+
+class OpenAIDialect:
+    """Encodes ryu's internal message list to a chat-completions payload."""
+
+    name = "openai"
+    supports_tools = True
+    #: OpenAI-family endpoints cache a stable prefix automatically; there is no
+    #: marker to place and no 1,024-token minimum to clear.
+    supports_explicit_cache = False
+
+    # -- encode ----------------------------------------------------------
+
+    @staticmethod
+    def encode_messages(messages: list[dict[str, Any]], system: Any = None) -> list[dict[str, Any]]:
+        """Internal messages -> ``messages`` array for the request.
+
+        Sanitizes first: empty text blocks collapse to useless empty strings
+        on OpenAI-shaped paths (and are rejected outright by Anthropic).
+        """
+        messages = drop_empty_text_blocks(strip_internal_keys(messages))
+        prompt = SystemPrompt.coerce(system)
+        out: list[dict[str, Any]] = []
+        text = prompt.to_text()
+        if text:
+            out.append({"role": "system", "content": text})
+        for msg in messages:
+            role = msg.get("role")
+            content = msg.get("content", [])
+            if role == "user":
+                if isinstance(content, str):
+                    out.append({"role": "user", "content": content})
+                    continue
+                text_parts: list[str] = []
+                for block in content:
+                    btype = block.get("type")
+                    if btype == "text":
+                        text_parts.append(block.get("text", ""))
+                    elif btype == "tool_result":
+                        out.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": block.get("tool_use_id", ""),
+                                "content": block.get("content", ""),
+                            }
+                        )
+                if text_parts:
+                    out.append({"role": "user", "content": "\n".join(text_parts)})
+            elif role == "assistant":
+                if isinstance(content, str):
+                    out.append({"role": "assistant", "content": content})
+                    continue
+                text_parts_a: list[str] = []
+                tool_calls: list[dict[str, Any]] = []
+                for block in content:
+                    btype = block.get("type")
+                    if btype == "text":
+                        text_parts_a.append(block.get("text", ""))
+                    elif btype == "tool_use":
+                        tool_calls.append(
+                            {
+                                "id": block.get("id", ""),
+                                "type": "function",
+                                "function": {
+                                    "name": block.get("name", ""),
+                                    "arguments": json.dumps(block.get("input", {})),
+                                },
+                            }
+                        )
+                oai_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "\n".join(text_parts_a) if text_parts_a else "",
+                }
+                if tool_calls:
+                    oai_msg["tool_calls"] = tool_calls
+                out.append(oai_msg)
+        return out
+
+    @staticmethod
+    def encode_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.get("name", ""),
+                    "description": t.get("description", ""),
+                    "parameters": t.get("input_schema", {}),
+                },
+            }
+            for t in tools
+        ]
+
+    @classmethod
+    def encode(
+        cls,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools: list[dict[str, Any]],
+        model: str,
+        max_tokens: int,
+        reasoning_effort: str = "",
+        wants_tools: bool = True,
+    ) -> dict[str, Any]:
+        """Full request payload for one attempt."""
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": cls.encode_messages(messages, system),
+            "max_tokens": max_tokens,
+        }
+        if tools and wants_tools:
+            kwargs["tools"] = cls.encode_tools(tools)
+        effort = (reasoning_effort or "").strip().lower()
+        if effort and effort != "off":
+            kwargs["reasoning_effort"] = effort
+        return kwargs
+
+    # -- decode ----------------------------------------------------------
+
+    @staticmethod
+    def decode(resp: Any) -> dict[str, Any]:
+        """SDK response object -> ryu response dict.
+
+        OpenRouter signals upstream failures IN-BAND: HTTP 200 with
+        ``choices=None`` and the real error tucked into
+        ``model_extra["error"]``. Indexing ``choices[0]`` then raises
+        ``'NoneType' object is not subscriptable``, surfacing to callers as an
+        opaque ryu crash rather than "the provider 504'd".
+
+        That mattered: in bench run hype1, qwen/qwen3.8-27b scored 0/7 with
+        this exact traceback. The 0% was a PROVIDER OUTAGE misreported as model
+        incapability. Raise a clear, classifiable error instead.
+        """
+        choices = getattr(resp, "choices", None)
+        if not choices:
+            extra = getattr(resp, "model_extra", None) or {}
+            err = extra.get("error") or {}
+            if not isinstance(err, dict):
+                err = {"message": str(err)}
+            code = err.get("code", "")
+            msg = err.get("message") or "no choices returned"
+            raise RuntimeError(f"provider error{f' {code}' if code else ''}: {msg}")
+        choice = choices[0]
+        message = choice.message
+        if choice.finish_reason == "error":
+            raise RuntimeError(message.content or "API returned error response (finish_reason=error)")
+        content: list[dict[str, Any]] = []
+        if message.content:
+            content.append({"type": "text", "text": message.content})
+        if message.tool_calls:
+            for tc in message.tool_calls:
+                try:
+                    args = tc.function.arguments
+                    input_data = json.loads(args) if args else {}
+                except (json.JSONDecodeError, AttributeError, TypeError):
+                    input_data = {}
+                content.append(
+                    {
+                        "type": "tool_use",
+                        "id": tc.id,
+                        "name": tc.function.name,
+                        "input": input_data,
+                    }
+                )
+        result: dict[str, Any] = {
+            "content": content if content else [{"type": "text", "text": ""}],
+            "stop_reason": STOP_MAP.get(choice.finish_reason, "end_turn"),
+        }
+        usage = getattr(resp, "usage", None)
+        if usage:
+            input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+            output_tokens = getattr(usage, "completion_tokens", 0) or 0
+            cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
+            if input_tokens or output_tokens:
+                result["usage"] = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cache_read_tokens": cached,
+                }
+            # Cost lives on `usage.cost`, NOT on a `x_openrouter` attribute.
+            #
+            # Until v308 this read `resp.x_openrouter.generation_price`, which
+            # the OpenAI SDK does not expose at all: hasattr(resp,
+            # "x_openrouter") is False on every response, so the branch never
+            # once executed and EVERY OpenRouter call was traced as cost=0.
+            # That silently zeroed session cost, /cost, and the bench's
+            # cost-per-solved-instance metric. Verified live: usage.cost ==
+            # 1.07e-06 on a 10-token call.
+            cost = getattr(usage, "cost", None)
+            if cost is not None:
+                result["cost"] = {"total_cost": float(cost)}
+        # Which upstream actually served the request. Discarded until v330,
+        # which made a routing policy impossible to debug after the fact.
+        serving = getattr(resp, "provider", None) or getattr(resp, "system_fingerprint", None)
+        if serving:
+            result["serving_provider"] = str(serving)
+        return result

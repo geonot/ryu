@@ -1,4 +1,5 @@
 # Changelog
+- **[329]** (2026-10-21 04:13) Memory cleared; /memory clear deletes all memories (memory + disk) after writing a timestamped backup; drop session/all scope
 - **[328]** (2026-10-21 00:18) Memory v3: key/summary/data entries, no prompt injection; new memory_list + memory_get tools; Live Status shows window %
 - **[327]** (2026-10-20) review.md rewritten at v326 (was pinned at v305) — re-measured from source, artifacts, and live harness probes
 
