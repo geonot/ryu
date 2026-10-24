@@ -462,7 +462,6 @@ class AnthropicBackend(Backend):
         self._write_back = bool(getattr(self.config, "claude_code_write_credentials", True))
         raw_path = getattr(self.config, "claude_code_credentials_path", "") or ""
         self._creds_path = Path(raw_path).expanduser() if raw_path else None
-        self._auth_retried = False
         self._auth_error: str | None = None
 
         try:
@@ -552,11 +551,16 @@ class AnthropicBackend(Backend):
             raise RuntimeError(str(e)) from e
         self._build_client()
 
-    def _recover_auth_error(self, exc: Any) -> bool:
-        """On a 401, re-read then refresh the credential once per request."""
-        if self.auth != "subscription" or self._auth_retried:
+    def _recover_auth_error(self) -> bool:
+        """``on_auth`` hook: re-read then refresh the credential.
+
+        Called by the retry policy at most once per request, so the "already
+        retried" flag this used to carry is gone -- the loop's attempt index
+        owns that fact, and a per-backend copy of it had to be reset at every
+        entry point (two resets, easy to miss when adding a third).
+        """
+        if self.auth != "subscription":
             return False
-        self._auth_retried = True
 
         from .claude_code_auth import (
             ClaudeCodeAuthError,
@@ -602,7 +606,10 @@ class AnthropicBackend(Backend):
 
     def _classify(self, exc: BaseException, attempt: int) -> str:
         if isinstance(exc, self._anthropic.AuthenticationError):
-            return "auth" if self._recover_auth_error(exc) else "raise"
+            # Pure decision: "can this credential be recovered", not "recover
+            # it". The refresh itself runs in on_auth, once, driven by the
+            # policy's attempt index.
+            return "auth" if self.auth == "subscription" else "raise"
         if isinstance(exc, self._anthropic.RateLimitError):
             return "retry" if self._should_retry_rate_limit(exc, attempt) else "raise"
         if isinstance(exc, self._anthropic.APIStatusError):
@@ -690,7 +697,6 @@ class AnthropicBackend(Backend):
         system: str | None = None,
         tools_override: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        self._auth_retried = False
         return self.policy.run(
             lambda _n: self._to_ryu_response(
                 self.client.messages.create(**self._build_request(messages, system, tools_override)),
@@ -698,6 +704,7 @@ class AnthropicBackend(Backend):
             ),
             classify=self._classify,
             before=self._prepare_request,
+            on_auth=self._recover_auth_error,
         )
 
     def supports_streaming(self) -> bool:
@@ -720,7 +727,6 @@ class AnthropicBackend(Backend):
         """
         if on_token is None:
             return self.send_message(messages, system, tools_override)
-        self._auth_retried = False
 
         def _attempt(_n: int) -> dict[str, Any]:
             kwargs = self._build_request(messages, system, tools_override)
@@ -731,7 +737,12 @@ class AnthropicBackend(Backend):
                 final = stream.get_final_message()
             return self._to_ryu_response(final, kwargs["model"])
 
-        return self.policy.run(_attempt, classify=self._classify, before=self._prepare_request)
+        return self.policy.run(
+            _attempt,
+            classify=self._classify,
+            before=self._prepare_request,
+            on_auth=self._recover_auth_error,
+        )
 
     def count_tokens(
         self,

@@ -46,19 +46,42 @@ class RetryPolicy:
         attempt: Callable[[int], Any],
         classify: Callable[[BaseException, int], str] | None = None,
         before: Callable[[], None] | None = None,
+        on_auth: Callable[[], bool] | None = None,
     ) -> Any:
         """Call ``attempt(n)`` until it succeeds or retries are exhausted.
+
+        ``max_retries`` counts retries *after* the initial attempt, so the loop
+        makes at most ``max_retries + 1`` attempts. It used to be a total-attempt
+        count, which made ``max_retries=1`` mean zero retries and left the last
+        entry of a three-step ``backoff`` ladder unreachable.
 
         ``classify(exc, attempt)`` returns one of:
 
         * ``"retry"``  -- transient, back off and try again
-        * ``"auth"``   -- credential may have been refreshed; ``before`` runs
-          again and the attempt is repeated without counting as a fresh
-          backoff step
+        * ``"auth"``   -- the credential is recoverable: ``on_auth()`` is
+          called once, and on True the attempt is repeated without counting as
+          a backoff step. One auth retry per request; a second 401 is real.
+          Recovery is skipped when no attempt budget remains, because a
+          refresh-token rotation is destructive -- burning one that cannot be
+          followed by a retry invalidates the CLI's copy for nothing.
         * ``"raise"``  -- terminal; re-raise immediately
+
+        ``classify`` answers "is this recoverable", never "recover it":
+        credential mutation belongs in ``on_auth``, because a classifier that
+        mutates state does so on paths that go on to re-raise, and because the
+        retry budget is the loop's business.
+
+        ``classify`` *may* raise to replace ``exc`` with a more actionable
+        error. That is not a side effect -- it is declining with a better
+        message -- and it is terminal: the raise propagates out of ``run``
+        with the original exception as ``__context__``, and no further attempt
+        is made. ``AnthropicBackend`` uses this to turn a spent five-hour
+        usage window into "resets at 14:30, switch auth to api_key" instead of
+        letting the loop burn three backoff steps to arrive at the same
+        failure with nothing useful to say.
         """
         last_err: BaseException | None = None
-        for n in range(self.max_retries):
+        for n in range(self.max_retries + 1):
             try:
                 if before is not None:
                     before()
@@ -69,12 +92,20 @@ class RetryPolicy:
                     raise
                 last_err = exc
                 if verdict == "auth":
-                    # One credential refresh per request; a second 401 is real.
-                    if n == 0:
-                        log.warning("%s 401, re-authenticated and retrying", self.label)
-                        continue
-                    raise
-                if n == self.max_retries - 1:
+                    # One auth retry per request. The attempt index IS the
+                    # state, so no backend needs an "already retried" flag it
+                    # has to remember to reset on every entry point.
+                    #
+                    # ``n >= max_retries`` means there is no attempt left to
+                    # spend: refreshing here would rotate the token and then
+                    # re-raise without ever using the new one.
+                    if n > 0 or on_auth is None or n >= self.max_retries:
+                        raise
+                    if not on_auth():
+                        raise
+                    log.warning("%s 401, re-authenticated and retrying", self.label)
+                    continue
+                if n >= self.max_retries:
                     break
                 wait = self.sleep_for(n)
                 log.warning(

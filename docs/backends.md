@@ -226,11 +226,13 @@ Each step independently shippable. Steps 1–3 are behaviour-preserving.
 - **Unifying `count_tokens_estimate`.** Google and OpenRouter override it with
   tuned heuristics. Collapsing to one OpenAI class means they inherit the
   default. Defensible (all are approximations) but a real behaviour change.
-- **OAuth auth-recovery.** `_recover_auth_error` handles Claude Code 401s. Model
-  it as `CredentialSource.refresh()`, not a `Policy` branch.
-- **Local escape hatch.** Dropping the 16-row table also drops
-  `ollama`/`vllm`/`lmstudio` — zero-cost local execution. Keep **one** generic
-  `openai-compat` profile with required `base_url` and no curated rows.
+- ✅ **OAuth auth-recovery.** `_classify` is now a pure decision and the refresh
+  runs in the policy's `on_auth` hook. See §8.
+- ✅ **Local escape hatch.** Done as a `base_url:` config field that re-points
+  the chosen backend, *not* as the `openai-compat` profile proposed here. A
+  curated compat row would have been the only profile whose identity is a
+  shape rather than a vendor — a sixth special case wearing a generalisation's
+  clothes. See §8.
 - **Observability prerequisite.** `_openai_format_response` keeps
   `choices`/`usage`/`cost` and discards *which upstream served the request*.
   A routing policy cannot be debugged if it cannot be observed. Capture the
@@ -251,7 +253,19 @@ Measured after the migration:
 | `_to_anthropic_response` | 3 definitions | 1 |
 | config fields | `provider`, `geo`, `bedrock_*` (12) | `auth`, `routing` (+ `provider` as a deprecated legacy key) |
 
-Four things the implementation changed relative to the plan:
+Five things the implementation changed relative to the plan:
+
+- **`max_retries` is a retry count, not a total-attempt count.** It was
+  `range(max_retries)` with a break at `max_retries - 1`, so `max_retries=1`
+  meant *zero* retries and the last entry of the three-step backoff ladder
+  (`[2, 5, 15]`) was unreachable — the 15s sleep never ran. The loop is now
+  `range(max_retries + 1)`. The same off-by-one mattered for credentials: on
+  the final iteration a 401 triggered a refresh-token rotation and then
+  re-raised without ever using the new token, invalidating the Claude Code
+  CLI's copy for nothing. Recovery is now skipped when no attempt budget
+  remains. `tests/test_policy.py` pins both, since the module had no tests
+  before this change.
+
 
 - **`provider` survives as a deprecated config key, not a live field.** It is
   folded into `backend` during `Config.load()` and never consulted afterwards.

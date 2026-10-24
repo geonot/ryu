@@ -1,4 +1,36 @@
 # Changelog
+- **[337]** (2026-10-24) auth recovery moved out of the classifier; fix retry off-by-one
+
+`_classify` is supposed to answer "is this recoverable". It called
+`_recover_auth_error`, which performed the refresh -- so a 401 mutated
+credentials on paths that then re-raised, and `_auth_retried` kept a per-backend
+copy of state the retry loop already owns (two reset sites, and adding a third
+entry point meant remembering both).
+
+`Policy.run` gains an `on_auth: Callable[[], bool]` hook. `_classify` now
+returns a pure verdict and `_recover_auth_error()` returns bool; `_auth_retried`
+is deleted. The attempt index *is* the state.
+
+Chasing that surfaced a real off-by-one in the loop:
+
+- `range(max_retries)` with a break at `max_retries - 1` meant `max_retries`
+  counted total attempts, not retries. So `max_retries=1` gave ZERO retries, and
+  the last entry of `backoff=[2, 5, 15]` was unreachable -- the 15s sleep never
+  ran. Now `range(max_retries + 1)`.
+- Same bug, credential-shaped and worse: on the final iteration a 401 triggered
+  a refresh-token rotation and then re-raised without ever using the new token.
+  For Claude Code that is destructive -- rotation invalidates the CLI's own
+  copy. Recovery is now skipped when no attempt budget remains.
+
+`tests/test_policy.py` is new (21 tests). The module had no tests at all, which
+is why a loop that never reached its own backoff ladder survived review. Also
+pins: auth retried at most once per request, `before` re-runs after recovery
+(the refreshed credential must reach the next build), and that a classifier may
+raise to replace the error with an actionable one -- that is declining with a
+better message, not a side effect, and it is terminal.
+
+Docs: §7 open questions marked resolved (OAuth recovery, local escape hatch);
+§8 records the `max_retries` semantics change.
 - **[336]** (2026-10-24) generic OpenAI-compatible endpoint via `base_url:`
 
 The design doc asked for "one generic `openai-compat` profile with required
