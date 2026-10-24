@@ -789,8 +789,9 @@ class AgentOrchestrator:
         tools = self._tools_for(sub)
         system = self._system_for(sub)
         last_text = ""
+        send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
         for _ in range(self.max_iterations):
-            resp = self.agent.api.send_message(sub.messages, system=system, tools_override=tools)
+            resp = send(sub.messages, system=system, tools_override=tools)
             self._record_cost(resp)
             content = resp.get("content", [])
             sub.messages.append({"role": "assistant", "content": content})

@@ -1,4 +1,58 @@
 # Changelog
+- **[338]** (2026-10-24) free_auto_failover is WIRED: the dead flag now changes send-path behavior
+
+FOURTH REVIEW, SAME DEFECT. `free_auto_failover` was defined (`config.py`), set
+by `/free auto on` (`core.py`), asserted by three tests
+(`test_slash_dispatch.py:150-154`), and READ BY NOTHING on any send path.
+`FreebieClient` (418 LOC, a complete waterfall) was never constructed outside
+its own docstrings. The user was told failover was on; no failover code ran.
+The tests that "covered" it certified STATE MUTATION rather than EFFECT, which
+is why a green suite concealed a non-functional headline feature for three
+review cycles.
+
+SHIPPED — the waterfall is now on the drivetrain:
+
+- `Ryu._send_message()` — the single choke point for the agent loop. Primary
+  backend first, unchanged when the flag is off. When it is on and the backend
+  is OpenRouter, a transient failure (429/5xx/timeout/connection) OR an empty
+  completion walks down the ranked free models instead of failing the turn.
+  Both agent-loop send sites (initial turn + post-tool turn) route through it.
+- `Ryu._is_transient_error` — deliberately duck-typed, not SDK-typed. Failover
+  must not import a provider SDK's exception hierarchy to decide whether a
+  different upstream model can serve the request. Matches on status code, then
+  exception name, then message.
+- `Ryu._is_empty_response` — the third transient shape, and the one retry
+  logic always misses: nothing threw, so nothing was retried.
+- `_free_failover_available()` — four independent conditions (flag, OpenRouter
+  backend, key, non-empty ranking). Checking them together is the difference
+  between "failover is on" and "failover will run" — the exact gap the dead
+  flag lived in.
+- **Tool preservation.** `FreebieClient._build_messages` DROPPED assistant
+  `tool_use` blocks (`elif bt == "tool_use": pass`). A failover mid-tool-loop
+  would then send a `role: tool` result referencing a `tool_call_id` no
+  message declared — rejected by the provider, or worse, a silent tool-less
+  turn. Fixed to re-emit `tool_calls`, and `to_ryu_response()` converts the
+  waterfall result back to ryu's block shape so `stop_reason=tool_use` still
+  drives the loop.
+- **Terminal local fallback.** `free_fallback_local` (off by default): when
+  every cloud free model has throttled, the turn is served by a local
+  OpenAI-compatible server. No rate limit, no cost — the always-available
+  floor. Order: cloud free tier -> next free model -> local.
+- **Coverage widened.** Subagent loops (`agents.py`) and auto-drive Driver
+  turns (`autodrive.py`) route through the choke point; the TUI streaming path
+  falls back into it when a stream dies transiently.
+- **Honest reporting.** `/free auto` and `/free status` now distinguish ON from
+  ACTIVE and list the blockers when the flag is on but cannot run. The dead
+  flag's real sin was silence.
+
+TESTS: `tests/test_free_failover.py` (24 tests). The headline test is
+`test_flag_changes_send_path_behavior`: same failing backend, flag off => raises,
+flag on => served. If that test ever fails, the flag is dead again and every
+state-mutation test in the suite is worthless. Also pinned: hard errors (401) do
+NOT fail over, transient shapes do, empty completions fail over only when
+enabled, tools survive the waterfall, exhaustion re-raises the ORIGINAL error,
+and the encoder keeps assistant `tool_calls`. Full suite 1,151 pass, ruff clean.
+
 - **[337]** (2026-10-24) auth recovery moved out of the classifier; fix retry off-by-one
 
 `_classify` is supposed to answer "is this recoverable". It called

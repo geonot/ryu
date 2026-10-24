@@ -359,7 +359,7 @@ everything at once with `/package <name>`. Built-ins:
 | `deepseek` | `compat` | `deepseek-chat` | Cheap long context, off-peak discounts |
 | `fast` | `compat` | `llama-3.3-70b-versatile` | Groq: sub-second first token for cheap inner calls |
 | `local` | `compat` | `qwen2.5-coder:14b` | Ollama at 127.0.0.1:11434, zero cost |
-| `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover |
+| `free` | `openrouter` | ranked free model | OpenRouter free tier with `/free` failover (wired into the send path) |
 | `sonnet` | `claude-code` | `claude-sonnet-4-6` | Shell + file/multifile reads + writes (`base`) |
 | `deepseek-flash` | `openrouter` | `deepseek/deepseek-v4-flash-0731` | Lean coder: `base` + search, memory, tasks, sequence (`kit`) |
 
@@ -766,11 +766,20 @@ measures them from real API responses.
 | `nvidia` (NIM) | — | Free signup credits; Nemotron variants also appear on OpenRouter's free tier at up to 1M context |
 | `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `deepseek-v4-1-flash` (1M ctx, $0.30/$1.20) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
 | `ollama` / `lmstudio` / `vllm` | `local` | Zero marginal cost, zero egress. Realistic floor for ryu's full tool loop is a 14–32B coder model; below ~14B multi-tool turns degrade into malformed tool JSON |
-| OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx |
+| OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx/empty — wired into the send path, not just a flag |
+| `ollama` (terminal fallback) | `free_fallback_local` | When every cloud free model has throttled, `free_fallback_local: true` serves the turn from a local server: no rate limit, no cost, the always-available floor |
 
 > `/free auto` is off by default. Silent model substitution is a correctness
 > hazard, so it is something you opt into for unattended runs rather than
-> something that happens to you.
+> something that happens to you. When it is on, `/free auto` and `/free status`
+> distinguish **ON** from **ACTIVE** and list the blockers if it cannot run
+> (wrong backend, no key, no rankings) — a failover that is silently inactive
+> is the failure mode this reporting exists to prevent.
+>
+> Failover covers the interactive loop, subagent loops, auto-drive Driver
+> turns, and the TUI streaming path. Hard errors (a 401) never fail over:
+> rotating models cannot fix an invalid key. On exhaustion the ORIGINAL error
+> is re-raised, not the waterfall's, because it is the more actionable one.
 
 ## Development
 

@@ -5443,6 +5443,9 @@ SummaryCard {{
         msgs = self.ryu.messages_with_status()
 
         if not getattr(api, "supports_streaming", lambda: False)():
+            send = getattr(self.ryu, "_send_message", None)
+            if send is not None:
+                return await asyncio.to_thread(send, msgs, augmented_system)
             return await asyncio.to_thread(api.send_message, msgs, augmented_system)
 
         self._begin_stream()
@@ -5452,9 +5455,17 @@ SummaryCard {{
 
         try:
             resp = await asyncio.to_thread(api.stream_message, msgs, augmented_system, None, on_token)
-        except Exception:
+        except Exception as exc:
             self._discard_stream()
-            raise
+            # A stream that dies transiently can still be served by the
+            # free-model waterfall, just without progressive rendering. Only
+            # take that path when the choke point would actually fail over --
+            # otherwise re-raise so the error surfaces unchanged.
+            send = getattr(self.ryu, "_send_message", None)
+            if send is not None and self.ryu._is_transient_error(exc) and self.ryu._free_failover_available():
+                resp = await asyncio.to_thread(send, msgs, augmented_system)
+            else:
+                raise
 
         self._last_stream_had_text = bool(getattr(self, "_stream_text", ""))
         self._end_stream()

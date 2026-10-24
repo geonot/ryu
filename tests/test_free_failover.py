@@ -1,0 +1,401 @@
+"""Free-model failover is WIRED INTO THE SEND PATH.
+
+THE BUG THIS FILE EXISTS TO PREVENT (review.md §1, CHANGELOG [283], task 12):
+
+    ``free_auto_failover`` was a DEAD FLAG. It was defined in config, set by
+    ``/free auto on``, and asserted by three tests — and READ BY NOTHING on
+    any send path. ``FreebieClient`` (418 LOC, a complete waterfall) was never
+    constructed outside its own docstrings. The user was told failover was on;
+    no failover code ran.
+
+    The tests that "covered" it certified STATE MUTATION rather than EFFECT:
+    they checked ``config.free_auto_failover is True``, never that a failing
+    send changed behaviour. That is the bug behind the bug, and it is why a
+    green suite concealed a non-functional headline feature.
+
+So every test below asserts an OUTCOME on the send path, not a flag value.
+The headline test (``test_flag_changes_send_path_behavior``) fails if the flag
+is ever disconnected from behaviour again.
+
+No network: the waterfall is faked at the ``FreebieClient`` boundary.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from ryu_ai.context import ContextManager
+from ryu_ai.core import Ryu
+from ryu_ai.freebie.client import to_ryu_response
+from ryu_ai.freebie.models import RankedFreeModel
+from ryu_ai.sessions import SessionManager
+
+from .conftest import FakeBackend
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class Transient(Exception):
+    """Stands in for a 429: the shape failover must absorb."""
+
+    status_code = 429
+
+
+class FailingBackend(FakeBackend):
+    """A primary backend whose every send raises a transient error."""
+
+    def __init__(self, exc: BaseException | None = None) -> None:
+        super().__init__()
+        self.exc = exc or Transient("429 Too Many Requests")
+        self.send_count = 0
+
+    def send_message(self, messages, system=None, tools_override=None):
+        self.send_count += 1
+        raise self.exc
+
+    @property
+    def backend_name(self) -> str:
+        return "openrouter"
+
+
+class EmptyBackend(FakeBackend):
+    """A primary backend that returns a 200 carrying no text and no tool call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.send_count = 0
+
+    def send_message(self, messages, system=None, tools_override=None):
+        self.send_count += 1
+        return {"content": [{"type": "text", "text": ""}], "stop_reason": "end_turn"}
+
+    @property
+    def backend_name(self) -> str:
+        return "openrouter"
+
+
+class FakeStore:
+    """A non-empty ranked store; enough for ``_free_failover_available``."""
+
+    def __init__(self, empty: bool = False) -> None:
+        self._empty = empty
+        self.failures: set[str] = set()
+
+    def is_empty(self) -> bool:
+        return self._empty
+
+    def get_ranked(self, tools_required: bool = False):
+        return [RankedFreeModel(id="free/model-a", composite_score=8.0)]
+
+    def mark_session_failure(self, model_id: str) -> None:
+        self.failures.add(model_id)
+
+    def clear_session_failures(self) -> None:
+        self.failures.clear()
+
+
+class FakeFreebieClient:
+    """Records the call and returns a canned ryu-format result.
+
+    Patched in at the ``ryu_ai.freebie`` boundary so no HTTP happens.
+    """
+
+    last: FakeFreebieClient | None = None
+    response: dict[str, Any] = {"content": "hello from a free model"}
+    raises: BaseException | None = None
+
+    def __init__(self, api_key: str, *, store=None, tools_required: bool = False, **kw) -> None:
+        self.api_key = api_key
+        self.store = store
+        self.tools_required = tools_required
+        self.calls: list[dict[str, Any]] = []
+        FakeFreebieClient.last = self
+
+    def complete(self, messages, system=None, *, max_tokens=2048, temperature=0.7, tools=None, stream=False):
+        self.calls.append(
+            {"messages": messages, "system": system, "tools": tools, "max_tokens": max_tokens}
+        )
+        if FakeFreebieClient.raises is not None:
+            raise FakeFreebieClient.raises
+        return dict(FakeFreebieClient.response)
+
+
+@pytest.fixture
+def ryu(base_config, chdir_tmp, monkeypatch) -> Ryu:
+    """A hermetic Ryu with an OpenRouter-shaped primary and a fake waterfall."""
+    r = object.__new__(Ryu)
+    r.config = base_config
+    r.config.tools = [{"name": "bash", "description": "run", "input_schema": {"type": "object"}}]
+    r.config.openrouter_api_key = "sk-or-test"
+    r.api = FailingBackend()
+    r.session_cost = 0.0
+    r.sessions = SessionManager(ContextManager(base_config, r.api))
+    r.messages = []
+    r.tracer = None
+
+    monkeypatch.setattr("ryu_ai.freebie.FreebieClient", FakeFreebieClient)
+    monkeypatch.setattr(r, "_freebie_store", lambda: FakeStore())
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
+    FakeFreebieClient.response = {"content": "hello from a free model"}
+    FakeFreebieClient.raises = None
+    return r
+
+
+def _enable(r: Ryu) -> None:
+    r.config.free_auto_failover = True
+
+
+# ---------------------------------------------------------------------------
+# THE HEADLINE TEST: the flag must change behaviour, not just state
+# ---------------------------------------------------------------------------
+
+
+def test_flag_changes_send_path_behavior(ryu):
+    """Same failing backend. Flag off => raises; flag on => served.
+
+    If this ever fails, ``free_auto_failover`` has become a dead flag again
+    and every state-mutation test in the suite is worthless.
+    """
+    ryu.config.free_auto_failover = False
+    with pytest.raises(Transient):
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+    _enable(ryu)
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert resp["content"][0]["text"] == "hello from a free model"
+
+
+def test_primary_backend_is_tried_first(ryu):
+    """Failover is a fallback, not a bypass: the primary must be attempted."""
+    _enable(ryu)
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert ryu.api.send_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Transient vs. hard errors
+# ---------------------------------------------------------------------------
+
+
+def test_hard_error_does_not_fail_over(ryu):
+    """A 401 is not recoverable by rotating models; it must surface."""
+    ryu.api = FailingBackend(exc=ValueError("invalid API key"))
+    _enable(ryu)
+    with pytest.raises(ValueError):
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        Transient("429 Too Many Requests"),
+        TimeoutError("request timed out"),
+        ConnectionError("connection reset by peer"),
+    ],
+)
+def test_transient_shapes_are_classified(ryu, exc):
+    ryu.api = FailingBackend(exc=exc)
+    _enable(ryu)
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert resp["content"][0]["text"] == "hello from a free model"
+
+
+def test_transient_classifier_status_and_name():
+    """Unit-pin the classifier itself, SDK-free (duck-typed on purpose)."""
+
+    class RateLimitError(Exception):
+        pass
+
+    assert Ryu._is_transient_error(Transient("x")) is True
+    assert Ryu._is_transient_error(RateLimitError("x")) is True
+    assert Ryu._is_transient_error(TimeoutError("x")) is True
+    assert Ryu._is_transient_error(ValueError("invalid key")) is False
+
+
+# ---------------------------------------------------------------------------
+# Empty completions
+# ---------------------------------------------------------------------------
+
+
+def test_empty_response_fails_over_when_enabled(ryu):
+    """A 200 that says nothing is the transient shape that never raises."""
+    ryu.api = EmptyBackend()
+    _enable(ryu)
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert resp["content"][0]["text"] == "hello from a free model"
+
+
+def test_empty_response_passes_through_when_disabled(ryu):
+    ryu.api = EmptyBackend()
+    ryu.config.free_auto_failover = False
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert resp["content"][0]["text"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Tool preservation through the waterfall (a fallback must not break the loop)
+# ---------------------------------------------------------------------------
+
+
+def test_failover_preserves_tool_use(ryu):
+    """A mid-loop failover must still drive the agent loop."""
+    FakeFreebieClient.response = {
+        "content": "",
+        "tool_calls": [{"id": "t1", "name": "bash", "input": {"command": "ls"}}],
+        "finish_reason": "tool_calls",
+    }
+    _enable(ryu)
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "go"}]}])
+    assert resp["stop_reason"] == "tool_use"
+    tool_blocks = [b for b in resp["content"] if b["type"] == "tool_use"]
+    assert tool_blocks[0]["name"] == "bash"
+    assert tool_blocks[0]["input"] == {"command": "ls"}
+
+
+def test_tools_are_passed_to_the_waterfall(ryu):
+    """A fallback that drops tool schemas would silently break the loop."""
+    _enable(ryu)
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "go"}]}])
+    assert FakeFreebieClient.last.calls[0]["tools"]  # config.tools non-empty
+
+
+def test_freebie_build_messages_preserves_tool_calls():
+    """The encoder must keep assistant tool_calls, not drop them.
+
+    Dropping them leaves the following ``role: tool`` result referencing a
+    ``tool_call_id`` no message declared — the request is then rejected.
+    """
+    from ryu_ai.freebie.client import FreebieClient
+
+    msgs = [
+        {"role": "user", "content": [{"type": "text", "text": "go"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "running"},
+                {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "ls"}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+        },
+    ]
+    out = FreebieClient._build_messages(None, msgs, None)
+    assistant = next(m for m in out if m["role"] == "assistant")
+    assert assistant["tool_calls"][0]["id"] == "t1"
+    tool = next(m for m in out if m["role"] == "tool")
+    assert tool["tool_call_id"] == "t1"
+
+
+# ---------------------------------------------------------------------------
+# Availability gating + honest reporting
+# ---------------------------------------------------------------------------
+
+
+def test_failover_unavailable_without_openrouter_backend(ryu, monkeypatch):
+    """The waterfall speaks OpenRouter; another backend must not pretend to fail over."""
+
+    class _VeniceBackend(FailingBackend):
+        @property
+        def backend_name(self) -> str:
+            return "venice"
+
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
+    ryu.api = _VeniceBackend()
+    _enable(ryu)
+    assert ryu._free_failover_available() is False
+    with pytest.raises(Transient):
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+def test_failover_unavailable_without_key(ryu, monkeypatch):
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "")
+    _enable(ryu)
+    assert ryu._free_failover_available() is False
+
+
+def test_failover_unavailable_without_rankings(ryu, monkeypatch):
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
+    monkeypatch.setattr(ryu, "_freebie_store", lambda: FakeStore(empty=True))
+    _enable(ryu)
+    assert ryu._free_failover_available() is False
+
+
+def test_auto_on_reports_inactive_when_unwired(ryu, monkeypatch):
+    """Turning it on must say when it will NOT run — the dead-flag lesson."""
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "")
+    out = ryu.handle_slash_command("/free auto on")
+    assert "inactive" in out.lower()
+    assert "key" in out.lower()
+
+
+def test_auto_status_reports_active_when_wired(ryu):
+    _enable(ryu)
+    out = ryu.handle_slash_command("/free auto")
+    assert "active" in out.lower()
+
+
+def test_status_surfaces_failover_state(ryu):
+    _enable(ryu)
+    out = ryu.handle_slash_command("/free status")
+    assert "failover" in out.lower()
+
+
+# ---------------------------------------------------------------------------
+# Converter unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_to_ryu_response_text():
+    out = to_ryu_response({"content": "hi", "finish_reason": "stop"})
+    assert out["content"] == [{"type": "text", "text": "hi"}]
+    assert out["stop_reason"] == "end_turn"
+    assert out["cost"]["total_cost"] == 0.0
+
+
+def test_to_ryu_response_empty_is_not_none():
+    out = to_ryu_response({"content": ""})
+    assert out["content"] == [{"type": "text", "text": ""}]
+    assert out["stop_reason"] == "end_turn"
+
+
+def test_to_ryu_response_tool_calls_force_tool_use_stop():
+    out = to_ryu_response(
+        {"content": "", "tool_calls": [{"id": "t1", "name": "bash", "input": {}}], "finish_reason": "stop"}
+    )
+    assert out["stop_reason"] == "tool_use"
+
+
+def test_to_ryu_response_records_serving_model():
+    out = to_ryu_response({"content": "x", "model_used": "free/model-a", "tried": ["free/model-a"]})
+    assert out["_freebie"]["model_used"] == "free/model-a"
+
+
+# ---------------------------------------------------------------------------
+# Exhaustion + local terminal fallback
+# ---------------------------------------------------------------------------
+
+
+def test_exhaustion_reraise_original_error(ryu):
+    """When every free model fails, the ORIGINAL error is more useful."""
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    FakeFreebieClient.raises = FreebieExhaustedError(["free/model-a"])
+    _enable(ryu)
+    with pytest.raises(Transient):
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+def test_local_fallback_off_by_default(ryu):
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    FakeFreebieClient.raises = FreebieExhaustedError(["free/model-a"])
+    _enable(ryu)
+    assert ryu.config.free_fallback_local is False
+    with pytest.raises(Transient):
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])

@@ -24,7 +24,7 @@ refresh_free_models    – Fetch + probe + persist ranked list
 get_ranked_free_models – Read the current persisted ranking (no network)
 """
 
-from .client import FreebieClient, FreebieExhaustedError
+from .client import FreebieClient, FreebieExhaustedError, to_ryu_response
 from .models import ProbeDetail, RankedFreeModel
 from .ranker import refresh_free_models
 from .store import FreeModelStore
@@ -48,6 +48,7 @@ def get_ranked_free_models(
 __all__ = [
     "FreebieClient",
     "FreebieExhaustedError",
+    "to_ryu_response",
     "FreeModelStore",
     "RankedFreeModel",
     "ProbeDetail",

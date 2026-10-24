@@ -566,6 +566,233 @@ class Ryu:
                 estimated_cost = (input_tokens * 0.5 + output_tokens * 1.5) / 1_000_000
                 self.session_cost += estimated_cost
 
+    # -- send path --------------------------------------------------------
+
+    @staticmethod
+    def _is_transient_error(exc: BaseException) -> bool:
+        """Heuristic: is *exc* the kind of failure model rotation can fix?
+
+        Deliberately duck-typed rather than SDK-typed: this runs on whatever
+        the active backend raised, and free-model failover must not import (or
+        depend on) a specific provider SDK's exception hierarchy. A 429/5xx,
+        a timeout, a dropped connection, or an exhausted retry ladder are all
+        things a different upstream model can plausibly serve.
+        """
+        status = getattr(exc, "status_code", None)
+        if status in (429, 500, 502, 503, 504, 529):
+            return True
+        name = type(exc).__name__
+        if name in (
+            "RateLimitError",
+            "APIConnectionError",
+            "APITimeoutError",
+            "ConnectError",
+            "ConnectTimeout",
+            "ReadTimeout",
+            "TimeoutException",
+            "TimeoutError",
+            "ConnectionError",
+            "ConnectionResetError",
+            "ConnectionAbortedError",
+            "BrokenPipeError",
+            "RemoteProtocolError",
+            "RetryExhausted",
+            "TransientError",
+        ):
+            return True
+        msg = str(exc).lower()
+        return any(
+            s in msg
+            for s in (
+                "429",
+                "rate limit",
+                "rate-limit",
+                "timed out",
+                "timeout",
+                "connection",
+                "502",
+                "503",
+                "504",
+                "500",
+                "temporarily unavailable",
+                "overloaded",
+            )
+        )
+
+    @staticmethod
+    def _is_empty_response(resp: dict[str, Any]) -> bool:
+        """True when a response carries neither text nor a tool call.
+
+        A 200 that says nothing is the third transient shape the failover
+        contract promises to absorb (the other two being raised errors and
+        rate limits), and it is the one that most often slips past retry
+        logic: nothing threw, so nothing was retried.
+        """
+        for block in (resp or {}).get("content") or []:
+            if block.get("type") == "tool_use":
+                return False
+            if block.get("type") == "text" and (block.get("text") or "").strip():
+                return False
+        return True
+
+    def _openrouter_key(self) -> str:
+        import os
+
+        return (getattr(self.config, "openrouter_api_key", "") or "") or os.environ.get(
+            "OPENROUTER_API_KEY", ""
+        )
+
+    def _freebie_store(self):
+        """Lazily-created, session-persistent ranked-model store.
+
+        Cached so the session blacklist (models that 429'd) accumulates across
+        turns instead of resetting on every call -- otherwise a drive would
+        rediscover the same throttled model every single round.
+        """
+        store = getattr(self, "_freebie_store_cache", None)
+        if store is None:
+            from .freebie import FreeModelStore
+
+            store = FreeModelStore()
+            store.load()
+            self._freebie_store_cache = store
+        return store
+
+    def _free_failover_available(self) -> bool:
+        """True when the ranked free-model waterfall can actually serve a call.
+
+        Four independent conditions, all required: the flag is on, the wire
+        dialect is OpenRouter (FreebieClient speaks it), a key exists, and the
+        ranked store is non-empty. Checking them together is the difference
+        between "failover is on" and "failover will run" -- the exact gap the
+        dead-flag defect lived in.
+        """
+        if not bool(getattr(self.config, "free_auto_failover", False)):
+            return False
+        if getattr(self.api, "backend_name", "") != "openrouter":
+            return False
+        if not self._openrouter_key():
+            return False
+        try:
+            return not self._freebie_store().is_empty()
+        except Exception:
+            return False
+
+    def _send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: Any = None,
+        tools_override: list[dict[str, Any]] | None = None,
+        on_fallback: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Send one request, honouring ``free_auto_failover``.
+
+        The single choke point for the agent loop. The primary backend is
+        always tried first and its behaviour is unchanged when failover is
+        off. When it is on and the backend is OpenRouter, a transient failure
+        (429/5xx/timeout/connection) or an empty completion walks down the
+        ranked free models via :class:`FreebieClient` instead of failing the
+        turn -- the difference between a free-tier overnight drive finishing
+        and dying at 3am.
+        """
+        try:
+            resp = self.api.send_message(messages, system=system, tools_override=tools_override)
+        except Exception as exc:
+            if not (self._free_failover_available() and self._is_transient_error(exc)):
+                raise
+            note = f"primary backend failed ({type(exc).__name__}: {exc}); failing over to ranked free models"
+            log.warning("free failover: %s", note)
+            if on_fallback:
+                on_fallback(note)
+            return self._free_failover(messages, system, tools_override, primary_error=exc)
+
+        if self._free_failover_available() and self._is_empty_response(resp):
+            note = "primary backend returned an empty completion; failing over to ranked free models"
+            log.warning("free failover: %s", note)
+            if on_fallback:
+                on_fallback(note)
+            return self._free_failover(messages, system, tools_override)
+        return resp
+
+    def send_message(
+        self,
+        messages: list[dict[str, Any]],
+        system: Any = None,
+        tools_override: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Backend-compatible alias for :meth:`_send_message`.
+
+        Lets a Ryu instance stand in for its own backend wherever a
+        backend-shaped object is expected (auto-drive Driver turns), so
+        free-model failover covers those paths too rather than stopping at the
+        interactive loop.
+        """
+        return self._send_message(messages, system=system, tools_override=tools_override)
+
+    def _free_failover(
+        self,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools_override: list[dict[str, Any]] | None,
+        primary_error: BaseException | None = None,
+    ) -> dict[str, Any]:
+        """Serve the request from the ranked free-model waterfall."""
+        from .freebie import FreebieClient, FreebieExhaustedError, to_ryu_response
+
+        tools = tools_override if tools_override is not None else (self.config.tools or [])
+        client = FreebieClient(
+            self._openrouter_key(),
+            store=self._freebie_store(),
+            tools_required=bool(tools),
+        )
+        try:
+            result = client.complete(
+                messages,
+                system=SystemPrompt.coerce(system).to_text() or None,
+                max_tokens=int(getattr(self.config, "max_tokens", 2048) or 2048),
+                tools=tools or None,
+            )
+        except FreebieExhaustedError as exc:
+            local = self._free_failover_local(messages, system, tools_override)
+            if local is not None:
+                return local
+            if primary_error is not None:
+                raise primary_error from exc
+            raise exc
+        resp = to_ryu_response(result)
+        used = (resp.get("_freebie") or {}).get("model_used", "?")
+        log.info("free failover served by %s", used)
+        return resp
+
+    def _free_failover_local(
+        self,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools_override: list[dict[str, Any]] | None,
+    ) -> dict[str, Any] | None:
+        """Terminal fallback to a local OpenAI-compatible server.
+
+        Opt-in (``free_fallback_local: true``). A local server has no rate
+        limit and no cost, so it is the always-available floor once every
+        cloud free model has throttled. Returns ``None`` when disabled or when
+        no local server answers, so the caller surfaces the original error.
+        """
+        if not bool(getattr(self.config, "free_fallback_local", False)):
+            return None
+        import copy as _copy
+
+        cfg = _copy.copy(self.config)
+        cfg.backend = "ollama"
+        cfg.model = getattr(self.config, "free_local_model", "") or ""
+        try:
+            backend = create_backend(cfg)
+            resp = backend.send_message(messages, system=system, tools_override=tools_override)
+            log.info("free failover: served by local fallback")
+            return resp
+        except Exception as exc:
+            log.warning("free failover: local fallback unavailable: %s", exc)
+            return None
+
     def get_system_mode(self) -> str:
         return self.system_mode
 
@@ -1486,27 +1713,64 @@ class Ryu:
         With failover on, a 429 / 5xx / empty completion walks down the
         ranking instead of failing the turn. That is the difference between a
         free-tier overnight drive finishing and dying at 3am.
+
+        This is wired into the send path (``Ryu._send_message``): the flag is
+        read on every request, not merely stored.
         """
         arg = arg.strip().lower()
         current = bool(getattr(self.config, "free_auto_failover", False))
         if not arg:
             state = "on" if current else "off"
-            return (
-                f"Free-model auto-failover: {state}\n"
-                "  on  — 429/5xx/empty responses walk down the /free ranking\n"
-                "  off — errors surface immediately\n"
-                "Set with /free auto on|off"
-            )
+            active = self._free_failover_available()
+            lines = [
+                f"Free-model auto-failover: {state}",
+                "  on  — 429/5xx/empty responses walk down the /free ranking",
+                "  off — errors surface immediately",
+                "Set with /free auto on|off",
+            ]
+            if current and not active:
+                lines.append("")
+                lines.append("  ⚠ ON but INACTIVE — failover will not run until:")
+                for reason in self._free_failover_blockers():
+                    lines.append(f"      - {reason}")
+            elif active:
+                lines.append("  ✓ active — the send path will fail over on transient errors")
+            return "\n".join(lines)
         if arg in ("on", "true", "yes", "enable"):
             self.config.free_auto_failover = True
-            return (
+            out = (
                 "Free-model auto-failover enabled. Failed models are "
                 "session-blacklisted; /free reset clears the blacklist."
             )
+            blockers = self._free_failover_blockers()
+            if blockers:
+                out += "\n\n  ⚠ Inactive until:" + "".join(f"\n      - {r}" for r in blockers)
+            return out
         if arg in ("off", "false", "no", "disable"):
             self.config.free_auto_failover = False
             return "Free-model auto-failover disabled."
         return "Usage: /free auto [on|off]"
+
+    def _free_failover_blockers(self) -> list[str]:
+        """Human-readable reasons the failover cannot run right now.
+
+        Turns a silent dead flag into an actionable list -- the failure mode
+        this whole path exists to eliminate.
+        """
+        blockers: list[str] = []
+        if getattr(self.api, "backend_name", "") != "openrouter":
+            blockers.append(
+                f"active backend is '{getattr(self.api, 'backend_name', '?')}' "
+                "(failover speaks OpenRouter; run /backend openrouter)"
+            )
+        if not self._openrouter_key():
+            blockers.append("no OpenRouter API key (set openrouter_api_key or $OPENROUTER_API_KEY)")
+        try:
+            if self._freebie_store().is_empty():
+                blockers.append("no ranked free models (run /free refresh)")
+        except Exception as exc:  # noqa: BLE001
+            blockers.append(f"free-model store unavailable: {exc}")
+        return blockers
 
     def _cmd_free_refresh(self, arg: str, progress_callback=None) -> str:
         """Fetch + benchmark + rank all free OpenRouter models.
@@ -1581,6 +1845,12 @@ class Ryu:
             f"freebie status: {len(ranked)} models available, "
             f"{len(store.get_all_ranked()) - len(ranked)} session-blacklisted",
         ]
+        flag = bool(getattr(self.config, "free_auto_failover", False))
+        active = self._free_failover_available()
+        lines.append(f"  failover: {'ON' if flag else 'off'} ({'active' if active else 'inactive'})")
+        if flag and not active:
+            for reason in self._free_failover_blockers():
+                lines.append(f"      - {reason}")
         if failed:
             lines.append("  Blacklisted this session: " + ", ".join(sorted(failed)))
         if ranked:
@@ -1593,7 +1863,7 @@ class Ryu:
             )
         if store.is_stale():
             lines.append("  ⚠ Rankings are stale — run /free refresh to update.")
-        lines.append("  /freebie reset    clear session blacklist")
+        lines.append("  /free reset    clear session blacklist")
         return "\n".join(lines)
 
     @staticmethod
@@ -2838,7 +3108,9 @@ class Ryu:
         try:
             augmented_system = self._build_system_blocks()
             _t0 = time.monotonic()
-            resp = self.api.send_message(self.messages_with_status(), system=augmented_system)
+            resp = self._send_message(
+                self.messages_with_status(), system=augmented_system, on_fallback=_emit
+            )
             self._trace_api(resp, time.monotonic() - _t0)
             self._record_cost(resp)
             result.turns += 1
@@ -3049,7 +3321,9 @@ class Ryu:
             try:
                 augmented_system = self._build_system_blocks()
                 _t0 = time.monotonic()
-                resp = self.api.send_message(self.messages_with_status(), system=augmented_system)
+                resp = self._send_message(
+                    self.messages_with_status(), system=augmented_system, on_fallback=_emit
+                )
                 self._trace_api(resp, time.monotonic() - _t0)
                 self._record_cost(resp)
                 result.turns += 1

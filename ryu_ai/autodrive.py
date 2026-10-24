@@ -342,8 +342,12 @@ def run_auto_drive(
     worker_system = (getattr(cfg, "worker_prompt_template", "") or "").strip() or None
 
     worker = _SubAgentWorker(ryu, worker_system=worker_system) if use_tools else None
+    # Route Driver/Worker turns through the leader's send choke point when it
+    # has one, so free-model failover covers auto-drive as well as the
+    # interactive loop. Duck-typed leaders (tests) keep using their backend.
+    driver_backend = ryu if callable(getattr(ryu, "send_message", None)) else ryu.api
     driver = AutoDriver(
-        ryu.api,
+        driver_backend,
         worker_agent=worker,
         max_rounds=max_rounds,
         driver_system=driver_system,

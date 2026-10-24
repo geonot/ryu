@@ -138,9 +138,12 @@ goes with Bedrock; what remains splits by concern:
   one backend — not two backends.
 - **openai / google** → nothing.
 
-Backend-to-backend failover (openai → openrouter on 503) is a *different*
-concern from provider routing. `free_auto_failover` and `/ensemble` already
-cover it; do not overload.
+Backend-to-backend failover on transient errors is a *different* concern from
+provider routing. `free_auto_failover` (openrouter → ranked free models, then an
+optional local floor) and `/ensemble` already cover it; do not overload. Note
+`routing:` never leaves the request — OpenRouter picks the upstream; ryu only
+states a preference. `free_auto_failover` is ryu-side and only engages once the
+primary has failed.
 
 Result: the user-facing surface returns to **backend + model**, plus `auth` on
 one backend and `routing` on one backend.

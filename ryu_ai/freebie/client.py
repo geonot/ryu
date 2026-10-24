@@ -216,11 +216,29 @@ class FreebieClient:
                 continue
             if isinstance(content, list):
                 text_parts: list[str] = []
+                tool_calls: list[dict[str, Any]] = []
                 tool_results: list[dict[str, Any]] = []
                 for block in content:
                     bt = block.get("type")
                     if bt == "text":
                         text_parts.append(block.get("text", ""))
+                    elif bt == "tool_use":
+                        # MUST be preserved: an assistant turn that declared a
+                        # tool call has to carry it back to the provider, or the
+                        # following ``role: tool`` result references a
+                        # ``tool_call_id`` no message ever declared and the
+                        # request is rejected. Dropping this is what silently
+                        # breaks a failover that happens mid-tool-loop.
+                        tool_calls.append(
+                            {
+                                "id": block.get("id", ""),
+                                "type": "function",
+                                "function": {
+                                    "name": block.get("name", ""),
+                                    "arguments": json.dumps(block.get("input", {}) or {}),
+                                },
+                            }
+                        )
                     elif bt == "tool_result":
                         tool_results.append(
                             {
@@ -229,12 +247,22 @@ class FreebieClient:
                                 "content": block.get("content", ""),
                             }
                         )
-                    elif bt == "tool_use":
-                        pass
-                if tool_results:
-                    out.extend(tool_results)
-                if text_parts:
-                    out.append({"role": role, "content": "\n".join(text_parts)})
+                if role == "assistant":
+                    msg: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": "\n".join(text_parts) if text_parts else "",
+                    }
+                    if tool_calls:
+                        msg["tool_calls"] = tool_calls
+                    out.append(msg)
+                else:
+                    # Tool results belong to the user turn that carries them;
+                    # emit them first so they directly follow the assistant
+                    # message that declared the matching tool_calls.
+                    if tool_results:
+                        out.extend(tool_results)
+                    if text_parts:
+                        out.append({"role": role, "content": "\n".join(text_parts)})
             else:
                 out.append({"role": role, "content": str(content)})
         return out
@@ -384,6 +412,57 @@ class FreebieClient:
                         yield delta, model_id
         except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
             raise _TransientError(str(exc)) from exc
+
+
+#: freebie ``finish_reason`` -> ryu stop reason.
+_STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
+
+
+def to_ryu_response(result: dict[str, Any]) -> dict[str, Any]:
+    """Convert a :meth:`FreebieClient.complete` result to ryu's response shape.
+
+    The agent loop consumes ``{"content": [...blocks...], "stop_reason": ...}``.
+    Tool-use blocks are carried across unchanged so that a turn which fails
+    over onto a free model still drives the loop exactly as the primary
+    backend would have -- a fallback that drops tools would turn a recoverable
+    throttle into a silently tool-less turn.
+
+    ``cost`` is pinned to 0.0 (free tier) and the serving model is preserved
+    under ``_freebie`` for tracing; unknown keys are ignored by callers.
+    """
+    content: list[dict[str, Any]] = []
+    text = result.get("content") or ""
+    if text:
+        content.append({"type": "text", "text": text})
+    for tc in result.get("tool_calls") or []:
+        content.append(
+            {
+                "type": "tool_use",
+                "id": tc.get("id", ""),
+                "name": tc.get("name", ""),
+                "input": tc.get("input", {}) or {},
+            }
+        )
+    if not content:
+        content = [{"type": "text", "text": ""}]
+
+    has_tools = any(b.get("type") == "tool_use" for b in content)
+    stop_reason = "tool_use" if has_tools else _STOP_MAP.get(result.get("finish_reason", ""), "end_turn")
+
+    usage = result.get("usage", {}) or {}
+    return {
+        "content": content,
+        "stop_reason": stop_reason,
+        "usage": {
+            "input_tokens": usage.get("prompt_tokens", 0) or 0,
+            "output_tokens": usage.get("completion_tokens", 0) or 0,
+        },
+        "cost": {"total_cost": 0.0},
+        "_freebie": {
+            "model_used": result.get("model_used", ""),
+            "tried": result.get("tried", []),
+        },
+    }
 
 
 class _TransientError(Exception):

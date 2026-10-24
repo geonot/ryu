@@ -271,6 +271,16 @@ class Config:
     thinking_budget_tokens: int = 0
     agent_dispatch_timeout: float = 60.0
     free_auto_failover: bool = False
+    #: Terminal local fallback for the free-model waterfall. When True and
+    #: every ranked free model has throttled, the turn is served by a local
+    #: OpenAI-compatible server (Ollama by default) rather than failing. A
+    #: local server has no rate limit and no cost, so it is the
+    #: always-available floor for unattended runs. Off by default because it
+    #: requires a running local server to be useful.
+    free_fallback_local: bool = False
+    #: Model id to request from the local fallback server (empty = the
+    #: backend profile's default).
+    free_local_model: str = ""
     ensemble: list[str] = field(default_factory=list)
     #: Anthropic credential strategy: "api_key" (metered) or
     #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.

@@ -40,6 +40,7 @@ dist/
 # transient local state
 /.coverage
 /.ryu/audit.log
+/.ryu/audit.log.*
 /.ryu/agents/
 /.ryu/context/
 /lib64
