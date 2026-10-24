@@ -166,10 +166,10 @@ COMMANDS: list[Command] = [
             ),
         ),
         detail=(
-            "Aliases resolve per backend, so `/model opus` means the right\n"
-            "thing whether you are on anthropic-aws, bedrock, openrouter or a\n"
-            "Pro/Max subscription token. Switching backend preserves the tier\n"
-            "alias where the target backend has one.\n\n"
+            "Aliases resolve per credential mode, so `/model opus` means the\n"
+            "right thing whether you are on a metered API key, a Pro/Max\n"
+            "subscription token, or an OpenAI-dialect endpoint. Switching\n"
+            "backend preserves the tier alias where the target has one.\n\n"
             "Tier aliases: fable > opus > sonnet > haiku.\n"
             "`fable` is Anthropic's Mythos-class Claude Fable 5 — 1M context,\n"
             "top-ranked on agentic coding arenas, priced above Opus."
@@ -184,44 +184,44 @@ COMMANDS: list[Command] = [
         aliases=("b", "backends"),
         subs=(Sub("list", "All available backends and their auth status", aliases=("ls", "")),),
         detail=(
-            "Backends: anthropic-aws, claude-code (Pro/Max OAuth), bedrock,\n"
-            "google, openrouter, and `compat` — a generic OpenAI-compatible\n"
-            "client covering Moonshot/Kimi, DeepSeek, Z.ai GLM, Groq,\n"
-            "Cerebras, NVIDIA NIM, Together, xAI, Mistral, Venice AI, Chutes,\n"
-            "and any local Ollama / LM Studio / vLLM server.\n\n"
-            "See `/provider list` for the compat provider table."
+            "Five backends, one endpoint each:\n"
+            "  venice      Venice AI (default; ~124 tool-calling models)\n"
+            "  openrouter  OpenRouter, incl. the free tier and model catalogue\n"
+            "  openai      OpenAI\n"
+            "  google      Google Gemini (OpenAI-compatible endpoint)\n"
+            "  anthropic   Anthropic Messages API\n\n"
+            "`anthropic` carries two credential modes; switch with /auth.\n"
+            "Legacy endpoint names (moonshot, groq, ollama, vllm, ...) still\n"
+            "resolve so older configs keep working."
         ),
     ),
     Command(
         name="provider",
         group="model",
-        summary="Select the upstream provider for the active backend",
+        summary="Deprecated — providers are backends now",
         handler="_cmd_provider",
         usage="[<name> | list]",
         aliases=("p",),
-        subs=(Sub("list", "Providers, endpoints, env vars, and key status", aliases=("ls", "")),),
+        subs=(Sub("list", "Same as /backend list", aliases=("ls", "")),),
         detail=(
-            "For Bedrock this is the model-ID vendor prefix (anthropic, meta…).\n"
-            "For the `compat` backend this selects the base URL + API-key env\n"
-            "var: moonshot, deepseek, zai, groq, cerebras, nvidia, together,\n"
-            "xai, mistral, chutes, venice, openai, ollama, lmstudio, vllm."
+            "`provider` used to mean three unrelated things: a Bedrock model-ID\n"
+            "vendor prefix, a compat endpoint selector, and an Anthropic\n"
+            "credential mode. They are now `backend`, `backend`, and `auth`.\n\n"
+            "This command forwards to /backend and will be removed."
         ),
     ),
     Command(
         name="route",
         group="model",
-        summary="Geo / region routing for the active backend",
+        summary="Deprecated — geo/region routing went with Bedrock",
         handler="_cmd_route",
-        usage="[geo <g> | region <r> | region list | rotate]",
+        usage="[<name>]",
         aliases=("geo", "region"),
-        subs=(
-            Sub("geo", "Set inference geography (none|us|global)", "geo <name>"),
-            Sub("region", "Set or list regions", "region [<name>|list]"),
-            Sub("rotate", "Force-rotate to the next geo/region", aliases=("next",)),
-        ),
         detail=(
-            "Bedrock-only today. `/route rotate` is what the throttle handler\n"
-            "calls internally — invoke it by hand when a region is degraded."
+            "Geo and region rotation existed to spread Bedrock quota across AWS\n"
+            "regions. Bedrock is gone, so there is no region axis.\n\n"
+            "OpenRouter's per-request upstream preference is a different\n"
+            "feature: set a `routing:` block in ~/.ryu/config.yml."
         ),
     ),
     Command(
@@ -434,18 +434,18 @@ COMMANDS: list[Command] = [
     Command(
         name="credits",
         group="project",
-        summary="Remaining balance on providers you hold keys for",
+        summary="Remaining balance on endpoints you hold keys for",
         handler="_cmd_credits",
         usage="[venice | openrouter | all]",
         detail=(
             "Queries the live balance endpoints of Venice AI and OpenRouter.\n"
-            "Bare /credits shows every provider with a key; pass a name to\n"
+            "Bare /credits shows every endpoint with a key; pass a name to\n"
             "query just one. Keys resolve the way the backends resolve them\n"
-            "(compat_api_keys in ~/.ryu/config.yml, then the provider env\n"
+            "(compat_api_keys in ~/.ryu/config.yml, then the endpoint env\n"
             "var) and travel only in the Authorization header, so output is\n"
             "safe to audit-log. Missing keys, auth failures and network\n"
             "errors are reported as text — safe to run offline.\n\n"
-            "Other providers (Anthropic, Bedrock, Google) expose no public\n"
+            "Other endpoints (Anthropic, OpenAI, Google) expose no public\n"
             "balance endpoint, so they do not appear here."
         ),
     ),

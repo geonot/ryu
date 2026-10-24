@@ -339,3 +339,59 @@ def test_bench_spread_is_na_without_repeats():
 
     recs = [{"model": "m", "rep": 0, "bucket": mb.SOLVED, "cost_usd": 0.01, "api_calls": 1, "wall_s": 5}]
     assert "n/a" in mb.summarise(recs, repeats=1)
+
+
+# ---------------------------------------------------------------------------
+# price_index / cheapest — the replacement for the deleted Provider price table
+# ---------------------------------------------------------------------------
+
+
+def _priced(model_id: str, price_in: float, price_out: float, tools: bool = True) -> mr.RankedModel:
+    return mr.RankedModel(
+        id=model_id,
+        price_in=price_in,
+        price_out=price_out,
+        advertised_tools=tools,
+        responded=True,
+    )
+
+
+def test_cheapest_sorts_by_input_price():
+    models = [
+        _priced("a/expensive", 5.0, 20.0),
+        _priced("b/cheap", 0.3, 1.2),
+        _priced("c/mid", 1.0, 3.0),
+    ]
+    assert [m.id for m in mr.cheapest(models=models)] == ["b/cheap", "c/mid", "a/expensive"]
+
+
+def test_cheapest_excludes_unpriced_rather_than_calling_it_free():
+    """`price_in == 0` is 'unpriced' as often as it is 'free'.
+
+    The v307 defect ranked an unmeasured model first BY VALUE because zero cost
+    read as maximally cheap. The replacement API must refuse to rank a model it
+    has no price for, not rank it at $0.
+    """
+    models = [_priced("free/unpriced", 0.0, 0.0), _priced("paid/cheap", 0.3, 1.2)]
+    assert [m.id for m in mr.cheapest(models=models)] == ["paid/cheap"]
+
+
+def test_cheapest_tool_only_filters_non_tool_callers():
+    models = [_priced("no/tools", 0.01, 0.02, tools=False), _priced("has/tools", 0.3, 1.2)]
+    assert [m.id for m in mr.cheapest(models=models)] == ["has/tools"]
+    # ...and the filter is opt-out for a plain price listing.
+    assert len(mr.cheapest(models=models, tool_only=False)) == 2
+
+
+def test_cheapest_respects_the_limit():
+    models = [_priced(f"m/{i}", 0.1 * (i + 1), 0.2, tools=True) for i in range(10)]
+    assert len(mr.cheapest(limit=3, models=models)) == 3
+
+
+def test_cheapest_empty_without_measurements():
+    assert mr.cheapest(models=[]) == []
+
+
+def test_price_index_keys_by_model_id():
+    models = [_priced("x/y", 1.0, 2.0)]
+    assert mr.price_index(models)["x/y"].price_in == 1.0

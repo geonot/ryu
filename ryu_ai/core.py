@@ -842,7 +842,7 @@ class Ryu:
         Returns ``None`` when ``arg`` is not a known non-model identifier, so
         genuinely raw model IDs still pass through untouched.
         """
-        from .providers import get_provider
+        from .profiles import get_endpoint
 
         key = arg.strip().lower()
 
@@ -876,17 +876,36 @@ class Ryu:
                 "Set the tier separately with /model <alias>."
             )
 
+        # Packages outrank endpoint names, deliberately: several names are both
+        # (``venice``, ``openai``, ``google``), and ``/model venice`` has always
+        # meant "the venice bundle", not "show me the venice endpoint".
         if key in self.config.packages:
             result = self._cmd_package(key)
             return f"'{arg}' is a package, not a model — activating it instead.\n\n{result}"
 
-        provider = get_provider(key)
-        if provider is not None:
+        if key in BACKEND_NAMES:
+            if key == self.api.backend_name:
+                return (
+                    f"'{arg}' is the backend you are already on, not a model.\n"
+                    f"Current model: {self.config.model}\n"
+                    "Use /model <alias> (fable, opus, sonnet, haiku) or /model list."
+                )
             return (
-                f"'{arg}' is a provider ({provider.label}), not a model.\n"
-                f"  /backend compat        then  /provider {provider.name}\n"
+                f"'{arg}' is a backend, not a model — switching backend instead.\n\n"
+                f"{self._cmd_backend(key)}"
+            )
+
+        endpoint = get_endpoint(key)
+        if endpoint is not None and endpoint.name not in BACKEND_NAMES:
+            # A legacy endpoint is still an endpoint, so the repair is one step
+            # now that the endpoint *is* the backend: /backend <name>. The old
+            # two-step ("/backend compat then /provider kimi") existed only
+            # because provider and backend were separate namespaces.
+            return (
+                f"'{arg}' is an endpoint ({endpoint.label or endpoint.name}), not a model.\n"
+                f"  /backend {endpoint.name}     switch to it\n"
                 f"  or, in one step:       /package {key} (if defined)\n"
-                f"Its default model is {provider.default_model}."
+                f"Its default model is {endpoint.default_model}."
             )
 
         return None
@@ -1428,19 +1447,25 @@ class Ryu:
         from .backends import OpenRouterBackend
 
         if not isinstance(self.api, OpenRouterBackend):
-            from .providers import PROVIDERS, provider_names
+            # No live catalogue on this backend, so fall back to the MEASURED
+            # ranking rather than a hand-maintained price table. The old path
+            # printed 16 vendor rows at prices nobody re-verified; the numbers
+            # here at least come from a real probe and carry an age.
+            from . import modelrank
 
-            rows = ["Cheapest configured providers ($/Mtok in/out):", ""]
-            ranked = sorted(
-                (PROVIDERS[n] for n in provider_names()),
-                key=lambda p: (p.price_in, p.price_out),
-            )
-            for p in ranked:
-                price = "free/local" if p.price_in == 0 and p.price_out == 0 else f"{p.price_in:g}/{p.price_out:g}"
-                rows.append(f"  {p.name:<12} {price:<14} {p.default_model}")
+            cheap = modelrank.cheapest(15)
+            if not cheap:
+                return (
+                    "No cheap-model data yet — the live catalogue lives behind "
+                    "the openrouter backend.\n"
+                    "  /backend openrouter    then  /free cheap\n"
+                    "  /model rank refresh    measure the default set (real API spend)"
+                )
+            rows = ["Cheapest tool-capable models ($/Mtok in/out, measured):", ""]
+            for m in cheap:
+                rows.append(f"  {m.id:<40} {m.price_in:g}/{m.price_out:g}")
             rows.append("")
-            rows.append("Switch with:  /backend compat  then  /provider <name>")
-            rows.append("For the OpenRouter catalogue, run /backend openrouter first.")
+            rows.append("Switch with /backend openrouter, then /model <id>.")
             return "\n".join(rows)
 
         limit = int(arg.strip()) if arg.strip().isdigit() else 30
@@ -1746,22 +1771,20 @@ class Ryu:
 
     def _cmd_cost_rate(self, tokens: int) -> str:
         """Marginal cost of the current model vs. cheaper tool-capable options."""
+        from . import modelrank
         from .config import ANTHROPIC_AWS_PRICING
-        from .providers import PROVIDERS
 
         pricing = ANTHROPIC_AWS_PRICING.get(self.config.model)
         lines = ["Rate comparison (input $/Mtok, tool-capable only):"]
         if pricing:
             cur_in = pricing["input"]
-            lines.append(f"  current  {self.config.model:<24} {cur_in:>8.2f}")
-            cheaper = sorted(
-                ((p.name, p.price_in, p.default_model) for p in PROVIDERS.values() if p.tools and p.price_in < cur_in),
-                key=lambda t: t[1],
-            )[:4]
-            for name, price, model in cheaper:
-                label = "free" if price == 0 else f"{price:.2f}"
-                saving = "∞" if price == 0 else f"{cur_in / price:.0f}x"
-                lines.append(f"  {name:<8} {model:<24} {label:>8}   {saving} cheaper")
+            lines.append(f"  current  {self.config.model:<36} {cur_in:>8.2f}")
+            # Measured prices, not a curated table: ``cheapest`` drops models
+            # with no price rather than reporting them as free.
+            cheaper = [m for m in modelrank.cheapest(20) if m.price_in < cur_in][:4]
+            for m in cheaper:
+                saving = f"{cur_in / m.price_in:.0f}x"
+                lines.append(f"  {m.id:<36} {m.price_in:>8.2f}   {saving} cheaper")
             if cheaper:
                 lines.append("")
                 lines.append(
@@ -1769,6 +1792,9 @@ class Ryu:
                     "malformed tool calls, which costs retries. Measure with "
                     "/status (tool error rate) before committing."
                 )
+            elif not modelrank.load():
+                lines.append("")
+                lines.append("  No measured prices yet — /model rank refresh to probe.")
         else:
             lines.append(f"  No pricing table for {self.config.model}.")
             lines.append("  /free cheap ranks the live catalogue by price.")

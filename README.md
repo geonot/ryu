@@ -34,11 +34,13 @@ another toward a goal.
   | Self-modification | `save`, `upgrade`, `finish` |
   | Harness | `sequence`, `set_system`, `get_user_input`, `tool_help` |
 
-- **Multiple LLM backends** — Claude Code (Claude Pro/Max subscription, the
-  default), Anthropic-on-AWS, AWS Bedrock, OpenRouter, Google (Gemini), and a
-  generic OpenAI-compatible `compat` backend covering a dozen-plus providers.
-- **Streaming responses** — on the Anthropic-family backends (`claude-code`,
-  `anthropic-aws`) the TUI renders assistant text token-by-token as it arrives.
+- **Multiple LLM backends** — five endpoints: `openai`, `google`, `openrouter`,
+  `venice`, and `anthropic` (metered API key *or* a Claude Pro/Max
+  subscription). Two wire formats total: OpenAI chat-completions and Anthropic
+  Messages. Legacy OpenAI-compatible vendors (`moonshot`, `groq`, `ollama`, …)
+  still resolve by name.
+- **Streaming responses** — on the Anthropic backend (`api_key` or
+  `subscription`) the TUI renders assistant text token-by-token as it arrives.
   Tool blocks are always taken from the final message, so `tool_use`/
   `tool_result` pairing is preserved across a streamed turn. Backends without
   streaming support fall back to a single render with no behaviour change.
@@ -294,14 +296,11 @@ Credentials may be set in `~/.ryu/config.yml` or via environment variables.
 The environment variables read per backend are:
 
 - **OpenRouter:** `OPENROUTER_API_KEY` (or `openrouter_api_key` in config)
-- **Google (Gemini):** `GOOGLE_API_KEY` (or `google_api_key` / `google_api_keys` in config)
-- **Anthropic (AWS):** `ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID`
+- **Google (Gemini):** `GOOGLE_API_KEY` (or `google_api_key` in config)
+- **Anthropic:** `ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID`
   (or `anthropic_api_key` / `anthropic_workspace_id` in config)
-- **AWS Bedrock:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
-  `AWS_DEFAULT_REGION` / `AWS_REGION`, and `BEDROCK_API_KEY` / `AWS_BEARER_TOKEN_BEDROCK`
-- **`compat` providers:** each provider's own env var (e.g. `MOONSHOT_API_KEY`,
-  `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, …) — `/provider list` shows the full table
-  with per-provider key status
+- **Legacy endpoints:** each endpoint's own env var (e.g. `MOONSHOT_API_KEY`,
+  `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, …) — `/backend list` shows live key status
 - **Claude Code:** nothing to set — see below
 
 ### Claude Code (Pro/Max subscription)
@@ -719,22 +718,29 @@ treated as disclosed and rotated at the provider.
 
 ## Supported providers
 
-`ryu` ships these backends (in `ryu_ai/backends.py`):
+`ryu` ships five backends (`ryu_ai/profiles.py`, one row each):
 
-- `ClaudeCodeBackend` — Anthropic via a Claude Pro/Max subscription (default)
-- `AnthropicAWSBackend` — Anthropic on AWS
-- `BedrockBackend` — AWS Bedrock
-- `OpenRouterBackend` — OpenRouter (including its free tier)
-- `GoogleBackend` — Google Gemini
-- `CompatBackend` — any OpenAI-compatible endpoint, selected with `/provider`:
-  `moonshot` (and `moonshot-cn`), `deepseek`, `zai`, `groq`, `cerebras`,
-  `nvidia`, `chutes`, `together`, `xai`, `mistral`, `openai`, `venice`,
-  `ollama`, `lmstudio`, `vllm`
+| Backend | Endpoint | Credential |
+| --- | --- | --- |
+| `venice` | Venice AI | `VENICE_API_KEY` |
+| `openrouter` | OpenRouter (incl. free tier) | `OPENROUTER_API_KEY` |
+| `openai` | OpenAI | `OPENAI_API_KEY` |
+| `google` | Google Gemini | `GOOGLE_API_KEY` |
+| `anthropic` | Anthropic Messages API | `ANTHROPIC_API_KEY` or Claude Pro/Max OAuth |
+
+There are two implementation classes (`OpenAIBackend`, `AnthropicBackend`) and
+two wire dialects. Everything that differs between OpenAI-dialect endpoints is
+data: a base URL, an env var, a default model, and optional features.
+
+Legacy endpoint names from the old `provider:` table still resolve for existing
+configs — `moonshot`, `moonshot-cn`, `deepseek`, `zai`, `groq`, `cerebras`,
+`nvidia`, `chutes`, `together`, `xai`, `mistral`, `ollama`, `lmstudio`, `vllm`
+(`ryu_ai/profiles.py:LEGACY_ENDPOINTS`). Run `/backend list` for live key status.
 
 ### Model tiers
 
-Anthropic tier aliases resolve per backend, so `/model fable` works the same
-whether you are on `claude-code`, `anthropic-aws`, or `openrouter`:
+Anthropic tier aliases resolve per credential mode, so `/model fable` works the
+same whether you are on a metered API key or a subscription:
 
 | Alias | Model | Notes |
 | --- | --- | --- |
@@ -745,10 +751,10 @@ whether you are on `claude-code`, `anthropic-aws`, or `openrouter`:
 
 ### Free and cheap access patterns
 
-`CompatBackend` collapses a dozen would-be vendor classes into one, because
-the only real differences are base URL, key env var, and alias table — all
-declared in `ryu_ai/providers.py`. Run `/provider list` for the live table
-with per-provider key status.
+Legacy OpenAI-compatible vendors are rows, not classes: the only real
+differences are base URL, key env var, and alias table — all declared in
+`ryu_ai/profiles.py`. Prices are *not* maintained by hand there; `/model rank`
+measures them from real API responses.
 
 | Provider | `/package` | Why it's here |
 | --- | --- | --- |

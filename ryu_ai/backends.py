@@ -311,7 +311,15 @@ class OpenAIBackend(Backend):
         system: Any,
         tools_override: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
+        from .profiles import ROUTING
+
         tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
+        # Routing is gated on the profile, not on the name: a config that still
+        # carries a routing: block must not leak an unknown ``provider`` object
+        # to an endpoint that would reject it (or silently mis-bill for it).
+        routing = getattr(self.config, "routing", None) or None
+        if routing and not self.profile.has(ROUTING):
+            routing = None
         return self.dialect.encode(
             messages,
             system,
@@ -320,6 +328,7 @@ class OpenAIBackend(Backend):
             max_tokens=self.config.max_tokens,
             reasoning_effort=getattr(self.config, "reasoning_effort", "") or "",
             wants_tools=self.supports_tools,
+            routing=routing,
         )
 
     def _classify(self, exc: BaseException, attempt: int) -> str:
@@ -773,36 +782,26 @@ class CompatBackend(OpenAIBackend):
     """Deprecated alias: resolve a legacy compat provider name to a profile."""
 
     def __init__(self, config: Config):
-        from .profiles import Profile, get_profile
+        from .profiles import get_endpoint, get_profile
 
-        name = (getattr(config, "provider", "") or "").strip().lower() or "venice"
+        raw = (getattr(config, "provider", "") or "").strip().lower()
+        if not raw:
+            # ``backend: compat`` with no provider was the old "default compat
+            # endpoint". ``backend: moonshot`` is the new spelling, and there
+            # the name lives in ``backend``, not ``provider``.
+            candidate = (getattr(config, "backend", "") or "").strip().lower()
+            raw = candidate if candidate not in ("compat", "openai-compat", "oai") else "venice"
+        name = raw or "venice"
+
         # Do NOT map legacy vendors onto a different live endpoint: sending
         # a Kimi model to Venice's base_url fails at best and bills the wrong
         # account at worst. Resolve the real endpoint, or use its base_url.
-        profile = get_profile(name)
+        profile = get_profile(name) or get_endpoint(name)
 
         if profile is None:
-            # Escape hatch for the 16 legacy endpoints that are no longer
-            # first-class (moonshot, ollama, groq, vllm, ...). providers.py
-            # still carries their base URLs, so an existing config keeps
-            # working instead of dead-ending. A bespoke endpoint is one row
-            # here, not a class.
-            from .providers import get_provider
-
-            legacy = get_provider(name)
-            if legacy is None:
-                raise ValueError(
-                    f"Unknown backend/provider '{name}'. Available backends: openai, google, "
-                    "openrouter, venice, anthropic."
-                )
-            profile = Profile(
-                name=legacy.name,
-                label=legacy.label or legacy.name,
-                base_url=legacy.base_url,
-                env_var=legacy.env_var,
-                default_model=legacy.default_model,
-                aliases=dict(legacy.aliases),
-                notes="legacy compat endpoint",
+            raise ValueError(
+                f"Unknown backend/provider '{name}'. Available backends: openai, google, "
+                "openrouter, venice, anthropic."
             )
         super().__init__(config, profile)
 
@@ -843,13 +842,15 @@ def create_backend(config: Config) -> Backend:
     profile = get_profile(name)
     if profile is None:
         # Legacy endpoint names (moonshot, groq, ollama, vllm, ...) still
-        # resolve through providers.py so an existing config keeps working.
-        from .providers import get_provider
+        # resolve so an existing config keeps working. The resolved profile is
+        # passed explicitly -- going through CompatBackend would re-derive the
+        # name from ``config.provider``, which is empty when the name came from
+        # ``backend:`` and would silently land on Venice.
+        from .profiles import BACKEND_NAMES, get_endpoint
 
-        if get_provider(name) is not None:
-            return CompatBackend(config)
-        from .profiles import BACKEND_NAMES
-
+        legacy = get_endpoint(name)
+        if legacy is not None and legacy.name not in BACKEND_NAMES:
+            return OpenAIBackend(config, legacy)
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")
     if profile.dialect == "anthropic":
         return AnthropicBackend(config, profile)

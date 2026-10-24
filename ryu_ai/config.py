@@ -281,6 +281,17 @@ class Config:
     #: Anthropic credential strategy: "api_key" (metered) or
     #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.
     auth: str = ""
+    #: Per-request upstream routing (openrouter only). OpenRouter's ``provider``
+    #: object, sent verbatim as ``extra_body={"provider": ...}``::
+    #:
+    #:     routing:
+    #:       order: [anthropic, google]
+    #:       allow_fallbacks: false
+    #:
+    #: Distinct from ``free_auto_failover`` and ``ensemble``, which are
+    #: backend-to-backend failover *inside* ryu. This one never leaves the
+    #: request: OpenRouter picks the upstream, ryu just states a preference.
+    routing: dict[str, Any] = field(default_factory=dict)
     #: Deprecated. Only accepted so an existing
     #: ``backend: compat`` + ``provider: <vendor>`` config keeps working; the
     #: loader folds it into ``backend``.
@@ -518,6 +529,17 @@ class Config:
         if (cfg.auth or "").strip().lower() not in ("", *AUTH_MODES):
             log.warning("Config: auth '%s' is not valid (%s); ignoring", cfg.auth, ", ".join(AUTH_MODES))
             cfg.auth = ""
+
+        # ``routing`` is validated here, not at request time. A bad routing key
+        # does not fail on its own -- the request succeeds, served by whatever
+        # upstream the unapplied preference did not exclude -- and the symptom
+        # is a surprising vendor on the bill. Fail at load, where it is cheap.
+        from .profiles import normalise_routing
+
+        try:
+            cfg.routing = normalise_routing(cfg.routing) or {}
+        except ValueError as e:
+            raise ValueError(f"Invalid `routing:` block in config: {e}") from None
 
         _numeric_floors = {
             "max_tokens": 16_000,

@@ -145,6 +145,41 @@ cover it; do not overload.
 Result: the user-facing surface returns to **backend + model**, plus `auth` on
 one backend and `routing` on one backend.
 
+### 4a. `routing` as implemented (v333)
+
+```yaml
+# ~/.ryu/config.yml
+backend: openrouter
+model: anthropic/claude-sonnet-4.5
+routing:
+  order: [anthropic, google]
+  allow_fallbacks: false
+```
+
+Three decisions worth recording:
+
+1. **Validated at load, not at request time.** `profiles.normalise_routing()`
+   rejects unknown keys and wrong types with a `ValueError` before any request
+   is made. A routing typo does not fail on its own — the request succeeds,
+   served by whichever upstream the unapplied preference did not exclude, and
+   the only symptom is a different vendor on the bill. Silent no-ops in this
+   field are not survivable, so they are not permitted.
+2. **Emitted as `extra_body={"provider": {...}}`.** The OpenAI SDK types its
+   own `create()` signature and drops unknown top-level keys; anything outside
+   `extra_body` never reaches the wire.
+3. **Gated on the `ROUTING` feature flag, not the profile name.** A config that
+   still carries a `routing:` block while switched to `venice` silently drops
+   it rather than sending an unknown object to an endpoint that would reject
+   it or mis-bill for it. `OpenAIBackend._build_request` checks
+   `profile.has(ROUTING)`.
+
+Observability prerequisite, satisfied in v330: `OpenAIDialect.decode()` now
+captures the upstream that actually served the request
+(`result["serving_provider"]`, from `resp.provider` or
+`resp.system_fingerprint`). Without it, a routing policy could not be
+debugged after the fact — you could see the preference you sent but not the
+choice that was made.
+
 ## 5. Hack inventory
 
 | # | hack | evidence |
@@ -208,23 +243,36 @@ Measured after the migration:
 | | before | after |
 |---|---|---|
 | `backends.py` | 2,010 lines, 6 backend classes | 871 lines, 2 + 4 legacy aliases |
-| compat table | 16 hand-maintained rows | 5 profiles (+ `providers.py` kept as a legacy base_url fallback) |
+| compat table | 16 hand-maintained rows | 5 profiles + 14 `LEGACY_ENDPOINTS` rows (connection data only) |
+| separate modules | `providers.py` (365 lines) + `modelrank.py` | `modelrank.py` only |
+| price source | hand-maintained `Provider.price_in/out`, unverified | measured `RankedModel.price_in/out`, from real responses |
 | retry loops | 3, drifted | 1 (`policy.py`) |
 | dead dialect helpers | 4 methods, 0 call sites | gone |
 | `_to_anthropic_response` | 3 definitions | 1 |
-| config fields | `provider`, `geo`, `bedrock_*` (12) | `auth` (+ `provider` as a deprecated legacy key) |
+| config fields | `provider`, `geo`, `bedrock_*` (12) | `auth`, `routing` (+ `provider` as a deprecated legacy key) |
 
-Three things the implementation changed relative to the plan:
+Four things the implementation changed relative to the plan:
 
 - **`provider` survives as a deprecated config key, not a live field.** It is
   folded into `backend` during `Config.load()` and never consulted afterwards.
   Deleting it outright would have broken every existing `backend: compat` +
   `provider: <vendor>` config on upgrade; folding it costs one block and keeps
   the escape hatch working.
-- **The 16 legacy endpoints still resolve**, through `providers.py`, via
-  `CompatBackend`. Deliberately *not* mapped onto a different live endpoint:
-  an early version mapped moonshot→venice, which would send a Kimi model to
-  Venice's base URL and bill the wrong account.
+- **The 16 legacy endpoints still resolve**, through `LEGACY_ENDPOINTS` in
+  `profiles.py`, and `create_backend()` passes the resolved profile directly
+  rather than delegating to `CompatBackend` — the latter would re-derive the
+  name from `config.provider`, which is empty when the name came from
+  `backend:`, and would silently land on Venice. Deliberately *not* mapped onto
+  a different live endpoint: an early version mapped moonshot→venice, which
+  would send a Kimi model to Venice's base URL and bill the wrong account.
+- **`providers.py` is deleted, and its prices were not migrated anywhere.**
+  `modelrank.py` already measures the same figures from OpenRouter's catalogue
+  and real `usage.cost`; a second, hand-maintained, unverified price table is
+  precisely the drift surface this refactor removes. `/cost rate` and
+  `/free cheap` now read `modelrank.cheapest()`, which returns nothing rather
+  than `$0.00` for a model it has not measured — the v307 defect where an
+  unmeasured model ranked first as "cheap" was a price conflation bug, and the
+  replacement API makes that conflation unrepresentable.
 - **`_import_anthropic` was kept as a static seam.** Removing it broke the
   ability to test the backend without the optional `anthropic` package.
 

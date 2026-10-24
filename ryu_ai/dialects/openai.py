@@ -123,8 +123,20 @@ class OpenAIDialect:
         max_tokens: int,
         reasoning_effort: str = "",
         wants_tools: bool = True,
+        routing: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Full request payload for one attempt."""
+        """Full request payload for one attempt.
+
+        ``routing`` becomes ``extra_body={"provider": {...}}`` -- OpenRouter's
+        per-request upstream preference object. It travels in ``extra_body``
+        because the OpenAI SDK types its own ``create()`` signature and drops
+        unknown top-level keys; anything not in ``extra_body`` never reaches
+        the wire.
+
+        The keys are validated in :mod:`ryu_ai.profiles`, not here: this
+        module stays a pure codec, and a malformed routing block should fail
+        before a request is attempted, not on the first one.
+        """
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": cls.encode_messages(messages, system),
@@ -135,6 +147,8 @@ class OpenAIDialect:
         effort = (reasoning_effort or "").strip().lower()
         if effort and effort != "off":
             kwargs["reasoning_effort"] = effort
+        if routing:
+            kwargs["extra_body"] = {"provider": dict(routing)}
         return kwargs
 
     # -- decode ----------------------------------------------------------

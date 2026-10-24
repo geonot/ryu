@@ -1,4 +1,79 @@
 # Changelog
+- **[334]** (2026-10-24) openrouter `routing:` + delete `providers.py`
+
+Two remaining items from docs/backends.md.
+
+`routing:` (openrouter only)
+- Config.routing: dict, validated at LOAD by profiles.normalise_routing(), not
+  at request time. A typo'd routing key does not fail on its own -- OpenRouter
+  serves the request from an upstream the intended preference would have
+  excluded, and the only symptom is a different vendor on the bill. Silent
+  no-ops in this field are not survivable, so they raise.
+- Emitted as extra_body={"provider": {...}}: the OpenAI SDK types create() and
+  drops unknown top-level keys, so anything outside extra_body never reaches
+  the wire.
+- Gated on profile.has(ROUTING), not the profile name. A routing block carried
+  over to venice/openai is dropped rather than sent to an endpoint that would
+  reject or mis-bill for it.
+- Distinct from free_auto_failover / ensemble (in-ryu backend failover); not
+  overloaded onto them.
+
+providers.py deleted (365 lines)
+- Prices were NOT migrated. modelrank.py already measures the same figures
+  from OpenRouter's catalogue and real usage.cost; a second hand-maintained
+  table is the drift surface this refactor removes. /cost rate and /free cheap
+  now read modelrank.cheapest(), which omits an unpriced model rather than
+  reporting $0.00 -- the v307 defect where an unmeasured model ranked first as
+  "cheap" was exactly that conflation.
+- The 14 legacy endpoints move to profiles.LEGACY_ENDPOINTS (connection data
+  only: base_url, env_var, default_model, aliases).
+- create_backend() passes the resolved legacy profile DIRECTLY instead of
+  delegating to CompatBackend, which re-derived the name from config.provider
+  (empty when the name came from backend:) and would have pointed a Kimi model
+  at Venice's base URL. Pinned by test_routing.py.
+- /model <legacy-endpoint> repair is one step now (/backend <name>), not the
+  deleted two-step "/backend compat then /provider <name>".
+- Command help for /backend, /provider, /route, /credits, /model rewritten;
+  they still described Bedrock, `compat`, and the 16-row table.
+
+Tests: +31 (tests/test_routing.py, modelrank price guards). Full suite green
+apart from the pre-existing order-dependent TUI flake. ruff clean.
+- **[333]** (2026-10-24 08:49) v330: collapse 6 backends to 2 classes / 5 profiles / 2 dialects; delete Bedrock + provider axis
+
+All six migration steps from docs/backends.md are implemented.
+
+Primitives
+- ir.py: SystemPrompt(stable, volatile) replaces the `system: str | None` lie.
+  Anthropic placement keeps the volatile tail out of the cached prefix (the
+  v294 measurement: cache_read was 0 across 1,219 calls until it moved).
+  Sanitizers moved here so dialects need not import backends.
+- dialects/openai.py + dialects/anthropic.py: pure encode/decode, no I/O, no
+  retries, no credentials. Testable without network or API key.
+- profiles.py: 5 endpoints as data. google is a row, not a 160-line class --
+  it publishes an OpenAI-compatible endpoint and its only extra behaviour was
+  a key-rotation hack, now deleted.
+- policy.py: one retry driver. The three originals had already drifted (the
+  Anthropic loop retried 502/503; the OpenAI ones 500/502/503/529).
+
+Deleted
+- BedrockBackend (-481 lines, 12 config fields, /route + geo/region/rotation).
+- config.provider as a live field, the 16-row selectable table, and the
+  `cfg.provider = cfg.bedrock_provider = ...` normaliser that caused
+  "Unknown compat provider 'anthropic'". provider survives only as a
+  deprecated key folded into backend during load, so existing configs upgrade.
+- Global alias bleed: MODEL_ALIASES["compat"].update() made one provider's
+  aliases resolve on every other provider; aliases are per-profile now.
+- anthropic-aws is now `anthropic` + auth: api_key; claude-code is
+  `anthropic` + auth: subscription. Tier aliases resolve per auth mode, so
+  switching no longer silently changes the model behind an unchanged alias.
+- default_package overriding explicit config: an explicit `backend:` in
+  config.yml now wins (reproduced: openrouter -> venice before the fix).
+
+backends.py 2,010 -> 871 lines. Legacy class names remain as thin
+constructors; _openai_format_* remain as deprecated wrappers.
+
+Tests: full suite green apart from one pre-existing order-dependent TUI
+flake (passes in isolation, fails only in full runs, unrelated). ruff clean.
 - **[330]** (2026-10-24 08:24) ir.py SystemPrompt + dialects + profiles + policy (additive groundwork)
 
 Step 1 shipped and tested; steps 2-4 scaffolding added without changing any

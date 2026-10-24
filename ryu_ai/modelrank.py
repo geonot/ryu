@@ -705,6 +705,48 @@ def load(path: Path = STORE_PATH) -> list[RankedModel]:
     return models
 
 
+def price_index(models: list[RankedModel] | None = None) -> dict[str, RankedModel]:
+    """Model id -> record, from the cached ranking unless supplied.
+
+    This is the price source ``/cost rate`` and `/free cheap` read now that the
+    hand-maintained 16-row price table is gone. The numbers still come from
+    OpenRouter's catalogue (``price_in``/``price_out`` are $/Mtok, advertised)
+    and are refreshed by an actual probe, so they age instead of rotting
+    silently in source.
+
+    A model missing from the index has NO price, not a zero price. Callers must
+    skip it rather than treating ``0.0`` as free -- that confusion is what let
+    an unmeasured model rank as "cheap" in v307.
+    """
+    if models is None:
+        models = load()
+    return {m.id: m for m in models if m.id}
+
+
+def cheapest(
+    limit: int = 10,
+    *,
+    tool_only: bool = True,
+    models: list[RankedModel] | None = None,
+) -> list[RankedModel]:
+    """Cheapest models by advertised input price, from measured records.
+
+    ``tool_only`` filters to models that advertise tool calling, because a
+    cheap model that cannot call a tool cannot drive this harness at all and
+    would top a naive price sort.
+
+    A model with ``price_in <= 0`` is excluded: free and unpriced are
+    indistinguishable in the catalogue, and conflating them is how a 429'd
+    endpoint gets ranked first.
+    """
+    rows = list(price_index(models).values())
+    if tool_only:
+        rows = [m for m in rows if m.advertised_tools]
+    rows = [m for m in rows if m.price_in > 0]
+    rows.sort(key=lambda m: (m.price_in, m.price_out))
+    return rows[:limit]
+
+
 def format_table(models: list[RankedModel], sort: str = "capability") -> str:
     """Render the ranking. ``sort`` is one of capability|value|speed|price."""
     if not models:

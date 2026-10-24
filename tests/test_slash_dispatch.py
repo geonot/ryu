@@ -229,10 +229,10 @@ def test_provider_is_deprecated_but_points_at_backends(ryu):
 
 
 def test_provider_alias_veniceai_resolves_to_venice():
-    from ryu_ai.providers import get_provider
+    from ryu_ai.profiles import get_endpoint
 
-    assert get_provider("veniceai").name == "venice"
-    assert get_provider("venice-ai").name == "venice"
+    assert get_endpoint("veniceai").name == "venice"
+    assert get_endpoint("venice-ai").name == "venice"
 
 
 def test_backend_unknown_token_still_reports_unknown_backend(ryu):
@@ -242,40 +242,38 @@ def test_backend_unknown_token_still_reports_unknown_backend(ryu):
 
 
 def test_venice_aliases_expand_and_unknown_ids_pass_through():
-    from ryu_ai.providers import get_provider, resolve_model
+    from ryu_ai.profiles import get_profile
 
-    venice = get_provider("venice")
-    assert resolve_model(venice, "glm-4.7") == "zai-org-glm-4.7"
-    assert resolve_model(venice, "coder") == "qwen3-coder-480b-a35b-instruct-turbo"
+    venice = get_profile("venice")
+    assert venice.resolve("glm-4.7") == "zai-org-glm-4.7"
+    assert venice.resolve("coder") == "qwen3-coder-480b-a35b-instruct-turbo"
     # Venice model *traits* must survive untouched — they are server-resolved.
-    assert resolve_model(venice, "default") == "default"
-    assert resolve_model(venice, "most_uncensored") == "most_uncensored"
-    assert resolve_model(venice, "") == venice.default_model
+    assert venice.resolve("default") == "default"
+    assert venice.resolve("most_uncensored") == "most_uncensored"
+    assert venice.resolve("") == venice.default_model
 
 
 def test_venice_aliases_do_not_clobber_shared_compat_aliases(ryu):
     """Constraint the outcome, not the mechanism (cf. global-alias pollution).
 
-    ``CompatBackend.__init__`` folds provider aliases into the process-global
-    ``MODEL_ALIASES['compat']`` with ``update()``. If Venice reused a generic
+    ``OpenAIBackend.__init__`` folds profile aliases into the process-global
+    ``MODEL_ALIASES[<profile>]`` with ``update()``. If Venice reused a generic
     key like ``glm`` or ``deepseek`` it would silently rewire those aliases
-    for *every other provider* once a Venice backend is constructed.
+    for *every endpoint* once a Venice backend is constructed.
     """
     from ryu_ai.config import MODEL_ALIASES
-    from ryu_ai.providers import PROVIDERS
+    from ryu_ai.profiles import LEGACY_ENDPOINTS, PROFILES
 
     baseline = dict(MODEL_ALIASES.get("compat", {}))
-    # Any alias key Venice defines must not already belong to another provider.
+    endpoints = {**LEGACY_ENDPOINTS, **PROFILES}
     others = {
         key
-        for name, p in PROVIDERS.items()
+        for name, p in endpoints.items()
         if name != "venice"
         for key in p.aliases
     }
-    assert not (set(PROVIDERS["venice"].aliases) & others), (
-        "venice alias keys collide with another provider's: "
-        f"{sorted(set(PROVIDERS['venice'].aliases) & others)}"
-    )
+    collisions = set(PROFILES["venice"].aliases) & others
+    assert not collisions, f"venice alias keys collide with another endpoint's: {sorted(collisions)}"
     assert baseline.get("glm") != "zai-org-glm-4.7"
 
 
@@ -396,10 +394,17 @@ def test_model_with_a_package_name_activates_the_package(ryu):
 
 
 def test_model_with_a_provider_name_explains_the_two_step(ryu):
+    """A legacy endpoint name is one step away now: /backend <name>.
+
+    The old repair said "/backend compat then /provider kimi" because provider
+    and backend were two namespaces for one thing. They are one thing now, so
+    the repair must not resurrect the deleted two-step.
+    """
     ryu.config.packages = {}
     out = ryu.handle_slash_command("/model ollama")
-    assert "is a provider" in out
-    assert "/backend compat" in out
+    assert "is an endpoint" in out
+    assert "/backend ollama" in out
+    assert "/provider" not in out
     assert ryu.config.model != "ollama"
 
 
@@ -429,39 +434,42 @@ def test_model_setting_resolves_fable_alias(ryu):
     assert "fable" in out
 
 
-def test_every_provider_has_an_endpoint_and_default_model():
-    from ryu_ai.providers import PROVIDERS
+def test_every_endpoint_has_a_url_and_default_model():
+    from ryu_ai.profiles import LEGACY_ENDPOINTS, PROFILES
 
-    for name, p in PROVIDERS.items():
+    for name, p in {**LEGACY_ENDPOINTS, **PROFILES}.items():
         assert p.base_url.startswith("http"), name
         assert p.default_model, name
+        # needs_key is derived from env_var now, so this is the only invariant
+        # that can go wrong: a keyed endpoint with no env var to read it from.
         if p.needs_key:
             assert p.env_var, f"{name} needs a key but declares no env var"
 
 
-def test_provider_aliases_point_at_real_providers():
-    from ryu_ai.providers import PROVIDER_ALIASES, PROVIDERS
+def test_legacy_aliases_point_at_real_endpoints():
+    from ryu_ai.profiles import LEGACY_ALIASES, get_endpoint
 
-    for alias, target in PROVIDER_ALIASES.items():
-        assert target in PROVIDERS, f"alias '{alias}' -> unknown '{target}'"
+    for alias, target in LEGACY_ALIASES.items():
+        resolved = get_endpoint(alias)
+        assert resolved is not None, f"alias '{alias}' -> unknown '{target}'"
+        assert resolved.name == target
 
 
-def test_local_providers_need_no_key():
-    from ryu_ai.providers import PROVIDERS
+def test_local_endpoints_need_no_key():
+    from ryu_ai.profiles import LEGACY_ENDPOINTS
 
     for name in ("ollama", "lmstudio", "vllm"):
-        assert PROVIDERS[name].needs_key is False
-        assert PROVIDERS[name].price_in == 0.0
+        assert LEGACY_ENDPOINTS[name].needs_key is False
 
 
 def test_resolve_model_expands_provider_alias():
-    from ryu_ai.providers import get_provider, resolve_model
+    from ryu_ai.profiles import get_endpoint
 
-    moonshot = get_provider("kimi")
+    moonshot = get_endpoint("kimi")
     assert moonshot.name == "moonshot"
-    assert resolve_model(moonshot, "k2") == "kimi-k2-0905-preview"
-    assert resolve_model(moonshot, "") == moonshot.default_model
-    assert resolve_model(moonshot, "some-new-model") == "some-new-model"
+    assert moonshot.resolve("k2") == "kimi-k2-0905-preview"
+    assert moonshot.resolve("") == moonshot.default_model
+    assert moonshot.resolve("some-new-model") == "some-new-model"
 
 
 def test_backend_accepts_a_legacy_provider_name():
