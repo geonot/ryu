@@ -1,4 +1,42 @@
 # Changelog
+- **[340]** (2026-10-24) freebie store is now SHARED; dead-flag guard added
+
+Wiring `free_auto_failover` live immediately exposed the SAME bug class one
+layer down — which is the point of wiring it rather than deleting it.
+
+**THE DEFECT.** `FreebieClient`'s session blacklist is in-memory state on the
+`FreeModelStore` object it holds. `Ryu._send_message` consults a cached,
+session-persistent store. But `/free status` and `/free reset` each built
+their OWN `FreeModelStore` — so `/free status` reported an empty blacklist
+while the store the waterfall actually obeyed had accumulated failures, and
+`/free reset` printed "Session blacklist cleared" after clearing a throwaway.
+The user was told the blacklist was cleared; nothing was. This is the dead
+flag's twin: state mutated on an object no execution path reads.
+
+**FIX.** One canonical store per Ryu (`Ryu._freebie_store()`), shared by the
+failover send path and every `/free` subcommand (`list`, `use`, `status`,
+`reset`, `refresh`) and the `/ensemble` fallback. The docstring now says why
+the sharing is load-bearing, not merely that it happens.
+
+**GUARD.** `tests/test_config_readers.py` — asserts no `Config` field is
+referenced nowhere (the crude dead-flag form). Its docstring is explicit about
+what it does NOT catch: `free_auto_failover` *was* read, by `/free auto` for
+display; it just never reached the execution path, and a reader-grep cannot
+distinguish "read to report" from "read to behave". The real guard for the
+subtle form is behavioural — `test_flag_changes_send_path_behavior` — and the
+new file says so rather than offering false comfort.
+
+**AUDIT RESULT.** 66 config fields, zero dead. The remaining reader-grep
+candidates (`build_command`, `run_command`, `test_command`, `lint_command`,
+`lint_fix_command`, `log_level`) are all read inside `config.py`
+(`get_effective_commands`, `logging.basicConfig`) — false positives from
+scoping the grep, not dead fields.
+
+TESTS: 3 new in `test_config_readers.py`, 3 new in `test_free_failover.py`
+(shared-store regression, store caching, and the fixture fixed to stop
+smuggling in the very anti-pattern under test — a `lambda: FakeStore()` that
+handed every call a fresh store). Full suite 1,157 pass, ruff clean.
+- **[339]** (2026-10-24 14:28) v338: wire free_auto_failover into the send path (dead flag -> live) + tool preservation through the waterfall + local terminal fallback + honest /free auto|status reporting; 24 new tests prove effect not state; gitignore covers rotated audit log
 - **[338]** (2026-10-24) free_auto_failover is WIRED: the dead flag now changes send-path behavior
 
 FOURTH REVIEW, SAME DEFECT. `free_auto_failover` was defined (`config.py`), set

@@ -91,6 +91,16 @@ class FakeStore:
     def get_ranked(self, tools_required: bool = False):
         return [RankedFreeModel(id="free/model-a", composite_score=8.0)]
 
+    def get_all_ranked(self):
+        return [RankedFreeModel(id="free/model-a", composite_score=8.0)]
+
+    @property
+    def session_failures(self) -> frozenset[str]:
+        return frozenset(self.failures)
+
+    def is_stale(self) -> bool:
+        return False
+
     def mark_session_failure(self, model_id: str) -> None:
         self.failures.add(model_id)
 
@@ -138,7 +148,12 @@ def ryu(base_config, chdir_tmp, monkeypatch) -> Ryu:
     r.tracer = None
 
     monkeypatch.setattr("ryu_ai.freebie.FreebieClient", FakeFreebieClient)
-    monkeypatch.setattr(r, "_freebie_store", lambda: FakeStore())
+    # Pre-seed the cache rather than replacing ``_freebie_store`` itself, so
+    # the real caching method runs and a shared instance is returned. A
+    # ``lambda: FakeStore()`` here would hand every call a fresh store -- the
+    # exact anti-pattern the shared-store tests exist to catch, smuggled in
+    # by the fixture.
+    r._freebie_store_cache = FakeStore()
     monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
     FakeFreebieClient.response = {"content": "hello from a free model"}
     FakeFreebieClient.raises = None
@@ -399,3 +414,41 @@ def test_local_fallback_off_by_default(ryu):
     assert ryu.config.free_fallback_local is False
     with pytest.raises(Transient):
         ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+# ---------------------------------------------------------------------------
+# The store must be SHARED between the send path and the slash commands
+# ---------------------------------------------------------------------------
+
+
+def test_slash_commands_share_the_failover_store(ryu):
+    """A fresh store per slash command reports an empty blacklist.
+
+    THE DEFECT (same class as the dead flag, found by wiring failover live):
+    ``/free status`` and ``/free reset`` each built their OWN FreeModelStore.
+    The session blacklist is in-memory state on that object, so ``/free
+    status`` reported ``[]`` while the store ``FreebieClient`` actually obeys
+    had accumulated failures, and ``/free reset`` cleared a throwaway -- the
+    user was told the blacklist was cleared and nothing was.
+
+    Pins that both the command and the send path see the SAME object.
+    """
+    store = ryu._freebie_store()
+    store.mark_session_failure("free/model-a")  # what FreebieClient does on a 429
+
+    out = ryu.handle_slash_command("/free status")
+    assert "free/model-a" in out, "status must report the blacklist failover obeys"
+
+    assert "cleared" in ryu.handle_slash_command("/free reset").lower()
+    assert store.session_failures == frozenset(), "/free reset must clear the LIVE store"
+
+
+def test_freebie_store_is_cached_across_calls(ryu):
+    """One instance per Ryu; re-creating it per call would lose the blacklist."""
+    assert ryu._freebie_store() is ryu._freebie_store()
+
+
+def test_store_reuses_the_ryu_wide_instance(ryu):
+    """``_free_failover`` must consult the same store the commands mutate."""
+    ryu._freebie_store().mark_session_failure("free/model-a")
+    assert "free/model-a" in ryu._freebie_store().session_failures

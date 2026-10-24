@@ -643,11 +643,17 @@ class Ryu:
         )
 
     def _freebie_store(self):
-        """Lazily-created, session-persistent ranked-model store.
+        """Canonical, session-persistent ranked-model store.
 
-        Cached so the session blacklist (models that 429'd) accumulates across
-        turns instead of resetting on every call -- otherwise a drive would
-        rediscover the same throttled model every single round.
+        ONE instance per Ryu, shared by the failover send path and every
+        ``/free`` subcommand. That sharing is load-bearing: the session
+        blacklist (models that 429'd) is in-memory state on this object, so a
+        slash command that builds its *own* store reports an empty blacklist
+        and a ``/free reset`` that clears the throwaway leaves the live one
+        untouched — the user is told the blacklist was cleared and nothing
+        was. Cached so the blacklist accumulates across turns instead of
+        resetting every call, which would otherwise let a drive rediscover the
+        same throttled model every single round.
         """
         store = getattr(self, "_freebie_store_cache", None)
         if store is None:
@@ -1598,14 +1604,11 @@ class Ryu:
         if sub == "auto":
             return self._cmd_free_auto(rest)
 
+        arg_stripped = (rest or arg).strip()
         try:
-            from .freebie import FreeModelStore
+            store = self._freebie_store()
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
-
-        arg_stripped = (rest or arg).strip()
-        store = FreeModelStore()
-        store.load()
         if store.is_empty():
             return (
                 "No free model rankings found.\n"
@@ -1619,16 +1622,13 @@ class Ryu:
 
     def _cmd_free_use(self, arg: str) -> str:
         """Switch to a ranked free model by rank number or exact id."""
-        try:
-            from .freebie import FreeModelStore
-        except ImportError as exc:
-            return f"freebie package unavailable: {exc}"
-
         arg = arg.strip()
         if not arg:
             return "Usage: /free use <rank|model-id>   (see /free for the table)"
-        store = FreeModelStore()
-        store.load()
+        try:
+            store = self._freebie_store()
+        except ImportError as exc:
+            return f"freebie package unavailable: {exc}"
         ranked = store.get_ranked()
         if not ranked:
             return "No ranked free models. Run /free refresh first."
@@ -1785,7 +1785,7 @@ class Ryu:
         """
         try:
             from .backends import OpenRouterBackend
-            from .freebie import FreeModelStore, refresh_free_models
+            from .freebie import refresh_free_models
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
 
@@ -1811,8 +1811,7 @@ class Ryu:
             else:
                 print(f"[freebie] {msg}")
 
-        store = FreeModelStore()
-        store.load()
+        store = self._freebie_store()
         ranked, summary = refresh_free_models(
             api_key,
             store=store,
@@ -1825,15 +1824,19 @@ class Ryu:
         return f"{summary}\n" + store.format_table(limit=20, active_model=getattr(self.config, "model", ""))
 
     def _cmd_freebie(self, arg: str) -> str:
-        """Show FreebieClient session status."""
+        """Show FreebieClient session status (and clear its blacklist).
+
+        Reads and mutates the SAME store the failover send path uses, so
+        ``/free reset`` actually clears the blacklist the waterfall obeys and
+        ``/free status`` reports the blacklist it has accumulated — rather
+        than a fresh store that has never seen a failure.
+        """
         try:
-            from .freebie import FreeModelStore
+            store = self._freebie_store()
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
 
         sub = arg.strip().lower()
-        store = FreeModelStore()
-        store.load()
 
         if sub == "reset":
             store.clear_session_failures()
@@ -2387,10 +2390,7 @@ class Ryu:
             models = list(getattr(self.config, "ensemble", []) or [])
         if not models:
             try:
-                from .freebie import FreeModelStore
-
-                store = FreeModelStore()
-                store.load()
+                store = self._freebie_store()
                 models = [m.id for m in store.get_ranked()[:3]]
             except Exception:
                 models = []
