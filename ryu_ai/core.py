@@ -2442,6 +2442,142 @@ class Ryu:
             )
         return "\n".join(lines).rstrip()
 
+    def _cmd_init(self, arg: str = "", progress_callback=None) -> str:
+        """``/init [--force] [--no-tasks] [focus text]`` — analyse the repo, write a
+        project-specific system prompt, seed config + evidenced TODO tasks."""
+        from . import project_init as pi
+
+        tokens = arg.split()
+        force = "--force" in tokens or "-f" in tokens
+        no_tasks = "--no-tasks" in tokens
+        focus = " ".join(t for t in tokens if t not in ("--force", "-f", "--no-tasks"))
+        data_root = self.config.data_root
+        prompt_path = data_root / "system_prompt.txt"
+        if prompt_path.exists() and not force:
+            return (
+                f"{prompt_path} already exists — /init would overwrite it.\n"
+                "Run `/init --force` to regenerate, or `/reset` first for a clean slate."
+            )
+
+        def _p(msg: str) -> None:
+            if progress_callback:
+                progress_callback(msg)
+
+        _p("Scanning project…")
+        scan = pi.scan_project(Path.cwd())
+        report = ["/init", "", scan.render().split("\nManifest excerpt")[0].split("\nREADME excerpt")[0], ""]
+
+        _p("Generating system prompt…")
+        data, err = None, ""
+        try:
+            resp = self.api.send_message(
+                [{"role": "user", "content": [{"type": "text", "text": pi.build_init_prompt(scan, focus)}]}],
+                system="You configure AI coding agents. Output only the requested JSON.",
+                tools_override=[],
+            )
+            text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
+            data = pi.parse_init_response(text)
+            if data is None:
+                err = "model reply was not valid JSON"
+        except Exception as e:
+            err = str(e)
+
+        if data is None:
+            data = {"domain": scan.project_type or "software", "system_prompt": pi.fallback_prompt(scan), "tasks": []}
+            report.append(f"⚠ Model call failed ({err}) — wrote a deterministic fallback prompt.")
+
+        data_root.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(str(data["system_prompt"]).strip() + "\n")
+        domain = str(data.get("domain") or scan.project_type or "project").strip()
+        (data_root / "system_mode.txt").write_text(f"custom:{domain}")
+        self.system_mode = "custom"
+        self._system_prompt_cache = None
+        self._system_prompt_mtime = 0.0
+        report.append(f"✓ System prompt → {prompt_path}  (domain: {domain})")
+
+        # Seed project config without clobbering anything the user wrote.
+        cfg_path = data_root / "config.yml"
+        existing = cfg_path.read_text() if cfg_path.exists() else ""
+        additions = []
+        if "project_name:" not in existing:
+            additions.append(f"project_name: {scan.name}")
+            self.config.project_name = scan.name
+        if scan.project_type and "project_type:" not in existing:
+            additions.append(f"project_type: {scan.project_type}")
+            self.config.project_type = scan.project_type
+        if additions:
+            header = "" if existing else "# Project-level ryu config (overrides ~/.ryu/config.yml)\n"
+            sep = "" if not existing or existing.endswith("\n") else "\n"
+            cfg_path.write_text(existing + sep + header + "\n".join(additions) + "\n")
+            report.append(f"✓ Config → {cfg_path}: " + ", ".join(additions))
+
+        if not no_tasks and data.get("tasks"):
+            tm = self.tool_executor.task_mgr
+            created = []
+            for t in data["tasks"]:
+                tid = tm.get_next_task_id()
+                pr = str(t.get("priority", "medium")).lower()
+                tm.write_task_file(
+                    tid,
+                    str(t["title"])[:80],
+                    str(t.get("description", "")),
+                    priority=pr if pr in ("high", "medium", "low") else "medium",
+                )
+                created.append(f"  {tid}: {str(t['title'])[:80]}")
+            report.append(f"✓ {len(created)} task(s) created:")
+            report += created
+        elif not no_tasks:
+            report.append("· No evident TODOs — no tasks created.")
+
+        report += ["", "Review/edit .ryu/system_prompt.txt; tool-use rules are appended automatically."]
+        return "\n".join(report)
+
+    def _cmd_reset(self, arg: str = "") -> str:
+        """``/reset [confirm] [--logs] [--no-backup]`` — wipe agent-generated
+        project state. Dry-run unless ``confirm`` is given."""
+        from . import project_init as pi
+
+        tokens = arg.lower().split()
+        include_logs = "--logs" in tokens
+        backup = "--no-backup" not in tokens
+        data_root = self.config.data_root
+        paths = pi.reset_plan(data_root, include_logs=include_logs)
+        if not paths:
+            return f"Nothing to reset in {data_root}."
+
+        listing = pi.describe_plan(paths)
+        if "confirm" not in tokens and "--yes" not in tokens and "-y" not in tokens:
+            return "\n".join(
+                [f"/reset would delete from {data_root}:", *listing, "",
+                 "Kept: config.yml, permissions.yml" + ("" if include_logs else ", trace/, audit.log (add --logs)"),
+                 f"Backup: {'tar.gz in .ryu/backups/' if backup else 'NONE (--no-backup)'}",
+                 "", "Run `/reset confirm` to proceed."]
+            )
+
+        archive = pi.backup_and_delete(data_root, paths, backup=backup)
+
+        # Drop in-memory state so nothing stale gets written back.
+        self.messages = []
+        self._active_conversation_id = None
+        self.memory = MemoryStore(data_root)
+        self.metadata = MetadataStore(Path.cwd())
+        self._system_prompt_cache = None
+        self._system_prompt_mtime = 0.0
+        self.system_mode = "code"
+        orch = getattr(self, "orchestrator", None)
+        if orch is not None:
+            try:
+                orch.advisories.clear()
+            except Exception:
+                pass
+        self.config.ensure_dirs()
+
+        lines = ["Reset complete. Deleted:", *listing]
+        if archive:
+            lines.append(f"Backup: {archive}")
+        lines.append("Run /init to bootstrap a fresh project prompt.")
+        return "\n".join(lines)
+
     def _cmd_clear(self, arg: str = "") -> str:
         """Wipe conversation history while keeping config/backend intact."""
         count = len(self.messages)
@@ -2818,8 +2954,9 @@ class Ryu:
 
         custom_prompt = custom_prompt.strip()
 
-        tools_section = self.config.custom_prompt_tools_section_template
-        full_prompt = custom_prompt + tools_section
+        # Tool guidance is no longer baked into the file: it is generated from
+        # the live tool set at prompt-build time (see _build_system_parts).
+        full_prompt = custom_prompt
 
         prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2926,7 +3063,15 @@ class Ryu:
         is_first_message = not any(msg.get("role") == "assistant" for msg in self.messages)
 
         if custom_prompt_path.exists():
-            base_system = self._read_custom_system_prompt(custom_prompt_path)
+            from .project_init import strip_legacy_tools_section, tool_guidance
+
+            # A custom prompt replaces the stock one — including every "use the
+            # dedicated tool, not bash" rule. Re-attach them, generated from the
+            # tools this model actually sees, so they can't drift from the set.
+            base_system = strip_legacy_tools_section(self._read_custom_system_prompt(custom_prompt_path))
+            guidance = tool_guidance({t.get("name") for t in (self.config.tools or []) if t.get("name")})
+            if guidance:
+                base_system = f"{base_system.rstrip()}\n\n{guidance}"
             self.system_mode = "custom"
         elif is_first_message and self.config.planner_prompt_template:
             base_system = self.config.planner_prompt_template

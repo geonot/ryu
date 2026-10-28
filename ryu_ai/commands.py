@@ -393,6 +393,37 @@ COMMANDS: list[Command] = [
         aliases=("proj",),
     ),
     Command(
+        name="init",
+        group="project",
+        summary="Analyse the repo; write a project system prompt, config, and evidenced TODO tasks",
+        handler="_cmd_init",
+        usage="[--force] [--no-tasks] [focus text]",
+        aliases=("initialize", "initialise"),
+        wants_progress=True,
+        detail=(
+            "Deterministic scan (markers, layout, README, git, TODO/FIXME) feeds one\n"
+            "model call that returns a project-specific prompt plus tasks grounded in\n"
+            "the scan. Writes .ryu/system_prompt.txt and fills project_name/type in\n"
+            ".ryu/config.yml only if absent. Tool-use rules are NOT baked in — they\n"
+            "are generated from the active tool set every turn. Refuses to overwrite\n"
+            "an existing prompt without --force."
+        ),
+    ),
+    Command(
+        name="reset",
+        group="project",
+        summary="Delete ryu project state: tasks, memory, prompt, context, conversations",
+        handler="_cmd_reset",
+        usage="[confirm] [--logs] [--no-backup]",
+        detail=(
+            "Bare /reset is a dry run listing what would go. `/reset confirm`\n"
+            "deletes tasks/, memory.json, system_prompt.txt, system_mode.txt,\n"
+            "metadata.json, context/, conversations/, scrollback/, checkpoints/,\n"
+            "agents/ — after writing a tar.gz to .ryu/backups/. config.yml and\n"
+            "permissions.yml are kept. --logs also removes trace/ and audit.log."
+        ),
+    ),
+    Command(
         name="memory",
         group="project",
         summary="Persistent knowledge store",

@@ -1,0 +1,400 @@
+"""Project bootstrap (``/init``), metadata reset (``/reset``), and the
+tool-guidance section appended to custom system prompts.
+
+Why tool guidance lives here and is generated, not templated
+------------------------------------------------------------
+A custom ``.ryu/system_prompt.txt`` *replaces* the stock system prompt, and
+the stock prompt is where every "PREFER multi_file_read over cat" rule lived.
+The old replacement was a static, hand-maintained list that named tools the
+active set did not contain (``update_metadata`` never existed) and gave no
+preference rules at all.  The audit log showed the result: 100% bash bypass
+for search, read and test.  The section is now derived from the tools the
+model is actually shown, so it cannot drift from the live tool set.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tarfile
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+# ── tool guidance ───────────────────────────────────────────────────────────
+
+LEGACY_TOOLS_MARKER = "\n\n## Available Tools\n- **bash**: Execute shell commands"
+GUIDANCE_HEADER = "## Tool Use"
+
+# (tools that must ALL be active, rule text). Order = priority in the prompt.
+_RULES: list[tuple[tuple[str, ...], str]] = [
+    (
+        ("multi_file_read",),
+        "Read files with `multi_file_read` (batch several files and line ranges in one call) — "
+        "not `cat`/`head`/`tail`/`sed -n` through bash.",
+    ),
+    (
+        ("file_overview",),
+        "Understand structure with `file_overview` (classes, functions, line ranges, dir trees) "
+        "before reading whole files — not `ls -R`/`find`/`tree`.",
+    ),
+    (
+        ("search_files",),
+        "Search code with `search_files` (literal, regex, or symbol mode) — not `grep`/`rg` through bash.",
+    ),
+    (
+        ("str_replace_based_edit_tool",),
+        "Edit or create a single file with `str_replace_based_edit_tool` — never `sed -i`, `echo >`, "
+        "heredocs, or python one-liners to write files.",
+    ),
+    (
+        ("multi_file_edit",),
+        "Use `multi_file_edit` for several related edits (across one or many files) in one call.",
+    ),
+    (
+        ("apply_patch",),
+        "Use `apply_patch` for large multi-hunk changes; `dry_run` first.",
+    ),
+    (
+        ("test",),
+        "Run tests with `test` (configured command; pass extra args like `-k name`) — not bash.",
+    ),
+    (("build",), "Build with `build`, not bash."),
+    (("lint",), "Lint with `lint` (grouped summary, optional `fix`) — not raw linter output through bash."),
+    (("save",), "Commit finished work with `save`, not `git commit` through bash."),
+    (
+        ("sequence",),
+        "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
+    ),
+]
+
+_GROUP_LINES: list[tuple[str, tuple[str, ...]]] = [
+    ("Tasks", ("task_create", "task_list", "task_get", "task_update", "task_complete", "task_next", "task_expand")),
+    ("Memory", ("memory", "memory_list", "memory_get")),
+    ("Context", ("context_status", "context_evict", "evict_file", "effort", "compact", "clear_context")),
+]
+
+
+def tool_guidance(tool_names: set[str] | list[str]) -> str:
+    """Render the tool-use section for exactly the tools the model can see."""
+    names = set(tool_names)
+    if not names:
+        return ""
+    lines = [GUIDANCE_HEADER, ""]
+    rules = [text for needs, text in _RULES if all(n in names for n in needs)]
+    if rules:
+        lines.append("Dedicated tools are faster, cheaper in context, and audited. Use them:")
+        lines += [f"- {r}" for r in rules]
+        lines.append(
+            "- Reserve `bash` for what no dedicated tool covers: git inspection, package managers, "
+            "running programs, one-off system commands. Do not prefix commands with `cd` — the working "
+            "directory persists."
+        )
+        lines.append("")
+    for label, group in _GROUP_LINES:
+        present = [g for g in group if g in names]
+        if present:
+            lines.append(f"- **{label}**: " + ", ".join(f"`{p}`" for p in present))
+    if "tool_help" in names:
+        lines.append("- Unsure of a tool's arguments? Call `tool_help` with its name instead of guessing.")
+    return "\n".join(lines).rstrip()
+
+
+def strip_legacy_tools_section(prompt: str) -> str:
+    """Drop the old static '## Available Tools' list baked into custom prompts."""
+    idx = prompt.find(LEGACY_TOOLS_MARKER)
+    return prompt[:idx].rstrip() if idx != -1 else prompt
+
+
+# ── project scan ────────────────────────────────────────────────────────────
+
+_MARKERS: list[tuple[str, str]] = [
+    ("Cargo.toml", "rust"),
+    ("go.mod", "go"),
+    ("pom.xml", "java"),
+    ("build.gradle", "java"),
+    ("CMakeLists.txt", "cpp"),
+    ("pyproject.toml", "python"),
+    ("setup.py", "python"),
+    ("requirements.txt", "python"),
+    ("package.json", "node"),
+]
+
+_SKIP_DIRS = {
+    ".git", ".ryu", "node_modules", "target", "build", "dist", "__pycache__", ".venv", "venv",
+    "env", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "lib", "lib64", "include", "bin",
+    ".idea", ".vscode", "vendor", ".next", "coverage", "site-packages",
+}
+_CODE_EXT = {
+    ".py", ".rs", ".go", ".js", ".ts", ".tsx", ".jsx", ".java", ".kt", ".c", ".h", ".cpp", ".hpp",
+    ".cc", ".rb", ".php", ".cs", ".swift", ".scala", ".sh", ".lua", ".zig", ".vue", ".svelte",
+}
+_TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s-]*(.{0,120})")
+_MAX_FILES = 5000
+
+
+@dataclass
+class ProjectScan:
+    root: Path
+    name: str
+    project_type: str = ""
+    markers: list[str] = field(default_factory=list)
+    ext_counts: dict[str, int] = field(default_factory=dict)
+    n_files: int = 0
+    top_level: list[str] = field(default_factory=list)
+    readme: str = ""
+    manifest: str = ""
+    has_tests: bool = False
+    has_ci: bool = False
+    git: str = ""
+    todos: list[str] = field(default_factory=list)
+    truncated: bool = False
+
+    def render(self) -> str:
+        lines = [f"Project: {self.name}  ({self.root})"]
+        lines.append(f"Type: {self.project_type or 'unknown'}  markers: {', '.join(self.markers) or 'none'}")
+        top_ext = sorted(self.ext_counts.items(), key=lambda kv: -kv[1])[:8]
+        lines.append(
+            f"Files: {self.n_files}{'+' if self.truncated else ''}  "
+            + "  ".join(f"{e}:{n}" for e, n in top_ext)
+        )
+        lines.append(f"Tests: {'yes' if self.has_tests else 'NONE FOUND'}   CI: {'yes' if self.has_ci else 'no'}")
+        lines.append("Top level: " + ", ".join(self.top_level[:40]))
+        if self.git:
+            lines.append(f"Git:\n{self.git}")
+        if self.manifest:
+            lines.append(f"Manifest excerpt:\n{self.manifest}")
+        if self.readme:
+            lines.append(f"README excerpt:\n{self.readme}")
+        if self.todos:
+            lines.append(f"Code TODO/FIXME markers ({len(self.todos)} shown):")
+            lines += [f"  {t}" for t in self.todos]
+        return "\n".join(lines)
+
+
+def _git(root: Path, *args: str) -> str:
+    try:
+        p = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=10)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def scan_project(root: Path | None = None, max_todos: int = 25) -> ProjectScan:
+    """Cheap, deterministic snapshot of a repo — no model calls."""
+    root = (root or Path.cwd()).resolve()
+    scan = ProjectScan(root=root, name=root.name)
+
+    for marker, ptype in _MARKERS:
+        if (root / marker).exists():
+            scan.markers.append(marker)
+            scan.project_type = scan.project_type or ptype
+    if scan.project_type == "node" and (root / "package.json").exists():
+        try:
+            pkg = json.loads((root / "package.json").read_text())
+            deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+            if any(k in deps for k in ("next", "nuxt", "@sveltejs/kit", "remix", "vite")) and (
+                "express" in deps or "next" in deps or "nuxt" in deps
+            ):
+                scan.project_type = "web-fullstack"
+            scan.name = pkg.get("name") or scan.name
+        except Exception:
+            pass
+
+    for m in scan.markers[:1]:
+        try:
+            scan.manifest = (root / m).read_text(errors="replace")[:1200]
+        except OSError:
+            pass
+
+    for cand in ("README.md", "README.rst", "README.txt", "README"):
+        p = root / cand
+        if p.exists():
+            scan.readme = p.read_text(errors="replace")[:2000]
+            break
+
+    scan.top_level = sorted(
+        (p.name + ("/" if p.is_dir() else "")) for p in root.iterdir() if not p.name.startswith(".")
+    )
+    scan.has_ci = (root / ".github" / "workflows").is_dir() or (root / ".gitlab-ci.yml").exists()
+
+    for path in _walk(root):
+        scan.n_files += 1
+        if scan.n_files > _MAX_FILES:
+            scan.truncated = True
+            break
+        ext = path.suffix.lower()
+        if ext:
+            scan.ext_counts[ext] = scan.ext_counts.get(ext, 0) + 1
+        rel = path.relative_to(root)
+        low = str(rel).lower()
+        if "test" in low or "spec" in low:
+            scan.has_tests = True
+        if ext in _CODE_EXT and len(scan.todos) < max_todos:
+            try:
+                if path.stat().st_size > 500_000:
+                    continue
+                for i, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+                    m = _TODO_RE.search(line)
+                    if m:
+                        scan.todos.append(f"{rel}:{i}: {m.group(1)} {m.group(2).strip()}")
+                        if len(scan.todos) >= max_todos:
+                            break
+            except OSError:
+                continue
+
+    if (root / ".git").exists():
+        branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        log = _git(root, "log", "--oneline", "-8")
+        dirty = _git(root, "status", "--short")
+        parts = [f"  branch: {branch}"] if branch else []
+        if log:
+            parts.append("  recent commits:\n" + "\n".join("    " + ln for ln in log.splitlines()))
+        if dirty:
+            d = dirty.splitlines()
+            parts.append(f"  uncommitted: {len(d)} file(s)")
+        scan.git = "\n".join(parts)
+    return scan
+
+
+def _walk(root: Path):
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.is_symlink():
+                continue
+            if p.is_dir():
+                if p.name not in _SKIP_DIRS and not p.name.startswith(".") and not p.name.endswith(".egg-info"):
+                    stack.append(p)
+            elif p.is_file():
+                yield p
+
+
+# ── /init model call ────────────────────────────────────────────────────────
+
+INIT_META_PROMPT = """You are configuring an AI coding agent for a specific software project.
+Below is an automated scan of the repository. Produce JSON only — no prose, no code fences.
+
+SCAN:
+{scan}
+
+{extra}Return exactly this JSON shape:
+{{
+  "domain": "<short expertise label, e.g. 'Rust async networking'>",
+  "system_prompt": "<the agent's system prompt>",
+  "tasks": [{{"title": "<=80 chars", "description": "what + definition of done", "priority": "high|medium|low"}}]
+}}
+
+system_prompt requirements:
+- 250-450 words, second person ("You are ..."), specific to THIS project: its purpose, language,
+  architecture and layout as evidenced by the scan, conventions visible in the manifest/README,
+  how to build/test, and what "done" means here (tests pass, lint clean).
+- Do NOT list tools or describe tool usage — a tool section is appended automatically.
+- No generic filler, no hype.
+
+tasks requirements:
+- 0-8 tasks, only ones clearly evidenced by the scan: TODO/FIXME markers, missing tests, missing
+  README, missing CI, uncommitted work, obvious gaps. Never invent features.
+- Empty list if nothing is evident.
+"""
+
+
+def build_init_prompt(scan: ProjectScan, focus: str = "") -> str:
+    extra = f"USER FOCUS: {focus}\n\n" if focus else ""
+    return INIT_META_PROMPT.format(scan=scan.render(), extra=extra)
+
+
+def parse_init_response(text: str) -> dict[str, Any] | None:
+    """Pull the JSON object out of a model reply, tolerating code fences/preamble."""
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not str(data.get("system_prompt", "")).strip():
+        return None
+    tasks = data.get("tasks") or []
+    data["tasks"] = [t for t in tasks if isinstance(t, dict) and str(t.get("title", "")).strip()][:8]
+    return data
+
+
+def fallback_prompt(scan: ProjectScan) -> str:
+    """Deterministic prompt used when the model call fails or returns garbage."""
+    lang = scan.project_type or "software"
+    return (
+        f"You are an expert {lang} engineer working on the `{scan.name}` project at {scan.root}.\n\n"
+        "Before changing code, understand the relevant structure and existing conventions, and match them. "
+        "Keep changes small, focused and correct. After every change, run the project's tests and linter "
+        "and fix what you broke before moving on. Work is done when tests pass, lint is clean, and the "
+        "change is committed with a clear message. Track multi-step work as tasks, and record durable "
+        "decisions and pitfalls in memory."
+    )
+
+
+# ── /reset ──────────────────────────────────────────────────────────────────
+
+# Agent-generated state. config.yml / permissions.yml are user-authored and survive.
+RESET_TARGETS: tuple[str, ...] = (
+    "tasks",
+    "memory.json",
+    "system_prompt.txt",
+    "system_mode.txt",
+    "metadata.json",
+    "context",
+    "conversations",
+    "scrollback",
+    "checkpoints",
+    "agents",
+    "sessions",
+)
+RESET_LOG_TARGETS: tuple[str, ...] = ("trace", "audit.log", "audit.log.1")
+BACKUP_DIR = "backups"
+
+
+def reset_plan(data_root: Path, include_logs: bool = False) -> list[Path]:
+    names = RESET_TARGETS + (RESET_LOG_TARGETS if include_logs else ())
+    return [data_root / n for n in names if (data_root / n).exists()]
+
+
+def _size(p: Path) -> int:
+    if p.is_file():
+        return p.stat().st_size
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+
+
+def describe_plan(paths: list[Path]) -> list[str]:
+    out = []
+    for p in paths:
+        n = sum(1 for _ in p.rglob("*")) if p.is_dir() else 1
+        out.append(f"  {p.name + ('/' if p.is_dir() else ''):<20} {n:>5} item(s)  {_size(p) / 1024:>9.1f} KB")
+    return out
+
+
+def backup_and_delete(data_root: Path, paths: list[Path], backup: bool = True) -> Path | None:
+    """Tar the targets into .ryu/backups/ (unless disabled), then delete them."""
+    archive = None
+    if backup and paths:
+        bdir = data_root / BACKUP_DIR
+        bdir.mkdir(parents=True, exist_ok=True)
+        archive = bdir / f"reset-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for p in paths:
+                tar.add(p, arcname=p.name)
+    for p in paths:
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    return archive

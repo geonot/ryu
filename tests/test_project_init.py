@@ -1,0 +1,206 @@
+"""/init, /reset, and generated tool guidance for custom prompts."""
+
+from __future__ import annotations
+
+import json
+import tarfile
+
+from ryu_ai import project_init as pi
+from ryu_ai.toolsets import resolve
+
+
+def _registry():
+    t = json.load(open(pi.Path(pi.__file__).parent / "tools.json"))
+    return t if isinstance(t, list) else t["tools"]
+
+
+# ── tool guidance ───────────────────────────────────────────────────────────
+
+
+def test_guidance_only_names_active_tools():
+    g = pi.tool_guidance({"bash", "multi_file_read"})
+    assert "multi_file_read" in g
+    assert "search_files" not in g
+    assert "str_replace_based_edit_tool" not in g
+
+
+def test_guidance_for_coding_set_steers_off_bash():
+    sel, _ = resolve("coding", _registry())
+    g = pi.tool_guidance({t["name"] for t in sel})
+    for name in ("multi_file_read", "search_files", "str_replace_based_edit_tool", "multi_file_edit", "test"):
+        assert f"`{name}`" in g
+    assert "Reserve `bash`" in g
+
+
+def test_guidance_never_mentions_unregistered_tools():
+    import re
+
+    reg = _registry()
+    names = {t["name"] for t in reg}
+    params = {p for t in reg for p in t.get("input_schema", {}).get("properties", {})}
+    g = pi.tool_guidance(names)
+    for ref in re.findall(r"`([a-z_]+)`", g):
+        if "_" in ref:
+            assert ref in names or ref in params, f"guidance references unknown tool/param {ref}"
+
+
+def test_empty_toolset_gives_empty_guidance():
+    assert pi.tool_guidance(set()) == ""
+
+
+def test_strip_legacy_tools_section():
+    legacy = "You are X.\n\n## Available Tools\n- **bash**: Execute shell commands\n- **save**: y"
+    assert pi.strip_legacy_tools_section(legacy) == "You are X."
+    assert pi.strip_legacy_tools_section("plain") == "plain"
+
+
+# ── scan ────────────────────────────────────────────────────────────────────
+
+
+def test_scan_detects_type_todos_and_tests(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    (tmp_path / "README.md").write_text("# X\nDoes things.")
+    src = tmp_path / "pkg"
+    src.mkdir()
+    (src / "a.py").write_text("def f():\n    # TODO: handle empty input\n    return 1\n")
+    nm = tmp_path / "node_modules"
+    nm.mkdir()
+    (nm / "junk.js").write_text("// TODO should be skipped")
+    scan = pi.scan_project(tmp_path)
+    assert scan.project_type == "python"
+    assert not scan.has_tests
+    assert len(scan.todos) == 1 and "handle empty input" in scan.todos[0]
+    assert "pkg/a.py:2" in scan.todos[0]
+    r = scan.render()
+    assert "NONE FOUND" in r and "README excerpt" in r
+
+
+def test_parse_init_response_tolerates_fences():
+    raw = '```json\n{"domain": "d", "system_prompt": "You are...", "tasks": [{"title": "t"}, {"x": 1}]}\n```'
+    d = pi.parse_init_response(raw)
+    assert d["domain"] == "d" and len(d["tasks"]) == 1
+
+
+def test_parse_init_response_rejects_garbage():
+    assert pi.parse_init_response("sorry, I can't") is None
+    assert pi.parse_init_response('{"system_prompt": ""}') is None
+
+
+# ── reset ───────────────────────────────────────────────────────────────────
+
+
+def _populate(root):
+    (root / "tasks").mkdir(parents=True)
+    (root / "tasks" / "1.task").write_text("title: x")
+    (root / "memory.json").write_text("{}")
+    (root / "system_prompt.txt").write_text("p")
+    (root / "conversations").mkdir()
+    (root / "conversations" / "c1.json").write_text("{}")
+    (root / "config.yml").write_text("project_name: keep\n")
+    (root / "audit.log").write_text("log")
+
+
+def test_reset_plan_keeps_config_and_logs_by_default(tmp_path):
+    _populate(tmp_path)
+    names = {p.name for p in pi.reset_plan(tmp_path)}
+    assert {"tasks", "memory.json", "system_prompt.txt", "conversations"} <= names
+    assert "config.yml" not in names and "audit.log" not in names
+    assert "audit.log" in {p.name for p in pi.reset_plan(tmp_path, include_logs=True)}
+
+
+def test_backup_and_delete(tmp_path):
+    _populate(tmp_path)
+    archive = pi.backup_and_delete(tmp_path, pi.reset_plan(tmp_path))
+    assert not (tmp_path / "tasks").exists() and not (tmp_path / "memory.json").exists()
+    assert (tmp_path / "config.yml").exists()
+    with tarfile.open(archive) as tar:
+        assert "tasks/1.task" in tar.getnames()
+
+
+# ── commands end-to-end ─────────────────────────────────────────────────────
+
+
+def _make_ryu(base_config, tmp, send):
+    """Build a Ryu without __init__ (no network / home-dir side effects).
+
+    data_root is pinned to the tmp dir explicitly: the base_config fixture is
+    constructed *before* chdir_tmp, so its default data_root is the real repo's
+    .ryu/ — and /reset confirm would delete it.
+    """
+    from ryu_ai.context import ContextManager
+    from ryu_ai.core import Ryu
+    from ryu_ai.memory import MemoryStore
+    from ryu_ai.metadata import MetadataStore
+    from ryu_ai.sessions import SessionManager
+    from ryu_ai.tools import ToolExecutor
+
+    from .conftest import FakeBackend
+
+    base_config.data_root = tmp / ".ryu"
+    base_config.ensure_dirs()
+    sel, _ = resolve("coding", _registry())
+    base_config.tools = sel
+    ryu = object.__new__(Ryu)
+    ryu.config = base_config
+    ryu.allow_user_input = False
+    ryu.api = FakeBackend()
+    ryu.api.send_message = send
+    ryu.session_cost = 0.0
+    ryu.active_package = None
+    ryu._system_prompt_cache = None
+    ryu._system_prompt_mtime = 0.0
+    ryu.sessions = SessionManager(ContextManager(base_config, ryu.api))
+    ryu.messages = []
+    ryu._undo_history = {}
+    ryu._active_conversation_id = None
+    ryu.system_mode = "code"
+    ryu.memory = MemoryStore(base_config.data_root)
+    ryu.metadata = MetadataStore(tmp)
+    ryu.tool_executor = ToolExecutor(ryu)
+    return ryu
+
+
+def test_init_and_reset_commands(base_config, chdir_tmp):
+    (chdir_tmp / "go.mod").write_text("module example.com/x\n")
+    (chdir_tmp / "main.go").write_text("package main\n// FIXME: leaks goroutines\nfunc main() {}\n")
+    reply = {
+        "domain": "Go services",
+        "system_prompt": "You are an expert Go engineer on x.",
+        "tasks": [{"title": "Fix goroutine leak in main.go", "description": "d", "priority": "high"}],
+    }
+    ryu = _make_ryu(base_config, chdir_tmp, lambda *a, **k: {"content": [{"type": "text", "text": json.dumps(reply)}]})
+    root = chdir_tmp / ".ryu"
+
+    out = ryu.handle_slash_command("/init")
+    assert "System prompt" in out, out
+    assert (root / "system_prompt.txt").read_text().startswith("You are an expert Go engineer")
+    assert "project_type: go" in (root / "config.yml").read_text()
+    assert list((root / "tasks").glob("*.task"))
+
+    # guidance is appended at build time from the live set, never stored
+    system = ryu._build_system_prompt()
+    assert "## Tool Use" in system and "`multi_file_read`" in system
+    assert "## Tool Use" not in (root / "system_prompt.txt").read_text()
+
+    assert "already exists" in ryu.handle_slash_command("/initialize")
+
+    dry = ryu.handle_slash_command("/reset")
+    assert "would delete" in dry and (root / "system_prompt.txt").exists()
+
+    done = ryu.handle_slash_command("/reset confirm")
+    assert "Reset complete" in done, done
+    assert not (root / "system_prompt.txt").exists()
+    assert not list((root / "tasks").glob("*.task")) if (root / "tasks").exists() else True
+    assert (root / "config.yml").exists()
+    assert list((root / "backups").glob("reset-*.tar.gz"))
+    assert ryu.system_mode == "code"
+
+
+def test_init_falls_back_when_model_fails(base_config, chdir_tmp):
+    def boom(*a, **k):
+        raise RuntimeError("no network")
+
+    ryu = _make_ryu(base_config, chdir_tmp, boom)
+    out = ryu.handle_slash_command("/init --no-tasks")
+    assert "fallback" in out
+    assert (chdir_tmp / ".ryu" / "system_prompt.txt").read_text().startswith("You are an expert")
