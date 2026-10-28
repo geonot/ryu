@@ -11,6 +11,8 @@ and the async probe pipeline are intentionally out of scope.
 
 from __future__ import annotations
 
+import pytest
+
 from ryu_ai.freebie import ranker
 from ryu_ai.freebie.models import PROBE_VERSION, ProbeDetail, RankedFreeModel
 from ryu_ai.freebie.store import FreeModelStore, _human_age, _is_text_only
@@ -335,3 +337,109 @@ def test_apply_scores_clamps_quality_and_throughput():
     assert m.quality_score == 10.0
     assert m.throughput_score == 10.0
     assert m.composite_score == 10.0
+
+
+# ── v343 hardening: cooldown, account errors, token clamp ──────────────────
+
+
+def test_session_failure_is_a_cooldown_not_a_ban(tmp_path, monkeypatch):
+    import ryu_ai.freebie.store as st
+
+    now = [1000.0]
+    monkeypatch.setattr(st.time, "time", lambda: now[0])
+    store = FreeModelStore(path=tmp_path / "s.json")
+    store.save([_model("a:free", 8.0), _model("b:free", 4.0)])
+    cd = store.mark_session_failure("a:free")
+    assert cd == st.COOLDOWN_BASE
+    assert [m.id for m in store.get_ranked()] == ["b:free"]
+    assert store.next_retry_in() == pytest.approx(cd)
+    now[0] += cd + 1
+    assert [m.id for m in store.get_ranked()] == ["a:free", "b:free"]
+    # second strike doubles
+    assert store.mark_session_failure("a:free") == 2 * st.COOLDOWN_BASE
+    store.mark_success("a:free")
+    assert "a:free" not in store.session_failures
+    assert store.mark_session_failure("a:free") == st.COOLDOWN_BASE
+
+
+def test_cooldown_is_capped(tmp_path):
+    import ryu_ai.freebie.store as st
+
+    store = FreeModelStore(path=tmp_path / "s.json")
+    for _ in range(20):
+        cd = store.mark_session_failure("x:free")
+    assert cd == st.COOLDOWN_MAX
+
+
+def test_persistent_blacklist_excluded_from_ranked(tmp_path):
+    store = FreeModelStore(path=tmp_path / "s.json")
+    store.save([_model("a:free", 8.0), _model("b:free", 4.0)])
+    store.blacklist_model("a:free", "dead")
+    assert [m.id for m in store.get_ranked()] == ["b:free"]
+
+
+def test_account_errors_abort_model_errors_advance():
+    from ryu_ai.freebie.client import _is_account_error
+
+    assert _is_account_error(401, "x") and _is_account_error(402, "x")
+    assert _is_account_error(0, "Insufficient credits")
+    for code, msg in [(404, "No endpoints found"), (400, "tools not supported"), (429, "rate"), (503, "down")]:
+        assert not _is_account_error(code, msg)
+
+
+def test_max_tokens_clamped_to_model_cap():
+    from ryu_ai.freebie.client import _clamp_tokens
+
+    m = _model("a:free", 8.0)
+    m.max_completion_tokens = 8192
+    assert _clamp_tokens(64000, m) == 8192
+    assert _clamp_tokens(2048, m) == 2048
+    m.max_completion_tokens = 0
+    assert _clamp_tokens(64000, m) == 64000
+
+
+def test_waterfall_skips_delisted_model(tmp_path, monkeypatch):
+    """A 404'd (retired) model in a stale ranking must not kill the waterfall."""
+    import httpx
+
+    from ryu_ai.freebie.client import FreebieClient
+
+    store = FreeModelStore(path=tmp_path / "s.json")
+    store.save([_model("gone:free", 9.0), _model("ok:free", 5.0)])
+    seen = []
+
+    def post(url, json, headers, timeout):
+        seen.append((json["model"], json["max_tokens"]))
+        if json["model"] == "gone:free":
+            return httpx.Response(404, text="No endpoints found", request=httpx.Request("POST", url))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}], "usage": {}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    c = FreebieClient("k", store=store)
+    out = c.complete([{"role": "user", "content": "x"}])
+    assert out["model_used"] == "ok:free"
+    assert [s[0] for s in seen] == ["gone:free", "ok:free"]
+    assert "gone:free" in store.session_failures
+
+
+def test_waterfall_aborts_on_out_of_credit(tmp_path, monkeypatch):
+    import httpx
+
+    from ryu_ai.freebie.client import FreebieClient
+
+    store = FreeModelStore(path=tmp_path / "s.json")
+    store.save([_model("a:free", 9.0), _model("b:free", 5.0)])
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["model"])
+        return httpx.Response(402, text="no credit", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    with pytest.raises(RuntimeError, match="402"):
+        FreebieClient("k", store=store).complete([{"role": "user", "content": "x"}])
+    assert calls == ["a:free"]

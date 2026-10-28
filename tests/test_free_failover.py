@@ -312,20 +312,21 @@ def test_freebie_build_messages_preserves_tool_calls():
 # ---------------------------------------------------------------------------
 
 
-def test_failover_unavailable_without_openrouter_backend(ryu, monkeypatch):
-    """The waterfall speaks OpenRouter; another backend must not pretend to fail over."""
+def test_failover_works_with_non_openrouter_primary(ryu, monkeypatch):
+    """FreebieClient has its own OpenRouter key and HTTP client, so a Venice
+    primary must fail over too. Requiring an OpenRouter primary made the
+    flag dead for the default configuration."""
 
     class _VeniceBackend(FailingBackend):
         @property
         def backend_name(self) -> str:
             return "venice"
 
-    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
     ryu.api = _VeniceBackend()
     _enable(ryu)
-    assert ryu._free_failover_available() is False
-    with pytest.raises(Transient):
-        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert ryu._free_failover_available() is True
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert "free model" in resp["content"][0]["text"]
 
 
 def test_failover_unavailable_without_key(ryu, monkeypatch):
@@ -452,3 +453,37 @@ def test_store_reuses_the_ryu_wide_instance(ryu):
     """``_free_failover`` must consult the same store the commands mutate."""
     ryu._freebie_store().mark_session_failure("free/model-a")
     assert "free/model-a" in ryu._freebie_store().session_failures
+
+
+def test_exhaustion_waits_for_cooldown_within_budget(ryu, monkeypatch):
+    """All models cooling: wait for the soonest, then succeed -- don't fail the turn."""
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    _enable(ryu)
+    ryu.config.free_max_wait = 10
+    calls = {"n": 0}
+    orig = FakeFreebieClient.complete
+
+    def flaky(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FreebieExhaustedError(["free/model-a"], retry_in=1.0)
+        return orig(self, *a, **k)
+
+    slept = []
+    monkeypatch.setattr(FakeFreebieClient, "complete", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: slept.append(s))
+    resp = ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    assert calls["n"] == 2 and slept and slept[0] >= 1.0
+    assert "free model" in resp["content"][0]["text"]
+
+
+def test_exhaustion_beyond_budget_raises(ryu, monkeypatch):
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    _enable(ryu)
+    ryu.config.free_max_wait = 5
+    FakeFreebieClient.raises = FreebieExhaustedError(["free/model-a"], retry_in=600.0)
+    monkeypatch.setattr("time.sleep", lambda s: pytest.fail("must not wait past budget"))
+    with pytest.raises(Transient):  # primary's original error is re-raised
+        ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])

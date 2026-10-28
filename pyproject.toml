@@ -16,6 +16,10 @@ dependencies = [
     # for a tool whose main job is reading code.
     "textual[syntax]>=0.40.0",
     "pyperclip>=1.8.0",
+    # Accurate token counting is the SAFE default: the ~4-chars/token
+    # heuristic under-counts code and JSON, which causes real context
+    # overflow rather than merely early eviction. Heuristic stays as fallback.
+    "tiktoken>=0.5",
 ]
 
 [project.scripts]
@@ -44,9 +48,8 @@ filterwarnings = [
 ]
 
 [project.optional-dependencies]
-# Accurate local token counting for backends with no provider-side counting
-# endpoint (OpenRouter, Google). Optional: without it those backends fall
-# back to the ~4-chars-per-token heuristic.
+# Kept for compatibility with `pip install ryu-ai[tokenizers]`; tiktoken is
+# now a core dependency.
 tokenizers = [
     "tiktoken>=0.5",
 ]

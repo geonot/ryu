@@ -281,6 +281,11 @@ class Config:
     #: Model id to request from the local fallback server (empty = the
     #: backend profile's default).
     free_local_model: str = ""
+    #: When every ranked free model is cooling down after throttling, wait up
+    #: to this many seconds (total, per request) for the soonest one to come
+    #: back instead of failing the turn. 0 disables waiting. Rate limits are
+    #: temporary; an overnight drive should outlast them, not die on them.
+    free_max_wait: float = 300.0
     ensemble: list[str] = field(default_factory=list)
     #: Anthropic credential strategy: "api_key" (metered) or
     #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.

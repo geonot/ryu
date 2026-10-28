@@ -48,7 +48,8 @@ _DEFAULT_TIMEOUT = 120.0
 class FreebieExhaustedError(RuntimeError):
     """Raised when all ranked free models have been tried and failed."""
 
-    def __init__(self, tried: list[str]) -> None:
+    def __init__(self, tried: list[str], retry_in: float | None = None) -> None:
+        self.retry_in = retry_in
         self.tried = tried
         super().__init__(
             f"All {len(tried)} free model(s) failed or are rate-limited: "
@@ -110,7 +111,7 @@ class FreebieClient:
             self._store.load()
             ranked = self._store.get_ranked(tools_required=bool(tools) or self.tools_required)
         if not ranked:
-            raise FreebieExhaustedError([])
+            raise FreebieExhaustedError([], retry_in=self._store.next_retry_in())
 
         tried: list[str] = []
         for model in ranked:
@@ -121,12 +122,13 @@ class FreebieClient:
                     model.id,
                     messages=messages,
                     system=system,
-                    max_tokens=max_tokens,
+                    max_tokens=_clamp_tokens(max_tokens, model),
                     temperature=temperature,
                     tools=tools,
                 )
                 result["tried"] = tried
                 log.info("freebie: success with %s (tried %d)", model.id, len(tried))
+                _note_success(self._store, model.id)
                 return result
             except _TransientError as exc:
                 log.info("freebie: %s transient failure (%s), advancing to next", model.id, exc)
@@ -136,7 +138,7 @@ class FreebieClient:
                 log.warning("freebie: hard error from %s: %s", model.id, exc)
                 raise
 
-        raise FreebieExhaustedError(tried)
+        raise FreebieExhaustedError(tried, retry_in=self._store.next_retry_in())
 
     def complete_stream(
         self,
@@ -157,7 +159,7 @@ class FreebieClient:
             self._store.load()
             ranked = self._store.get_ranked(tools_required=self.tools_required)
         if not ranked:
-            raise FreebieExhaustedError([])
+            raise FreebieExhaustedError([], retry_in=self._store.next_retry_in())
 
         tried: list[str] = []
         for model in ranked:
@@ -167,9 +169,10 @@ class FreebieClient:
                     model.id,
                     messages=messages,
                     system=system,
-                    max_tokens=max_tokens,
+                    max_tokens=_clamp_tokens(max_tokens, model),
                     temperature=temperature,
                 )
+                _note_success(self._store, model.id)
                 return
             except _TransientError as exc:
                 log.info("freebie stream: %s transient failure (%s), advancing", model.id, exc)
@@ -178,7 +181,7 @@ class FreebieClient:
             except Exception:
                 raise
 
-        raise FreebieExhaustedError(tried)
+        raise FreebieExhaustedError(tried, retry_in=self._store.next_retry_in())
 
     def reset_session(self) -> None:
         """Clear the session blacklist (e.g. to retry after a quiet period)."""
@@ -321,9 +324,9 @@ class FreebieClient:
             err = data["error"]
             code = err.get("code", 0)
             msg = err.get("message", str(err))
-            if code in (429, 500, 502, 503, 504) or "rate" in msg.lower():
-                raise _TransientError(f"API error {code}: {msg}")
-            raise RuntimeError(f"API error {code}: {msg}")
+            if _is_account_error(code, msg):
+                raise RuntimeError(f"API error {code}: {msg}")
+            raise _TransientError(f"API error {code}: {msg}")
 
         choices = data.get("choices") or []
         if not choices:
@@ -404,9 +407,9 @@ class FreebieClient:
                         err = chunk["error"]
                         code = err.get("code", 0)
                         msg = err.get("message", str(err))
-                        if code in (429, 500, 502, 503, 504) or "rate" in msg.lower():
-                            raise _TransientError(f"Stream error {code}: {msg}")
-                        raise RuntimeError(f"Stream error {code}: {msg}")
+                        if _is_account_error(code, msg):
+                            raise RuntimeError(f"Stream error {code}: {msg}")
+                        raise _TransientError(f"Stream error {code}: {msg}")
                     delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "") or ""
                     if delta:
                         yield delta, model_id
@@ -475,7 +478,43 @@ def _check_status(resp: httpx.Response) -> None:
         raise _TransientError(f"HTTP {resp.status_code}")
     if resp.status_code == 401:
         raise RuntimeError("OpenRouter: invalid API key (HTTP 401)")
+    if resp.status_code == 402:
+        raise RuntimeError(f"OpenRouter: account out of credit (HTTP 402): {resp.text[:200]}")
     if resp.status_code == 400:
         raise _TransientError(f"HTTP 400: {resp.text[:200]}")
     if resp.status_code != 200:
         raise _TransientError(f"HTTP {resp.status_code}")
+
+
+def _is_account_error(code: Any, msg: str) -> bool:
+    """True for failures no other model can fix (bad key, no credit).
+
+    Everything else is model-specific — a delisted free model (404), a
+    provider that rejects the tool schema (400), an upstream outage — and must
+    advance the waterfall rather than abort it. The old rule treated only
+    429/5xx as skippable, so one retired model in a stale ranking killed the
+    whole failover.
+    """
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        c = 0
+    low = (msg or "").lower()
+    return c in (401, 402) or "invalid api key" in low or "insufficient credit" in low
+
+
+def _clamp_tokens(max_tokens: int, model: RankedFreeModel) -> int:
+    """Never ask a model for more output than it advertises.
+
+    The agent's max_tokens is sized for its primary model (64k is common);
+    free endpoints often cap at 4-16k and 400 the whole request otherwise —
+    which, before this clamp, burned through every model in the ranking.
+    """
+    cap = int(getattr(model, "max_completion_tokens", 0) or 0)
+    return min(max_tokens, cap) if cap > 0 else max_tokens
+
+
+def _note_success(store: Any, model_id: str) -> None:
+    fn = getattr(store, "mark_success", None)
+    if callable(fn):
+        fn(model_id)

@@ -1,4 +1,5 @@
 # Changelog
+- **[342]** (2026-10-28 22:33) /reset: delete logs+config by default, add --no-logs/--no-config; /init: drop TODO collection, add --analyze codebase inspection
 - **[341]** (2026-10-28 22:20) Add /init and /reset; generate tool-use guidance for custom prompts from the live tool set (fixes bash-for-everything)
 - **[340]** (2026-10-24 15:28) v340: share one FreeModelStore between the failover send path and /free subcommands (status reported an empty blacklist and reset cleared a throwaway while the live store kept it); add config dead-flag guard with an honest scope statement; fix test fixture that smuggled in the anti-pattern under test
 - **[340]** (2026-10-24) freebie store is now SHARED; dead-flag guard added

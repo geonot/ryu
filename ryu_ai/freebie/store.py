@@ -21,6 +21,10 @@ log = logging.getLogger("ryu.freebie")
 STORE_PATH = Path.home() / ".ryu" / "freebie_models.json"
 SCORE_TTL = 7 * 86_400
 
+#: First cooldown after a transient failure; doubles per consecutive strike.
+COOLDOWN_BASE = 60.0
+COOLDOWN_MAX = 900.0
+
 
 class FreeModelStore:
     """Load / save ranked free models and track per-session failures.
@@ -35,7 +39,12 @@ class FreeModelStore:
         self.path = path
         self._models: list[RankedFreeModel] = []
         self._fetched_at: float = 0.0
-        self._session_failures: set[str] = set()
+        # model id -> epoch when it may be retried. A cooldown, not a
+        # permanent ban: a 429 storm at 3am used to blacklist every model for
+        # the rest of the process, so an overnight drive died for good the
+        # first time the free tier throttled. Rate limits lift; so does this.
+        self._session_failures: dict[str, float] = {}
+        self._strikes: dict[str, int] = {}
         self._blacklisted: dict[str, str] = {}
 
     def load(self) -> None:
@@ -93,10 +102,12 @@ class FreeModelStore:
             tools_required: if True, only include models that advertise tool
                             support (supports_tools=True).
         """
+        cooling = self._cooling()
         out = [
             m
             for m in self._models
-            if m.id not in self._session_failures
+            if m.id not in cooling
+            and m.id not in self._blacklisted
             and (not tools_required or m.supports_tools)
             and _is_text_only(m.modality)
         ]
@@ -117,17 +128,41 @@ class FreeModelStore:
     def is_empty(self) -> bool:
         return not self._models
 
-    def mark_session_failure(self, model_id: str) -> None:
-        """Blacklist *model_id* for the remainder of this process lifetime."""
-        log.info("freebie: marking %s as failed for this session", model_id)
-        self._session_failures.add(model_id)
+    def _cooling(self) -> set[str]:
+        now = time.time()
+        return {m for m, until in self._session_failures.items() if until > now}
+
+    def mark_session_failure(self, model_id: str, cooldown: float | None = None) -> float:
+        """Put *model_id* on cooldown; exponential per consecutive strike.
+
+        Returns the cooldown applied, in seconds.
+        """
+        strikes = self._strikes.get(model_id, 0) + 1
+        self._strikes[model_id] = strikes
+        cd = cooldown if cooldown is not None else min(COOLDOWN_MAX, COOLDOWN_BASE * 2 ** (strikes - 1))
+        self._session_failures[model_id] = time.time() + cd
+        log.info("freebie: %s cooling down %.0fs (strike %d)", model_id, cd, strikes)
+        return cd
+
+    def mark_success(self, model_id: str) -> None:
+        """A model served a request: reset its strike count."""
+        self._strikes.pop(model_id, None)
+        self._session_failures.pop(model_id, None)
+
+    def next_retry_in(self) -> float | None:
+        """Seconds until the soonest cooling model is usable again (None if none cooling)."""
+        now = time.time()
+        pending = [until - now for until in self._session_failures.values() if until > now]
+        return min(pending) if pending else None
 
     def clear_session_failures(self) -> None:
         self._session_failures.clear()
+        self._strikes.clear()
 
     @property
     def session_failures(self) -> frozenset[str]:
-        return frozenset(self._session_failures)
+        """Models currently cooling down."""
+        return frozenset(self._cooling())
 
     def is_blacklisted(self, model_id: str) -> bool:
         """Check if model_id is in the persistent blacklist."""
@@ -170,7 +205,7 @@ class FreeModelStore:
         lines.append("  " + "-" * 85)
         for i, m in enumerate(models[:limit], 1):
             marker = " ←" if m.id == active_model else "  "
-            fail_marker = " [FAIL]" if m.id in self._session_failures else ""
+            fail_marker = " [FAIL]" if m.id in self.session_failures else ""
             ctx = f"{m.context_length // 1000}k" if m.context_length else "?"
             lines.append(
                 f"  {i:>3}{marker} {m.id:<52} "

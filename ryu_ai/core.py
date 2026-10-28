@@ -667,15 +667,15 @@ class Ryu:
     def _free_failover_available(self) -> bool:
         """True when the ranked free-model waterfall can actually serve a call.
 
-        Four independent conditions, all required: the flag is on, the wire
-        dialect is OpenRouter (FreebieClient speaks it), a key exists, and the
-        ranked store is non-empty. Checking them together is the difference
-        between "failover is on" and "failover will run" -- the exact gap the
-        dead-flag defect lived in.
+        Three independent conditions, all required: the flag is on, an
+        OpenRouter key exists, and the ranked store is non-empty. The PRIMARY
+        backend is deliberately not a condition: FreebieClient talks to
+        OpenRouter over its own HTTP client with its own key, so a Venice or
+        Anthropic primary can fail over just as well. Requiring an OpenRouter
+        primary made failover dead for the default (Venice) configuration --
+        the same "flag on, nothing runs" defect, one layer down.
         """
         if not bool(getattr(self.config, "free_auto_failover", False)):
-            return False
-        if getattr(self.api, "backend_name", "") != "openrouter":
             return False
         if not self._openrouter_key():
             return False
@@ -743,6 +743,8 @@ class Ryu:
         primary_error: BaseException | None = None,
     ) -> dict[str, Any]:
         """Serve the request from the ranked free-model waterfall."""
+        import time as _time
+
         from .freebie import FreebieClient, FreebieExhaustedError, to_ryu_response
 
         tools = tools_override if tools_override is not None else (self.config.tools or [])
@@ -751,13 +753,27 @@ class Ryu:
             store=self._freebie_store(),
             tools_required=bool(tools),
         )
+        budget = float(getattr(self.config, "free_max_wait", 0) or 0)
+        deadline = _time.monotonic() + budget
         try:
-            result = client.complete(
-                messages,
-                system=SystemPrompt.coerce(system).to_text() or None,
-                max_tokens=int(getattr(self.config, "max_tokens", 2048) or 2048),
-                tools=tools or None,
-            )
+            while True:
+                try:
+                    result = client.complete(
+                        messages,
+                        system=SystemPrompt.coerce(system).to_text() or None,
+                        max_tokens=int(getattr(self.config, "max_tokens", 2048) or 2048),
+                        tools=tools or None,
+                    )
+                    break
+                except FreebieExhaustedError as exc:
+                    # Everything is cooling down. Wait for the soonest model
+                    # if that fits the budget, rather than failing the turn.
+                    wait = exc.retry_in
+                    remaining = deadline - _time.monotonic()
+                    if wait is None or wait > remaining:
+                        raise
+                    log.warning("free failover: all models cooling; waiting %.0fs", wait)
+                    _time.sleep(wait + 0.5)
         except FreebieExhaustedError as exc:
             local = self._free_failover_local(messages, system, tools_override)
             if local is not None:
@@ -1735,6 +1751,8 @@ class Ryu:
                     lines.append(f"      - {reason}")
             elif active:
                 lines.append("  ✓ active — the send path will fail over on transient errors")
+                if self._freebie_store().is_stale():
+                    lines.append("  ⚠ rankings are stale — /free refresh (retired models are skipped, but slowly)")
             return "\n".join(lines)
         if arg in ("on", "true", "yes", "enable"):
             self.config.free_auto_failover = True
@@ -1758,11 +1776,6 @@ class Ryu:
         this whole path exists to eliminate.
         """
         blockers: list[str] = []
-        if getattr(self.api, "backend_name", "") != "openrouter":
-            blockers.append(
-                f"active backend is '{getattr(self.api, 'backend_name', '?')}' "
-                "(failover speaks OpenRouter; run /backend openrouter)"
-            )
         if not self._openrouter_key():
             blockers.append("no OpenRouter API key (set openrouter_api_key or $OPENROUTER_API_KEY)")
         try:
