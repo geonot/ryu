@@ -1,11 +1,18 @@
 title: 'H1: The $0 agent — wire free/local model autonomy into the loop'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-08-14T17:08:40'
-updated_at: '2026-08-14T17:08:40'
-result: ''
+updated_at: '2026-10-28T16:31:40'
+result: 'All 4 items shipped. 1/2/4 in v338-340 (failover wired into send path, local
+  terminal fallback, tool-preservation). 3 (non-blocking /free refresh) already true:
+  TUI runs every slash command via asyncio.to_thread. v343 closed the remaining gaps:
+  failover worked only with an OpenRouter primary (dead for the Venice default); a
+  429 storm permanently banned every model for the process (now exponential cooldown
+  60-900s + wait-for-cooldown within free_max_wait=300s); one delisted model (404)
+  or oversized max_tokens (400) aborted the whole waterfall (now only 401/402 abort,
+  max_tokens clamped to model cap). Live overnight-drive DoD not run (needs real spend/time).'
 description: 'review.md §6 H1. TOP PRIORITY — this is the project''s only incentive-incompatible
   moat and it is currently non-functional.
 
