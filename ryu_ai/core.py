@@ -2443,14 +2443,17 @@ class Ryu:
         return "\n".join(lines).rstrip()
 
     def _cmd_init(self, arg: str = "", progress_callback=None) -> str:
-        """``/init [--force] [--no-tasks] [focus text]`` — analyse the repo, write a
-        project-specific system prompt, seed config + evidenced TODO tasks."""
+        """``/init [--analyze] [--force] [--no-tasks] [focus text]`` — scan the repo,
+        write a project-specific system prompt, seed config + evidenced tasks.
+        ``--analyze`` adds a structural codebase inspection to the scan."""
         from . import project_init as pi
 
+        flags = {"--force", "-f", "--no-tasks", "--analyze", "--analyse", "-a"}
         tokens = arg.split()
         force = "--force" in tokens or "-f" in tokens
         no_tasks = "--no-tasks" in tokens
-        focus = " ".join(t for t in tokens if t not in ("--force", "-f", "--no-tasks"))
+        analyze = bool({"--analyze", "--analyse", "-a"} & set(tokens))
+        focus = " ".join(t for t in tokens if t not in flags)
         data_root = self.config.data_root
         prompt_path = data_root / "system_prompt.txt"
         if prompt_path.exists() and not force:
@@ -2465,7 +2468,11 @@ class Ryu:
 
         _p("Scanning project…")
         scan = pi.scan_project(Path.cwd())
-        report = ["/init", "", scan.render().split("\nManifest excerpt")[0].split("\nREADME excerpt")[0], ""]
+        report = ["/init" + (" --analyze" if analyze else ""), "", scan.summary(), ""]
+        if analyze:
+            _p("Inspecting codebase…")
+            scan.analysis = pi.analyze_codebase(scan)
+            report.append(f"✓ Codebase analysis: {len(scan.analysis):,} chars fed to the prompt generator")
 
         _p("Generating system prompt…")
         data, err = None, ""
@@ -2527,21 +2534,23 @@ class Ryu:
             report.append(f"✓ {len(created)} task(s) created:")
             report += created
         elif not no_tasks:
-            report.append("· No evident TODOs — no tasks created.")
+            report.append("· Nothing evident to do — no tasks created.")
 
         report += ["", "Review/edit .ryu/system_prompt.txt; tool-use rules are appended automatically."]
         return "\n".join(report)
 
     def _cmd_reset(self, arg: str = "") -> str:
-        """``/reset [confirm] [--logs] [--no-backup]`` — wipe agent-generated
-        project state. Dry-run unless ``confirm`` is given."""
+        """``/reset [confirm] [--no-logs] [--no-config] [--no-backup]`` — wipe ryu's
+        project state (logs and config included unless excluded). Dry-run
+        unless ``confirm`` is given."""
         from . import project_init as pi
 
         tokens = arg.lower().split()
-        include_logs = "--logs" in tokens
+        keep_logs = "--no-logs" in tokens
+        keep_config = "--no-config" in tokens
         backup = "--no-backup" not in tokens
         data_root = self.config.data_root
-        paths = pi.reset_plan(data_root, include_logs=include_logs)
+        paths = pi.reset_plan(data_root, keep_logs=keep_logs, keep_config=keep_config)
         if not paths:
             return f"Nothing to reset in {data_root}."
 
@@ -2549,12 +2558,19 @@ class Ryu:
         if "confirm" not in tokens and "--yes" not in tokens and "-y" not in tokens:
             return "\n".join(
                 [f"/reset would delete from {data_root}:", *listing, "",
-                 "Kept: config.yml, permissions.yml" + ("" if include_logs else ", trace/, audit.log (add --logs)"),
+                 "Kept: " + ", ".join(pi.kept_items(keep_logs, keep_config)),
                  f"Backup: {'tar.gz in .ryu/backups/' if backup else 'NONE (--no-backup)'}",
                  "", "Run `/reset confirm` to proceed."]
             )
 
         archive = pi.backup_and_delete(data_root, paths, backup=backup)
+
+        # The tracer holds an open handle under trace/; re-point it at a fresh dir.
+        if not keep_logs and getattr(self, "tracer", None) is not None:
+            try:
+                self.tracer = type(self.tracer)(data_root / "trace")
+            except Exception:
+                pass
 
         # Drop in-memory state so nothing stale gets written back.
         self.messages = []

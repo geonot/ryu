@@ -57,22 +57,52 @@ def test_strip_legacy_tools_section():
 # ── scan ────────────────────────────────────────────────────────────────────
 
 
-def test_scan_detects_type_todos_and_tests(tmp_path):
-    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
-    (tmp_path / "README.md").write_text("# X\nDoes things.")
-    src = tmp_path / "pkg"
+def _sample_repo(root):
+    (root / "pyproject.toml").write_text("[project]\nname='x'\n[project.scripts]\nx = 'pkg.cli:main'\n")
+    (root / "README.md").write_text("# X\nDoes things.")
+    src = root / "pkg"
     src.mkdir()
-    (src / "a.py").write_text("def f():\n    # TODO: handle empty input\n    return 1\n")
-    nm = tmp_path / "node_modules"
+    (src / "cli.py").write_text("def main():\n    # TODO: handle empty input\n    return 1\n")
+    (src / "engine.py").write_text("class Engine:\n    def run(self):\n        pass\n" + "x = 1\n" * 120)
+    (src / "util.py").write_text("def helper():\n    pass\n" + "y = 2\n" * 100)
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "test_util.py").write_text("def test_helper():\n    pass\n")
+    nm = root / "node_modules"
     nm.mkdir()
-    (nm / "junk.js").write_text("// TODO should be skipped")
+    (nm / "junk.js").write_text("module.exports = 1")
+
+
+def test_scan_is_cheap_and_collects_no_comments(tmp_path):
+    _sample_repo(tmp_path)
     scan = pi.scan_project(tmp_path)
-    assert scan.project_type == "python"
-    assert not scan.has_tests
-    assert len(scan.todos) == 1 and "handle empty input" in scan.todos[0]
-    assert "pkg/a.py:2" in scan.todos[0]
-    r = scan.render()
-    assert "NONE FOUND" in r and "README excerpt" in r
+    assert scan.project_type == "python" and scan.has_tests
+    assert not hasattr(scan, "todos")
+    assert "TODO" not in scan.render()
+    assert "CODEBASE ANALYSIS" not in scan.render()
+    assert all("node_modules" not in str(p) for p in scan.code_files)
+
+
+def test_analyze_codebase_reports_structure(tmp_path):
+    _sample_repo(tmp_path)
+    scan = pi.scan_project(tmp_path)
+    scan.analysis = pi.analyze_codebase(scan)
+    a = scan.analysis
+    assert "Layout" in a and "pkg/" in a
+    assert "script x = pkg.cli:main" in a
+    untested = a.split("no matching test file")[1].split("\n\n")[0]
+    assert "pkg/engine.py" in untested  # sizeable, no test file
+    assert "pkg/util.py" not in untested  # covered by test_util.py
+    assert "class Engine" in a  # AST overview of a central file
+    assert "TODO" not in a
+    assert "CODEBASE ANALYSIS" in scan.render()
+    assert "CODEBASE ANALYSIS" in pi.build_init_prompt(scan)
+
+
+def test_analyze_respects_budget(tmp_path):
+    _sample_repo(tmp_path)
+    scan = pi.scan_project(tmp_path)
+    assert len(pi.analyze_codebase(scan, budget_chars=600)) <= 600
 
 
 def test_parse_init_response_tolerates_fences():
@@ -100,18 +130,23 @@ def _populate(root):
     (root / "audit.log").write_text("log")
 
 
-def test_reset_plan_keeps_config_and_logs_by_default(tmp_path):
+def test_reset_plan_flags(tmp_path):
     _populate(tmp_path)
     names = {p.name for p in pi.reset_plan(tmp_path)}
     assert {"tasks", "memory.json", "system_prompt.txt", "conversations"} <= names
-    assert "config.yml" not in names and "audit.log" not in names
-    assert "audit.log" in {p.name for p in pi.reset_plan(tmp_path, include_logs=True)}
+    assert {"config.yml", "audit.log"} <= names  # deleted by default now
+    kept_logs = {p.name for p in pi.reset_plan(tmp_path, keep_logs=True)}
+    assert "audit.log" not in kept_logs and "config.yml" in kept_logs
+    kept_cfg = {p.name for p in pi.reset_plan(tmp_path, keep_config=True)}
+    assert "config.yml" not in kept_cfg and "audit.log" in kept_cfg
+    assert "backups" not in names
 
 
 def test_backup_and_delete(tmp_path):
     _populate(tmp_path)
-    archive = pi.backup_and_delete(tmp_path, pi.reset_plan(tmp_path))
+    archive = pi.backup_and_delete(tmp_path, pi.reset_plan(tmp_path, keep_config=True))
     assert not (tmp_path / "tasks").exists() and not (tmp_path / "memory.json").exists()
+    assert not (tmp_path / "audit.log").exists()
     assert (tmp_path / "config.yml").exists()
     with tarfile.open(archive) as tar:
         assert "tasks/1.task" in tar.getnames()
@@ -187,7 +222,7 @@ def test_init_and_reset_commands(base_config, chdir_tmp):
     dry = ryu.handle_slash_command("/reset")
     assert "would delete" in dry and (root / "system_prompt.txt").exists()
 
-    done = ryu.handle_slash_command("/reset confirm")
+    done = ryu.handle_slash_command("/reset confirm --no-config")
     assert "Reset complete" in done, done
     assert not (root / "system_prompt.txt").exists()
     assert not list((root / "tasks").glob("*.task")) if (root / "tasks").exists() else True
@@ -204,3 +239,33 @@ def test_init_falls_back_when_model_fails(base_config, chdir_tmp):
     out = ryu.handle_slash_command("/init --no-tasks")
     assert "fallback" in out
     assert (chdir_tmp / ".ryu" / "system_prompt.txt").read_text().startswith("You are an expert")
+
+
+def test_init_analyze_feeds_analysis_to_model(base_config, chdir_tmp):
+    _sample_repo(chdir_tmp)
+    seen = {}
+
+    def send(messages, **k):
+        seen["prompt"] = messages[0]["content"][0]["text"]
+        return {"content": [{"type": "text", "text": json.dumps({"domain": "d", "system_prompt": "You are X."})}]}
+
+    ryu = _make_ryu(base_config, chdir_tmp, send)
+    out = ryu.handle_slash_command("/init --analyze")
+    assert "Codebase analysis" in out
+    assert "CODEBASE ANALYSIS" in seen["prompt"] and "class Engine" in seen["prompt"]
+
+    ryu.handle_slash_command("/init --force")
+    assert "CODEBASE ANALYSIS" not in seen["prompt"]
+
+
+def test_reset_default_removes_config_and_logs(base_config, chdir_tmp):
+    ryu = _make_ryu(base_config, chdir_tmp, lambda *a, **k: {})
+    root = chdir_tmp / ".ryu"
+    (root / "config.yml").write_text("project_name: x\n")
+    (root / "audit.log").write_text("log")
+    (root / "memory.json").write_text("{}")
+    dry = ryu.handle_slash_command("/reset")
+    assert "config.yml" in dry and "audit.log" in dry
+    ryu.handle_slash_command("/reset confirm")
+    assert not (root / "config.yml").exists() and not (root / "audit.log").exists()
+    assert list((root / "backups").glob("reset-*.tar.gz"))

@@ -124,15 +124,57 @@ _MARKERS: list[tuple[str, str]] = [
 ]
 
 _SKIP_DIRS = {
-    ".git", ".ryu", "node_modules", "target", "build", "dist", "__pycache__", ".venv", "venv",
-    "env", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "lib", "lib64", "include", "bin",
-    ".idea", ".vscode", "vendor", ".next", "coverage", "site-packages",
+    ".git",
+    ".ryu",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "env",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "lib",
+    "lib64",
+    "include",
+    "bin",
+    ".idea",
+    ".vscode",
+    "vendor",
+    ".next",
+    "coverage",
+    "site-packages",
 }
 _CODE_EXT = {
-    ".py", ".rs", ".go", ".js", ".ts", ".tsx", ".jsx", ".java", ".kt", ".c", ".h", ".cpp", ".hpp",
-    ".cc", ".rb", ".php", ".cs", ".swift", ".scala", ".sh", ".lua", ".zig", ".vue", ".svelte",
+    ".py",
+    ".rs",
+    ".go",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".java",
+    ".kt",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cc",
+    ".rb",
+    ".php",
+    ".cs",
+    ".swift",
+    ".scala",
+    ".sh",
+    ".lua",
+    ".zig",
+    ".vue",
+    ".svelte",
 }
-_TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s-]*(.{0,120})")
 _MAX_FILES = 5000
 
 
@@ -150,28 +192,33 @@ class ProjectScan:
     has_tests: bool = False
     has_ci: bool = False
     git: str = ""
-    todos: list[str] = field(default_factory=list)
     truncated: bool = False
+    code_files: list[Path] = field(default_factory=list)
+    analysis: str = ""
+
+    def summary(self) -> str:
+        """Short human-facing header (no excerpts)."""
+        top_ext = sorted(self.ext_counts.items(), key=lambda kv: -kv[1])[:8]
+        return "\n".join(
+            [
+                f"Project: {self.name}  ({self.root})",
+                f"Type: {self.project_type or 'unknown'}  markers: {', '.join(self.markers) or 'none'}",
+                f"Files: {self.n_files}{'+' if self.truncated else ''}  " + "  ".join(f"{e}:{n}" for e, n in top_ext),
+                f"Tests: {'yes' if self.has_tests else 'NONE FOUND'}   CI: {'yes' if self.has_ci else 'no'}",
+            ]
+        )
 
     def render(self) -> str:
-        lines = [f"Project: {self.name}  ({self.root})"]
-        lines.append(f"Type: {self.project_type or 'unknown'}  markers: {', '.join(self.markers) or 'none'}")
-        top_ext = sorted(self.ext_counts.items(), key=lambda kv: -kv[1])[:8]
-        lines.append(
-            f"Files: {self.n_files}{'+' if self.truncated else ''}  "
-            + "  ".join(f"{e}:{n}" for e, n in top_ext)
-        )
-        lines.append(f"Tests: {'yes' if self.has_tests else 'NONE FOUND'}   CI: {'yes' if self.has_ci else 'no'}")
-        lines.append("Top level: " + ", ".join(self.top_level[:40]))
+        """Full model-facing scan."""
+        lines = [self.summary(), "Top level: " + ", ".join(self.top_level[:40])]
         if self.git:
             lines.append(f"Git:\n{self.git}")
         if self.manifest:
             lines.append(f"Manifest excerpt:\n{self.manifest}")
         if self.readme:
             lines.append(f"README excerpt:\n{self.readme}")
-        if self.todos:
-            lines.append(f"Code TODO/FIXME markers ({len(self.todos)} shown):")
-            lines += [f"  {t}" for t in self.todos]
+        if self.analysis:
+            lines.append(f"CODEBASE ANALYSIS:\n{self.analysis}")
         return "\n".join(lines)
 
 
@@ -183,8 +230,14 @@ def _git(root: Path, *args: str) -> str:
         return ""
 
 
-def scan_project(root: Path | None = None, max_todos: int = 25) -> ProjectScan:
-    """Cheap, deterministic snapshot of a repo — no model calls."""
+def _is_test_path(rel: Path) -> bool:
+    low = str(rel).lower()
+    return "test" in low or "spec" in low
+
+
+def scan_project(root: Path | None = None) -> ProjectScan:
+    """Cheap, deterministic snapshot of a repo — no model calls, no file contents
+    beyond the manifest and README."""
     root = (root or Path.cwd()).resolve()
     scan = ProjectScan(root=root, name=root.name)
 
@@ -196,9 +249,7 @@ def scan_project(root: Path | None = None, max_todos: int = 25) -> ProjectScan:
         try:
             pkg = json.loads((root / "package.json").read_text())
             deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-            if any(k in deps for k in ("next", "nuxt", "@sveltejs/kit", "remix", "vite")) and (
-                "express" in deps or "next" in deps or "nuxt" in deps
-            ):
+            if any(k in deps for k in ("next", "nuxt", "@sveltejs/kit", "remix")):
                 scan.project_type = "web-fullstack"
             scan.name = pkg.get("name") or scan.name
         except Exception:
@@ -229,22 +280,10 @@ def scan_project(root: Path | None = None, max_todos: int = 25) -> ProjectScan:
         ext = path.suffix.lower()
         if ext:
             scan.ext_counts[ext] = scan.ext_counts.get(ext, 0) + 1
-        rel = path.relative_to(root)
-        low = str(rel).lower()
-        if "test" in low or "spec" in low:
+        if _is_test_path(path.relative_to(root)):
             scan.has_tests = True
-        if ext in _CODE_EXT and len(scan.todos) < max_todos:
-            try:
-                if path.stat().st_size > 500_000:
-                    continue
-                for i, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
-                    m = _TODO_RE.search(line)
-                    if m:
-                        scan.todos.append(f"{rel}:{i}: {m.group(1)} {m.group(2).strip()}")
-                        if len(scan.todos) >= max_todos:
-                            break
-            except OSError:
-                continue
+        if ext in _CODE_EXT:
+            scan.code_files.append(path)
 
     if (root / ".git").exists():
         branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -254,8 +293,7 @@ def scan_project(root: Path | None = None, max_todos: int = 25) -> ProjectScan:
         if log:
             parts.append("  recent commits:\n" + "\n".join("    " + ln for ln in log.splitlines()))
         if dirty:
-            d = dirty.splitlines()
-            parts.append(f"  uncommitted: {len(d)} file(s)")
+            parts.append(f"  uncommitted: {len(dirty.splitlines())} file(s)")
         scan.git = "\n".join(parts)
     return scan
 
@@ -278,6 +316,169 @@ def _walk(root: Path):
                 yield p
 
 
+# ── --analyze: codebase inspection ──────────────────────────────────────────
+
+_ENTRY_NAMES = {
+    "__main__.py",
+    "main.py",
+    "cli.py",
+    "app.py",
+    "manage.py",
+    "server.py",
+    "wsgi.py",
+    "asgi.py",
+    "main.rs",
+    "lib.rs",
+    "main.go",
+    "index.js",
+    "index.ts",
+    "main.ts",
+    "main.js",
+    "server.js",
+    "server.ts",
+    "app.js",
+    "app.ts",
+    "Main.java",
+    "main.c",
+    "main.cpp",
+}
+_OVERVIEW_EXT = {".py", ".js", ".ts", ".jsx", ".tsx", ".rs"}
+
+
+def _line_count(p: Path) -> int:
+    try:
+        with p.open("rb") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
+def _declared_entry_points(root: Path) -> list[str]:
+    out: list[str] = []
+    pyproject = root / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            import tomllib
+
+            data = tomllib.loads(pyproject.read_text())
+            for k, v in data.get("project", {}).get("scripts", {}).items():
+                out.append(f"script {k} = {v}")
+        except Exception:
+            pass
+    pkg = root / "package.json"
+    if pkg.exists():
+        try:
+            data = json.loads(pkg.read_text())
+            if data.get("main"):
+                out.append(f"main: {data['main']}")
+            b = data.get("bin")
+            if isinstance(b, str):
+                out.append(f"bin: {b}")
+            elif isinstance(b, dict):
+                out += [f"bin {k}: {v}" for k, v in b.items()]
+            for k, v in list(data.get("scripts", {}).items())[:12]:
+                out.append(f"npm run {k}: {v}")
+        except Exception:
+            pass
+    return out
+
+
+def analyze_codebase(scan: ProjectScan, budget_chars: int = 14_000, max_overviews: int = 10) -> str:
+    """Structural inspection of the code itself — no model calls.
+
+    Produces: module layout by directory, size distribution and hotspots,
+    entry points, test-to-source mapping (which modules have no test file),
+    and AST-level overviews (classes/functions/line ranges) of the most
+    central files. Output is capped at *budget_chars* so a huge repo cannot
+    blow the /init request.
+    """
+    from .file_overview import file_structure_overview
+
+    root = scan.root
+    files = scan.code_files
+    if not files:
+        return "No source files found."
+
+    sized = [(p, _line_count(p)) for p in files]
+    src = [(p, n) for p, n in sized if not _is_test_path(p.relative_to(root))]
+    tests = [(p, n) for p, n in sized if _is_test_path(p.relative_to(root))]
+    src_lines = sum(n for _, n in src)
+    test_lines = sum(n for _, n in tests)
+    sections: list[str] = []
+
+    sections.append(
+        f"Source: {len(src)} files / {src_lines:,} lines.  Tests: {len(tests)} files / {test_lines:,} lines"
+        f"  (test:source line ratio {test_lines / src_lines:.2f})"
+        if src_lines
+        else ""
+    )
+
+    # Layout: lines per directory
+    by_dir: dict[str, list[int]] = {}
+    for p, n in src:
+        d = str(p.parent.relative_to(root)) or "."
+        by_dir.setdefault(d, []).append(n)
+    layout = sorted(by_dir.items(), key=lambda kv: -sum(kv[1]))[:15]
+    sections.append(
+        "Layout (source dirs by size):\n"
+        + "\n".join(f"  {d + '/':<40} {len(ns):>4} files {sum(ns):>8,} lines" for d, ns in layout)
+    )
+
+    # Hotspots
+    big = sorted(src, key=lambda t: -t[1])[:12]
+    sections.append(
+        "Largest source files:\n" + "\n".join(f"  {str(p.relative_to(root)):<50} {n:>7,} lines" for p, n in big)
+    )
+
+    # Entry points
+    entries = _declared_entry_points(root)
+    entries += [str(p.relative_to(root)) for p, _ in src if p.name in _ENTRY_NAMES][:10]
+    if entries:
+        sections.append("Entry points:\n" + "\n".join(f"  {e}" for e in entries))
+
+    # Test coverage by module name
+    test_stems = " ".join(p.stem.lower() for p, _ in tests)
+    untested = [
+        (p, n)
+        for p, n in big + sorted(src, key=lambda t: -t[1])[12:40]
+        if n >= 80 and p.stem.lower() not in test_stems and p.name not in ("__init__.py",)
+    ]
+    if tests and untested:
+        sections.append(
+            "Sizeable modules with no matching test file (by name):\n"
+            + "\n".join(f"  {str(p.relative_to(root))}  ({n:,} lines)" for p, n in untested[:12])
+        )
+    elif not tests:
+        sections.append("No test files at all.")
+
+    # AST overviews of central files: entry points first, then largest.
+    picked: list[Path] = []
+    for p, _ in src:
+        if p.name in _ENTRY_NAMES and p.suffix in _OVERVIEW_EXT:
+            picked.append(p)
+    for p, _ in big:
+        if p.suffix in _OVERVIEW_EXT and p not in picked:
+            picked.append(p)
+    used = sum(len(s) for s in sections)
+    overviews: list[str] = []
+    per_file = max(800, (budget_chars - used) // max(1, min(max_overviews, len(picked))))
+    for p in picked[:max_overviews]:
+        if used >= budget_chars:
+            break
+        try:
+            ov = file_structure_overview(p).replace(f"## {p.name}", f"## {p.relative_to(root)}", 1)
+        except Exception:
+            continue
+        if len(ov) > per_file:
+            ov = ov[:per_file].rsplit("\n", 1)[0] + "\n  …"
+        overviews.append(ov)
+        used += len(ov)
+    if overviews:
+        sections.append("Structure of central files:\n" + "\n\n".join(overviews))
+
+    return "\n\n".join(s for s in sections if s)[:budget_chars]
+
+
 # ── /init model call ────────────────────────────────────────────────────────
 
 INIT_META_PROMPT = """You are configuring an AI coding agent for a specific software project.
@@ -294,22 +495,36 @@ SCAN:
 }}
 
 system_prompt requirements:
-- 250-450 words, second person ("You are ..."), specific to THIS project: its purpose, language,
+- {words} words, second person ("You are ..."), specific to THIS project: its purpose, language,
   architecture and layout as evidenced by the scan, conventions visible in the manifest/README,
-  how to build/test, and what "done" means here (tests pass, lint clean).
+  how to build/test, and what "done" means here (tests pass, lint clean).{arch}
 - Do NOT list tools or describe tool usage — a tool section is appended automatically.
 - No generic filler, no hype.
 
 tasks requirements:
-- 0-8 tasks, only ones clearly evidenced by the scan: TODO/FIXME markers, missing tests, missing
-  README, missing CI, uncommitted work, obvious gaps. Never invent features.
+- 0-8 tasks, only ones clearly evidenced by the scan{task_src}. Never invent features.
 - Empty list if nothing is evident.
 """
 
 
 def build_init_prompt(scan: ProjectScan, focus: str = "") -> str:
-    extra = f"USER FOCUS: {focus}\n\n" if focus else ""
-    return INIT_META_PROMPT.format(scan=scan.render(), extra=extra)
+    analyzed = bool(scan.analysis)
+    return INIT_META_PROMPT.format(
+        scan=scan.render(),
+        extra=f"USER FOCUS: {focus}\n\n" if focus else "",
+        words="350-600" if analyzed else "250-450",
+        arch=(
+            "\n- Use CODEBASE ANALYSIS to name the real modules, their responsibilities and how they\n"
+            "  connect, the entry points, and where tests live — so the agent can navigate without rediscovery."
+            if analyzed
+            else ""
+        ),
+        task_src=(
+            ": untested sizeable modules, oversized files that resist change, missing tests/README/CI, uncommitted work"
+            if analyzed
+            else ": missing tests, README or CI, uncommitted work"
+        ),
+    )
 
 
 def parse_init_response(text: str) -> dict[str, Any] | None:
@@ -345,8 +560,8 @@ def fallback_prompt(scan: ProjectScan) -> str:
 
 # ── /reset ──────────────────────────────────────────────────────────────────
 
-# Agent-generated state. config.yml / permissions.yml are user-authored and survive.
-RESET_TARGETS: tuple[str, ...] = (
+# Everything under .ryu/ that ryu creates. Deleted by default.
+RESET_STATE: tuple[str, ...] = (
     "tasks",
     "memory.json",
     "system_prompt.txt",
@@ -359,13 +574,23 @@ RESET_TARGETS: tuple[str, ...] = (
     "agents",
     "sessions",
 )
-RESET_LOG_TARGETS: tuple[str, ...] = ("trace", "audit.log", "audit.log.1")
-BACKUP_DIR = "backups"
+RESET_LOGS: tuple[str, ...] = ("trace", "audit.log", "audit.log.1")  # kept with --no-logs
+RESET_CONFIG: tuple[str, ...] = ("config.yml", "permissions.yml")  # kept with --no-config
+BACKUP_DIR = "backups"  # never deleted
 
 
-def reset_plan(data_root: Path, include_logs: bool = False) -> list[Path]:
-    names = RESET_TARGETS + (RESET_LOG_TARGETS if include_logs else ())
+def reset_plan(data_root: Path, keep_logs: bool = False, keep_config: bool = False) -> list[Path]:
+    names = RESET_STATE + (() if keep_logs else RESET_LOGS) + (() if keep_config else RESET_CONFIG)
     return [data_root / n for n in names if (data_root / n).exists()]
+
+
+def kept_items(keep_logs: bool, keep_config: bool) -> list[str]:
+    kept = [f"{BACKUP_DIR}/"]
+    if keep_logs:
+        kept += ["trace/", "audit.log"]
+    if keep_config:
+        kept += list(RESET_CONFIG)
+    return kept
 
 
 def _size(p: Path) -> int:

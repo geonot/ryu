@@ -395,15 +395,18 @@ COMMANDS: list[Command] = [
     Command(
         name="init",
         group="project",
-        summary="Analyse the repo; write a project system prompt, config, and evidenced TODO tasks",
+        summary="Scan the repo; write a project system prompt, config, and evidenced tasks",
         handler="_cmd_init",
-        usage="[--force] [--no-tasks] [focus text]",
+        usage="[--analyze] [--force] [--no-tasks] [focus text]",
         aliases=("initialize", "initialise"),
         wants_progress=True,
         detail=(
-            "Deterministic scan (markers, layout, README, git, TODO/FIXME) feeds one\n"
+            "Deterministic scan (markers, layout, manifest, README, git) feeds one\n"
             "model call that returns a project-specific prompt plus tasks grounded in\n"
-            "the scan. Writes .ryu/system_prompt.txt and fills project_name/type in\n"
+            "the scan. --analyze adds a structural inspection: source layout by dir,\n"
+            "largest files, entry points, modules with no matching test, and AST\n"
+            "overviews of central files (~14k chars, no extra model calls).\n"
+            "Writes .ryu/system_prompt.txt and fills project_name/type in\n"
             ".ryu/config.yml only if absent. Tool-use rules are NOT baked in — they\n"
             "are generated from the active tool set every turn. Refuses to overwrite\n"
             "an existing prompt without --force."
@@ -412,15 +415,17 @@ COMMANDS: list[Command] = [
     Command(
         name="reset",
         group="project",
-        summary="Delete ryu project state: tasks, memory, prompt, context, conversations",
+        summary="Delete ryu project state: tasks, memory, prompt, context, logs, config",
         handler="_cmd_reset",
-        usage="[confirm] [--logs] [--no-backup]",
+        usage="[confirm] [--no-logs] [--no-config] [--no-backup]",
         detail=(
             "Bare /reset is a dry run listing what would go. `/reset confirm`\n"
             "deletes tasks/, memory.json, system_prompt.txt, system_mode.txt,\n"
             "metadata.json, context/, conversations/, scrollback/, checkpoints/,\n"
-            "agents/ — after writing a tar.gz to .ryu/backups/. config.yml and\n"
-            "permissions.yml are kept. --logs also removes trace/ and audit.log."
+            "agents/, trace/, audit.log, config.yml, permissions.yml — after\n"
+            "writing a tar.gz to .ryu/backups/ (never deleted).\n"
+            "--no-logs keeps trace/ + audit.log; --no-config keeps config.yml +\n"
+            "permissions.yml. User config in ~/.ryu is never touched."
         ),
     ),
     Command(
