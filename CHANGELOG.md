@@ -1,4 +1,5 @@
 # Changelog
+- **[345]** (2026-10-28 23:31) Task triage before reset: close H1 ($0 agent, fully shipped); carry kept/dropped items to docs/ROADMAP.md so they survive /reset
 - **[343]** (2026-10-28 23:31) Free-tier hardening: failover works with any primary (was OpenRouter-only, dead for Venice default); cooldown w/ exponential backoff replaces permanent session ban; wait-for-cooldown within free_max_wait; 404/400 advance waterfall, only 401/402 abort; clamp max_tokens to model cap; persistent blacklist honoured; tiktoken now a core dep
 - **[342]** (2026-10-28 22:33) /reset: delete logs+config by default, add --no-logs/--no-config; /init: drop TODO collection, add --analyze codebase inspection
 - **[341]** (2026-10-28 22:20) Add /init and /reset; generate tool-use guidance for custom prompts from the live tool set (fixes bash-for-everything)

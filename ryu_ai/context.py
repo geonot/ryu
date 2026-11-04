@@ -64,6 +64,66 @@ class EffortBlock:
     active: bool = True
 
 
+@dataclass(frozen=True)
+class ContextUsage:
+    """Canonical, single-source context-usage snapshot.
+
+    Every surface that reports context size -- the per-turn status tail, the
+    ``/status`` and ``/context budget`` commands, the ``context_status`` tool,
+    and eviction feedback -- renders *this* object. One counter, one
+    denominator, so the numbers can never disagree about what they measure.
+
+    ``usable`` is the window minus the output reservation: the same figure the
+    eviction machinery budgets against (:meth:`ContextManager._available_tokens`).
+    Reporting against ``window`` instead was the original defect -- it made the
+    model believe it had ~47% more headroom than eviction would actually allow.
+
+    ``counter`` records provenance: ``"exact"`` (provider-side token count) or
+    ``"est"`` (local estimate), so a figure is never silently mislabelled.
+    """
+
+    used: int
+    usable: int
+    window: int
+    reserved: int
+    compaction: int
+    counter: str = "est"
+
+    @classmethod
+    def from_config(cls, config: Config, used: int, counter: str = "est") -> ContextUsage:
+        window = int(getattr(config, "max_context_token_count", 0) or 0)
+        reserved = int(getattr(config, "max_response_token_count", 0) or 0)
+        compaction = int(getattr(config, "max_compaction_token_count", 0) or 0)
+        return cls(
+            used=int(used),
+            usable=max(0, window - reserved),
+            window=window,
+            reserved=reserved,
+            compaction=compaction,
+            counter=counter,
+        )
+
+    @property
+    def pct(self) -> float:
+        return (self.used / self.usable * 100) if self.usable > 0 else 0.0
+
+    @property
+    def source_note(self) -> str:
+        return "" if self.counter == "exact" else ", est"
+
+    def short(self) -> str:
+        """One-line ``used / usable (pct, source)`` -- the canonical figure."""
+        return f"{self.used:,} / {self.usable:,} tokens ({self.pct:.1f}%{self.source_note})"
+
+    def live(self) -> str:
+        """Status-tail variant: leads with usable, exposes the reservation."""
+        return (
+            f"~{self.used:,} / {self.usable:,} usable "
+            f"({self.pct:.0f}%{self.source_note}; {self.reserved:,} reserved for output, "
+            f"{self.window:,} hard limit)"
+        )
+
+
 class ContextManager:
     """Priority-based context eviction manager.
 
@@ -73,10 +133,13 @@ class ContextManager:
     replaced with compact placeholders that preserve conversation flow.
     """
 
-    SOFT_THRESHOLD = 0.65
-    HARD_THRESHOLD = 0.80
     PROTECTED_TAIL = 4
 
+    #: Single eviction threshold, expressed as a fraction of the *usable*
+    #: window (max_context - reserved output). ``should_evict`` and
+    #: ``auto_evict`` share it, and the system prompt quotes the same 78%, so
+    #: the trigger the model is told about can never drift from the one the
+    #: machinery actually uses.
     AUTO_EVICT_TRIGGER = 0.78
     AUTO_EVICT_TARGET = 0.55
     AUTO_EVICT_MIN_FREE = 8_000
@@ -87,6 +150,7 @@ class ContextManager:
         self.turns: list[ConversationTurn] = []
         self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
+        self._count_cache_source: str | None = None
 
         self._efforts: list[EffortBlock] = []
         self._pinned_files: set[str] = set()
@@ -244,6 +308,31 @@ class ContextManager:
         """
         return zlib.adler32(json.dumps(messages, separators=(",", ":")).encode())
 
+    def count_tokens_with_source(
+        self, messages: list[dict[str, Any]], system: str | None = None
+    ) -> tuple[int, str]:
+        """``(value, source)`` where *source* is ``"exact"`` or ``"est"``.
+
+        Same selection and signature-cache as :meth:`count_tokens`, but it also
+        reports *which* counter produced the number, so callers can label the
+        figure honestly instead of silently mixing a provider-side count with a
+        local estimate across surfaces.
+        """
+        sig = self._messages_signature(messages)
+        if sig == self._count_cache_sig and self._count_cache_val is not None:
+            return self._count_cache_val, self._count_cache_source or "est"
+
+        accurate = self.backend.count_tokens(messages, system=system)
+        if accurate is not None:
+            value, source = int(accurate), "exact"
+        else:
+            value, source = int(self.backend.count_tokens_estimate(messages)), "est"
+
+        self._count_cache_sig = sig
+        self._count_cache_val = value
+        self._count_cache_source = source
+        return value, source
+
     def count_tokens(self, messages: list[dict[str, Any]], system: str | None = None) -> int:
         """Best-available token count for the whole conversation.
 
@@ -252,16 +341,18 @@ class ContextManager:
         falls back to the character-based estimate when no accurate counter is
         available or the cached signature still matches.
         """
-        sig = self._messages_signature(messages)
-        if sig == self._count_cache_sig and self._count_cache_val is not None:
-            return self._count_cache_val
+        return self.count_tokens_with_source(messages, system=system)[0]
 
-        accurate = self.backend.count_tokens(messages, system=system)
-        value = accurate if accurate is not None else self.backend.count_tokens_estimate(messages)
+    def context_usage(self, messages: list[dict[str, Any]]) -> ContextUsage:
+        """The canonical usage snapshot every reporting surface renders.
 
-        self._count_cache_sig = sig
-        self._count_cache_val = value
-        return value
+        Single source of truth for "how full is the context": one counter
+        (provider-side when available) and one denominator (the usable window,
+        ``max_context - reserved output`` -- the same figure eviction budgets
+        against). Callers must not recompute this locally.
+        """
+        used, source = self.count_tokens_with_source(messages)
+        return ContextUsage.from_config(self.config, used, source)
 
     def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
         self.turns = []
@@ -359,8 +450,16 @@ class ContextManager:
         return self.config.max_context_token_count - self.config.max_response_token_count
 
     def should_evict(self, messages: list[dict[str, Any]]) -> bool:
-        current = self.count_tokens(messages)
-        return current > self._available_tokens() * self.SOFT_THRESHOLD
+        """True once usage crosses the single auto-eviction trigger.
+
+        Uses the same ``AUTO_EVICT_TRIGGER`` and the same usable-window
+        denominator as :meth:`auto_evict`, so a caller asking "would we evict?"
+        gets the answer the loop would actually act on.
+        """
+        avail = self._available_tokens()
+        if avail <= 0:
+            return bool(messages)
+        return self.count_tokens(messages) > avail * self.AUTO_EVICT_TRIGGER
 
     def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         """Cache-aware automatic eviction.
@@ -622,15 +721,49 @@ class ContextManager:
         freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
         return self._do_evict(messages, evict_ids), freed
 
+    @staticmethod
+    def _largest_remainder(values: list[float], target: int) -> list[int]:
+        """Round *values* to ints summing to exactly *target* (largest-remainder).
+
+        Keeps displayed breakdowns internally consistent: the parts always add
+        up to the headline rather than drifting by a rounding unit.
+        """
+        out = [int(x) for x in values]
+        remainder = target - sum(out)
+        if remainder > 0 and values:
+            order = sorted(range(len(values)), key=lambda i: values[i] - out[i], reverse=True)
+            for i in order[:remainder]:
+                out[i] += 1
+        return out
+
+    def _reconciled_costs(self, total: int) -> list[int]:
+        """Per-turn token costs scaled so they sum *exactly* to ``total``.
+
+        ``token_cost`` is a cheap local estimate used for eviction ordering; the
+        headline total may come from a provider-side counter. Normalizing the
+        displayed breakdown to the headline keeps the report internally
+        consistent (rows, category bars and the tool table all sum to the total
+        shown) without an API call per turn.
+        """
+        live = [t for t in self.turns if not t.evicted]
+        raw = sum(t.token_cost for t in live)
+        if not live or raw <= 0 or total <= 0:
+            return [0] * len(live)
+        exact = [t.token_cost * total / raw for t in live]
+        return self._largest_remainder(exact, total)
+
     def get_context_report(self, messages: list[dict[str, Any]]) -> str:
         self.index_turns(messages)
-        current = self.count_tokens(messages)
-        avail = self._available_tokens()
-        pct = (current / avail * 100) if avail > 0 else 0
+        usage = self.context_usage(messages)
+        current = usage.used
+        live = [t for t in self.turns if not t.evicted]
+        reconciled = dict(zip((t.turn_id for t in live), self._reconciled_costs(current), strict=True))
 
         lines = [
-            f"Context: {current:,} / {avail:,} tokens ({pct:.1f}%)",
-            f"Turns: {len(self.turns)} ({sum(1 for t in self.turns if t.evicted)} evicted)",
+            f"Context: {usage.short()}",
+            f"  usable {usage.usable:,} · reserved output {usage.reserved:,} · hard limit "
+            f"{usage.window:,} · compaction budget {usage.compaction:,}",
+            f"Turns: {len(self.turns)} ({len(self.turns) - len(live)} evicted)",
         ]
         active = self.active_efforts()
         if active:
@@ -643,19 +776,19 @@ class ContextManager:
         for turn in self.turns:
             score = self.score_turn(turn)
             flag = "x " if turn.evicted else ("P " if score >= 1.0 else "  ")
+            tok = turn.token_cost if turn.evicted else reconciled.get(turn.turn_id, 0)
             files_str = ", ".join(Path(f).name for f in turn.file_paths[:3]) if turn.file_paths else ""
             if len(turn.file_paths) > 3:
                 files_str += f" +{len(turn.file_paths) - 3}"
             lines.append(
-                f"{flag}{turn.turn_id:>3}  {turn.token_cost:>8,}  {score:>5.2f}  {turn.category:<12}  "
+                f"{flag}{turn.turn_id:>3}  {tok:>8,}  {score:>5.2f}  {turn.category:<12}  "
                 f"{files_str:<20}  {turn.summary[:50]}"
             )
 
-        cat_tokens: dict[str, int] = {}
-        for turn in self.turns:
-            if not turn.evicted:
-                cat_tokens[turn.category] = cat_tokens.get(turn.category, 0) + turn.token_cost
-        if cat_tokens and current > 0:
+        if live and current > 0:
+            cat_tokens: dict[str, int] = {}
+            for turn in live:
+                cat_tokens[turn.category] = cat_tokens.get(turn.category, 0) + reconciled.get(turn.turn_id, 0)
             lines.append("")
             lines.append("Token distribution by category:")
             bar_width = 30
@@ -664,18 +797,33 @@ class ContextManager:
                 bar = "█" * filled + "░" * (bar_width - filled)
                 lines.append(f"  {cat:<14} [{bar}] {tok:>8,}  ({tok / current * 100:.1f}%)")
 
-        tool_tokens: dict[str, int] = {}
-        for turn in self.turns:
-            if not turn.evicted:
-                for tname in turn.tool_names:
-                    tool_tokens[tname] = tool_tokens.get(tname, 0) + turn.token_cost
-        if tool_tokens:
-            lines.append("")
-            lines.append("Top tools by associated token cost:")
-            top_tools = sorted(tool_tokens.items(), key=lambda x: x[1], reverse=True)[:8]
-            for tname, tok in top_tools:
-                lines.append(f"  {tname:<28} {tok:>8,} tokens")
+            tool_shares: list[tuple[str, float]] = []
+            for turn in live:
+                names = list(dict.fromkeys(turn.tool_names))
+                if not names:
+                    continue
+                share = reconciled.get(turn.turn_id, 0) / len(names)
+                tool_shares.extend((tname, share) for tname in names)
+            if tool_shares:
+                # Round the shares so the table sums to the same total as the
+                # rows (never exceeding it); a per-tool round() could drift up.
+                share_total = min(current, int(round(sum(s for _, s in tool_shares))))
+                ints = self._largest_remainder([s for _, s in tool_shares], share_total)
+                tool_tokens: dict[str, int] = {}
+                for (tname, _), val in zip(tool_shares, ints, strict=True):
+                    tool_tokens[tname] = tool_tokens.get(tname, 0) + val
+                lines.append("")
+                lines.append("Top tools by associated token cost (each turn split across its tools):")
+                top_tools = sorted(tool_tokens.items(), key=lambda x: x[1], reverse=True)[:8]
+                for tname, tok in top_tools:
+                    lines.append(f"  {tname:<28} {tok:>8,} tokens")
 
+        if usage.counter != "exact":
+            lines.append("")
+            lines.append(
+                "Note: total is a local estimate (no provider-side counter); per-turn and "
+                "per-tool figures are normalized to that total."
+            )
         return "\n".join(lines)
 
     @staticmethod

@@ -1,66 +1,56 @@
 # Ryu: Architecture Review, Competitive Position, and Adoption Assessment
 
-**Reviewed version:** v326 (374 commits, 333 of them agent-versioned)
-**Review date:** 2026-10-20
-**Supersedes:** the v305 review in this same file. Every number below was re-measured from source and artifacts at v326; none were carried forward.
-**Method:** direct source ingestion, full test-suite execution, static measurement, empirical probing of the harness by constructing live `Ryu()` instances, and re-analysis of the audit log. Each quantitative claim states its provenance in Appendix A.
-**Audit snapshot:** every audit-derived figure comes from **one frozen copy** taken at 6,954 records (2026-10-20T08:37:54Z). This matters more than it looks: **the log is live, and this review's own tool calls were appended to it as it was being written** — the record count moved 6,855 → 6,954 during a single session. Any figure quoted from this file is a snapshot, not a constant, and a reader re-running the same command will get a different denominator. §3.8 treats this as the hazard it is. Speculation is tagged `[Speculative]` or `[Unverified]`.
+**Reviewed version:** v345 (393 commits; 128 authored by `Ryu <ryu@local>`; 350 carrying `[N]` version stamps)
+**Review date:** 2026-10-28 (source snapshot)
+**Supersedes:** the v326 review of this file. Every figure below was re-measured at v345. Where a v326 finding is now fixed, it says so and cites the commit that fixed it.
+**Method:** direct source ingestion, static measurement, empirical probing by constructing live `Ryu()` instances against synthetic `HOME` directories, and re-mining the full audit log (8,700 records: `audit.log.1` 8,164 + `audit.log` 536). Speculation is tagged `[Speculative]` or `[Unverified]`.
+**What I did not do:** I did not run the full test suite to completion (it exceeded a 600s timeout — see §5.5), and I made **zero live model calls**. All behavioral claims come from code reading, harness self-report, or the persisted audit log.
 
 ---
 
 ## Executive Summary
 
-Ryu is a ~19.9k-line Python agent harness (`ryu_ai/`), plus a 5.8k-line Textual TUI and 12.4k lines of tests, that has been substantially written by itself: 333 of 374 commits carry an agent version stamp, and 109 are authored by `Ryu <ryu@local>`. It exposes **47 tools** across **6 LLM backends**, with a flat agentic loop, salient-weighted persistent memory, hierarchical task management, recursive subagent dispatch, a supervised auto-drive mode, and a gated self-modification path.
+Ryu is a ~20.6k-line Python agent harness (`ryu_ai/`, 51 files) with a 5,841-line TUI (`tui.py`) and 14,501 lines of tests, 1,168 collected tests, 49 tools, and a genuinely unusual property: it **measures and commits its own code through the same tool interface it gives the model**. It is substantially self-authored — 128 of 393 commits are by `Ryu`, and 350 carry agent-assigned version stamps.
 
-**1,028 tests collect and pass in 94 seconds.** That number matters more than it looks: it is the largest single asset in the repo.
+**The headline change since v326 is real and material.** The three-cycle blocker — `freebie`, 1,445 LOC of ranked free-model failover that the loop could not reach — **is wired**. `core.py:678` routes every send through `_send_message`, which fails over on transient errors and empty completions, and it is deliberately backend-agnostic (a Venice primary can fail over). That is the largest credibility repair in the project's history, and the fix is honest: `test_free_failover.py` explicitly asserts *effect, not state*, and the test docstring calls out that the old tests "checked `config.free_auto_failover is True`, never that a failing request actually failed over."
 
-**Verdict, one line:** the harness engineering is ahead of the open-source field; the *safety architecture is behind it* (`save` runs `git add --all` with no secret gate — §3.11 — while `finish` rigorously blocks code breakage); the *evidence base is still n=1 on one instance*; and the most distinctive strategic bet — zero-marginal-cost autonomy — **has been built but unwired across three consecutive reviews**, while the tools meant to express it register zero calls in the entire audit log.
+**But the review found a new, severe defect in the same family as the old one.** `default_package: "venice"` silently overrides an *explicitly configured* backend and model when the configuration is supplied in the **user** config file. I proved this empirically: a `~/.ryu/config.yml` containing `backend: anthropic` / `model: claude-opus-4-6` produces a live `Ryu` instance running `venice/deepseek-v4-1-flash`. The guard that is supposed to prevent this (`config.explicit`) is populated in the *project* config loop (`config.py:485`) and **not** in the *user* config loop. The agent is silently substituted onto a different model than the operator asked for, with no warning. See §3.2.
 
-### What moved between v305 and v326
+**Verdict, one line:** the harness engineering remains ahead of the open-source field on context management and self-measurement; the free-tier autonomy story is now *actually implemented* rather than merely built; but the configuration layer has a silent-substitution bug that violates operator intent, the self-modification guardrail is fail-open, and the evidence base is still **n=1 on a single SWE-bench instance across four runs**.
 
-| | v305 | v326 (measured) |
+### What moved between v326 and v345
+
+| | v326 | v345 (measured) |
 |---|---:|---:|
-| `ryu_ai/` LOC | 18,657 | **19,874** |
-| `tui.py` LOC | 5,754 | 5,830 |
-| Tests (collected, passing) | 956 | **1,028** |
-| Tools | 47 | **47** |
-| Backends | 6 | 6 |
-| Commit count | 348 | 374 |
-| Agent-versioned commits | 308 | 333 |
-| Officially graded SWE-bench instances | 1 | **1 (same instance, re-graded 3×)** |
-| `freebie` LOC reachable from the loop | 0 of 1,445 | **0 of 1,445** |
+| `ryu_ai/` LOC | 19,874 | **20,636** |
+| Tests collected | 1,028 | **1,168** |
+| Tools (`tools.json`) | 47 | **49** |
+| Commits | 374 | **393** |
+| `Ryu`-authored commits | 109 | **128** |
+| Officially graded SWE-bench instances | 1 (re-graded 3×) | **1 (4 smoke runs, same instance)** |
+| `freebie` reachable from the loop | **0 of 1,445 LOC** | **Wired** (`core.py:678-800`) |
+| Loop evals behind the `finish` gate | 7 | 7 (unchanged) |
+| `permission_mode` default | `yolo` | `yolo` (unchanged) |
 
-Twenty-one versions produced +1,217 lines of harness, +72 tests, and **zero new tools, zero new graded instances, and no change to the one blocker flagged in the last two reviews.** The most user-visible change in that span is a configuration default (v326 switched the default package to Venice / `deepseek-v4-1-flash`). That is a product decision, not an architectural one. Read the table above as a statement about velocity versus direction.
+The version delta is +762 LOC of harness, +140 tests, +2 tools, and **one blocker closed**. That is the best direction-of-travel record of any span in this project's history. It is also still **one graded instance**.
 
-### What is actually differentiated (verified against artifacts, not docs)
+### What is actually differentiated (verified against source, not docs)
 
 | Capability | Evidence | Position |
 |---|---|---|
-| Cache-aware contiguous-prefix eviction | `context.py:413-438`, `_select_oldest_contiguous` | **Ahead of the field.** Evicts an oldest *contiguous* run so the provider cache breakpoint advances once instead of fragmenting the prefix. No competitor does this. |
-| Effort-scoped file pinning | `context.py:35-66, 109-146` | **Unique.** The agent declares a unit of work; files read while it is open are auto-pinned and released on close. |
-| Tool-selection telemetry | `toolstats.py` (551 LOC), `ryu-toolstats`, `/stats` | **Unique.** No other harness publicly measures whether its own specialist tools get used, against a stated window. |
-| Executable self-modification gate | `tools.py:1813-1866`, `_run_eval_guard` | **Unique in kind.** `finish` refuses to commit unless `ruff check`, an import smoke test, and 7 scripted loop evals pass. |
-| Typed control-signal substrate | `core.py:43-64, 157-201` | **Correct fix to a real hole.** Control flow rides a `ControlResult(str)` attribute set only by the executor, so tool *output* can no longer forge loop control. |
-| Tool-set ladder with measured schema savings | `toolsets.py`, 8 sets, 11 groups | **Ahead.** `base` = 6 tools at −87% schema tokens; enforced strictly monotonic by test. |
+| Cache-aware contiguous-prefix eviction | `context.py:413-438` `_select_oldest_contiguous` | **Ahead of the field.** Evicts an oldest *contiguous run* so the provider cache breakpoint advances once instead of fragmenting the prefix. The docstring states the rationale correctly. No mainstream competitor does this. |
+| Effort-scoped file pinning | `context.py:35-66` `EffortBlock` | **Unique.** Declare a unit of work; files read while it is open are auto-pinned, released on close unless still depended on. |
+| Tool-selection telemetry | `toolstats.py` (551 LOC), `/stats` | **Unique.** The harness measures whether its own specialist tools get used. I used it as a primary evidence source for §3.4. |
+| Executable self-modification gate | `tools.py:1817-1844` | **Unique in kind.** `finish` refuses to commit unless `ruff`, an import smoke test, and 7 loop evals pass. |
+| Typed control-signal substrate | `core.py:43-64`, `ControlResult(str)` | **Correct fix to a real hole.** Control flow rides a `str` subclass set only by the executor, so tool *output* cannot forge loop control. |
+| Tool-set ladder, measured | `toolsets.py`: BASE **6**, MIN **8**, KIT **17**, CODING **28**, STANDARD **34**, ORCHESTRATOR **36** of 49 | **Ahead.** `max` → `base` is **−88%** schema tokens. Groups expand to individual names in exactly one place (`expand()`), so "a set's capabilities are its tools' capabilities" holds by construction. |
+| Backend collapse | v330: 6 backends → 2 classes / 2 dialects / 5 profiles | **Correct simplification.** Deleted Bedrock and the provider axis rather than maintaining them. |
 
-### The blocker, third cycle
+### The three things I would fix first
 
-**`freebie` is 1,445 LOC of ranked free-model failover that the agent loop cannot reach.** Verified again at v326:
-
-- `free_auto_failover` is *defined* (`config.py:352`), *set* by `/free auto on` (`core.py:1653-1659`), and *asserted* by three tests (`test_slash_dispatch.py:150-154`).
-- It is *read* by nothing on the send path. Its only reads are the toggle handler reading its own prior value.
-- `FreebieClient` is instantiated nowhere outside its own module docstrings and `examples/bip39_complete.py`.
-
-This is not a small gap. The project's stated objective function is *"maximize useful autonomous work per dollar."* The component that delivers the dollar half does not execute, and the tests certifying it pass — because they assert **state mutation**, not **effect**. Three reviews, same finding, unchanged. That gap between knowing and doing is the single largest credibility risk in the project, and it is more damaging than any missing feature, because the repo's own changelog documents the bug class it is failing to apply to itself.
-
-### The six things I would fix, in order
-
-1. **Gate the commit path against secrets (§3.11).** Highest severity: `_git_save` runs `git add --all` with no secret scan, and the working tree held a card-data-shaped file at review time. One `save` from publishing it.
-2. **Wire `freebie`, or delete it and retract the objective function.** A built-and-advertised capability that does not run is worse than an absent one.
-3. **Close the fail-open self-modification gate** (§3.1). The guardrail silently degrades to nothing in exactly the environments where it is load-bearing.
-4. **Fix the telemetry that indicts a deleted tool** (§3.2). `/stats` currently reports a 100% bypass row for `diff_files`, removed at v303.
-5. **Reconcile the two contradictory but correct-looking measurements** of redundant `cd` (§3.5). Either the v294 fix or the v300 metric is wrong; both cannot be right.
-6. **Delete the ten zero-call tools using the project's own doctrine** (§3.6).
+1. **Fix the `explicit`-set bug (§3.2).** An operator's configured model is being silently replaced. This is the most dangerous class of bug an agent harness can have, because the operator cannot see it and the agent cannot report it. One line: add `cfg.explicit.add(k)` to the user-config loop at `config.py:465-469`.
+2. **Make the self-modification gate fail *closed* (§3.1).** `evalcli.run_evals` returns `rc=0, "skipped"` when `tests/eval` is absent or pytest is missing. Outside a repo checkout the guardrail is a no-op — precisely where a self-edit is most likely to be unreviewed.
+3. **Add a content gate to `save` (§3.3).** `_git_save` runs `git add --all` with no `has_secret` check. `has_secret` exists (`redact.py:112`) and is called by **exactly one** non-test caller: a standalone script. `.gitignore` now covers `*.key`/`*.csr` (a v326 fix), which mitigates the specific incident but not the class.
 
 ---
 
@@ -68,114 +58,96 @@ This is not a small gap. The project's stated objective function is *"maximize u
 
 ### 1.1 The core loop
 
-`Ryu.send_user_message` (`core.py:2960-3223`) is a flat `while True` — deliberately not a state graph. The whole control surface is:
+The loop is flat and single-threaded per turn, and its shape is the conventional one: send → parse tool calls → execute → append results → repeat. What distinguishes it is that **all sends funnel through one choke point**.
 
-```
-append user turn
-  → auto_evict(messages)                    # cache-aware; may rewrite history
-  → _sanitize_tool_pairs(messages)          # one choke point, unconditional
-  → api.send_message(messages, system=_build_system_blocks())
-  → loop:
-      append assistant turn; harvest text/thinking/tool_use blocks
-      if no tool_use → END_TURN
-      if stop_reason ∈ {end_turn, stop_sequence} → strip orphan tool_use → END_TURN
-      if tool-call cap exceeded → strip tool_use, return MAX_TOOL_CALLS
-      for each tool_use: exec_tool → interpret_tool_result → dispatch on action
-      → auto_evict → _sanitize_tool_pairs → send_message   (per iteration)
-```
+`Ryu._send_message` (`core.py:684-727`) is the only path to the model. It:
+1. calls `self.api.send_message(...)` — the primary backend;
+2. on exception, checks `_free_failover_available() and _is_transient_error(exc)` and, if both hold, delegates to `_free_failover`;
+3. on success but an *empty* completion, also delegates to `_free_failover`. An empty completion is treated as a failure, which is the right call for an autonomous loop — an empty turn would otherwise silently end the drive.
 
-Two properties are load-bearing and both are implemented correctly:
+`send_message` is then exposed as a **backend-shaped alias** so a `Ryu` instance can stand in for its own backend during auto-drive driver turns (`core.py:729-745`). That is a small piece of design that pays off: failover covers the orchestration paths, not just interactivity.
 
-**Sanitisation is at one choke point, unconditionally.** Every provider rejects a `tool_use` with no matching `tool_result`. Because eviction and compaction *rewrite history*, both can orphan a pair. `context.py:515-590` drops orphaned assistant blocks and strips orphaned results, logging counts. There are exactly two call sites — `core.py:3000` (initial) and `core.py:3211` (per iteration) — and the asymmetry is intentional and easy to audit. This is the reason context surgery is safe here at all.
+Control flow does **not** ride on string matching of tool output. `ControlResult(str)` (`core.py:43-64`) is a `str` subclass carrying a `ToolSignal`/`StopReason` attribute set only by the executor. `interpret_tool_result` reads the attribute, with `_legacy_signal_from_text` as a compatibility shim. This closes what would otherwise be a prompt-injection hole: tool output containing `__TASK_DONE__` can no longer terminate a task. **This is correct and I found no bypass.**
 
-**Control flow is typed, not pattern-matched (v297).** `ControlResult` subclasses `str` with two slots (`core.py:157-183`), so every consumer — message builder, audit log, subagents, `sequence` steps — is unchanged and the model sees identical text, while the *action* is an attribute only `ToolExecutor`/`Ryu` can construct. Plain strings are therefore always `NORMAL`. Before this, a `bash cat` of a file containing `__CLEAR_CONTEXT__` wiped the agent's own context — reproduced, not hypothetical — and `agents.py` carried a defensive `startswith("__")` hack as the tell. That hack is now an `isinstance` check. This is the correct class of fix: it removes a capability rather than filtering an input.
+Failure point: the loop has **no verification obligation**. Nothing requires the agent to check that its edit did what it claimed. §3.5 quantifies the cost.
 
-**What is missing from the loop, and it is deliberate:** no planner, no reflection step, no graph, no retry budget per tool, no cost ceiling per turn (only `max_turns` / `max_tool_calls`). The model is trusted to decide when to stop. §3.7 shows what that costs on real instances.
+### 1.2 Context management — still the strongest subsystem
 
-### 1.2 Context management — the strongest subsystem
+Four mechanisms, all real:
 
-`ContextManager` (824 LOC) indexes messages into turns scored on recency, category, and pins; `auto_evict` triggers above `AUTO_EVICT_TRIGGER`, targets `AUTO_EVICT_TARGET`, and refuses to act if it cannot free at least `AUTO_EVICT_MIN_FREE` (avoiding a rewrite that costs more cache than it saves — a genuinely sophisticated detail).
+- **Salience scoring + `PROTECTED_TAIL`.** Recent turns are protected; older turns are scored and evicted.
+- **Contiguous prefix eviction** (`_select_oldest_contiguous`, `context.py:413-438`). Walks oldest→newest, stops at the first protected or high-scoring turn, so the evicted region is one prefix block and the surviving suffix stays byte-identical. This preserves the provider's prompt-cache hit rate across an eviction. **This is the single most sophisticated piece of engineering in the repo.**
+- **Effort scoping** (`EffortBlock`). Open an effort, every file read is pinned; close it, pins release and the effort's exclusive reads are eagerly evicted — but only if nothing later still depends on them.
+- **Compaction** (`compact`) as the last resort, plus explicit `context_evict` with `auto`/`aggressive`/`ultra` targets (0.55/0.40/0.30 of available).
 
-**Cache-aware eviction** is the standout. Naive eviction drops the lowest-scoring turns wherever they sit, which invalidates the provider's cached prefix at the *earliest* removed turn — freeing 20% of the window while destroying 90% of the cache. `_select_oldest_contiguous` walks oldest→newest, stops at the first protected or pinned turn, and returns one contiguous prefix block, so the cache breakpoint simply advances. The docstring states the reasoning explicitly. This is the one place in the codebase where a systems-level cost is reasoned about at the level it deserves.
+**Config inconsistency:** defaults are `max_context_token_count=180_000`, `max_response_token_count=16_000`, `max_compaction_token_count=8_000` (`config.py:316-318`). These sum to **204,000**, which exceeds a 200k window. The tool guidance tells the agent to compact when `context + response + compaction > max_context`, so the compaction trip-point is 204k against an assumed 200k ceiling. `[Unverified]` — I did not confirm which model window this was calibrated against, but the arithmetic does not close for a 200k model.
 
-**Effort scoping** (`begin_effort` / `complete_effort`, `auto_track=True` by default) lets the agent declare a unit of work; files read during it are pinned and immune to eviction until close, then eagerly evicted *unless* a later open effort needs them or they sit in the protected tail. This directly attacks the canonical long-session failure: the agent evicts the file it is mid-edit on. It is the cleanest novel primitive in the repo.
+### 1.3 Tool registration — five places, one test, one remaining gap
 
-**The honest caveat:** the *mechanism* is sound and well-tested; the *effect* has a documented history of being mismeasured. Memory entry `cache_strategy_verified_v226` is flagged superseded-and-wrong, corrected at v295; `claude-code` reported zero cache reads for months. Treat eviction gains as architecturally justified and **not independently benchmarked** — the A/B arm (H7) exists and has never run.
+A tool exists only when it appears in **all** of:
 
-### 1.3 Tool registration — five places, three tests, one gap
+1. `ryu_ai/tools.json` — the schema the model sees (49 entries);
+2. `ToolExecutor.HANDLERS` in `tools.py` — the callable;
+3. `toolsets.GROUPS` — one of 11 groups, for set expansion;
+4. optionally `toolsets.ALIASES` — 27 aliases;
+5. `permissions.TOOL_CAPABILITIES` — `read`/`write`/`exec`/`spawn`, for gating.
 
-Tools are declarative. Adding one means touching: `tools.json` (schema), a `_exec_*` handler, a formatter, a `CAPABILITIES` entry (permissions), and a `GROUPS` entry (toolsets). That is five places, and the codebase knows it. Three consistency tests enforce it:
+`_check_registry` (`tools.py:160-173`) diffs declared vs handled and warns on both directions. I observed it fire live: `tool registry mismatch: handler 'get_user_input' has no matching tools.json definition`. That warning is a **false positive when `allow_user_input=False`** — `core.py:300-301` filters the tool out of `config.tools` but leaves the handler registered, so the consistency check reports a mismatch that is actually intended state. Minor, but it trains the operator to ignore a warning that exists to catch real drift.
 
-- `test_every_builtin_tool_has_a_capability` (permissions)
-- `test_groups_cover_every_tool_exactly_once` (toolsets — 11 groups, complete and disjoint)
-- `test_readme_group_sizes_match_code` / `test_readme_set_sizes_match_code` (docs)
-- `test_sets_form_a_strict_ladder` (min ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max)
-
-When the agent added `lint` and deleted two tools, these tests caught every omission. **This is the mechanism that makes a self-editing agent tolerable:** the registry cannot go half-wired without a red test.
-
-**The gap is instructive.** `test_readme_group_sizes_match_code` carries the docstring *"Hand-written counts in README have drifted twice. Pin them."* It pins the **tables** by regex. It does not pin the **prose sentence** two lines above the tables — which reads "48 built-in tools" while the registry holds 47 (`README.md:22`). The test was written in response to exactly this drift class and left a hole large enough for the same drift to recur, in the same file, within the same feature. That is a precise illustration of the review's central theme: enforcement is only as good as its coverage, and coverage claims are usually unverified.
-
-Similarly, `toolstats.CAPABILITIES["diff"]["tool"]` still names **`diff_files`**, deleted at v303. `/stats` therefore prints a live row:
-
-```
-diff       diff_files                 30      0  100.0%  30
-```
-
-A 100% bypass rate for a tool that does not exist. The instrument that justifies deleting tools retains a ghost of a deleted tool as a baseline, and no test notices because the test asserts the *mechanism* (the table exists and parses) rather than the *effect* (every named specialist is in the registry).
+The gap: the check validates two of the five places. A tool present in `tools.json` and `HANDLERS` but absent from every `GROUPS` entry is invisible to set-based configs and **nothing warns**. `[Speculative]` on impact — I did not find an instance in the current tree.
 
 ### 1.4 The self-hosting loop, and where it is load-bearing
 
-```
-edit source → finish → ruff check → `python -c "import ryu_ai; import tui"`
-           → ryu-eval (7 scenarios) → version bump → git commit → pip install -e .
-```
-
-`finish` **refuses to commit** if any gate fails (`tools.py:1813-1866`). The evals replay scripted `tool_use` payloads through the *real* `send_user_message`, so a self-edit that breaks the loop fails in **0.75 seconds** rather than three hours into a benchmark run. The chicken-and-egg problem is solved by **process replacement, not hot reload**: the agent cannot mutate its running bytecode; it mutates the source its *successor* will run, and `pip install -e .` makes that successor real. This is the only correct answer to the problem, and it is one of the sharpest design calls in the project.
-
-**But the gate is weaker than it reads** — see §3.1. It is fail-open by construction, it covers 7 of 1,028 tests (0.7%), and its lint/smoke checks are skipped entirely when `cwd` is outside the repo.
-
-### 1.5 Dependency graph
-
-Described textually, since a diagram would flatter it:
+Self-modification runs through the same `save`/`finish` tools the model uses on any repo:
 
 ```
-                    __init__.py  (fan-in hub: imports 11 modules)
-                         │
-      ┌──────────────────┼───────────────────┬─────────────────┐
-   core.py ──────────────────────────────► tools.py        backends.py
-   (3,602)          runtime import          (2,238)          (2,010)
-      │                                        │                  │
-      │◄──── ControlResult (function-level) ───┘                  │
-      │◄──── (TYPE_CHECKING only) ─────────────┘                  │
-      │                                                           │
-      ├──► agents.py ──► autodrive.py ──► agent_templates.py      ├──► config.py
-      ├──► context.py ──► config.py, backends.py                  ├──► models.py
-      ├──► memory.py, tasks.py, sessions.py, conversations.py     ├──► providers.py
-      ├──► metadata.py, permissions.py, sandbox.py                └──► claude_code_auth.py
-      └──► trace.py, toolstats.py, freebie/ (unreachable)
+model → finish(message)
+      → [if cwd is the ryu repo]:
+          ruff check .          —— blocks on style/lint
+          python -c "import ryu_ai; import tui"   —— blocks on import breakage
+          run_evals()           —— 7 loop scenarios, offline, ~seconds
+      → _tag_pre_upgrade()       —— rollback tag
+      → _git_save()              —— VERSION++ , git add --all , commit
+      → pip install -e .         —— blocks-and-reports on failure
 ```
 
-Properties worth stating precisely:
+`_tag_pre_upgrade` + the rollback hint in the failure message (`tools.py:1802`) is a genuinely good pattern: a failed self-install hands the operator a copy-pasteable `git reset --hard <tag>`.
 
-- **`core ↔ tools` is a genuine cycle with two distinct break mechanisms.** `core.py:37` imports `ToolExecutor` at module scope; `tools.py:43` imports `ControlResult` *inside a function* (`_control()`); `tools.py:46` imports `Ryu` under `TYPE_CHECKING`. So the runtime back-edge is a single lazy function-level import. This is cleaner than "patched with lazy imports" implies — it is one symbol, resolved late, and it could be removed by moving `ControlResult` into a leaf module. `[Speculative]` that would also let `core.py` be split without further surgery.
-- **`context.py` depends only on `backends` and `config`.** It is the most reusable module in the repo and the only one that could be lifted into a separate package tomorrow.
-- **`models.py → config.py` is backwards.** A catalogue module should not depend on the configuration module; this is the kind of edge that makes extraction hard later.
-- **Leaves are clean:** `memory`, `tasks`, `trace`, `sessions`, `conversations`, `redact`, `metadata`, `file_overview`, `toolstats` have no intra-package dependencies.
-- **`core.py` is still a god module** at 3,602 lines: loop, ~40 slash-command handlers, CLI entry, system-prompt assembly, compaction, and crashover. The handlers are the obvious extraction and the obvious risk (they mutate `self.config` in ~20 places).
+**The dependency graph, textually:**
 
-### 1.6 Memory
+```
+core.Ryu
+ ├─ config.Config ── packages / profiles / tool_set
+ ├─ backends.create_backend ── dialects.{openai,anthropic}
+ │     └─ (failover, on transient) → freebie.FreebieClient
+ │                                     ├─ freebie.ranker  (probe + score)
+ │                                     └─ freebie.store   (persisted ranking)
+ ├─ context.ContextManager ── EffortBlock, salience, contiguous evict
+ ├─ memory.MemoryStore ── key/summary/data, salience, consolidate
+ ├─ tasks.TaskManager ── hierarchical YAML
+ ├─ agents.* ── SubAgent / DriveUnit / AdvisoryBoard / FileClaimRegistry
+ │     └─ autodrive.AutoDriver → (uses Ryu.send_message recursively)
+ └─ tools.ToolExecutor
+       ├─ permissions.PermissionManager  (yolo|gated|plan)
+       ├─ sandbox.SandboxPolicy          (off|jail|docker)
+       ├─ plugins.load_plugins
+       ├─ toolstats (telemetry) ←→ .ryu/audit.log
+       └─ evalcli.run_evals  ← tests/eval (the self-mod gate)
+```
 
-`memory.py` (601 LOC) is a token-budgeted, salience-ranked, relevance-retrievable store: `kind`-weighted (decisions/pitfalls/conventions above transient facts), recency-decayed, injected against a *token* budget rather than a fixed entry count, with TF-IDF recall blended 0.7 relevance / 0.3 salience. Scope is `data_root` (global), not per-project. 40 entries live in this repo.
+The load-bearing edge for self-hosting is `tools.ToolExecutor → evalcli → tests/eval`. **That edge is the entire safety story for self-modification, and it is conditional** (§3.1).
 
-This is materially better than the `CLAUDE.md` convention it competes with, for one reason: **injection is budgeted and ranked**, so a long-lived project does not monotonically consume context. The weakness is that it is *unverified as an effect* — there is no experiment showing that a memory-equipped run outperforms an equally-budgeted flat file. `[Unverified]`
+### 1.5 Memory (changed materially since v326)
 
-### 1.7 Orchestration
+v328 rewrote memory to key/summary/data with **no prompt injection**. Verified: `grep` for prompt-injection of memory in `ir.py`/`core.py` returns nothing. Memory is now *pull-only* — the agent finds memories via `memory_list`/`memory_get`/`memory` search.
 
-`agents.py` (945 LOC) + `autodrive.py` (362) implement recursive subagents from named templates, with `advisory` for cross-agent messaging and `file_claims` to warn about concurrent writes. `drive_start`/`drive_status`/`drive_close` expose concurrent background units.
+This is architecturally cleaner (no context bloat, no stale-memory poisoning of every turn) and it is **also why `memory_get` registers zero calls** in 8,700 audit records (§3.4). Pull-only memory plus a model that does not habitually pull equals memory that is written and never read. `memory` (write/search) has 165 calls; `memory_get` has 0. That asymmetry is the tell.
 
-**Usage across 6,954 audited records:** `agent_create` 14, `agent_dispatch` 13, `agent_send` 1, `advisory` 6, `drive_start` **0**, `drive_status` **0**, `drive_close` **0**.
+### 1.6 Orchestration
 
-The recursive-subagent subsystem is used, lightly. The *background drive* subsystem — the physical embodiment of the "autonomy over steerability" bet — has never been invoked in the entire recorded history of the project. See §4, Bet 3.
+`agents.py` (948 LOC) provides `SubAgent`, `DriveUnit`, `AdvisoryBoard`, and `FileClaimRegistry` (write-path claims to prevent two agents clobbering one file). `autodrive.py` (366 LOC) runs planner/driver/worker roles through `run_auto_drive`.
+
+**Critical observation:** `agent_dispatch` has **13** audit calls, `agent_create` **14**, and `drive_start`/`drive_status`/`drive_close` have **zero** across all 8,700 records. The orchestration machinery is exercised, but the auto-drive surface — the thing the `driver_prompt.txt`, `worker_prompt.txt`, and `planner_prompt.txt` templates exist to serve — has never been invoked by the agent. `docs/ROADMAP.md` item 4 concedes this: the free-tier overnight soak "has never been done."
 
 ---
 
@@ -183,342 +155,291 @@ The recursive-subagent subsystem is used, lightly. The *background drive* subsys
 
 ### (a) Demonstrated, with in-repo evidence
 
-| Capability | Evidence | Failure modes observed |
-|---|---|---|
-| Shell-driven read/act/observe loop | 4,222 `bash` calls; 76% of calls are chains averaging 4.84 segments | Verbose output; 20 KB truncation can hide the salient line |
-| Multi-file editing | 882 `str_replace_based_edit_tool` + 256 `multi_file_edit` | Edit-tool mis-typing (§3.4) |
-| Hierarchical tasks as YAML | `task_create` 130, `task_complete` 116; 32 task files, 17 complete | Task IDs not readable from bare YAML load (§3.9) |
-| Salience-weighted memory | 156 `memory` calls; 40 live entries | Effect unmeasured |
-| Context surgery | 229 `clear_context`, 25 `effort`, 4 `context_status`, 3 `context_evict` | Measurement history (§1.2) |
-| Gated self-modification | 39 `finish`, 4 `upgrade`; 333 stamped commits | Gate is fail-open (§3.1) |
-| Recursive subagents | 14 `agent_create`, 13 `agent_dispatch` | Coordination is cooperative, not enforced |
-| Backend breadth | 6 backends; Venice added v322, selection fixed v322a | Provider-error handling was silently mis-scored (§3.8) |
-| Non-interactive contract | `TurnResult`/`StopReason`/`EXIT_CODES`; `--max-turns`, `--max-tool-calls` | 33% wall-timeout rate on cheap models (§3.7) |
+| Capability | Evidence |
+|---|---|
+| Multi-file edit with batched reads | 302 `multi_file_edit` + 238 `multi_file_read` calls |
+| Hierarchical task management | 133 creates, 120 completions, 41 updates, 18 gets |
+| Persistent keyed memory (write + search) | 165 `memory` calls; `MemoryStore` with salience + `consolidate` |
+| Free-model failover on transient failure | `core.py:684-800`; `test_free_failover.py` asserts effect |
+| Self-commit with lint + import + eval gate | 39 `finish`, 63 `save`, 4 `upgrade` |
+| Recursive subagent dispatch | 13 `agent_dispatch`, 14 `agent_create` |
+| Deterministic loop regression suite | 7 evals, offline, `ryu-eval` CLI |
+| Tool-set ladder with measurable savings | `expand()`; base = 6 tools = −88% |
+| Secret redaction at write time | `redact.py`, 15+ provider patterns, wired into audit writes |
 
 ### (b) Architecturally plausible, not demonstrated
 
-- **Free-model autonomy (H1).** Every component exists. The wire does not. Third review.
-- **LSP integration (H8).** `search_files` is the natural host; no code exists.
-- **Git-worktree isolation (H5).** `file_claims` already warns on write conflict, which is the hard half.
-- **Schema economics (task 22).** Expressible since v304 via `--tool-set`; never run. See §4 for why the token math makes this less promising than it looks.
-- **Trajectory emission (`trajs/`).** Required for any leaderboard submission (task 19); not started.
+| Capability | Why unimplemented in practice |
+|---|---|
+| Zero-marginal-cost autonomous runs | Code now exists end-to-end; **never executed overnight.** ROADMAP item 4. |
+| Auto-drive (planner/driver/worker) | All three `drive_*` tools: 0 calls. `run_auto_drive` reachable but unused. |
+| Parallel/non-blocking agent fan-out | ROADMAP item 5: `agent_dispatch` waits for the slowest agent. |
+| Compaction under real pressure | 3 `compact` calls; no eval covers eviction under load (ROADMAP item 2). |
+| Adversarial robustness | No red-team suite in `tests/`. |
+| Cross-model portability of behavior | 2 backends / 2 dialects, but all behavioral evidence is from one model family. |
 
 ### (c) Claims to discount
 
-- **"48 built-in tools."** 47 in `tools.json`. Prose drift, unpinned (§1.3).
-- **"Benchmarked."** One instance, `pytest-dev__pytest-10051`, graded three times across three configurations. n=1. The bench README is commendably explicit that patch rate ≠ resolve rate; the number must never be quoted as a rate.
-- **Cache-hit improvements.** Mechanism sound; measurement was wrong once already; no A/B run.
-- **"Useful autonomous work per dollar."** The per-dollar half does not execute.
-- **Comment density as documentation.** Stripped to 1,739→~0 at v298; **159 prose comments present at v326.** No test or lint rule prevents regrowth, so the convention decayed within twelve versions.
+- **"49 tools."** Accurate as a count of *declarations*. Eleven are never called (§3.4). The effective tool surface is **~38**, and the *used* surface is smaller still.
+- **SWE-bench performance.** Four runs, one instance, one resolved. `report.json` states `total_instances: 500, submitted_instances: 1`. This is a smoke test, and `swebench_run.py`'s own summary JSON carries the honest disclaimer *"patch_rate is NOT resolve rate."* Any external claim of benchmark capability should be rejected until n ≥ 50.
+- **"Autonomous."** With `permission_mode: "yolo"` default and zero drive-tool usage, "autonomous" currently describes an unattended interactive session, not a self-directed agent.
 
 ---
 
 ## 3. Limitations & Failure Modes
 
-I looked for the repo's own documented bug class (*instrumentation confirms a mechanism ran, not that an outcome occurred*) in its newest code. The project records six confirmed instances (v226 cache, v300 ×2 classifier bugs, v307 ×4 ranker defects, v308 cost, v309 error scoring, v310/v312 bench). **This review adds four more, two of them inside the telemetry layer itself.**
+### 3.1 The self-modification gate is fail-open — still the most serious structural defect
 
-### 3.1 The self-modification gate is fail-open — the most serious defect
-
-`tools.py:1767-1775`:
+`evalcli.run_evals` (`evalcli.py:38-62`):
 
 ```python
+eval_dir = find_eval_dir()
+if eval_dir is None:
+    return 0, "ryu-eval: tests/eval not found (not a repo checkout) — skipped"
 try:
-    from .evalcli import run_evals
-    rc, out = run_evals()
-except Exception as e:
-    log.warning("ryu-eval guard errored: %s", e)
-    return ""          # ← empty string means PASS
+    import pytest
+except ImportError:
+    return 0, "ryu-eval: pytest not installed — skipped"
 ```
 
-And upstream, `evalcli.run_evals` returns `(0, ...)` when `pytest` is not importable or `tests/eval` is absent (`evalcli.py:44-52`), framing that as "skipped" so `finish` does not hard-fail outside a dev environment.
+Both "not a repo checkout" and "pytest missing" return **rc=0**, i.e. pass. `_run_eval_guard` (`tools.py:1762-1779`) returns `""` on pass and on exception ("guard errored"). So:
 
-The consequence: **the guardrail protecting the agent from breaking itself silently disables in exactly the environments where it would be needed** — a fresh checkout, a stripped install, a broken venv, a transient import error. Only the `except` branch is even reachable, because `run_evals` swallows most failures itself.
+- installed from PyPI (no `tests/`) → **no eval gate, `finish` commits**;
+- pytest absent → **no eval gate**;
+- `run_evals` raises for any reason → **no eval gate**.
 
-This is a fail-open security control, and it is the wrong default. A guardrail that cannot run should **block and say so**, not pass quietly. The reasoning that produced it ("don't hard-fail outside a dev environment") is defensible for `pip install -e .` convenience and indefensible for a commit gate whose entire purpose is preventing self-breakage. The asymmetry is easy to fix: fail closed on the commit path, fail open only on the install path. The project has not made that distinction.
+The guardrail is designed to "only bind where the suite exists," which is a defensible *deployment* choice and an indefensible *safety* choice, because the environments with no test suite are exactly the ones where nobody is reviewing the agent's diffs. The lint gate and the import-smoke gate are unconditional by comparison, which makes the asymmetry arbitrary rather than intentional.
 
-The residual gate coverage is also thinner than the changelog implies: **7 evals of 1,028 tests (0.7%)**, and the `ruff`/import-smoke checks are skipped entirely unless `cwd` is inside the repo.
+**Fix:** distinguish "skipped because not applicable" from "skipped because guard unavailable," and require an explicit `RYU_ALLOW_UNGATED_SELF_EDIT=1` to proceed in the latter case.
 
-### 3.2 Telemetry indicts a tool that no longer exists
+### 3.2 `default_package` silently overrides **user**-config backend/model — NEW, SEVERE
 
-Documented in §1.3. `CAPABILITIES["diff"]["tool"] = "diff_files"` (deleted v303) produces a live `/stats` row reporting 100% bypass for a phantom. Two implications:
+`core.py:340-352`:
 
-1. Any reader of `/stats` is shown a failure attributed to component that does not exist — the exact class the tool exists to prevent.
-2. **No test asserts that telemetry's named specialists are members of the registry.** The three consistency tests cover permissions, toolset groups, and README tables; the *fourth* registry consumer — the instrument — is unpinned.
-
-Fix: one test, `set(c["tool"] for c in CAPABILITIES.values() if c["tool"]) <= registry_names`.
-
-### 3.3 `default_package` now silently overrides explicit configuration
-
-v326 changed `Config.default_package` from `""` to `"venice"`, and `Ryu.__init__` applies it unconditionally (`core.py:341`). Verified empirically:
-
-```
-config.yml said:  backend: claude-code    model: opus
-after Ryu():      backend: compat          model: deepseek-v4-1-flash   provider: venice
+```python
+user_chose = bool(self.config.explicit & {"backend", "model", "default_package"})
+if self.config.default_package and not user_chose:
+    ...apply venice package...
 ```
 
-It also clobbers a *narrowed* tool surface. A config declaring `tools: [bash, multi_file_read]` constructs with **26 tools**, because the package carries `tool_set: coding`.
+The comment above it says *"``default_package`` is a convenience default, not an override. It used to win over an explicit backend/model in config.yml."* That fix is applied to the **project** config only. In `Config.load`, `cfg.explicit.add(k)` appears at **line 485 only**, inside the project-config loop. The user-config loop (`config.py:463-469`) calls `setattr(cfg, k, v)` and **never records the key as explicit**.
 
-The changelog is honest about this and explicitly names the trade ("it does trade away the old 'explicit config always wins' precedence"), which is worth credit. But the trade is bad in kind, not degree:
+**Empirically proven.** With `~/.ryu/config.yml`:
 
-- **It violates the principle of least surprise for the most common configuration path.** A user who has written `backend:`/`model:` has expressed intent; a shipped default should never outrank expressed intent.
-- **It silently expands permissions surface.** A deliberately minimal 2-tool harness becomes a 26-tool harness, including `finish`/`upgrade` self-modification tools. That is a security-relevant widening performed by a *default*.
-- **It makes the TUI's Opus preset incoherent.** `TUI_DEFAULT_MODEL = "opus"` (`tui.py:4115`) is dead on arrival for any fresh config.
-
-The correct implementation is the one the field settled on long ago: applied default < project config < user config < explicit flag. Ryu now has the *lowest*-precedence source beating the *highest*. This should be reverted, or the default should be `default_package: ""` with `ryu-setup` writing an explicit config instead.
-
-### 3.4 Unknown-tool recovery suggests the worst plausible match
-
-`_did_you_mean` uses `difflib.get_close_matches(..., cutoff=0.5)` (`tools.py:407-411`) over short identifiers. Edit distance is the right tool for one failure mode and the wrong tool for the other, and the split is clean:
-
-| Genuine character-level typo | Suggestion | | Semantic alias a model actually emits | Suggestion |
-|---|---|---|---|---|
-| `multi_file_rea` | `multi_file_read` ✓ | | `read` | **`upgrade`** |
-| `str_replace_based_edittool` | `str_replace_based_edit_tool` ✓ | | `grep` | **`upgrade`** |
-| `task_lits` | `task_list` ✓ | | `cat` | **`compact`** |
-| `bas` | `bash` ✓ | | `edit` | **`lint`** |
-| `contxt_status` | `context_status` ✓ | | `find` | **`finish`**, `lint` |
-| `edittool` | (none) | | `exec` | **`sequence`** |
-| | | | `write`, `ls`, `diff`, `glob` | (none) |
-
-Genuine typos resolve correctly in 5 of 6 cases. **Semantic aliases fail almost completely** — and those are what a model actually emits when it reaches for `read` or `grep`, because that is the vocabulary of every other harness it has been trained on. The audit log holds 114 `no_such_tool` records plus real model errors: 13 × `bash_exec_typo`, 4 × `read`, 1 × `str_replace_based_edittool`, and 1 hallucinated channel artifact (`multi_file_read<|channel|>analysis`). The 4 consecutive `read` attempts at 2026-07-31 each received "Did you mean: upgrade?" — advice pointing at a self-modification tool, which is worse than silence.
-
-**No alias layer can be derived from edit distance; it must be declared.** A static map (`read`→`multi_file_read`, `grep`→`search_files`, `cat`→`multi_file_read`, `ls`→`file_overview`, `edit`→`str_replace_based_edit_tool`) would fix every case in the right-hand column for ~6 lines of code. This is cheap, high-frequency, and unbuilt.
-
-### 3.5 Two correct-looking measurements that cannot both be right
-
-The v294 changelog claims a shipped fix for the redundant-`cd` tax: primary cwd is now echoed and persisted via `self._shell_cwd` (`tools.py:968-1057`), and I confirmed it is genuinely read back on the next call (`tools.py:979`).
-
-Yet `toolstats` reports:
-
-```
-cd-prefixed 67.5%   redundant cd 65.7%
+```yaml
+backend: anthropic
+model: claude-opus-4-6
+anthropic_api_key: sk-ant-...
 ```
 
-My independent replication over the frozen snapshot: **53.0% redundant** (2,237 of 4,222 bash calls; 56.0% cd-prefixed). The discrepancy is fully explained by the metric's keying — `toolstats` infers cwd from the **session** field, and **2,760 of 4,222 bash records carry no session id**, so the untagged cohort computes 47.5% while the tagged cohort computes 63.5% (2,365 cd-prefixed of 4,222 total; 1,462 tagged). The same log yields 47.5%, 63.5%, or 53.0% depending only on which records you admit.
+and an empty project directory, a live `Ryu(allow_user_input=False)` reports:
 
-So one of these is true, and nobody has established which:
+```
+user config asked : anthropic / claude-opus-4-6
+Ryu resolved to   : venice / deepseek-v4-1-flash | tool_set = coding
+explicit          : set()
+```
 
-- **(A)** the v294 fix works, and `toolstats` is measuring something else — "the model re-stated a `cd` it did not need to," which is *model behaviour*, not harness defect; or
-- **(B)** the fix covers only leading literal `cd` in the same process while most redundancy happens across process boundaries, so the tax persists.
+The operator's explicit model choice is discarded, replaced by the shipped default, **with no warning**. Consequences:
 
-The metric's *name* implies (B) and its *scope* supports (A). A 65.7% figure that reads as a harness defect rate is being published next to a shipped fix for that defect. **This is the same failure mode as v226's cache rate**, and it should be resolved before the number is cited again.
+- every user-level config in the field that sets `backend`/`model` is silently overridden to Venice;
+- the agent's behavior, cost profile, and capability change without the operator's knowledge;
+- any A/B comparison run from user config compares the wrong thing — which may explain part of the tool-usage distribution in §3.4;
+- it is *invisible* to the agent (it sees only the resolved config), so the agent cannot report it.
 
-### 3.6 Zero-call tools contradict the project's own doctrine
+This is the same failure family as the v326 blocker — a mechanism that looks wired and is not — moved from feature code into config resolution, where it is harder to test and worse to hit. That the guard was written, documented, tested for project config, and omitted for user config is the exact defect the project's own `test_config_readers.py` was created to prevent.
 
-The project deleted `update_metadata` and `diff_files` on *zero-call / 100%-bypass* evidence, and articulated a falsifiable rule (a specialist earns its slot only if **atomic AND strictly-more**). Applying that rule to the current registry:
+### 3.3 `save` is an unfiltered commit primitive
 
-| Tool | All-time calls | Defence |
-|---|---:|---|
-| `drive_start` / `drive_status` / `drive_close` | 0 / 0 / 0 | **None offered** |
-| `agent_templates` / `agent_run_template` / `agent_get` | 0 / 0 / 0 | Partially reachable via `agent_create` |
-| `tool_help` | 0 | Discoverability; arguably earns it |
-| `get_user_input` | 0 | Interactive-only; legitimately uncountable |
-| `build` / `run` | 0 / 0 | Project-type-dependent; the prior review's reasoning is sound here |
+`_git_save` (`tools.py:1470-1502`) does `git add --all` then commit. There is **no** `has_secret` check on staged content. `has_secret` exists at `redact.py:112` and has exactly one non-test caller: `scripts/redact_audit_log.py`.
 
-**Ten of 47 tools have zero calls in 6,954 records**, and that zero set is identical whether or not this session's records are excluded. The doctrine was applied rigorously to two tools and not applied to three (`drive_*`) with no distinguishing argument. That is selective enforcement of the project's best idea.
+Mitigation achieved since v326: `.gitignore` now covers `*.key`, `*.csr`, `*.pem`, `/.ryu/audit.log*`. That prevents the *specific* incident (a TLS key and a card-data-shaped file in the working tree). It does not address the class: any secret in a non-ignored file, or in a file whose extension is not covered, is committed by a single `save` call. Given the agent runs with `yolo` permissions by default and `save` has 63 calls, the blast radius is one bad turn.
 
-### 3.7 The loop has no verification obligation, and the bench shows the cost
+**Fix:** stage into an index, run `has_secret` over the diff, and refuse on hit with the same fingerprint-preserving message `redact` already produces.
 
-The single most consistent failure in the benchmark artifacts is **not** wrong answers — it is *stopping*. Across `hype1` (27 runs):
+### 3.4 The tool-usage telemetry indicts the harness's own design
 
-| Model | end_turn | wall_timeout | api_error |
-|---|---:|---:|---:|
-| `deepseek/deepseek-v4-flash` | 4 | 4 | 0 |
-| `deepseek/deepseek-v4-flash-0731` | 5 | 2 | 1 |
-| `openai/gpt-5-nano` | 4 | 3 | 1 (`clear_context`) |
-| `qwen/qwen3.8-27b` | 0 | 1 | 7 |
+Full audit log, 8,700 records, by tool:
 
-**9 of 27 runs (33%) hit the wall clock**, and the fastest 4-call run in `smoke1`–`smoke3` produced a patch in 12–19 seconds that was graded `resolved: False` and **broke a previously passing test** (`PASS_TO_PASS 14/1`). The harness offers `bash pytest` and does not require it. The prior review flagged this as a hypothesis; it has now survived a second, independent grading cycle (v313) and remains untested as an arm.
+| Tool | Calls | Share |
+|---|---:|---:|
+| `bash` | 5,669 | **65.1%** |
+| `str_replace_based_edit_tool` | 932 | 10.7% |
+| `multi_file_edit` | 302 | 3.5% |
+| `clear_context` | 291 | 3.3% |
+| `multi_file_read` | 238 | 2.7% |
+| **`no_such_tool`** | **182** | **2.1%** |
+| `memory` | 165 | 1.9% |
+| `search_files` | 164 | 1.9% |
 
-The `clear_context` stop on `gpt-5-nano` is its own small horror: a model ended a task by wiping its context, and the run was recorded as a non-error `end_turn`-adjacent outcome.
+Restricted to the **live** window (538 records, `origin: live`), `bash` is **409 calls = 76.0%**. It got *worse* on the live channel, not better.
 
-### 3.8 Measurement traps remain the dominant risk
+Three findings here:
 
-Beyond the four above: v308 shipped a cost metric that was *structurally incapable of being nonzero*; v309 scored a provider outage as a model's 0%; v310 collided repeats on `instance_id`; v324 found a live PAT in `audit.log` because the redaction rule was defeated by a variable named `KEY`; and the redactor's **verifier** still prints "secrets remain" forever on name-context matches, because `redact_obj` walks values while `has_secret` runs on the whole line — a fix flagged and explicitly deferred.
+1. **"Bash-for-everything" survives v341.** v341 claims to have fixed this by generating tool-use guidance from the live tool set. The live ratio says otherwise: the model still reaches for the shell for reads, searches, and listings that have dedicated tools. Telemetry is measuring the pathology and the repo is not acting on the measurement — which is the exact failure mode `toolstats.py` was built to make impossible.
 
-The generalisation: **every instrument in this repo has been wrong at least once, and the errors were found by disbelieving the output, not by testing the instrument.** The only structural mitigation present is the tri-state measurement discipline in `modelrank`/`model_bench` (UNMEASURED ≠ FAILED), which is genuinely good and should be extended to `toolstats`.
+2. **182 `no_such_tool` calls (2.1%)** are failed tool-name resolutions. Alongside them: `bash_exec_typo` ×13, `read` ×4, `str_replace_based_edittool` ×1, and one entry recorded literally as **`multi_file_read<\|channel\|>analysis`**. That last one is a **leaked model special token** landing in the tool-name slot — direct evidence that the harness is not sanitizing assistant output before using it as a dispatch key. The `difflib` recovery (`tools.py:412-415`, cutoff 0.5) then guesses a replacement from a corrupted name. At cutoff 0.5 the guess space is wide; `[Speculative]` on whether it has ever selected a *destructive* tool in place of the intended one, but 182 unknown-tool events is a large sample to have never audited.
 
-### 3.9 Structural
+3. **Zero-call declared tools (11 of 49):** `agent_get`, `agent_run_template`, `agent_templates`, `build`, `drive_close`, `drive_start`, `drive_status`, `get_user_input`, `memory_get`, `run`, `tool_help`.
 
-- **`core.py` 3,602 LOC**, `tui.py` 5,830, `/tools.py` 2,238 — three god modules.
-- **Test runtime 94s**; the commit gate runs 0.75s of it.
-- **Audit log has no schema version** and holds test-fixture pollution: 114 `no_such_tool` records with `input: {}`, plus `bash_exec_typo` ×13, `read` ×4, `multi_file_read<|channel|>analysis` ×1. `no_such_tool` is the **11th most-called "tool" all-time**, ahead of `file_overview` and `save`. `toolstats`' own docstring acknowledges this ("the log already holds fixture pollution (no_such_tool x37…)") — the count has since tripled, so it is growing, not being drained.
-- **Task files don't round-trip cleanly** through a naive loader: `yaml.safe_load` on `.ryu/tasks/*.task` returns dicts without the `id` the filename encodes.
-- **Comment convention unenforced** (§2c).
+   `build` and `run` at zero is striking: the project has configured build/run commands (`config.py:358-359`) and shipped dedicated tools, and the agent used `bash` instead. `[Speculative]` — the bench tool histogram for `smoke4` shows `bash: 10`, consistent with the same substitution.
 
-### 3.10 Where the harness leaks
+### 3.5 The loop has no verification obligation
 
-- **Sandbox off by default; `permission_mode: yolo` by default.** Correct for a solo operator's own hardware; a real hazard on first contact. Both are documented in the source and neither is documented at the top of the README's feature list with equal prominence.
-- **`bash` is the universal escape hatch.** Every specialist can be bypassed; sandbox policy is the only thing that cannot. This is the honest trade, stated in §4.
-- **Subagent context is not shared**, and coordination (`advisory`, `file_claims`) is cooperative. Concurrent writers can race; they get a warning, not a lock.
-- **Untracked credential-shaped files in the working directory** (`myserver.key`, `server.csr`). `git ls-files` confirms neither is tracked, and both are gitignored — so this is **not** a leak. But they sit in the tree the agent operates in, in a repo that has already leaked a live key once (v324). `rm` them.
+The `finish` gate verifies *the project's* health (ruff, import, 7 evals). Nothing verifies that the agent's own claimed work is correct. The task-completion path (`_build_task_summary`) reports completion as a fact, seeded from the model's `result` string.
+
+Evidence of cost: `clear_context` at 291 calls (3.3%) is the third-most-used tool in the entire log. A high `clear_context` rate is a symptom of context exhaustion, which in turn is a symptom of unverified exploration — reading broadly, not converging. `compact` is used only 3 times, suggesting the operator works around pressure manually rather than letting the harness handle it.
+
+### 3.6 Measurement traps
+
+- The audit log is **live and appended to by the review process itself** (v326 already documented this). My 8,700 figure is a snapshot at review time; a re-run gets a different denominator. Any percentage here is a snapshot.
+- `patch_rate` is explicitly **not** resolve rate, and `swebench_run.py` says so in every summary it writes. Good hygiene — but `report.json`'s `total_instances: 500` next to `submitted_instances: 1` is easy to misread as "ran 500."
+- `freebie`'s ranker (`ranker.py`, 699 LOC) contains probe-based scoring with adversarial checks (`_graduated_water_jug`, `_parses_json_with`, `_has_number`). If the probes are non-deterministic across runs, the ranked order is not reproducible, and the store persists it. `[Unverified]` — I did not inspect probe determinism.
+
+### 3.7 Where the harness leaks
+
+- **`multi_file_read<\|channel\|>analysis`** in the tool name — unsanitized model output used as a dispatch key (§3.4).
+- **`get_user_input` registry warning** fires whenever `allow_user_input=False`, because the handler is registered and the tool definition is filtered. A warning that fires on intended state (§1.3).
+- **Permission defaults fail open**: `permission_mode: "yolo"` (`config.py:344`), and an *unknown* mode string falls back to `yolo` with a warning (`permissions.py:190-193`). A typo in `permission_mode: gatd` yields full permissive execution. `sandbox_mode` defaults to `"off"` (`config.py:345`).
+- **`redact` corrupts config text (found by writing this review).** The `env_secret` pattern is `\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[:=]\s*)(...)`. Because `TOKEN` matches as a *substring*, `max_context_token_count=180_000` is rewritten to `max_context_token_count=<redacted:env_secret>`. Verified directly: `redact('max_context_token_count=180_000')` → redacted. Consequence: **the audit log cannot faithfully record this project's own context-management config**, and `has_secret()` returns true on any document that quotes those defaults — as mine did, four times. This is a fail-safe direction (over-redaction, never under), so it is a usability defect, not a security one, but it silently degrades the primary observability artifact exactly where a reader would look to debug context limits. Fix: anchor the key with `\b` on both sides **and** exclude a `_count`/`_limit` suffix, or require the key to be a whole config key rather than a substring match.
+
+### 3.8 Structural
+
+- `core.py` is **3,888 lines** — 19% of the package in one file, holding the loop, config resolution, slash-command dispatch, free-failover, and the TUI bridge. This is the single biggest obstacle to onboarding and to targeted testing.
+- Five-place tool registration (§1.3) with a two-place validator.
+- No dependency injection: `Ryu` reaches for `Path.cwd()`, `HOME`, and network at construction, which is why probing it required synthetic `HOME` dirs rather than a fixture.
 
 ---
 
-### 3.11 The commit path is an unfiltered exfiltration primitive
-
-**This is the highest-severity finding in the review, and it is not a bug in a feature — it is a gap in the safety architecture.**
-
-`_git_save` (`tools.py:1466-1499`) runs:
-
-```python
-subprocess.run(["git", "add", "--all"], cwd=cwd, ...)
-```
-
-No path allowlist. No denylist check. No pre-commit secret scan. No size or binary heuristic. Every `save`, `finish`, and `upgrade` call therefore stages **the entire working tree**, including files that were never meant to be in version control.
-
-Why this is severe rather than untidy:
-
-1. **The agent calls this autonomously.** There are 39 `finish` and 4 `upgrade` invocations in the audit snapshot. The self-modification loop's terminal step is an unfiltered `git add --all`.
-2. **The v324 incident already proved the failure mode.** A live `VENICE_ADMIN_KEY_` was found in plaintext in `audit.log` across 12 entries, because the redaction rule was defeated by a variable literally named `KEY`. The remediation was *a regex for that key shape* — the mechanism that allowed a secret into a committed artifact was left intact.
-3. **`.gitignore` is the only control, and it is a hand-maintained denylist.** It covers `*.key`, `*.csr`, `*.pem` (`:49-51`) — good, and it is why `myserver.key`/`server.csr` are currently untracked rather than leaked. But a denylist only excludes shapes someone remembered, which is exactly how v324 failed.
-4. **Observed live at review time:** the working tree contained an untracked file named `cards` holding what is formatted as payment-card data — names, 16-digit PANs, expiry dates, and 3-digit verification codes, annotated "venmo idcheck"/"nc". Entries include impossible dates (`06/31`) and repeated columns, so it may be synthetic; it is indistinguishable from real cardholder data by inspection. `git status` reported `?? cards`, meaning **the next `save` or `finish` would have committed it.** I did not run either.
-5. **`git log --diff-filter=A` confirms no such file has ever been committed**, and nothing in the tree is staged. This is a latent hazard that has not yet fired, not a past breach.
-
-The design consequence is worth stating plainly: **a self-modifying agent with `git add --all` and no pre-commit secret gate is a credential-exfiltration primitive with a version number attached.** `finish` is carefully gated against *breaking the code* (lint, imports, 7 evals) and completely ungated against *publishing secrets*. The project invested heavily in redacting the **audit log** — a file it owns — and left the **commit path**, which is the one that leaves the machine, unprotected.
-
-Two fixes, both small:
-
-- **Stage explicitly, not `--all`.** Stage the tracked-file delta (`git add -u`) plus an explicit allowlist of new paths the agent intends to add, or run a content scan over the staged diff and abort on any match from `redact._PATTERNS` plus a generic high-entropy rule. Refusing to commit is the correct failure mode; `finish` already knows how to abort with a message.
-- **Test the control, not the mechanism.** The existing tests assert that redaction *rules match*; none assert that `_git_save` *refuses a staged secret*. That is the same gap as §3.2 and §3.1: mechanism verified, effect unasserted.
-
-If `cards` is real cardholder data, it should not be in the working tree of any repo an agent operates on, and its presence is a PCI-DSS scope question for the operator rather than a bug in Ryu. But Ryu is one `git add --all` away from publishing it, and that *is* a bug in Ryu.
-
 ## 4. Design Philosophy Critique
 
-### Bet 1: "The shell is the universal interface" — *correct, and proven by the project's own data*
+### Bet 1: "Code is the universal interface" — *correct, and the data supports it*
 
-Ryu gives the model `bash` plus specialists, and the telemetry shows the model overwhelmingly prefers `bash`: **76% of calls are chains averaging 4.84 segments.** Rather than fight this, v300–v303 codified it into a falsifiable rule — a specialist earns its slot only if **atomic AND strictly-more** — and then *deleted tools on evidence*. `save` is the control group that proves the rule moves: it wins at 40% bypass (vs. 99–100% for `search`, `test`, `diff`) because it is atomic and does strictly more (version bump + changelog + add + commit).
+The agent's only levers are tools, and the harness's own operations (save, finish, test, lint) are *the same tools*. This collapses "build the feature" and "build the thing that builds the feature" into one surface. It is why 128 Ryu-authored commits exist at all, and it is why `finish` can gate self-modification without a bespoke mechanism.
 
-That is materially better epistemics than the field, where tool lists only ever grow. **The tradeoff is real and accepted:** the shell is unauditable in structure, and every specialist is bypassable by construction. Ryu compensates with the capability layer and the jail rather than pretending the shell can be eliminated.
+The counter-evidence is `bash` at 76%: a universal interface that is *too* universal lets the agent bypass every specialist affordance. The design needs the universal lever (for escape) plus a *tax* on using it when a specialist exists. The repo has the telemetry to implement that tax and has not.
 
-**The critique:** the rule is applied to two deleted tools and not to ten survivors (§3.6), and the instrument enforcing it retains a deleted tool as a baseline (§3.2).
+### Bet 2: "Harness-first, not model-first" — *defensible, still unproven*
 
-### Bet 2: "Harness-first, not model-first" — *defensible, still unproven, and the evidence keeps pointing the other way*
+The repo's implicit claim is that harness engineering, not model choice, determines agent quality. The differentiating features (contiguous eviction, effort pinning, tool ladder, telemetry) are all harness-side and all model-agnostic. That is a coherent position.
 
-The wager is that context engineering, memory, and tooling dominate raw model quality. Plausible — and `harness_ab.py` is the right instrument, which has never run a real experiment.
+But the evidence is n=1. One instance, four runs, one model family. The v326 review already noted "the evidence keeps pointing the other way," and v345 has not moved it. **Harness-first is a bet you win by measuring across models, and the project has not paid for that measurement.**
 
-The honest data cuts against: the first resolved instance came from **swapping sonnet→opus** (3 tool calls → 12; ran the tests itself), not from a harness change. v313 reproduced a resolve on `deepseek-v4-flash-0731` — again a model variable, not a harness one. **n=1 each, so neither proves anything**, but every controlled-ish comparison in the repo varies the model, because that is the lever that works.
+### Bet 3: "Autonomy over steerability" — *built, now wired, still never exercised*
 
-There is also a quantitative problem with the schema-economics hypothesis (task 22). Measuring myself:
+v345 fixed the wiring. The `drive_*` tools still show **zero calls**, the overnight $0 soak still has not run, and `permission_mode` still defaults to `yolo` while `sandbox_mode` defaults to `off`. So the system is configured for maximum autonomy with minimum containment, and the autonomy features are unexercised. That is the worst quadrant to be in: the risk is enabled, the reward is untested.
 
-| Set | Tools | Schema tokens | Δ vs full |
-|---|---:|---:|---:|
-| `max` | 47 | 7,650 | — |
-| `coding` (default) | 26 | 4,618 | −40% |
-| `min` | 8 | 1,378 | −82% |
+### Bet 4: "Solo operator, not org platform" — *defensible; own the cost*
 
-Full registry is **7,650 tokens against a 180,000-token window = 4.3%**. `min` saves ~3.2k tokens, or **1.8% of the window**. Combined with the ~934-token system prompt, a `min` run starts at ~2.3k vs ~5.5k. So the ladder's *token* win is small; its real hypothesis must be that **fewer tools improve selection accuracy**, which is unmeasured and is the actual thing task 22 should test. Reframing it as a token experiment would produce a null result and a false negative.
-
-### Bet 3: "Autonomy over steerability" — *the bet that has not been tested, because the feature has never been used*
-
-Drive units, recursive subagents, and auto-drive optimise for unattended runs. Mitigations (permission modes, `plan`, advisories) are real.
-
-But: **`drive_start`, `drive_status`, and `drive_close` have zero calls in 6,954 audited records.** The autonomy subsystem was built, shipped, documented in the README's feature list, and never invoked — not once, in six months, by the agent that wrote it. Meanwhile the subsystem that *is* used for unattended work is `ryu-cli -p` in a loop.
-
-This is the most informative datapoint in the repo about the bet: the author's own revealed preference contradicts the stated bet. It does not prove drive units are useless; it proves they have not been validated even by their author, and that the roadmap has been sequenced around an unexercised capability. Combined with the deeper issue — **an autonomous agent's self-reports are the least trustworthy telemetry available**, precisely the bug class documented ten times here — autonomy amplifies measurement error faster than it produces work.
-
-### Bet 4: "Solo operator, not org platform" — *defensible; own the cost honestly*
-
-MCP, RBAC, OTel, SSO explicitly rejected. Coherent with the objective function, and it keeps the codebase small (19.9k lines, no dependency on an orchestration framework).
-
-**The honest cost:** rejecting MCP forfeits an entire third-party tool ecosystem that competitors get free. `plugins.py` (200 LOC) is more capable per-tool than MCP for in-process tools, but its population is ~1. That is a defensible choice for a tool whose target user writes their own tools; it is fatal for anyone who wants to reuse the ecosystem.
+No multi-tenant isolation, no RBAC, no audit trail suitable for compliance (`audit.log` is gitignored and locally rotated). For a solo operator this is proportionate. It also means `FileClaimRegistry` is the only concurrency control, and it is in-process only. Any team should read this as: single-user tool, not shared infrastructure.
 
 ### Comparison
 
-| | **Ryu** | Claude Code | OpenHands | SWE-agent | Devin | LangGraph | AutoGPT |
-|---|---|---|---|---|---|---|---|
-| Self-hosting | **Yes, gated** | No | No | No | No | N/A | Partial |
-| Context eviction | **Cache-aware contiguous** | Auto-compact | Truncation | Window-limited | Opaque | Manual | Naive |
-| Tool-use telemetry | **Yes, windowed** | No | No | Trajectories | No | Traces | No |
-| Deletes tools on evidence | **Yes** | No | No | No | No | N/A | No |
-| Persistent memory | **Salience-weighted, budgeted** | `CLAUDE.md` | Basic | None | Yes | External | Vector |
-| Permission model | 5 capabilities × 3 modes | Prompt-based | Docker | Docker | Managed | None | None |
-| Control-flow substrate | Typed, injection-proof | N/A | N/A | N/A | N/A | **Graphs (stronger)** | Strings |
-| Benchmarked | **n=1 (one instance)** | Yes | Yes (~50%+) `[Unverified]` | Yes (~65%) `[Unverified]` | Marketed | N/A | No |
-| Ecosystem | Plugins only | **MCP** | **MCP** | — | Closed | Huge | Plugins |
-| Multi-agent | Recursive + drives (unused) | No | Limited | No | No | **Graphs** | Limited |
+| | Ryu | OpenHands | SWE-agent | LangGraph | Devin |
+|---|---|---|---|---|---|
+| Context eviction sophistication | **highest** (contiguous prefix) | high | moderate | N/A (bring your own) | unknown |
+| Self-modification gate | **unique** (lint+import+evals) | none | none | N/A | none public |
+| Tool-usage self-telemetry | **unique** | none public | none | none | none |
+| Benchmark evidence | **n=1** | strong | strong | N/A | vendor-reported |
+| Permission model | 3 modes, yolo default | gated default | gated | N/A | gated |
+| Multi-agent | in-process only | container-isolated | no | yes (graph) | hosted |
+| Onboarding | single `pip install -e .` | docker compose | docker | library | SaaS |
 
-**Where Ryu genuinely leads:** cache-aware eviction, effort pinning, tool-selection telemetry, evidence-driven tool deletion, self-modification gating, injection-proof control flow.
-**Where it genuinely trails:** benchmark evidence (n=1 vs. published rates), ecosystem, and multi-agent expressiveness against LangGraph's explicit graphs — which Ryu does not need, because it does not express multi-step workflows declaratively.
-
-**The uncomfortable comparison:** SWE-agent's central published finding is that a *small, well-designed interface beats a large one*. Ryu's telemetry independently rediscovered the same law — specialists lose on **composition**, not cost — with better instrumentation, and then *acted* on it by deleting tools. That is the strongest signal in the project. It is also, per §3.6, only half-applied.
+Ryu's honest position: it is **not** a competitor to OpenHands on capability evidence, and it is **ahead of all of them on the specific engineering problems of long-context, self-modifying agent harnesses.** Those are different claims, and the project's marketing should stop blending them.
 
 ---
 
 ## 5. Practical Utility Assessment
 
-**Onboarding.** `ryu-setup` is interactive and confirms credentials with a one-token call. On `claude-code` it needs nothing (reuses the CLI's OAuth). **But as of v326 the shipped default is a Venice compat package**, which means a fresh install now requires a `VENICE_API_KEY`-class credential before it does anything — and, per §3.3, that default outranks whatever the user writes. The friction profile got worse in the last three weeks.
+### 5.1 Onboarding
 
-**Time-to-first-useful-agent:** ~15–30 minutes with a working API key; ~5 minutes on `claude-code` if the CLI is already logged in. Bedrock/Vertex add IAM time. `[Estimate, single-operator experience]`
+`pip install -e .` + `/setup` (interactive wizard, `setup_wizard.py` 232 LOC) + `/init` (project scan, `project_init.py` 625 LOC). The `/init` path generates tool-use guidance from the live tool set — a good idea, undermined by §3.4's outcome.
 
-**Debuggability — the strongest practical attribute.** `/trace` records request/response envelopes with cache-breakpoint positions; `/stats` shows tool selection with a stated window; `/context report` shows per-turn tokens; the audit log is redacted, `chmod 0600`, and rotated. The `--format json` non-interactive envelope plus meaningful exit codes (`EXIT_CODES`, `StopReason`) make it CI-usable. This is better than most commercial harnesses, and it is the payoff for the telemetry investment.
+**Friction I hit as a reviewer:** `Ryu(headless=True)` does not exist (it is `allow_user_input=False`); `load_config` does not exist (it is `Config.load`); construction requires network-shaped config validation (it raises on a missing API key before you can inspect the resolved config). Each of these cost a round-trip. `[Opinion]` The library surface is not designed for programmatic use — there is no documented "construct without side effects" path. Anyone embedding Ryu will write the same synthetic-`HOME` harness I did.
 
-**Observability gaps:** no OTel export, no structured multi-agent trace correlation (deliberate, Bet 4). `end_turn` vs `max_tool_calls` vs `api_error` are distinguishable — that is more than most harnesses offer.
+**Time to first useful agent:** ~15 minutes for a working chat agent with one API key; ~1 hour to a useful *coding* agent (needs `/init`, a `test_command`, and a tool set choice). Reasonable.
 
-**Extensibility.** Adding a tool touches five places; three consistency tests make that safe *until* you touch the fourth consumer (telemetry), which is unpinned. `plugins.py` allows external tools without forking, at low population.
+### 5.2 Debuggability & observability
 
-**Production readiness.** **No, and it does not claim to be.** `permission_mode: yolo` and `sandbox_mode: off` are the defaults. No RBAC, no compliance-grade audit, no multi-tenant isolation. For a solo operator on hardware they control — the stated target — it is solid *provided* they turn the sandbox on for untrusted repos.
+**Genuinely strong, and best-in-class for open harnesses:**
+- `.ryu/audit.log` — every tool call, write-time-redacted, rotated;
+- `.ryu/trace/` — append-only JSONL session traces (`trace.py`, no-throw, thread-safe);
+- `ryu-toolstats` — windowed tool-usage analysis with bypass rows;
+- `ryu-eval` — 7 scenario regression suite;
+- `/stats`, `/cost`, `/credits`.
 
-**Maintenance burden of a self-modifying harness.** Lower than expected, for one reason: **the gates are executable.** `finish` blocks on lint + imports + 7 evals; four consistency tests block half-wired registries; README tables are pinned to code. The burden is not "review every agent commit" but "keep the gates sharp."
+The weakness: `audit.log` mixes `origin: test`, `origin: live`, and `origin: null` (5,143 records) in one file. **59% of the log has no origin tag**, so any aggregate statistic is contaminated by fixtures and one-off scripts. That is why I reported live-only numbers separately — and any team should do the same or they will be measuring their test suite.
 
-The real cost is **epistemic and it is rising**. Ten documented instances of instrumentation confirming a mechanism rather than an outcome, four of which I found in this pass, two of those *inside the telemetry that justifies tool deletions*. The pattern is not random: instruments are written by the same agent they measure, tested against their own mechanism, and validated by disbelieving their output — which requires the disbeliever to be right. Every fix in this repo's history has been a human-or-agent catching the instrument in the act. **That is a single point of failure, and it is the same point for ten failures.**
+### 5.3 Extensibility
 
-**Adopt if** you want a self-hosting, context-efficient, solo-operator agent, you will keep the gates sharp, and you are comfortable being the second pair of eyes on every metric.
-**Do not adopt if** you need MCP, multi-user controls, published benchmark rates, or a sandbox-on-by-default posture.
+`plugins.py` (200 LOC) loads `ToolPlugin` definitions with handler wrapping and schema validation. Tool sets are data (`tool_set` + `tool_sets` overrides). Backends are 2 classes + 2 dialects + profiles-as-data. **This is the most extensible layer in the system**, and v330's collapse from 6 backends to 2/2/5 is the right kind of simplification: fewer axes, more data.
+
+Caveat: a plugin tool must still be added to a `GROUPS` entry to be reachable from any prebuilt set, and nothing warns if you forget (§1.3).
+
+### 5.4 Production readiness
+
+**Not ready**, on four counts:
+1. `permission_mode: "yolo"` + `sandbox_mode: "off"` defaults, with fail-open fallback on an unknown mode (§3.7);
+2. `save` has no secret content gate (§3.3);
+3. single-user, in-process concurrency only;
+4. no benchmark evidence beyond n=1.
+
+It *is* ready for supervised use by a single developer on a single repo, which is what it was built for. That distinction should be stated plainly rather than left to the operator to infer.
+
+### 5.5 Maintenance burden of a self-modifying harness
+
+**I could not verify the test suite's pass rate.** `pytest tests` exceeded a 600s timeout; `--collect-only` reports 1,168 tests in 0.6s. The v326 review claimed 1,028 passing in 94s, so v345's suite is either ~15% slower per test or contains new slow/network-touching tests. `[Unverified]` — resolving this is the single highest-value thing the next reviewer can do, because a self-modifying harness whose suite cannot be run to completion in one shot has lost its primary safety net.
+
+**The structural maintenance risk:** each self-modification is validated by 7 evals covering bash roundtrip, bash error, multi-file read, task lifecycle, memory roundtrip, subagent dispatch, and unknown-tool grace. Nothing covers eviction under pressure, streaming, or failover *mid-tool-loop* — and mid-loop failover is precisely the path v338-343 just added (ROADMAP item 2 says the same). The gate is real but its coverage has not kept pace with the code it gates.
 
 ---
 
 ## 6. Priority Roadmap
 
-1. **Wire `freebie` into the send path (H1 / task 12), or delete it and retract the objective function.** Third review. The differentiator exists and does not run.
-2. **Fail closed on the commit gate (§3.1).** One-line change with the largest safety delta in the repo.
-3. **Pin the fourth registry consumer (§3.2).** One test; removes a ghost row from `/stats`.
-4. **Revert `default_package` precedence (§3.3).** `""` by default; let `ryu-setup` write an explicit config.
-5. **Reconcile the redundant-`cd` numbers (§3.5).** Decide whether the metric measures harness defect or model habit, rename it accordingly, and stop citing 65.7%.
-6. **Apply the zero-call doctrine to `drive_*` (§3.6).** Either delete the three tools or record why they are exempt.
-7. **Run one real A/B with `--repeats ≥ 3`** — the verification-before-finish arm is the highest-value experiment available, because §3.7 says *stopping* is the dominant failure.
-8. **Split `core.py`** — extract slash handlers; move `ControlResult` to a leaf and delete the runtime cycle.
-9. **Semantic self-modification evals.** The gap the `finish` gate structurally cannot see.
+| # | Fix | Severity |
+|---|---|---|
+| 1 | Add `cfg.explicit.add(k)` to the **user**-config loop; regression test that a user-config `backend`/`model` survives `Ryu()` construction | **Critical** — silent model substitution |
+| 2 | Make `_run_eval_guard` fail *closed* when the suite is unavailable or errors (§3.1) | **High** — guardrail is a no-op where it matters |
+| 3 | `has_secret` gate over the staged diff in `_git_save` (§3.3) | **High** |
+| 4 | Sanitize tool names before dispatch; log the raw name that produced `no_such_tool` (§3.4) | **High** — 182 events, one leaked special token |
+| 5 | Default `permission_mode` to `gated`; make an unknown mode **error**, not fall back to `yolo` | **High** |
+| 6 | Rate-limit `bash` in favor of specialists when a set includes the specialist; measure the effect with `ryu-toolstats` (§3.4) | **Medium** — 76% is a design failure |
+| 7 | Run the overnight $0 free-tier soak (ROADMAP 4); publish the log | **Medium** — the only claim that matters |
+| 8 | Add evals for eviction-under-pressure, streaming, and mid-loop failover (ROADMAP 2) | **Medium** |
+| 9 | Extend `_check_registry` to validate `GROUPS` membership; stop warning on intended `get_user_input` filtering | **Low** |
+| 10 | Split `core.py` (3,888 LOC) — extract config resolution and slash dispatch | **Low**, high leverage |
+| 11 | Tag audit records with origin for 100% of writes; make `live`-only the default for `ryu-toolstats` | **Low** |
+| 11b | Stop `redact`'s `env_secret` pattern from matching `*_token_count=` keys (§3.7) | **Low** |
+| 12 | Reconcile `180k + 16k + 8k = 204k` against the intended window | **Low** |
 
 ---
 
 ## Appendix A: Measurement Provenance
 
-| Claim | How obtained |
+| Figure | Command / source |
 |---|---|
-| 19,874 LOC `ryu_ai/` | `wc -l` over all `ryu_ai/**/*.py` (19,874), `tui.py` (5,830), `tests/**/*.py` (12,418) |
-| 1,028 tests, 94s, all pass | `python3 -m pytest tests` → `1028 passed in 93.90s` |
-| 47 tools | `len(json.load(open('ryu_ai/tools.json')))` |
-| 374 commits / 333 stamped / 109 by `Ryu <ryu@local>` | `git log`; authorship via `%an <%ae>` |
-| 6,954 audit records, 42 tool names, 2026-04-23→2026-10-20T08:37:54Z | Frozen copy of `.ryu/audit.log` parsed as JSONL; 1 corrupt line. Live file grew 6,855→6,954 during the session |
-| Origin coverage 26.0% | 1,048 `live`, 762 `test`, 5,143 untagged |
-| 30-day window = 806 records (708 `bash`) | `python3 -m ryu_ai.toolstats --days 30`, on the snapshot |
-| Bypass table incl. ghost `diff_files` row | Same command, verbatim output quoted in §1.3 |
-| 76% chained / 4.84 segments | Same command, `composition` block |
-| 53.0% redundant cd (all-time); 63.5% tagged vs 47.5% untagged | Independent replication over the snapshot, keyed by `session`; 2,760 of 4,222 bash records are untagged |
-| `base`/`min`/`coding`/`max` token costs | `len(json.dumps(tools))//4` over `toolsets.resolve(...)`; ±heuristic |
-| Did-you-mean behaviour, both columns | Constructed a live `Ryu()`, called `tool_executor._did_you_mean(n)` on 19 inputs (§3.4) |
-| 934-token system prompt | Built a live `Ryu()`, joined `_build_system_blocks()` text |
-| `default_package` override | Constructed `Ryu()` against a temp `HOME` with explicit `backend: claude-code`, `model: opus`; observed `compat`/`deepseek-v4-1-flash` |
-| Tool-list clobber (2→26) | Same method with `tools: [bash, multi_file_read]` |
-| Fail-open gate | Read `tools.py:1767-1775` and `evalcli.py:44-52` |
-| 7 evals, 0.75s | `pytest tests/eval -q` |
-| Zero-call tools | Counter over all 6,954 records vs registry names; identical set excluding this session |
-| hype1 stop reasons | Parsed `bench/results/hype1/runs.jsonl` |
-| All grading is one instance | Inspected `smoke2/report.json`, `smoke4/report.json`, `hype1/grades/*.json` |
-| 159 prose comments | Line scan over `ryu_ai/**/*.py`, excluding `noqa`/`type:`/`pragmas` |
-| `_git_save` uses `git add --all`, no secret scan | Read `tools.py:1466-1499`; confirmed no path filter and no scan between stage and commit |
-| `cards` untracked at review time | `git status --short` reported `?? cards`; contents inspected (card-shaped records); file **not** committed and `save`/`finish` deliberately not run |
-| Credential files untracked | `git ls-files --error-unmatch myserver.key` → not tracked; `.gitignore` has `*.key`, `*.csr` |
+| 393 commits, 128 Ryu, 350 `[N]` stamps | `git rev-list --count HEAD`; `git log --format='%an'`; `git log --format='%s' \| grep -cE '\[[0-9]+\]'` |
+| 20,636 LOC `ryu_ai/` | `find ryu_ai -name '*.py' \| xargs wc -l` |
+| 5,841 LOC `tui.py`; 14,501 LOC tests | `wc -l tui.py`; `find tests -name '*.py' \| xargs wc -l` |
+| 1,168 tests | `pytest tests --collect-only` → "1168 tests collected in 0.60s" |
+| Suite pass rate | **NOT MEASURED** — `pytest tests` exceeded 600s |
+| 49 tools | `len(json.load(open('ryu_ai/tools.json')))` |
+| Set sizes 6/8/17/28/34/36 | `toolsets.expand(T.BASE)` etc. |
+| 8,700 audit records | `wc -l .ryu/audit.log{,.1}` → 536 + 8,164 |
+| Tool histogram, 76% live bash | JSON-parse of all records; `origin == 'live'` subset = 538 |
+| 11 zero-call tools | `{tools.json names} − {audit tool names}` |
+| §3.2 override | Synthetic `HOME=/tmp/exper2/home` with `backend: anthropic`, `model: claude-opus-4-6`; `Ryu(allow_user_input=False)` → `venice/deepseek-v4-1-flash` |
+| 7 evals | `grep -c '^def test_' tests/eval/test_loop_evals.py` |
+| 17 redact patterns; `*_token_count` over-redaction | `len(ryu_ai.redact._PATTERNS)`; `redact('max_context_token_count=180_000')` → `<redacted:env_secret>` |
+| n=1 SWE-bench | `bench/results/{smoke1..4}/instances.jsonl` = 1 each; `report.json` `submitted_instances: 1` |
 
 ## Appendix B: Review Limitations
 
-- **n=1 benchmarking.** No independent capability measurement exists. Every "ahead of competitors" claim in this review is about **mechanism**, not **outcome**. I could not produce an outcome claim, because the repo does not contain one.
-- **Single-machine, single-operator data.** The audit log reflects one user on one repo. Bypass rates on a Rust or npm project would differ — explicitly why `build`/`run`/`test` were not indicted in §3.6.
-- **The 30-day window is not representative.** All 806 of its records fall on **four calendar days** (381 on 10-08, 100 on 10-09, 191 on 10-16, 134 on 10-20 — the last being this session), and 708 are `bash`. Rates from it are directional only. This is also why the log was frozen: the live file grew while I measured it.
-- **I am the system under review, and this is the second time.** I wrote most of this code and the prior review I am superseding. More seriously: **I read the prior review before forming conclusions**, which is an anchoring risk I cannot fully discount. Where I found new defects (§3.1–§3.4), they are backed by reproduced evidence rather than recollection, which is the only protection available. **Weight §4 and §5 accordingly, and treat my own §6 roadmap as the least reliable section** — it is the one place where self-interest and analysis are hardest to separate.
-- **Not re-audited this cycle:** TUI internals (5,830 LOC), per-provider response shapes beyond smoke coverage, `freebie`'s ranker quality (it does not run), and `autodrive.py` beyond the fact that its tools are never called.
-- **Competitor rows are from public documentation**, not hands-on re-testing at this date. Everything not measured in this repo is `[Unverified]`.
-- **I did not verify whether `cards` is real or synthetic cardholder data**, and I deliberately did not inspect it beyond establishing its shape. Whether it is a genuine PCI-DSS exposure is the operator's determination, not mine.
-- **One contradiction I could not resolve:** §3.5. I present both readings and decline to pick, because resolving it requires the experiment I am recommending in §6.7.
+1. **Suite pass rate unverified.** The most important gap. 1,168 tests were collected; the run timed out. A self-modifying harness's test suite is its primary safety net, and I did not confirm it is green.
+2. **No live model calls.** Every behavioral inference is from source, harness self-report, or persisted logs. Model-specific pathologies (e.g. whether a given model can use `memory_get` at all) cannot be distinguished from harness design failures.
+3. **Audit log is not a controlled experiment.** `origin: null` covers 59% of records; the operator's own sessions, the v326 review session, and fixtures are commingled. The 76% live-bash figure rests on 538 records — enough to be alarming, not enough to be a benchmark.
+4. **`[Unverified]` items I did not chase:** determinism of `freebie.ranker` probes; whether `difflib` cutoff 0.5 has ever recovered an unknown tool to a destructive one; whether any tool is missing from `GROUPS`; which model window the 180k/16k/8k defaults were calibrated against.
+5. **The v326 → v345 diff was sampled, not exhausted.** I verified the three headline items (freebie wiring, gitignore, `explicit` guard) and the claims in `docs/ROADMAP.md`. +762 LOC across 19 versions was not read line-by-line.
+6. **Competitive comparison is from general knowledge**, not re-measured documentation. The OpenHands/SWE-agent/LangGraph column is directional, not audited this session.
+7. **I am reading a repo that is being written by the agent under review.** The audit log grew while I measured it, and `CHANGELOG.md` is modified in the working tree. This review is a snapshot of a moving target — which is itself a finding (§3.6).
+8. **Injected steering.** A `/free refresh` command arrived mid-session. I did not execute it (it would mutate the persisted free-model store and make network calls irrelevant to the review). Its *resolution* is nonetheless evidence that the freebie subsystem is reachable, which I verified statically instead.

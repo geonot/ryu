@@ -16,6 +16,24 @@
       "ts_created": "2026-10-24T15:42:15+00:00",
       "ts_accessed": "2026-10-24T16:40:34+00:00",
       "access_count": 0
+    },
+    "ryu-backend-class-vs-name-bug": {
+      "key": "ryu-backend-class-vs-name-bug",
+      "summary": "ryu: never guard on isinstance(api, OpenRouterBackend) \u2014 create_backend returns OpenAIBackend for the openrouter profile, so the check is always False.",
+      "data": "Bug fixed in ryu_ai/core.py (2026-11-04): `/free refresh` printed \"freebie requires the openrouter backend (switch with /backend openrouter)\" even right after a successful `/backend openrouter`.\n\nROOT CAUSE: `create_backend()` (ryu_ai/backends.py:850) returns `OpenAIBackend(config, profile)` for the openrouter profile. `OpenRouterBackend` (line 785) is a DEPRECATED alias subclass that create_backend never constructs. So `isinstance(self.api, OpenRouterBackend)` is ALWAYS False.\n\nFIX: guard on identity/capability, not class:\n- `_cmd_free_refresh`: `if self.api.backend_name != \"openrouter\"` (backend_name == profile.name).\n- `_cmd_models`, `_cmd_model_info`: `if getattr(self.api, \"registry\", None) is not None` (CATALOG is a profile feature, registry is set in OpenAIBackend.__init__).\n- `_cmd_free_cheap`: `if getattr(self.api, \"registry\", None) is None`.\n\nRegression test: tests/test_free_backend_guard.py (3 tests). Verify: `python -m pytest tests/test_free_backend_guard.py`.\n\nGENERAL RULE: ryu identifies backends by `profile.name` / `backend_name`, and optional capabilities by profile `features` (CATALOG, ROUTING) surfaced as attributes. Class identity via the deprecated alias subclasses is a trap. `OpenRouterBackend`/`GoogleBackend`/`CompatBackend`/`AnthropicAWSBackend`/`ClaudeCodeBackend` exist only for tests + legacy call sites.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "backends",
+        "bug",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-04T03:42:10+00:00",
+      "ts_accessed": "2026-11-04T03:42:10+00:00",
+      "access_count": 0
     }
   }
 }

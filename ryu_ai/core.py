@@ -27,7 +27,7 @@ from .config import (
     Config,
     Package,
 )
-from .context import ContextManager
+from .context import ContextManager, ContextUsage
 from .conversations import ConversationStore
 from .ir import SystemPrompt
 from .memory import MemoryStore
@@ -1000,9 +1000,10 @@ class Ryu:
     def _cmd_models(self, arg: str = "") -> str:
         backend_key = self.api.backend_name
 
-        from .backends import OpenRouterBackend
-
-        if backend_key == "openrouter" and isinstance(self.api, OpenRouterBackend):
+        # The live catalogue is a capability, not a class: ``create_backend``
+        # returns ``OpenAIBackend`` for the openrouter profile, so an
+        # ``isinstance(..., OpenRouterBackend)`` check is *always* False.
+        if getattr(self.api, "registry", None) is not None:
             reg = self.api.registry
             parts = arg.split(None, 1) if arg else []
             subcmd = parts[0].lower() if parts else ""
@@ -1204,8 +1205,6 @@ class Ryu:
 
     def _cmd_model_info(self, model_id: str) -> str:
         """Full card for one model: pricing, context, modality, tool support."""
-        from .backends import OpenRouterBackend
-
         model_id = model_id.strip()
         aliases = MODEL_ALIASES.get(self.api.backend_name, {})
         resolved = aliases.get(model_id, model_id)
@@ -1213,7 +1212,7 @@ class Ryu:
         if resolved != model_id:
             lines[0] += f"   (alias '{model_id}')"
 
-        if isinstance(self.api, OpenRouterBackend):
+        if getattr(self.api, "registry", None) is not None:
             reg = self.api.registry
             m = next((x for x in reg.models if x.id == resolved), None)
             if m is None:
@@ -1556,10 +1555,27 @@ class Ryu:
         except Exception as exc:
             return f"Could not read tool stats: {exc}"
 
+    def _context_usage(self) -> ContextUsage:
+        """Canonical context-usage snapshot for every reporting surface.
+
+        Routes through the ContextManager so the counter and the denominator
+        are identical to the ones eviction budgets against. No caller recomputes
+        ``used`` or ``avail`` locally -- that is exactly what let the status tail
+        and the ``context_status`` tool disagree about the same conversation.
+        """
+        try:
+            return self.context_mgr.context_usage(self.messages)
+        except Exception:
+            # Partial/headless construction (or a stub with no ContextManager):
+            # fall back to a locally-counted snapshot. Same denominator via
+            # ContextUsage.from_config, so the figure stays consistent with the
+            # canonical path; only the counter degrades, and it is labelled.
+            log.debug("context_mgr unavailable; estimating usage locally", exc_info=True)
+            used = self.api.count_tokens_estimate(self.messages)
+            return ContextUsage.from_config(self.config, used, "est")
+
     def _cmd_status(self, arg: str = "") -> str:
-        ctx = self.api.count_tokens_estimate(self.messages)
-        avail = self.config.max_context_token_count - self.config.max_response_token_count
-        pct = (ctx / avail * 100) if avail > 0 else 0
+        usage = self._context_usage()
         self.context_mgr.index_turns(self.messages)
         n_turns = len(self.context_mgr.turns)
         n_evicted = sum(1 for t in self.context_mgr.turns if t.evicted)
@@ -1575,7 +1591,7 @@ class Ryu:
             lines.append(f"auth:    {auth}")
         lines.extend(
             [
-                f"context: {ctx:,} / {avail:,} tokens ({pct:.1f}%)",
+                f"context: {usage.short()}",
                 f"turns:   {n_turns} ({n_evicted} evicted)",
                 f"cost:    ${self.session_cost:.4f}",
                 f"mode:    {self.get_system_mode_display()}",
@@ -1687,9 +1703,7 @@ class Ryu:
         real availability beats a $0 model that 429s every third call. This
         lists that band so the tradeoff is visible in one place.
         """
-        from .backends import OpenRouterBackend
-
-        if not isinstance(self.api, OpenRouterBackend):
+        if getattr(self.api, "registry", None) is None:
             # No live catalogue on this backend, so fall back to the MEASURED
             # ranking rather than a hand-maintained price table. The old path
             # printed 16 vendor rows at prices nobody re-verified; the numbers
@@ -1797,12 +1811,15 @@ class Ryu:
             progress_callback: Optional callback fn(msg: str) for live progress updates
         """
         try:
-            from .backends import OpenRouterBackend
             from .freebie import refresh_free_models
         except ImportError as exc:
             return f"freebie package unavailable: {exc}"
 
-        if not isinstance(self.api, OpenRouterBackend):
+        # Identity is the profile name, not the class. ``OpenRouterBackend`` is
+        # a deprecated alias that ``create_backend`` never constructs — the old
+        # ``isinstance`` guard reported "wrong backend" *after* a successful
+        # ``/backend openrouter``, dead-ending the command it told you to run.
+        if self.api.backend_name != "openrouter":
             return "freebie requires the openrouter backend (switch with /backend openrouter)."
 
         api_key = self.config.openrouter_api_key
@@ -1916,10 +1933,13 @@ class Ryu:
             if strategy not in valid:
                 return f"Unknown strategy '{strategy}'. Valid: {', '.join(valid)}"
             targets = {"auto": 0.55, "aggressive": 0.40, "ultra": 0.30}
-            before = self.api.count_tokens_estimate(self.messages)
+            before = self._context_usage()
             self.messages, freed = self.context_mgr.evict_auto_target(self.messages, target_pct=targets[strategy])
-            after = self.api.count_tokens_estimate(self.messages)
-            return f"Evicted with strategy '{strategy}': {before:,} → {after:,} tokens (freed ~{freed:,})."
+            after = self._context_usage()
+            return (
+                f"Evicted with strategy '{strategy}': {before.used:,} → {after.used:,} tokens "
+                f"(freed ~{freed:,}). Context now {after.short()}."
+            )
         if sub == "compact":
             return (
                 "Compaction is model-driven — it needs a summary only the model "
@@ -1932,20 +1952,20 @@ class Ryu:
     def _cmd_context_budget(self) -> str:
         """Token budget and cache posture — the numbers that decide cost."""
         cfg = self.config
-        used = self.api.count_tokens_estimate(self.messages)
-        avail = cfg.max_context_token_count - cfg.max_response_token_count
-        pct = (used / avail * 100) if avail > 0 else 0.0
+        usage = self._context_usage()
+        pct = usage.pct
         bar_width = 32
         filled = int(bar_width * min(pct, 100) / 100)
         bar = "█" * filled + "░" * (bar_width - filled)
+        counter_label = "exact" if usage.counter == "exact" else "est."
         lines = [
             "Context budget",
             f"  [{bar}] {pct:.1f}%",
-            f"  used              {used:,}",
-            f"  usable window     {avail:,}",
-            f"  reserved output   {cfg.max_response_token_count:,}",
-            f"  hard limit        {cfg.max_context_token_count:,}",
-            f"  compaction budget {cfg.max_compaction_token_count:,}",
+            f"  used              {usage.used:,} ({counter_label})",
+            f"  usable window     {usage.usable:,}",
+            f"  reserved output   {usage.reserved:,}",
+            f"  hard limit        {usage.window:,}",
+            f"  compaction budget {usage.compaction:,}",
             "",
             "Prompt cache",
             f"  enabled           {'yes' if cfg.prompt_cache else 'no'}",
@@ -1955,10 +1975,11 @@ class Ryu:
             lines.append("  effect            repeat prefixes bill at ~10% of input rate")
         else:
             lines.append("  warning           caching off — every turn rebills the full prefix")
-        headroom = avail - used
+        headroom = usage.usable - usage.used
         if headroom > 0:
             lines.append("")
-            lines.append(f"Headroom: ~{headroom:,} tokens before auto-eviction pressure.")
+            trigger = int(usage.usable * self.context_mgr.AUTO_EVICT_TRIGGER)
+            lines.append(f"Headroom: ~{headroom:,} tokens; auto-eviction fires at ~{trigger:,} used.")
         else:
             lines.append("")
             lines.append("OVER BUDGET — run /context evict aggressive.")
@@ -2037,7 +2058,8 @@ class Ryu:
             return f"Cost counter reset (was ${old:.4f})."
 
         turns = sum(1 for m in self.messages if m.get("role") == "assistant")
-        tokens = self.api.count_tokens_estimate(self.messages)
+        usage = self._context_usage()
+        tokens = usage.used
 
         if arg == "rate":
             return self._cmd_cost_rate(tokens)
@@ -2049,7 +2071,7 @@ class Ryu:
         ]
         if turns:
             lines.append(f"  per turn       ${self.session_cost / turns:.4f}")
-        lines.append(f"  context now    {tokens:,} tokens")
+        lines.append(f"  context now    {tokens:,} tokens ({usage.pct:.1f}% of {usage.usable:,} usable)")
         lines.append(f"  model          {self.config.model} ({self.api.backend_name})")
         lines.append("")
         lines.append(self._cmd_cost_rate(tokens))
@@ -3124,10 +3146,8 @@ class Ryu:
 
         tail_parts: list[str] = []
 
-        ctx_tokens = self.api.count_tokens_estimate(self.messages)
-        window = self.config.max_context_token_count
-        pct = f" ({ctx_tokens / window:.0%} of {window:,})" if window else ""
-        status = f"## Live Status\n- Current context token count: ~{ctx_tokens:,}{pct}"
+        usage = self._context_usage()
+        status = f"## Live Status\n- Current context token count: {usage.live()}"
         n_mem = len(self.memory) if getattr(self, "memory", None) is not None else 0
         if n_mem:
             status += f"\n- Memories stored: {n_mem} (memory_list to browse, memory_get to read)"

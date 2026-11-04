@@ -224,5 +224,5 @@ def test_status_tail_has_no_memory_digest_and_reports_window(base_config, tmp_pa
     whole = _stable + tail
     assert "## Memory" not in whole
     assert "BODY-SHOULD-NOT-APPEAR" not in whole and "SUMMARY-SHOULD-NOT-APPEAR" not in whole
-    assert "~50,000 (25% of 200,000)" in tail
+    assert "~50,000 / 192,000 usable (26%, est; 8,000 reserved for output, 200,000 hard limit)" in tail
     assert "Memories stored: 1" in tail

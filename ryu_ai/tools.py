@@ -1321,10 +1321,10 @@ class ToolExecutor:
             return "Error: No path provided"
         self.messages, freed = self.context_mgr.evict_file(self.messages, path)
         if freed:
-            new_tokens = self.api.count_tokens_estimate(self.messages)
+            usage = self.context_mgr.context_usage(self.messages)
             return (
                 f"Evicted all turns containing '{Path(path).name}', "
-                f"freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                f"freed ~{freed:,} tokens. Context now {usage.short()}."
             )
         return f"No evictable turns found containing '{Path(path).name}'."
 
@@ -1357,10 +1357,10 @@ class ToolExecutor:
                 return "Error: no open effort to end."
             self.messages, freed = cm.complete_effort(self.messages, name=name or None)
             if freed:
-                new_tokens = self.api.count_tokens_estimate(self.messages)
+                usage = cm.context_usage(self.messages)
                 return (
                     f"Effort '{target}' completed — released scoped file context, "
-                    f"freed ~{freed:,} tokens. Context now at {new_tokens:,} tokens."
+                    f"freed ~{freed:,} tokens. Context now {usage.short()}."
                 )
             return (
                 f"Effort '{target}' completed — no file context evicted "
@@ -1519,13 +1519,11 @@ class ToolExecutor:
 
         def _report(freed: int, turns_before: int) -> str:
             """Build a consistent feedback string after eviction."""
-            new_tokens = self.api.count_tokens_estimate(self.messages)
-            avail = self.config.max_context_token_count - self.config.max_response_token_count
-            pct = new_tokens / avail * 100 if avail > 0 else 0
+            usage = self.context_mgr.context_usage(self.messages)
             evicted_count = turns_before - sum(1 for t in self.context_mgr.turns if not t.evicted)
             return (
                 f"Evicted ~{freed:,} tokens ({evicted_count} turns freed). "
-                f"Context now at {new_tokens:,} / {avail:,} tokens ({pct:.1f}%)."
+                f"Context now {usage.short()}."
             )
 
         if strategy == "auto":
