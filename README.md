@@ -61,29 +61,52 @@ another toward a goal.
 
 ## Install
 
+### One command (macOS + Linux)
+
 ```bash
-# Runtime install (editable)
-pip install -e .
-
-# With development tooling (pytest, ruff, mypy)
-pip install -e ".[dev]"
-
-# With accurate local token counting (tiktoken)
-pip install -e ".[tokenizers]"
+./install.sh          # creates ./.venv, installs ryu, links the CLIs
+./install.sh --dev    # also installs pytest / ruff / mypy
 ```
 
-Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual[syntax]`, `pyperclip`.
+The script is idempotent — re-run it to upgrade an existing `.venv` in place.
+It finds a Python ≥ 3.10 (preferring 3.12/3.13, since `tiktoken` has no
+prebuilt wheels for 3.14 yet), builds an isolated virtualenv, and symlinks the
+console commands into `~/.local/bin` (override with `RYU_BIN_DIR`, or use
+`--global` for `/usr/local/bin`). If `~/.local/bin` is not on your `PATH` the
+script prints the exact line to add to `~/.zshrc`.
 
-**Optional extra — `tokenizers`.** The OpenRouter and Google backends have no
-provider-side token-counting endpoint, so by default they estimate context
-usage with a ~4-chars-per-token heuristic. That heuristic over-counts JSON and
-schema payloads by ~16% and, more dangerously, *under*-counts source code by
-~18% and CJK text by ~47% — under-counting causes real context overflow rather
-than merely premature eviction. Installing `tiktoken` switches both backends to
-the `cl100k_base` encoder (~0.9 ms per call, encoder cached per process). It
-remains an approximation, since OpenRouter proxies Llama/Qwen/DeepSeek and
-Gemini uses SentencePiece, but a far better calibrated one. Without the extra
-everything still works, just on the heuristic.
+Other helpers in the repo root:
+
+| Script | Purpose |
+|--------|---------|
+| `install.sh` | Create/upgrade the venv and link the CLIs |
+| `run.sh` | Launch ryu from its own venv, regardless of `PATH` |
+| `uninstall.sh` | Remove the venv and symlinks (`--purge` also deletes `~/.ryu`) |
+| `make_dist.sh` | Build a clean, distributable `.tar.gz` under `dist/` |
+
+### Manual install
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .            # runtime
+pip install -e ".[dev]"     # + pytest / ruff / mypy
+```
+
+Runtime dependencies: `httpx`, `openai`, `PyYAML`, `textual[syntax]`,
+`pyperclip`, `tiktoken`, `anthropic`.
+
+> **macOS note — `anthropic` is capped at `<1.0`.** The SDK is a core
+> dependency because `claude-code` is the default backend in `ryu-setup`.
+> anthropic 1.x re-platformed its HTTP layer onto `httpx2`, but ryu passes
+> `httpx.Timeout` objects into the client, which 1.x rejects with a
+> `TypeError`. `pyproject.toml` pins `anthropic>=0.40.0,<1.0`; do not relax it
+> without porting `ryu_ai/backends.py` to `httpx2`.
+
+**`tokenizers` extra.** tiktoken is now a *core* dependency (accurate token
+counting is the safe default — the ~4-chars/token heuristic *under*-counts
+source code by ~18% and CJK by ~47%, which causes real context overflow rather
+than merely early eviction). The extra remains for compatibility with
+`pip install ryu-ai[tokenizers]`.
 
 This installs five console entry points:
 

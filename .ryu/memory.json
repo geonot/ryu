@@ -34,6 +34,24 @@
       "ts_created": "2026-11-04T03:42:10+00:00",
       "ts_accessed": "2026-11-04T03:42:10+00:00",
       "access_count": 0
+    },
+    "ryu-anthropic-httpx2-pin": {
+      "key": "ryu-anthropic-httpx2-pin",
+      "summary": "ryu requires anthropic<1.0 \u2014 1.x uses httpx2 and rejects httpx.Timeout passed by backends.py",
+      "data": "ryu's AnthropicBackend (ryu_ai/backends.py, _timeout()/~line 489) passes httpx.Timeout objects into the anthropic SDK client. anthropic >= 1.0 re-platformed its HTTP layer onto `httpx2`, so constructing the client raises:\n  TypeError: Invalid `timeout` argument; `httpx.Timeout` is from the `httpx` package, but this SDK uses `httpx2`. Use `httpx2.Timeout` instead.\nanthropic 0.120.2 (last 0.x) uses `httpx` directly and works.\n\nFIX APPLIED: pinned \"anthropic>=0.40.0,<1.0\" in both pyproject.toml and requirements.txt. Also added `anthropic` to pyproject core deps (was only in requirements.txt), because claude-code/anthropic is the DEFAULT first-run backend in ryu-setup \u2014 a plain `pip install ryu-ai` otherwise produced a default backend that raised ImportError. Removed stale `boto3` from requirements.txt (only referenced by the removed 'bedrock' backend).\n\nVerified: tests/test_redact.py, test_slash_dispatch.py, test_toolsets.py all pass with anthropic==0.120.2 and fail with >=1.0.\n\nTags: ryu, dependencies, anthropic, httpx, macos, packaging",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "dependencies",
+        "anthropic",
+        "packaging"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-06T01:34:57+00:00",
+      "ts_accessed": "2026-11-06T01:34:57+00:00",
+      "access_count": 0
     }
   }
 }

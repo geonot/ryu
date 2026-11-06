@@ -20,6 +20,19 @@ dependencies = [
     # heuristic under-counts code and JSON, which causes real context
     # overflow rather than merely early eviction. Heuristic stays as fallback.
     "tiktoken>=0.5",
+    # The 'anthropic' and 'claude-code' backends are the *default* first-run
+    # choice in ryu-setup, so the SDK must be present out of the box. It was
+    # previously only listed in requirements.txt, which meant a plain
+    # `pip install ryu-ai` produced a package whose default backend raised
+    # ImportError on first use.
+    #
+    # Upper bound is load-bearing: anthropic >= 1.0 re-platformed its HTTP
+    # layer onto `httpx2`, and ryu passes `httpx.Timeout` objects into the SDK
+    # client. Against 1.x that raises
+    #   TypeError: Invalid `timeout` argument; `httpx.Timeout` is from the
+    #   `httpx` package, but this SDK uses `httpx2`.
+    # 0.120.x is the last line that consumes `httpx` directly.
+    "anthropic>=0.40.0,<1.0",
 ]
 
 [project.scripts]
