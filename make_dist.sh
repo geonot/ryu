@@ -2,13 +2,14 @@
 # ============================================================
 # ryu — build a clean, distributable tarball
 #
-# Produces  dist/ryu-<version>-<os>-<arch>.tar.gz  containing only
-# source + tooling — no venv, no caches, no secrets, no local agent
-# state. The archive is meant to be unpacked and run with ./install.sh.
+# Produces  dist/ryu-<version>.tar.gz  containing only source + tooling —
+# no venv, no caches, no secrets, no local agent state. The payload is pure
+# Python plus portable shell, so the same archive runs on macOS and Linux.
 #
 #   ./make_dist.sh                build the tarball
 #   ./make_dist.sh --with-git     keep the .git directory (full history)
 #   ./make_dist.sh --zip          also produce a .zip (Finder-friendly)
+#   ./make_dist.sh --platform-tag embed build host's os/arch in the filename
 #   ./make_dist.sh --out DIR      write to DIR instead of ./dist
 # ============================================================
 set -euo pipefail
@@ -20,19 +21,28 @@ ARCH="$(uname -m)"
 OUT_DIR="$SRC_DIR/dist"
 WITH_GIT=0
 MAKE_ZIP=0
+PLATFORM_TAG=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --with-git) WITH_GIT=1 ;;
-    --zip)      MAKE_ZIP=1 ;;
-    --out)      shift; OUT_DIR="$1" ;;
-    -h|--help)  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --with-git)     WITH_GIT=1 ;;
+    --zip)          MAKE_ZIP=1 ;;
+    --platform-tag) PLATFORM_TAG=1 ;;
+    --out)          shift; OUT_DIR="$1" ;;
+    -h|--help)      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
-NAME="ryu-${VERSION}-${OS}-${ARCH}"
+# The payload is pure Python plus portable shell — no compiled artifacts — so
+# the default name is OS/arch-neutral and the same tarball runs on macOS and
+# Linux. Pass --platform-tag to embed the build host's os/arch instead.
+if [ "$PLATFORM_TAG" -eq 1 ]; then
+  NAME="ryu-${VERSION}-${OS}-${ARCH}"
+else
+  NAME="ryu-${VERSION}"
+fi
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT_DIR"
