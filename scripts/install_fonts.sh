@@ -12,7 +12,11 @@
 # ============================================================
 set -euo pipefail
 
-FONT_DIR="${HOME}/.local/share/fonts/ryu-mono"
+if [ "$(uname -s)" = "Darwin" ]; then
+  FONT_DIR="${HOME}/Library/Fonts/ryu-mono"
+else
+  FONT_DIR="${HOME}/.local/share/fonts/ryu-mono"
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -93,15 +97,26 @@ curl -fsSL "https://github.com/googlefonts/spacemono/raw/main/fonts/SpaceMono-Re
 curl -fsSL "https://github.com/googlefonts/spacemono/raw/main/fonts/SpaceMono-Bold.ttf" \
      -o "$FONT_DIR/SpaceMono-Bold.ttf"    && ok "Space Mono Bold"    || err "Space Mono Bold"
 
-# ── Refresh fontconfig cache ─────────────────────────────────
+# ── Refresh font cache ───────────────────────────────────────
 echo ""
 echo "── Refreshing font cache ──"
-fc-cache -f "$FONT_DIR" && ok "fc-cache updated" || err "fc-cache (run manually: fc-cache -f)"
+if [ "$(uname -s)" = "Darwin" ]; then
+  # macOS picks up ~/Library/Fonts automatically; just nudge the font server
+  # so apps that cache aggressively (e.g. iTerm2) notice the new files.
+  atsutil databases -remove >/dev/null 2>&1 && ok "font cache refreshed" \
+    || ok "fonts installed (macOS picks them up automatically)"
+else
+  fc-cache -f "$FONT_DIR" && ok "fc-cache updated" || err "fc-cache (run manually: fc-cache -f)"
+fi
 
 echo ""
 echo "Done! Open ryu → ctrl+, → Settings to pick your font."
 echo "Font directory: $FONT_DIR"
 echo ""
 echo "Installed families:"
-fc-list | grep -iE "JetBrains|Fira Code|Cascadia|Source Code Pro|IBM Plex Mono|Hack|Inconsolata|Space Mono|Roboto Mono" \
-        | awk -F: '{print $2}' | sort -u | sed 's/^/  /'
+if [ "$(uname -s)" = "Darwin" ]; then
+  ls -1 "$FONT_DIR" 2>/dev/null | sed 's/\.[^.]*$//' | sort -u | sed 's/^/  /'
+else
+  fc-list | grep -iE "JetBrains|Fira Code|Cascadia|Source Code Pro|IBM Plex Mono|Hack|Inconsolata|Space Mono|Roboto Mono" \
+          | awk -F: '{print $2}' | sort -u | sed 's/^/  /'
+fi

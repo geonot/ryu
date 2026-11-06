@@ -1,4 +1,16 @@
 # Changelog
+- **[346]** (2026-11-04 03:42) fix(free): /free refresh rejected the openrouter backend it asked for
+
+The freebie guard used isinstance(self.api, OpenRouterBackend), but
+create_backend() returns OpenAIBackend for the openrouter profile --
+OpenRouterBackend is a deprecated alias it never constructs. The check was
+therefore always False, so /free refresh printed "freebie requires the
+openrouter backend (switch with /backend openrouter)" even immediately after
+a successful /backend openrouter, dead-ending the repair it recommended.
+
+Fix the guard to key off identity (backend_name) and capability (registry),
+and apply the same correction to /model info and /free cheap, which shared
+the broken class-identity check. Add tests/test_free_backend_guard.py.
 - **[345]** (2026-10-28 23:31) Task triage before reset: close H1 ($0 agent, fully shipped); carry kept/dropped items to docs/ROADMAP.md so they survive /reset
 - **[343]** (2026-10-28 23:31) Free-tier hardening: failover works with any primary (was OpenRouter-only, dead for Venice default); cooldown w/ exponential backoff replaces permanent session ban; wait-for-cooldown within free_max_wait; 404/400 advance waterfall, only 401/402 abort; clamp max_tokens to model cap; persistent blacklist honoured; tiktoken now a core dep
 - **[342]** (2026-10-28 22:33) /reset: delete logs+config by default, add --no-logs/--no-config; /init: drop TODO collection, add --analyze codebase inspection

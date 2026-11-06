@@ -1,14 +1,10 @@
-title: Create KIT tool set (base + bank-for-buck tools)
-status: complete
+title: Verify clean install end-to-end
+status: pending
 atomic: false
 priority: medium
 blocked_by: []
-created_at: '2026-08-20T02:59:30'
-updated_at: '2026-08-20T03:04:45'
-result: 'Added KIT tool set to ryu_ai/toolsets.py: min + memory + task_create/list/get/update/complete
-  + sequence = 15 tools, -61% schema. Registered in _STATIC_SETS, aliases (kitchen/starter),
-  description. Ladder base ⊂ min ⊂ kit ⊂ coding verified.'
-description: 'Add KIT tool set to ryu_ai/toolsets.py: base + search_files + clear_context
-  + memory + task_create/list/get/update/complete + sequence (15 tools). Register
-  in _STATIC_SETS, aliases, description. Must satisfy base ⊂ min ⊂ kit ⊂ coding for
-  the ladder test.'
+created_at: '2026-11-05T17:22:25'
+updated_at: '2026-11-05T17:22:25'
+result: ''
+description: 'Extract archive to temp dir, run install.sh in a fresh venv, confirm
+  entry points resolve and tests pass. DoD: documented verification transcript.'

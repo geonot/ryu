@@ -2316,11 +2316,63 @@ _MONO_FONTS: list[tuple[str, str, str]] = [
     ("Space Mono", "Space Mono", "Quirky retro vibe · high contrast · distinctive"),
 ]
 
-_FONT_INSTALL_DIR = Path.home() / ".local" / "share" / "fonts" / "ryu-mono"
+# Platform font locations. macOS keeps user fonts in ~/Library/Fonts and ships
+# no fontconfig by default; Linux uses the XDG font dirs and fc-list.
+_FONT_EXTS = {".ttf", ".otf", ".ttc", ".dfont"}
+
+if sys.platform == "darwin":
+    _FONT_INSTALL_DIR = Path.home() / "Library" / "Fonts" / "ryu-mono"
+    _FONT_SEARCH_DIRS = [
+        Path.home() / "Library" / "Fonts",
+        Path("/Library/Fonts"),
+        Path("/System/Library/Fonts"),
+        Path("/System/Library/Fonts/Supplemental"),
+    ]
+else:
+    _FONT_INSTALL_DIR = Path.home() / ".local" / "share" / "fonts" / "ryu-mono"
+    _FONT_SEARCH_DIRS = [
+        Path.home() / ".local" / "share" / "fonts",
+        Path.home() / ".fonts",
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+    ]
+
+_font_file_cache: frozenset[str] | None = None
+
+
+def _display_font_dir() -> str:
+    """Font dir with the home prefix collapsed to ``~`` (for the hint text)."""
+    try:
+        return "~/" + str(_FONT_INSTALL_DIR.relative_to(Path.home()))
+    except ValueError:
+        return str(_FONT_INSTALL_DIR)
+
+
+def _installed_font_files() -> frozenset[str]:
+    """Normalised stems of every font file in the platform font directories."""
+    global _font_file_cache
+    if _font_file_cache is None:
+        names: set[str] = set()
+        for d in _FONT_SEARCH_DIRS:
+            try:
+                if not d.is_dir():
+                    continue
+                for f in d.rglob("*"):
+                    if f.suffix.lower() in _FONT_EXTS:
+                        names.add(f.stem.lower().replace(" ", "").replace("-", ""))
+            except OSError:
+                continue
+        _font_file_cache = frozenset(names)
+    return _font_file_cache
 
 
 def _check_font_installed(fc_name: str) -> bool:
-    """Return True if *fc_name* is visible to fontconfig."""
+    """Return True if *fc_name* is installed on this machine.
+
+    Prefers fontconfig's ``fc-list`` when present (Linux, or macOS with
+    fontconfig installed), then falls back to scanning the platform font
+    directories so the picker is accurate on macOS without extra tooling.
+    """
     import subprocess
 
     try:
@@ -2330,9 +2382,13 @@ def _check_font_installed(fc_name: str) -> bool:
             text=True,
             timeout=2,
         )
-        return bool(result.stdout.strip())
+        if result.stdout.strip():
+            return True
     except Exception:
-        return False
+        pass
+
+    stem = fc_name.lower().replace(" ", "").replace("-", "")
+    return any(stem in name for name in _installed_font_files())
 
 
 class SettingsView(Vertical):
@@ -2388,7 +2444,7 @@ class SettingsView(Vertical):
 
             yield Static("Monospace Font", classes="settings-section-label")
             yield Static(
-                "Fonts are installed to ~/.local/share/fonts/ryu-mono/  ·  "
+                f"Fonts install to {_display_font_dir()}  ·  "
                 "Apply the chosen name in your terminal emulator settings.",
                 classes="settings-hint",
             )
