@@ -1,11 +1,14 @@
 title: Guard against shadowed duplicate handlers
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-09T22:42:19'
-updated_at: '2026-11-09T22:42:19'
-result: ''
+updated_at: '2026-11-09T22:49:10'
+result: 'Added two guards to tests/test_commands.py: test_no_two_commands_share_a_handler
+  (catches one handler backing two registry entries) and test_every_handler_is_defined_exactly_once
+  (AST-scans core.py class bodies for shadowed method names, excluding property getter/setter
+  pairs and nested closures). Both would have caught the dead /stats instrument.'
 description: 'test_no_duplicate_command_names_or_aliases passed on the two /stats
   entries because both had name ''stats''. Add tests: no two registry entries share
   a handler name, and every handler has exactly one definition in Ryu''s source. This
