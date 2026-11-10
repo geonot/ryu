@@ -1,11 +1,14 @@
 title: 'Harness: parallel read-only tool dispatch'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-09T21:22:28'
-updated_at: '2026-11-09T21:22:28'
-result: ''
+updated_at: '2026-11-09T21:39:33'
+result: 'PARALLEL_SAFE set + prefetch_readonly: leading run of independent read-only
+  calls executes concurrently (2x measured) with result order preserved; mutating/control
+  tools halt the run; get_user_input excluded; dispatch counter, audit write, and
+  error counters made thread-safe. Covered by tests.'
 description: The loop executes tool_uses strictly sequentially. 186 recorded turns
   batch >1 call (171x2, 11x3, 4x4); independent read-only calls (multi_file_read,
   file_overview, search_files, git, context_status, memory_list) pay N serial round-trips
