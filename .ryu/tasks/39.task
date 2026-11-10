@@ -1,11 +1,13 @@
 title: 'search_files: accept multiple paths'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-09T23:19:09'
-updated_at: '2026-11-09T23:19:09'
-result: ''
+updated_at: '2026-11-09T23:27:35'
+result: search_files takes `paths` (files/dirs, de-duplicated, ordered). Hit headers
+  name explicitly-searched files instead of "── . ──". sandbox.read_paths_of covers
+  `paths` so deny rules cannot be sidestepped.
 description: 'Audit evidence: 77 live bash greps name several explicit files (grep
   -n PAT a.py b.py, grep -rn PAT dir1 dir2) — search_files cannot express that, so
   the bypass is structural.
