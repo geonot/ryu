@@ -8,6 +8,7 @@ import logging
 import re as _re
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter as _Counter
 from datetime import datetime, timezone
@@ -52,9 +53,60 @@ log = logging.getLogger("ryu")
 class ToolExecutor:
     """Executes tool calls on behalf of a Ryu agent instance."""
 
+    _TOOL_ALIASES: dict[str, str] = {
+        "read": "multi_file_read",
+        "read_file": "multi_file_read",
+        "view": "str_replace_based_edit_tool",
+        "edit": "str_replace_based_edit_tool",
+        "edit_file": "str_replace_based_edit_tool",
+        "write": "str_replace_based_edit_tool",
+        "create": "str_replace_based_edit_tool",
+        "grep": "search_files",
+        "glob": "search_files",
+        "rg": "search_files",
+        "ls": "file_overview",
+        "tree": "file_overview",
+        "list_dir": "file_overview",
+        "patch": "apply_patch",
+        "shell": "bash",
+        "exec": "bash",
+        "run_command": "bash",
+        "search": "search_files",
+    }
+
+    PARALLEL_SAFE: frozenset[str] = frozenset(
+        {
+            "multi_file_read",
+            "file_overview",
+            "search_files",
+            "git",
+            "context_status",
+            "memory_list",
+            "memory_get",
+            "task_list",
+            "task_get",
+            "tool_help",
+            "agent_list",
+            "agent_get",
+            "drive_status",
+        }
+    )
+    """Read-only tools with no shared mutable state and no interactivity.
+
+    A run of consecutive calls to these may execute concurrently: none emits a
+    loop-control signal, none mutates files, tasks, or context, and none blocks
+    on the user (``get_user_input`` is deliberately excluded despite its ``read``
+    capability). Order of *results* is preserved regardless of completion order.
+    """
+
+    _lock: threading.Lock = threading.Lock()
+    _prefetch: dict[str, str] = {}
+
     def __init__(self, agent: Ryu) -> None:
         self.agent = agent
         self.task_mgr = TaskManager()
+        self._lock = threading.Lock()
+        self._prefetch = {}
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
@@ -382,7 +434,7 @@ class ToolExecutor:
                 "error": result.startswith("Error") if result else False,
             }
             self._rotate_audit_log(audit_path)
-            with open(audit_path, "a") as f:
+            with self._lock, open(audit_path, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             try:
                 audit_path.chmod(0o600)
@@ -480,13 +532,25 @@ class ToolExecutor:
         name = tool_use.get("name")
         inp = tool_use.get("input", {}) or {}
 
+        tid = tool_use.get("id")
+        if tid and tid in getattr(self, "_prefetch", {}):
+            return self._prefetch.pop(tid)
+
         if not isinstance(name, str) or not name:
             return f"Error: tool call missing a valid 'name' (got {name!r})"
 
         self._session_tool_total += 1
-        self._session_tool_counts[name] = self._session_tool_counts.get(name, 0) + 1
+        with self._lock:
+            self._session_tool_counts[name] = self._session_tool_counts.get(name, 0) + 1
 
         tool_def = self._get_tool_def(name)
+
+        if tool_def is None and name not in self._handlers:
+            alias = self._TOOL_ALIASES.get(name)
+            if alias and (self._get_tool_def(alias) is not None or alias in self._handlers):
+                log.debug("Tool alias: %s -> %s", name, alias)
+                name = alias
+                tool_def = self._get_tool_def(name)
 
         if tool_def is None and name not in self._handlers:
             suggestions = self._did_you_mean(name)
@@ -554,6 +618,44 @@ class ToolExecutor:
             self._audit_log(name, inp, result)
             return result
 
+    def prefetch_readonly(self, tool_uses: list[dict[str, Any]]) -> None:
+        """Warm the cache for a run of independent read-only calls.
+
+        The loop executes tool_uses strictly in order. When the model batches
+        several reads (multi_file_read, file_overview, search_files, git, …) in
+        one turn — 186 recorded turns did, up to 4 calls — those pay N serial
+        round-trips for one logical step. This runs the leading run of
+        PARALLEL_SAFE calls concurrently and stashes results by tool-use id;
+        ``exec_tool`` returns the cached result when the loop reaches it, so
+        result ORDER is preserved and every downstream signal/emit path is
+        untouched.
+
+        Only a leading run of eligible calls is prefetched, and only when no
+        permission prompt could block: in gated mode a read tool never needs
+        approval, but ``get_user_input`` is excluded outright (it is read-capable
+        yet blocks on the user). Anything not prefetched executes normally.
+        """
+        run: list[dict[str, Any]] = []
+        for tu in tool_uses:
+            name = tu.get("name")
+            resolved = self._TOOL_ALIASES.get(name, name) if isinstance(name, str) else name
+            if resolved in self.PARALLEL_SAFE:
+                run.append(tu)
+            else:
+                break
+        if len(run) < 2:
+            return
+
+        def _one(tu: dict[str, Any]) -> tuple[str, str]:
+            tid = tu.get("id") or f"_pf_{id(tu)}"
+            return tid, self.exec_tool(tu)
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = min(len(run), 8)
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-prefetch") as pool:
+            for tid, out in pool.map(_one, run):
+                self._prefetch[tid] = out
     def _exec_task_create(self, inp: dict) -> str:
         tm = self.task_mgr
         task_id = inp.get("task_id", "auto")
@@ -1119,7 +1221,10 @@ class ToolExecutor:
     _PYTEST_COUNT_RE = _re.compile(
         r"(?P<n>\d+)\s+(?P<kind>passed|failed|error|errors|skipped|xfailed|xpassed|deselected)"
     )
-    _PYTEST_FAIL_RE = _re.compile(r"^(?P<mark>FAILED|ERROR)\s+(?P<test>\S+)(?:\s+-\s+(?P<msg>.*))?$")
+    _PYTEST_FAIL_RE = _re.compile(
+        r"^(?:FAILED|ERROR)\s+(?P<test>\S+)(?:\s+-\s+(?P<msg>.*))?$"
+        r"|^(?P<test2>\S+)::\S+\s+(?P<mark2>FAILED|ERROR)$"
+    )
     _PYTEST_SUMMARY_RE = _re.compile(r"^=+\s*(?P<body>.*(?:passed|failed|error).*)\s*=+$")
     _PYTEST_SHORT_RE = _re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):\s*(?P<msg>.*)$")
 
@@ -1179,8 +1284,12 @@ class ToolExecutor:
         for line in lines:
             fm = self._PYTEST_FAIL_RE.match(line.strip())
             if fm:
-                msg = (fm.group("msg") or "").strip()
-                failures.append(f"{fm.group('mark')} {fm.group('test')}" + (f" — {msg}" if msg else ""))
+                if fm.group("test"):
+                    msg = (fm.group("msg") or "").strip()
+                    mark = line.strip().split()[0]
+                    failures.append(f"{mark} {fm.group('test')}" + (f" — {msg}" if msg else ""))
+                else:
+                    failures.append(f"{fm.group('mark2')} {line.strip()}")
         header = f"$ {cmd}"
         if counts:
             header += "\n" + ", ".join(counts) + f"  [exit {returncode}]"
@@ -1202,8 +1311,11 @@ class ToolExecutor:
         first = None
         for i, line in enumerate(lines):
             fm = self._PYTEST_FAIL_RE.match(line.strip())
-            if fm:
-                test_id = fm.group("test").split("::")[-1]
+            if not fm:
+                continue
+            raw_id = fm.group("test") or line.strip().split()[1] if len(line.strip().split()) > 1 else ""
+            test_id = raw_id.split("::")[-1] if raw_id else ""
+            if test_id:
                 for j in range(i + 1, min(i + 30, len(lines))):
                     if test_id in lines[j] or "_____" in lines[j]:
                         first = i

@@ -3367,6 +3367,7 @@ class Ryu:
             context_cleared = False
             compaction_triggered = False
             compaction_summary = ""
+            te.prefetch_readonly(tool_uses)
             for tool_idx, tool_use in enumerate(tool_uses):
                 tool_id = tool_use.get("id")
                 tool_name = tool_use.get("name")
