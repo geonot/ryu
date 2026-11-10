@@ -1,4 +1,27 @@
 # Changelog
+- **[378]** (2026-11-10 15:00) fix save/finish writing CHANGELOG after the commit, and a dispatch-id race
+
+`_exec_save` called `_git_save` (which increments VERSION and commits) and only
+then appended the changelog entry, so every save left the tree permanently
+dirty — I hit this twice today — and the NEXT save committed an entry
+describing a version two commits back. `_exec_finish` had the same ordering.
+
+`_git_save` now takes `changelog=True` and writes the entry BEFORE `git add
+--all`, so the entry lands in the commit that introduces the version. Save and
+finish both pass it; `_exec_upgrade` keeps the old behaviour because it
+deliberately has no changelog entry.
+
+Also fixed a real race in `_t_run_template`: it derived the new agent's id as
+`a{_next_id - 1}` read AFTER `_t_create` returned. A concurrent `agent_create`
+in another thread advancing the counter between those reads would make the
+one-shot dispatch the task to the WRONG agent. It now snapshots the registry
+before creating and diffs afterwards, so the id is the agent it actually made.
+
+Tests: new `tests/test_save_changelog.py` — save leaves `git status` clean, and
+the changelog entry is present in HEAD's file list; plus the message text lands
+in CHANGELOG.md. (The executor's own audit.log is filtered as incidental.)
+Targeted runs green: test_agents, test_save_changelog, test_tool_registry, and
+ruff clean on all touched files.
 - **[377]** (2026-11-10 14:45) agents: per-agent model/backend override, and price /ensemble
 
 `agent_create` accepts `model` and `backend`. Empty means "inherit the leader",
