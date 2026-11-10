@@ -1383,6 +1383,7 @@ class ToolExecutor:
             "started": time.monotonic(),
             "timeout": timeout,
             "killed": False,
+            "inspected": False,
         }
         with self._lock:
             self._jobs[jid] = record
@@ -1395,8 +1396,13 @@ class ToolExecutor:
                 name=f"ryu-{jid}-watchdog",
             ).start()
         limit = f" (watchdog kills it after {timeout}s)" if timeout else ""
+        # The foreground path prefixes its output with the sandbox notice; the
+        # background path accepted the same string and dropped it, so a jail
+        # degraded to file-tool-only confinement was invisible exactly where
+        # the command runs unattended.
+        notice = sandbox_notice or ""
         return (
-            f"Started background {jid}{limit}: {cmd[:120]}\n"
+            f"{notice}Started background {jid}{limit}: {cmd[:120]}\n"
             f"  pid {proc.pid}, cwd {record['cwd']}\n"
             f"  Poll with job(action='status', id='{jid}') — returns running/finished, "
             f"exit code, and the log tail. Use action='logs' for more, 'kill' to stop it.\n"
@@ -1481,6 +1487,59 @@ class ToolExecutor:
         secs = int(time.monotonic() - record["started"])
         return f"{secs // 60}m{secs % 60:02d}s" if secs >= 60 else f"{secs}s"
 
+    def _jobs_status_line(self, max_shown: int = 3) -> str:
+        """One-line background digest for the per-turn status tail.
+
+        The ``job`` tool only helps a model that remembers to call it. A job
+        that finished two turns ago and was never read is otherwise invisible:
+        its output sits in a log nobody opens, and the turn that started it
+        looks like it did nothing. This surfaces exactly the two states that
+        need action — still running, and finished-but-unread — and returns an
+        empty string when there is nothing to act on, so it costs no tokens in
+        the common case.
+        """
+        with self._lock:
+            recs = list(self._jobs.values())
+        if not recs:
+            return ""
+        running: list[dict[str, Any]] = []
+        unread: list[dict[str, Any]] = []
+        for rec in recs:
+            try:
+                rc = rec["proc"].poll()
+            except Exception:
+                continue
+            if rc is None:
+                running.append(rec)
+            elif not rec.get("inspected"):
+                unread.append(rec)
+        if not running and not unread:
+            return ""
+
+        def _group(recs: list[dict[str, Any]], describe) -> str:
+            shown = ", ".join(describe(r) for r in recs[:max_shown])
+            extra = len(recs) - max_shown
+            return shown + (f", +{extra} more" if extra > 0 else "")
+
+        bits: list[str] = []
+        if running:
+            bits.append(
+                f"{len(running)} running ("
+                + _group(running, lambda r: f"{r['id']} {self._elapsed(r)}")
+                + ")"
+            )
+        if unread:
+            bits.append(
+                f"{len(unread)} finished, output unread ("
+                + _group(unread, lambda r: f"{r['id']} exit {r['proc'].poll()}")
+                + ")"
+            )
+        return (
+            "Background jobs: "
+            + "; ".join(bits)
+            + " — read with job(action='status', id='…'); do not re-run them."
+        )
+
     def _exec_job(self, inp: dict) -> str:
         """Inspect or stop a background job started by ``bash(background=true)``."""
         action = str(inp.get("action", "") or "").strip().lower()
@@ -1517,12 +1576,20 @@ class ToolExecutor:
         if action == "kill":
             rc = record["proc"].poll()
             if rc is None and self._kill_job(record):
+                record["inspected"] = True
                 return f"Job {jid}: terminated."
             rc = record["proc"].poll()
+            record["inspected"] = True
             return f"Job {jid}: already finished (exit {rc}); nothing to kill."
 
         if action in ("status", "logs"):
             rc = record["proc"].poll()
+            # Only a FINISHED job counts as inspected. Polling one that is still
+            # running hands over nothing to read, and clearing the flag there
+            # would silence the "finished, output unread" notice forever — the
+            # model would poll once, walk away, and never learn it completed.
+            if rc is not None:
+                record["inspected"] = True
             state = "running" if rc is None else f"finished, exit {rc}"
             if record.get("killed"):
                 state += " (killed by watchdog after " f"{record['timeout']}s)"

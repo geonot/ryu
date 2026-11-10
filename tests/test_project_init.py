@@ -32,6 +32,23 @@ def test_guidance_for_coding_set_steers_off_bash():
     assert "Reserve `bash`" in g
 
 
+def test_guidance_tells_the_model_how_to_run_long_work():
+    """A custom prompt replaces the stock one; it must still teach background jobs."""
+    sel, _ = resolve("kit", _registry())
+    names = {t["name"] for t in sel}
+    assert {"bash", "job"} <= names
+    g = pi.tool_guidance(names)
+    assert "background=true" in g
+    assert "`job`" in g
+    assert "sleep" in g
+
+
+def test_job_guidance_requires_bash_too():
+    """The rule describes bash(background=true); it must not fire without bash."""
+    g = pi.tool_guidance({"job", "multi_file_read"})
+    assert "background=true" not in g
+
+
 def test_guidance_never_mentions_unregistered_tools():
     import re
 

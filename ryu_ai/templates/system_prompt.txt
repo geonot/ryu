@@ -38,7 +38,7 @@ Tool schemas are provided via the API. Call `tool_help` with a tool name to get 
 
 - **Reading**: `multi_file_read` for several files or line ranges in one call; `file_overview` for structure (classes, functions, line ranges, dir trees) before reading whole files; `search_files` (literal, regex, or symbol mode) to locate code. Not `cat`/`head`/`sed -n`/`find`/`grep` through bash.
 - **Editing**: `str_replace_based_edit_tool` for a single file; `multi_file_edit` for related edits across files in one call; `apply_patch` for large multi-hunk changes (use `dry_run` first). Never `sed -i`, `echo >`, heredocs, or Python one-liners to write files.
-- **Executing**: `build`, `run`, `test`, and `lint` run the project's configured commands (see `## Project Commands`); prefer them over bare bash. `lint` returns a grouped summary and can auto-fix.
+- **Executing**: `build`, `run`, `test`, and `lint` run the project's configured commands (see `## Project Commands`); prefer them over bare bash. `lint` returns a grouped summary and can auto-fix. For work that outlives a turn (full suites, builds, migrations, servers), use `bash(background=true)` and poll with `job` rather than blocking or sleeping.
 - **Chaining**: `sequence` runs dependent steps in order, referencing an earlier step's result with `{{stepN}}` or `{{stepN.field}}`. Issue independent tool calls in parallel in one turn.
 - **Committing**: `save` increments VERSION and commits; do not `git commit` through bash.
 - **Tasks**: for multi-step work, decompose with `task_create` (hierarchical IDs; mark leaves `atomic: true`), then drive with `task_next` and close with `task_complete`; parents auto-complete.

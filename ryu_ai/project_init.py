@@ -71,6 +71,12 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     (("lint",), "Lint with `lint` (grouped summary, optional `fix`) — not raw linter output through bash."),
     (("save",), "Commit finished work with `save`, not `git commit` through bash."),
     (
+        ("bash", "job"),
+        "Start long or timeout-prone work with `bash(background=true)` — it returns a job id "
+        "immediately — then poll it with `job` (`list`/`status`/`logs`/`kill`). Never `sleep` to "
+        "wait for it, and do not re-run it: its output is in the job log.",
+    ),
+    (
         ("sequence",),
         "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
     ),

@@ -116,6 +116,44 @@
       "ts_created": "2026-11-10T07:27:53+00:00",
       "ts_accessed": "2026-11-10T07:27:53+00:00",
       "access_count": 0
+    },
+    "ryu-background-jobs-v373": {
+      "key": "ryu-background-jobs-v373",
+      "summary": "bash(background=true) + job tool (list/status/logs/kill) design, internals, and test pitfalls",
+      "data": "Shipped in v373 (uncommitted\u2192saved). Purpose: long-running / timeout-prone commands no longer block the turn.\n\nDESIGN\n- bash(background=true) spawns with start_new_session=True (own session/process group), stdout+stderr redirected to <data_root>/jobs/job-N.log, returns the job id immediately. run_cwd and sandbox wrapping are applied exactly as foreground.\n- New `job` tool: action = list | status | logs | kill. `status` returns running/finished + exit code + last 40 log lines (_JOB_TAIL_LINES). Calling job with only id defaults to action=status.\n- Optional per-job `timeout` starts a daemon watchdog thread (_job_watchdog) that kills the process group when the budget expires; no timeout = no thread.\n- Bounded table: _MAX_JOBS=50; _prune_jobs drops the oldest FINISHED records.\n\nKEY IMPLEMENTATION NOTES\n- _kill_job sends SIGTERM to the group via os.killpg, then SIGKILL after ~5s.\n- The kill branch of _exec_job is race-honest: it re-polls after the attempt and reports \"already finished (exit N); nothing to kill\" rather than claiming a kill that didn't happen.\n- _call_timeout was refactored to delegate to a shared @staticmethod _parse_timeout_raw(raw) -> int | None: absent/invalid -> None, values >=10000 interpreted as milliseconds, capped at _MAX_CALL_TIMEOUT=3600. Both foreground and background timeouts use it.\n- Timeout messages now tell the model to re-run with background=true and poll with `job` when work must outlive the turn.\n- Registered: handler \"job\" -> _exec_job; permissions TOOL_CAPABILITIES[\"job\"] = \"state\"; toolsets GROUPS[\"shell\"] = {bash, job} and \"job\" added to KIT. Tool count 51 -> 52. README set-size table updated (base 7, min 9, kit 18, coding 30, standard 36, orchestrator 38, meta 41, complete 49, readonly 17, max 52).\n\nTEST PITFALLS\n- tests/test_background_jobs.py helper _wait_for polls instead of sleeping. Its needle must be \"finished, exit\" \u2014 plain \"finished\" also matches the echoed command header in the output and passes falsely.\n- Adding a tool to a group required bumping every rung of the LADDER test and the README size assertions in tests/test_toolsets.py (min set 8 -> 9).\n\nVERIFICATION: tests/test_background_jobs.py 20 passed; full suite 1287 passed in 110.65s; ruff clean.\n\nGOTCHA: pyproject sets addopts=\"-q\", so passing -q again yields -qq, which SUPPRESSES the final \"N passed\" summary line \u2014 looks like the run died at 100%. Use -o addopts=\"\" (or no extra -q) when you need the summary.",
+      "kind": "decision",
+      "tags": [
+        "tools",
+        "harness",
+        "jobs",
+        "subprocess",
+        "testing"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T07:46:29+00:00",
+      "ts_accessed": "2026-11-10T07:58:33+00:00",
+      "access_count": 1
+    },
+    "ryu-jobs-model-awareness": {
+      "key": "ryu-jobs-model-awareness",
+      "summary": "Jobs framework follow-up: status-tail digest (running + finished-unread), inspected flag, sandbox-notice fix, tool guidance; + the poll-while-running pitfall",
+      "data": "Follow-up to ryu-background-jobs-v373. The framework itself was already sound (spawn/poll/kill/watchdog all worked); what was missing was the model KNOWING jobs exist.\n\nWHAT WAS ADDED (all verified, 1298 tests pass, ruff clean)\n1. `ToolExecutor._jobs_status_line()` \u2014 one-line digest rendered into the per-turn Live Status tail (core.py `_build_system_parts`). Names jobs that are `running` (id + elapsed) and jobs that are `finished, output unread` (id + exit code). Returns \"\" when there is nothing to act on, so it costs zero tokens in the common case. Capped at max_shown=3 with \"+N more\".\n2. `inspected` flag per job record, set when `job` action=status/logs reads a FINISHED job, or on kill. This is what lets the tail say \"finished, output unread\" exactly once.\n3. Sandbox notice was accepted by `_spawn_background(..., sandbox_notice, ...)` and then DROPPED. Foreground `_exec_bash` prefixes it. Now background prefixes it too \u2014 a jail degraded to file-tool-only confinement is visible where it matters most.\n4. Guidance: `project_init._RULES` gained a rule gated on `(\"bash\",\"job\")` telling the model to use background=true + poll with `job`, never sleep, never re-run. Stock `templates/system_prompt.txt` \"Executing\" bullet mentions background=true + job.\n\nCRITICAL PITFALL FOUND WHILE REVIEWING MY OWN DIFF\nMarking `inspected=True` on ANY status call silenced the \"finished, output unread\" notice forever: the model polls once while running, walks away, and never learns the job completed. Guard is `if rc is not None:` (only a finished job counts as inspected). Regression test `test_polling_a_running_job_does_not_clear_the_finished_notice` \u2014 verified it FAILS when the guard is removed.\n\nTEST PITFALL (new)\nThe `_jobs_status_line` tests must NOT use the file's `_wait_for` helper \u2014 it polls via `job(action='status')`, which now marks the job inspected and destroys the state under test. Added `_wait_done()` which watches `te._jobs[jid][\"proc\"].poll()` directly.\n\nVERIFICATION NOTE\nFull suite now exceeds the ~120s foreground cap (memory said 110s; it is borderline). Run in file batches rather than one invocation, or background it. `test_tui_*` is the slow tail (~48s for focus_ring/hotkeys alone).",
+      "kind": "decision",
+      "tags": [
+        "jobs",
+        "status-tail",
+        "tools",
+        "harness",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T08:20:10+00:00",
+      "ts_accessed": "2026-11-10T08:20:10+00:00",
+      "access_count": 0
     }
   }
 }

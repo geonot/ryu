@@ -61,6 +61,22 @@ def _wait_for(te: ToolExecutor, jid: str, needle: str, timeout: float = 10.0) ->
     return out
 
 
+def _wait_done(te: ToolExecutor, jid: str, timeout: float = 10.0) -> None:
+    """Wait for a job to exit WITHOUT inspecting it.
+
+    Polling with ``job(action='status')`` delivers the output, which clears the
+    unread marker. Tests that assert on the *unread* state must therefore watch
+    the process directly — otherwise the helper's own polling satisfies the
+    condition it is supposed to set up.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if te._jobs[jid]["proc"].poll() is not None:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{jid} did not finish within {timeout}s")
+
+
 class TestBackgroundSpawn:
     def test_returns_immediately_instead_of_waiting(self, tmp_path):
         te = _executor(tmp_path)
@@ -212,3 +228,129 @@ class TestRegistryWiring:
     def test_background_spawn_is_not_prefetched(self, tmp_path):
         """A spawning call must never run concurrently with batched reads."""
         assert "bash" not in ToolExecutor.PARALLEL_SAFE
+
+
+class TestStatusDigest:
+    """The model must not have to REMEMBER that jobs exist.
+
+    ``job(action='list')`` only helps an agent that thinks to ask. A job that
+    finished two turns ago and was never read is otherwise invisible: its
+    output sits in a log nobody opens. The per-turn status tail names running
+    jobs and finished-but-unread ones, and stays silent when there is nothing
+    to act on.
+    """
+
+    def test_silent_when_there_are_no_jobs(self, tmp_path):
+        te = _executor(tmp_path)
+        assert te._jobs_status_line() == ""
+
+    def test_names_a_running_job(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "sleep 10", "background": True})
+        try:
+            line = te._jobs_status_line()
+            assert "1 running" in line
+            assert "job-1" in line
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})
+
+    def test_names_a_finished_job_whose_output_was_never_read(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo hi; exit 4", "background": True})
+        _wait_done(te, "job-1")
+        line = te._jobs_status_line()
+        assert "1 finished, output unread" in line
+        assert "job-1 exit 4" in line
+
+    def test_reading_the_job_clears_the_nag(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo hi", "background": True})
+        _wait_done(te, "job-1")
+        assert te._jobs_status_line() != ""
+        te._exec_job({"id": "job-1", "action": "status"})
+        assert te._jobs_status_line() == "", "an inspected job must stop being surfaced"
+
+    def test_polling_a_running_job_does_not_clear_the_finished_notice(self, tmp_path):
+        """Polling while it still runs hands over nothing to read.
+
+        Regression: marking the job inspected on ANY status call silenced the
+        "finished, output unread" notice forever — the agent would poll once,
+        walk away, and never learn the job completed.
+        """
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "sleep 0.4; echo later", "background": True})
+        out = te._exec_job({"id": "job-1", "action": "status"})
+        assert "running" in out
+        _wait_done(te, "job-1")
+        assert "1 finished, output unread" in te._jobs_status_line()
+
+    def test_killing_a_job_clears_the_nag(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "sleep 30", "background": True})
+        te._exec_job({"id": "job-1", "action": "kill"})
+        assert te._jobs_status_line() == ""
+
+    def test_many_jobs_are_summarised_not_listed(self, tmp_path):
+        te = _executor(tmp_path)
+        for _ in range(5):
+            te._exec_bash({"command": "sleep 10", "background": True})
+        try:
+            line = te._jobs_status_line()
+            assert "5 running" in line
+            assert "+2 more" in line
+        finally:
+            for i in range(1, 6):
+                te._exec_job({"id": f"job-{i}", "action": "kill"})
+
+    def test_status_tail_includes_the_digest(self, tmp_path):
+        """End-to-end: the digest must reach the text the model actually reads."""
+        from ryu_ai.core import Ryu
+
+        te = _executor(tmp_path)
+
+        class _R(Ryu):
+            messages = property(lambda self: [])
+            system_mode = property(lambda self: "code", lambda self, v: None)
+
+        ryu = _R.__new__(_R)
+        ryu.config = te.config
+        ryu.config.max_context_token_count = 200_000
+        ryu.config.max_response_token_count = 8_000
+        ryu.config.max_compaction_token_count = 4_000
+        ryu.config.planner_prompt_template = ""
+        ryu.config.system_prompt_template = ""
+        ryu.memory = None
+        ryu.orchestrator = None
+        ryu.tool_executor = te
+
+        class _Api:
+            def count_tokens_estimate(self, _m):
+                return 1_000
+
+        ryu.api = _Api()
+        ryu._load_project_metadata = lambda: ""
+        ryu._build_project_commands_section = lambda: ""
+
+        _stable, quiet = ryu._build_system_parts()
+        assert "Background jobs" not in quiet
+
+        te._exec_bash({"command": "sleep 10", "background": True})
+        try:
+            _stable, tail = ryu._build_system_parts()
+            assert "Background jobs: 1 running" in tail
+            assert "job-1" in tail
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})
+
+
+class TestSandboxNotice:
+    def test_degraded_sandbox_notice_survives_the_background_path(self, tmp_path):
+        """The foreground path prefixes the notice; background used to drop it."""
+        te = _executor(tmp_path)
+        out = te._spawn_background(
+            "sleep 5", "sleep 5", None, None, "[sandbox notice] JAIL-DEGRADED\n", "allow"
+        )
+        try:
+            assert "JAIL-DEGRADED" in out
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})

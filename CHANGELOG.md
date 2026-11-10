@@ -1,4 +1,5 @@
 # Changelog
+- **[373]** (2026-11-10 07:46) Background jobs: bash(background=true) spawns detached process with log capture; new job tool (list/status/logs/kill) polls and terminates; optional per-job timeout watchdog kills the process group. Adds shared _parse_timeout_raw helper, job capability=state, +shell group of 2. 20 new tests; full suite 1287 passed.
 - **[367]** (2026-11-10 07:27) Harness: five fixes traced to measured live failures
 
 Each change answers a specific failure in the live audit log (1,208 calls),

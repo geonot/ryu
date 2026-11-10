@@ -3177,6 +3177,17 @@ class Ryu:
         n_mem = len(self.memory) if getattr(self, "memory", None) is not None else 0
         if n_mem:
             status += f"\n- Memories stored: {n_mem} (memory_list to browse, memory_get to read)"
+        executor = getattr(self, "tool_executor", None)
+        jobs_line = ""
+        if executor is not None:
+            try:
+                jobs_line = executor._jobs_status_line()
+            except Exception:
+                # A partial/stub executor must never break prompt building: the
+                # jobs digest is an optional convenience, not load-bearing.
+                log.debug("jobs digest unavailable", exc_info=True)
+        if jobs_line:
+            status += f"\n- {jobs_line}"
         tail_parts.append(status)
 
         orch = getattr(self, "orchestrator", None)
