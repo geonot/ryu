@@ -133,6 +133,23 @@ class ToolExecutor:
         self._tool_def_index = {t.get("name"): t for t in self.config.tools if t.get("name")}
         self._tool_def_index_len = len(self.config.tools)
 
+    def _offered_capabilities(self) -> list[str]:
+        """Capabilities whose specialist tool was actually in the active set.
+
+        Without this, every bash call that does a specialist's job reads as a
+        BYPASS, including the ones made from a toolset that never offered the
+        tool. That conflates two different failures: a model that preferred
+        the shell, and a harness that left it no choice. The first is fixed by
+        a better description, the second by a bigger toolset.
+        """
+        from .toolstats import CAPABILITIES
+
+        tools = getattr(self.config, "tools", None) or []
+        names = {t.get("name") for t in tools if isinstance(t, dict) and t.get("name")}
+        return sorted(
+            cap for cap, spec in CAPABILITIES.items() if spec["tool"] and spec["tool"] in names
+        )
+
     def _build_handler_registry(self) -> dict[str, Any]:
         return {
             "task_create": self._exec_task_create,
@@ -432,6 +449,7 @@ class ToolExecutor:
                 "result_len": len(result),
                 "result_preview": redact(result[:500]) if result else "",
                 "error": result.startswith("Error") if result else False,
+                "cap": self._offered_capabilities(),
             }
             self._rotate_audit_log(audit_path)
             with self._lock, open(audit_path, "a") as f:

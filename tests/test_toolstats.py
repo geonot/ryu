@@ -205,10 +205,96 @@ def test_piped_grep_does_not_inflate_search_bypass(tmp_path):
     assert (row.bash_segments, row.specialist_calls) == (1, 1)
 
 
-def test_lint_gap_reported_with_no_specialist(tmp_path):
+def test_capability_table_declares_only_tools_that_exist():
+    """The instrument's own capability table drifted from the registry: it
+    claimed a `diff_files` specialist that does not exist (its bypass could
+    never be escaped) and claimed lint had NO specialist when `lint` has
+    shipped for dozens of versions. A metric that misnames the tool is worse
+    than no metric: it sends you building what already exists."""
+    from pathlib import Path
+
+    from ryu_ai.toolstats import CAPABILITIES
+
+    registry = {t["name"] for t in json.loads((Path(__file__).parent.parent / "ryu_ai" / "tools.json").read_text())}
+    ghost = {
+        cap: spec["tool"]
+        for cap, spec in CAPABILITIES.items()
+        if spec["tool"] is not None and spec["tool"] not in registry
+    }
+    assert not ghost, f"CAPABILITIES names tools that are not registered: {ghost}"
+
+    assert CAPABILITIES["lint"]["tool"] == "lint", "lint specialist must be the `lint` tool"
+    assert CAPABILITIES["diff"]["tool"] is None, "no diff specialist exists in the registry"
+
+
+def test_lint_bypass_now_has_a_specialist(tmp_path):
+    """REGRESSION. The gap was real once; it is closed now. Leaving it marked
+    `tool: None` made the report print '<- no specialist exists' for a tool
+    shipped long ago, so the one actionable row was the one lie."""
     records, _ = load_records(_write_log(tmp_path, [_rec("bash", "ruff check .")]))
     row = next(r for r in bypass_table(records, ALL) if r.capability == "lint")
-    assert row.specialist is None and row.bypass_rate == 1.0
+    assert row.specialist == "lint"
+    assert row.bypass_rate == 1.0
+
+
+# ── miss vs bypass (offer tracking) ───────────────────
+
+
+def test_offered_specialist_makes_it_a_bypass(tmp_path):
+    """The specialist was on the table and the model still chose the shell.
+    That is a description problem and the tool is indictable."""
+    rows = [_rec("bash", "grep -rn foo .", cap=["search"])]
+    records, _ = load_records(_write_log(tmp_path, rows))
+    row = next(r for r in bypass_table(records, ALL) if r.capability == "search")
+    assert (row.bash_segments, row.missed_segments) == (1, 0)
+    assert row.bypass_rate == 1.0
+    assert row.miss_rate == 0.0
+
+
+def test_hidden_specialist_makes_it_a_miss_not_a_bypass(tmp_path):
+    """REGRESSION. The tool was never offered, so the model had no choice.
+    Counting that as bypass would indict search_files for a toolset decision
+    it had no part in -- the harness left the gap, not the description."""
+    rows = [_rec("bash", "grep -rn foo .", cap=["read", "test"])]
+    records, _ = load_records(_write_log(tmp_path, rows))
+    row = next(r for r in bypass_table(records, ALL) if r.capability == "search")
+    assert (row.bash_segments, row.missed_segments) == (1, 1)
+    assert row.bypass_rate == 0.0
+    assert row.miss_rate == 1.0
+
+
+def test_untracked_record_is_neither_bypass_nor_miss(tmp_path):
+    """Every record written before the field shipped has no offer list.
+    Absent is not empty: an untracked call cannot distinguish preference from
+    limitation, so it keeps the old behaviour rather than inventing a verdict."""
+    records, _ = load_records(_write_log(tmp_path, [_rec("bash", "grep -rn foo .")]))
+    assert records[0].tracked is False
+    row = next(r for r in bypass_table(records, ALL) if r.capability == "search")
+    assert (row.bash_segments, row.missed_segments) == (1, 0)
+    assert row.bypass_rate == 1.0
+
+
+def test_miss_and_bypass_split_within_one_window(tmp_path):
+    rows = [
+        _rec("bash", "grep -rn a .", cap=["search"]),
+        _rec("bash", "grep -rn b .", cap=["read"]),
+        _rec("bash", "grep -rn c ."),
+        _rec("search_files"),
+    ]
+    records, _ = load_records(_write_log(tmp_path, rows))
+    row = next(r for r in bypass_table(records, ALL) if r.capability == "search")
+    assert (row.bash_segments, row.missed_segments, row.specialist_calls) == (3, 1, 1)
+    assert row.bypass_segments == 2
+    assert row.bypass_rate == pytest.approx(2 / 4)
+    assert row.miss_rate == pytest.approx(1 / 4)
+
+
+def test_report_notes_that_miss_data_predates_tracking(tmp_path):
+    """An all-dash miss column must explain itself, or it reads as zero."""
+    records, report = load_records(_write_log(tmp_path, [_rec("bash", "grep -rn foo .")]))
+    text = render_report(records, report, ALL)
+    assert "miss column" in text and "v365" in text
+    assert "1 bash call(s) in window predate" in text
 
 
 # ── composition ───────────────────────────────────────────────────────────

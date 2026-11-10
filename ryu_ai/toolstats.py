@@ -48,7 +48,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "heads": {"ls", "tree", "find"},
     },
     "diff": {
-        "tool": "diff_files",
+        "tool": None,
         "heads": set(),
         "phrases": ("diff ", "git diff"),
     },
@@ -57,15 +57,15 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "heads": set(),
         "phrases": ("pytest", "python -m pytest", "cargo test", "npm test", "go test"),
     },
+    "lint": {
+        "tool": "lint",
+        "heads": set(),
+        "phrases": ("ruff ", "flake8", "eslint", "mypy ", "pylint", "clippy"),
+    },
     "commit": {
         "tool": "save",
         "heads": set(),
         "phrases": ("git commit",),
-    },
-    "lint": {
-        "tool": None,
-        "heads": set(),
-        "phrases": ("ruff ", "flake8", "eslint", "mypy ", "pylint", "clippy"),
     },
 }
 
@@ -73,11 +73,9 @@ _REGRET_INTENT: dict[str, str] = {
     "search_files": "search",
     "multi_file_read": "read",
     "file_overview": "list",
-    "diff_files": "diff",
     "test": "test",
+    "lint": "lint",
     "save": "commit",
-    "build": "build",
-    "run": "run",
 }
 
 
@@ -90,6 +88,17 @@ class Record:
     session: str
     error: bool
     raw: dict[str, Any]
+    offered: list[str] | None = None
+
+    @property
+    def tracked(self) -> bool:
+        """True when the entry records which specialists were offered.
+
+        Absent on every record written before the field shipped, and absent is
+        not the same as empty: an untracked call cannot tell a preference from
+        a limitation, so it must never be counted as either.
+        """
+        return self.offered is not None
 
 
 @dataclass
@@ -172,6 +181,8 @@ def load_records(path: str | Path) -> tuple[list[Record], LoadReport]:
                 report.undated += 1
             inp = obj.get("input") or {}
             cmd = inp.get("command", "") if isinstance(inp, dict) else ""
+            cap = obj.get("cap")
+            offered = [c for c in cap if isinstance(c, str)] if isinstance(cap, list) else None
             out.append(
                 Record(
                     ts=ts,
@@ -181,6 +192,7 @@ def load_records(path: str | Path) -> tuple[list[Record], LoadReport]:
                     session=obj.get("session", "") or "",
                     error=bool(obj.get("error")),
                     raw=obj,
+                    offered=offered,
                 )
             )
     return out, report
@@ -307,6 +319,7 @@ class BypassRow:
     capability: str
     specialist: str | None
     bash_segments: int = 0
+    missed_segments: int = 0
     specialist_calls: int = 0
 
     @property
@@ -314,8 +327,22 @@ class BypassRow:
         return self.bash_segments + self.specialist_calls
 
     @property
+    def bypass_segments(self) -> int:
+        """Bash did the job while the specialist was on the table."""
+        return self.bash_segments - self.missed_segments
+
+    @property
     def bypass_rate(self) -> float | None:
-        return (self.bash_segments / self.total) if self.total else None
+        return (self.bypass_segments / self.total) if self.total else None
+
+    @property
+    def miss_rate(self) -> float | None:
+        """Bash did the job while the specialist was never offered."""
+        return (self.missed_segments / self.total) if self.total else None
+
+    @property
+    def tracked(self) -> bool:
+        return self.missed_segments > 0
 
 
 def bypass_table(records: Iterable[Record], window: Window) -> list[BypassRow]:
@@ -329,6 +356,8 @@ def bypass_table(records: Iterable[Record], window: Window) -> list[BypassRow]:
                 cap = classify_segment(seg, piped)
                 if cap:
                     rows[cap].bash_segments += 1
+                    if r.tracked and cap not in r.offered:
+                        rows[cap].missed_segments += 1
         elif r.tool in tool_to_cap:
             rows[tool_to_cap[r.tool]].specialist_calls += 1
     return [row for row in rows.values() if row.total]
@@ -474,13 +503,24 @@ def render_report(
     if not rows:
         lines.append("  (no classifiable activity in window)")
     else:
-        lines.append(f"  {'capability':<10} {'specialist':<22} {'bash':>6} {'tool':>6} {'bypass':>7}  n")
+        lines.append(
+            f"  {'capability':<10} {'specialist':<14} {'bash':>5} {'tool':>5} "
+            f"{'bypass':>7} {'miss':>7}  n"
+        )
         for row in rows:
             name = row.specialist or "(none)"
             flag = "  <- no specialist exists" if row.specialist is None else ""
+            miss = _pct(row.miss_rate) if row.missed_segments else "      -"
             lines.append(
-                f"  {row.capability:<10} {name:<22} {row.bash_segments:>6} "
-                f"{row.specialist_calls:>6} {_pct(row.bypass_rate):>7}  {row.total}{flag}"
+                f"  {row.capability:<10} {name:<14} {row.bash_segments:>5} "
+                f"{row.specialist_calls:>5} {_pct(row.bypass_rate):>7} {miss:>7}  {row.total}{flag}"
+            )
+        untracked = sum(1 for r in in_window if r.tool == "bash" and not r.tracked)
+        if untracked:
+            lines.append(
+                f"  miss column: '-' where no bash call carried an offer record.\n"
+                f"  {untracked} bash call(s) in window predate offer tracking (v365), so\n"
+                f"  bypass there still folds in calls the toolset never offered."
             )
     lines.append("")
 

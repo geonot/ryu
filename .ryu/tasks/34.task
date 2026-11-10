@@ -1,11 +1,18 @@
 title: Add miss-to-bash conversion metric
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-11-09T22:42:19'
-updated_at: '2026-11-09T22:42:19'
-result: ''
+updated_at: '2026-11-09T22:52:52'
+result: 'Miss-to-bash conversion metric shipped. ToolExecutor._offered_capabilities()
+  records which specialist capabilities were in the active toolset; every audit entry
+  now carries a compact `cap` list (~30 bytes). toolstats.Record gains `offered`/`tracked`;
+  BypassRow splits bash_segments into missed_segments (specialist never offered) vs
+  bypass_segments (offered, still chose shell), with bypass_rate/miss_rate. Report
+  gains a miss column and explicitly states how many bash calls predate tracking,
+  so an all-dash column cannot be misread as zero. Absent != empty: untracked records
+  keep prior behaviour. 5 new tests.'
 description: 'Record which specialist capabilities were actually OFFERED on each call
   (compact `cap` field in the audit entry, ~30 bytes), so bash use of a capability
   that was hidden classifies as a MISS rather than a BYPASS. toolstats then reports
