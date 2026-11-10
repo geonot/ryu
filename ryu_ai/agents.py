@@ -429,7 +429,14 @@ class AgentOrchestrator:
             log.exception("agent tool %s failed", name)
             return f"Error executing {name}: {e}"
 
-    def _t_create(self, inp: dict, caller_id: str | None) -> str:
+    def _create_agent(self, inp: dict, caller_id: str | None) -> tuple[str | None, str]:
+        """Register one agent. Returns ``(agent_id, message)``; on failure the
+        id is None and the message is the error to show the caller.
+
+        Shared by ``agent_create`` and ``agent_run_template`` so neither has to
+        recover the new id by parsing the human-readable message (or by diffing
+        the registry, which was the old race-prone approach).
+        """
         name = (inp.get("name") or "").strip()
         system_prompt = (inp.get("system_prompt") or "").strip()
         leader = bool(inp.get("leader", False))
@@ -437,25 +444,27 @@ class AgentOrchestrator:
         if template_name:
             tpl = get_template(template_name)
             if tpl is None:
-                return f"Error: unknown template '{template_name}'.\n" + format_template_table()
+                return None, f"Error: unknown template '{template_name}'.\n" + format_template_table()
             name = name or tpl.name
             system_prompt = system_prompt or tpl.system_prompt
             if "leader" not in inp:
                 leader = tpl.leader
         if not name:
-            return "Error: No name provided"
+            return None, "Error: No name provided"
         if not system_prompt:
-            return 'Error: No system_prompt provided (or pass template: "<name>")'
+            return None, 'Error: No system_prompt provided (or pass template: "<name>")'
         model, backend, err = self._resolve_override(inp)
         if err:
-            return err
+            return None, err
         depth = 1
         if caller_id:
             with self._lock:
                 parent = self.agents.get(caller_id)
             depth = (parent.depth + 1) if parent else 1
         if depth > self.max_depth:
-            return f"Error: max agent depth ({self.max_depth}) exceeded — complete this work yourself"
+            return None, (
+                f"Error: max agent depth ({self.max_depth}) exceeded — complete this work yourself"
+            )
         with self._lock:
             agent_id = f"a{self._next_id}"
             self._next_id += 1
@@ -475,9 +484,35 @@ class AgentOrchestrator:
         recurse = " It may delegate further (agent_create/agent_dispatch)." if can_recurse else ""
         tier = "leader-tier coordinator" if leader else f"worker (depth {depth})"
         where = f" on {backend + ':' if backend else ''}{model}" if model or backend else ""
-        return (
-            f"Created agent {agent_id} '{name}' — {tier}{where}.{recurse}\n"
-            f'Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: "{agent_id}", task: "..."}}]}}'
+        # With a task the dispatch already happened, so telling the caller how to
+        # dispatch would contradict the report printed immediately below it.
+        hint = (
+            ""
+            if (inp.get("task") or "").strip()
+            else (
+                "\nDispatch work with agent_dispatch: "
+                f'{{dispatches: [{{agent_id: "{agent_id}", task: "..."}}]}}'
+            )
+        )
+        return agent_id, (
+            f"Created agent {agent_id} '{name}' — {tier}{where}.{recurse}{hint}"
+        )
+
+    def _t_create(self, inp: dict, caller_id: str | None) -> str:
+        """Create an agent, and run ``task`` on it immediately when given.
+
+        Passing ``task`` folds create+dispatch into one call: the model cannot
+        leave behind an agent it forgot to dispatch, and a spawn-then-assign
+        pair that would otherwise sit idle between two turns becomes one call.
+        """
+        agent_id, message = self._create_agent(inp, caller_id)
+        if agent_id is None:
+            return message
+        task = (inp.get("task") or "").strip()
+        if not task:
+            return message
+        return message + "\n\n" + self._t_dispatch(
+            {"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id
         )
 
     def _t_dispatch(self, inp: dict, caller_id: str | None) -> str:
@@ -577,20 +612,9 @@ class AgentOrchestrator:
         task = (inp.get("task") or "").strip()
         if not template_name or not task:
             return "Error: template and task are required"
-        # Capture the registry before creating, then diff. Deriving the id as
-        # ``_next_id - 1`` after the fact was a race: a concurrent agent_create
-        # in another thread could advance the counter between the two reads and
-        # this would dispatch the task to the WRONG agent.
-        with self._lock:
-            before = set(self.agents)
-        created = self._t_create({"template": template_name}, caller_id)
-        if created.startswith("Error"):
-            return created
-        with self._lock:
-            new_ids = set(self.agents) - before
-        if len(new_ids) != 1:
-            return f"Error: could not identify the agent created from '{template_name}'"
-        agent_id = next(iter(new_ids))
+        agent_id, message = self._create_agent({"template": template_name}, caller_id)
+        if agent_id is None:
+            return message
         return self._t_dispatch({"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id)
 
     def _t_list(self) -> str:

@@ -225,7 +225,7 @@ def format_template_table(project_root: Path | None = None) -> str:
         rows.append(f"{t.name:<17} {tier:<7} {t.source:<9} {t.description[:60]}")
     rows.append("")
     rows.append(
-        'Instantiate: agent_create {template: "<name>"} then agent_dispatch; '
-        "one-shot: agent_run_template {template, task}; human: /dispatch <name> <task>."
+        'Instantiate: agent_create {template: "<name>"} then agent_dispatch, or pass '
+        "task to agent_create to spawn+run in one call; human: /dispatch <name> <task>."
     )
     return "\n".join(rows)

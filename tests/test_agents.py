@@ -486,3 +486,111 @@ def test_snapshot_and_transcript_surface_the_model(orch):
     snap = orch.snapshot()
     assert snap[0]["model"] == "cheap-model"
     assert "model cheap-model" in orch.get_transcript("a1")
+
+
+# --- agent_create with task: create AND dispatch in one call -----------------
+
+
+def test_create_with_task_runs_it_and_returns_report(chdir_tmp):
+    """One call spawns the agent and gets the report — no idle agent in between."""
+    leader = _make_leader([_text_response("reviewed: looks good")])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool(
+        "agent_create",
+        {"name": "reviewer", "system_prompt": "review", "task": "review the diff"},
+    )
+    assert not out.startswith("Error"), out
+    assert "Created agent a1" in out, "the caller still learns the id it can follow up on"
+    assert "reviewed: looks good" in out, "the task's report must be in the same result"
+    assert "all dispatches complete" in out
+    assert orch.agents["a1"].status is AgentStatus.DONE
+    assert orch.agents["a1"].result == "reviewed: looks good"
+    assert "Dispatch work with agent_dispatch" not in out, (
+        "the dispatch hint would contradict the report printed right below it"
+    )
+    # The task text actually reached the worker as its user turn. (FakeBackend
+    # records the live messages list, so index 0 — not -1 — is the user turn
+    # once the assistant reply has been appended.)
+    sent = leader.api.calls[0]["messages"][0]["content"][0]["text"]
+    assert sent == "review the diff"
+
+
+def test_create_without_task_leaves_agent_idle(chdir_tmp):
+    """Omitting task is the old behaviour, unchanged: no work is started."""
+    leader = _make_leader([])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_create", {"name": "idle", "system_prompt": "x"})
+    assert "Created agent a1" in out
+    assert "Dispatch work with agent_dispatch" in out, "idle agents still get the how-to"
+    assert "all dispatches complete" not in out
+    assert orch.agents["a1"].status is AgentStatus.IDLE
+    assert leader.api.calls == [], "no backend turn may run without a task"
+
+
+def test_create_with_task_seeds_from_template(chdir_tmp):
+    """task composes with template: name/prompt from the template, task runs."""
+    leader = _make_leader([_text_response("template report")])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_create", {"template": "code-reviewer", "task": "audit auth.py"})
+    assert not out.startswith("Error"), out
+    assert "template report" in out
+    sub = orch.agents["a1"]
+    assert sub.name == "code-reviewer"
+    assert sub.status is AgentStatus.DONE
+
+
+def test_create_with_task_on_error_registers_nothing(chdir_tmp):
+    """A failed create must not leak a half-made agent just because task was set."""
+    leader = _make_leader([])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_create", {"task": "t"})
+    assert out.startswith("Error"), out
+    assert not orch.agents
+    assert leader.api.calls == []
+
+
+def test_create_with_task_reports_worker_error(chdir_tmp):
+    """A crashing worker's failure surfaces in the combined result, not silence."""
+
+    class _Boom:
+        def __init__(self):
+            self.calls = []
+
+        def send_message(self, messages, system=None, tools_override=None):
+            self.calls.append(messages)
+            raise RuntimeError("boom")
+
+    leader = _make_leader([])
+    leader.api = _Boom()
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x", "task": "do it"})
+    assert "Created agent a1" in out, "the agent was still created and is followable"
+    assert "failed" in out and "boom" in out, out
+    assert orch.agents["a1"].status is AgentStatus.ERROR
+
+
+def test_run_template_still_dispatches_after_refactor(chdir_tmp):
+    """Regression: _t_run_template now shares _create_agent instead of diffing."""
+    leader = _make_leader([_text_response("templated report")])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_run_template", {"template": "test-writer", "task": "write tests"})
+    assert "templated report" in out
+    assert orch.agents["a1"].name == "test-writer"
+    assert orch.agents["a1"].status is AgentStatus.DONE
+
+
+def test_run_template_unknown_template_registers_nothing(chdir_tmp):
+    leader = _make_leader([])
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_run_template", {"template": "nope", "task": "x"})
+    assert out.startswith("Error: unknown template")
+    assert not orch.agents
+
+
+def test_task_is_declared_in_the_create_schema():
+    """The model can only pass task if it is in the schema it was given."""
+    tools = json.loads(TOOLS_JSON.read_text())
+    spec = next(t for t in tools if t["name"] == "agent_create")
+    task = spec["input_schema"]["properties"]["task"]
+    assert task["type"] == "string"
+    assert "drive_start" in task["description"], "the blocking contract must be stated"

@@ -698,6 +698,8 @@ Four entry points:
 - `/templates` — list everything available
 - `/dispatch <template> <task>` — one-shot run from the prompt line
 - `agent_create` with a `template` argument — the model instantiates a template
+- `agent_create` with a `task` argument — spawn and run in one call, returning
+  the report; this is the one-call form of create-then-dispatch
 - `agent_run_template` — instantiate + dispatch in one tool call; the agent
   persists afterwards for follow-ups via `agent_send`
 

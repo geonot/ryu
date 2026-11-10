@@ -1,4 +1,33 @@
 # Changelog
+- **[379]** (2026-11-10 15:11) agents: agent_create accepts an optional task and dispatches in the same call
+
+`agent_create` gained an optional `task`. When present the agent is created and
+the task is dispatched immediately, returning the agent's report in the same
+tool result; the create id is still in the text so follow-ups work. Without it
+the tool behaves exactly as before (agent created idle), so every existing
+caller is unaffected.
+
+The reason is a failure mode I hit: spawn and assign were two calls, and a turn
+that ended between them left an agent that existed, was listed, and never ran.
+Folding them removes that window. The "Dispatch work with agent_dispatch" hint
+is suppressed when a task runs, since printing it directly above a completed
+report contradicts what the caller is reading.
+
+To share the id instead of re-deriving it, the body of `_t_create` became
+`_create_agent(inp, caller_id) -> (agent_id | None, message)`. `_t_run_template`
+now uses it too, which deletes the registry snapshot/diff it needed after the
+v378 race fix — a source of a real bug is now simply gone rather than made
+safe. Docs updated: the `task` property documents that it blocks like
+`agent_dispatch` and points at `drive_start` for background work; README and
+the template table describe the one-call form.
+
+Tests: 8 new in test_agents.py — report returned with the id, no task leaves the
+agent idle with no backend call, task composes with template, failed create
+registers nothing, a crashing worker's error surfaces, task only reachable if
+declared in the schema, plus two for `_t_run_template`, which had no coverage
+at all before I touched it.
+
+Full suite 1318 passed (exit 0); ruff clean.
 - **[378]** (2026-11-10 15:00) fix save/finish writing CHANGELOG after the commit, and a dispatch-id race
 
 `_exec_save` called `_git_save` (which increments VERSION and commits) and only

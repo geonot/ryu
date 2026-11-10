@@ -977,7 +977,7 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent with custom system instructions, OR instantiate a named template (see agent_templates). Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true for a LEADER-TIER coordinator: broad toolset (task management, memory, observability, and delegation below the depth cap), meant to plan+synthesize rather than do grunt work. With template, name/system_prompt/leader are seeded from the template and any explicit field overrides it. Returns the new agent's ID.",
+    "description": "Create a subagent with custom system instructions, OR instantiate a named template (see agent_templates). Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true for a LEADER-TIER coordinator: broad toolset (task management, memory, observability, and delegation below the depth cap), meant to plan+synthesize rather than do grunt work. With template, name/system_prompt/leader are seeded from the template and any explicit field overrides it. Pass task to create AND dispatch in one call — the agent runs the task immediately and its report is returned, so there is no window where an agent exists but was never assigned work. Returns the new agent's ID (plus its report when task is given).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -992,6 +992,10 @@
         "template": {
           "type": "string",
           "description": "Name of a predefined agent template to instantiate (e.g., 'code-reviewer', 'test-writer', 'bug-hunter', 'coordinator'). List with agent_templates."
+        },
+        "task": {
+          "type": "string",
+          "description": "Optional task to run on the new agent immediately, in this same call — equivalent to agent_create followed by agent_dispatch to it, but without the intermediate turn. The agent's report is returned along with its ID. Omit to create the agent idle and dispatch to it later. This call blocks until the task finishes (same contract as agent_dispatch), so use drive_start for work that should run in the background."
         },
         "leader": {
           "type": "boolean",
