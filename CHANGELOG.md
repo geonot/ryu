@@ -1,4 +1,24 @@
 # Changelog
+- **[376]** (2026-11-10 14:17) registry: stop warning on intended `get_user_input` filtering
+
+`validate_tool_registry` diffed handlers against `config.tools` only, so two
+kinds of intended state read as drift: `Ryu.__init__` strips `get_user_input`
+from both tool lists when `allow_user_input=False` while leaving the handler
+registered, and every `tool_set` narrower than `max` withholds tools from
+`config.tools` alone. The startup warning fired on both, training the operator
+to ignore a check whose job is catching real drift.
+
+Declared/known sets now span `config.tools` ∪ `config.all_tools`, and
+`get_user_input` is discarded from `handled` outright when the agent is
+non-interactive. The missing-handler direction is untouched: a tool active in
+`config.tools` with no handler still warns.
+
+Tests: three in `test_tool_registry.py` — withheld-tool exemption, the exact
+non-interactive shape (asserting the warning returns once `allow_user_input`
+flips back to True, so the exemption cannot swallow a real orphan), and a
+genuinely orphaned handler. Full suite passes; ruff clean. Verified live:
+`Ryu(allow_user_input=False)` logs no registry warnings with tool_set `coding`
+(30 of 51 tools active).
 - **[375]** (2026-11-10 09:05) defaults: bump Venice default model to `deepseek-v4-1-flash-1017`
 
 Changed `Profile.default_model` for `venice` (`profiles.py`), the `venice`
