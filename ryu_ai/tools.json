@@ -1045,7 +1045,7 @@
   },
   {
     "name": "agent_dispatch",
-    "description": "Dispatch one or more tasks to existing subagents. Multiple dispatches run in PARALLEL threads. Blocks until ALL complete, then returns every agent's final report so you can review, clarify (agent_send), re-dispatch, or synthesize. Use for parallel subtask execution under your orchestration.",
+    "description": "Dispatch one or more tasks to existing subagents. Multiple dispatches run in PARALLEL threads. By default blocks until ALL complete, then returns every agent's final report so you can review, clarify (agent_send), re-dispatch, or synthesize. Pass background:true to return IMMEDIATELY with handles and keep working — each worker posts an advisory when it finishes (you see it on a later turn), and you collect reports with agent_collect. Use blocking dispatch when you need the result to think next; use background for fan-out while you continue.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1073,6 +1073,10 @@
         "parallel": {
           "type": "boolean",
           "description": "Run dispatches concurrently (default: true). Set false to force sequential execution."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "Return immediately and run the dispatches in background threads (default: false). You keep working; sample progress with agent_list, and when a worker finishes it posts an advisory you will see on your next turn. Collect the reports with agent_collect. Do NOT sit in a loop calling agent_collect — keep doing useful work and check back."
         }
       },
       "required": [
@@ -1124,6 +1128,20 @@
       "required": [
         "agent_id"
       ]
+    }
+  },
+  {
+    "name": "agent_collect",
+    "description": "Return the reports of background dispatches (started with agent_dispatch {background: true}) and clear them so they are not returned twice. Omit agent_id to collect every finished child. Reports that are not ready yet are reported as still running, with their ids. Use this after you see a completion advisory or notice a worker is done — do not poll in a tight loop.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "description": "Optional id of a specific agent whose report to collect. Omit to collect all finished background reports."
+        }
+      },
+      "required": []
     }
   },
   {

@@ -29,7 +29,7 @@ another toward a goal.
   | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
   | Memory & checkpoints | `memory`, `memory_list`, `memory_get`, `checkpoint` |
   | Context management | `context_status`, `context_evict`, `evict_file`, `compact`, `clear_context`, `effort` |
-  | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
+  | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_collect`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
   | Background drive units | `drive_start`, `drive_status`, `drive_close` |
   | Self-modification | `save`, `upgrade`, `finish` |
   | Harness | `sequence`, `set_system`, `get_user_input`, `tool_help` |
@@ -457,11 +457,11 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `kit`          |    18 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
 | `coding`       |    30 |  −42% | `min` + build/run/test/lint, tasks, memory, context ctl |
 | `standard`     |    36 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    38 |  −27% | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    41 |  −21% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    49 |   −6% | Everything genuinely usable — curated, unlike `max`     |
+| `orchestrator` |    39 |  −27% | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    42 |  −21% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    50 |   −6% | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    17 |  −67% | Inspection only; derived from permission capabilities   |
-| `max`          |    52 |     — | The raw registry, including plugins (**the default**)    |
+| `max`          |    53 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -530,7 +530,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
 | `+knowledge` |  5 | `memory`, `memory_list`, `memory_get`, `update_metadata`, `checkpoint` |
-| `+agents`    |  8 | Subagent creation, dispatch, messaging, advisories |
+| `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
 

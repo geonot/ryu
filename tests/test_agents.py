@@ -594,3 +594,202 @@ def test_task_is_declared_in_the_create_schema():
     task = spec["input_schema"]["properties"]["task"]
     assert task["type"] == "string"
     assert "drive_start" in task["description"], "the blocking contract must be stated"
+
+
+# --- background dispatch: fan out, keep working, collect later ---------------
+
+
+def _wait_bg(orch, timeout: float = 5.0) -> None:
+    """Spin until every background dispatch thread has finished."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with orch._lock:
+            if not orch._bg_inflight:
+                return
+        time.sleep(0.005)
+    raise AssertionError("background dispatch did not finish in time")
+
+
+def test_background_dispatch_returns_before_the_work_finishes(chdir_tmp):
+    """The whole point: the call returns handles instead of waiting."""
+    import threading
+
+    gate = threading.Event()
+
+    class _Slow:
+        def send_message(self, messages, system=None, tools_override=None):
+            gate.wait(5)
+            return _text_response("slow report")
+
+    leader = _make_leader([])
+    leader.api = _Slow()
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "long job"}], "background": True},
+    )
+    # Returned while the worker is still blocked on the gate.
+    assert "Started 1 background dispatch" in out
+    assert "a1" in out
+    assert "Do not wait" in out
+    assert orch.agents["a1"].status is AgentStatus.RUNNING
+    gate.set()
+    _wait_bg(orch)
+    assert orch.agents["a1"].result == "slow report"
+
+
+def test_collect_returns_report_then_clears_it(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([_text_response("bg report")]))
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    _wait_bg(orch)
+    first = orch.handle_tool("agent_collect", {})
+    assert "bg report" in first
+    assert "a1" in first
+    assert orch.agents["a1"].bg_pending is False
+    second = orch.handle_tool("agent_collect", {})
+    assert "bg report" not in second, "a collected report must not be served twice"
+    assert "No background reports pending" in second
+
+
+def test_collect_reports_still_running_without_polling_advice(chdir_tmp):
+    import threading
+
+    gate = threading.Event()
+
+    class _Slow:
+        def send_message(self, messages, system=None, tools_override=None):
+            gate.wait(5)
+            return _text_response("later")
+
+    leader = _make_leader([])
+    leader.api = _Slow()
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    out = orch.handle_tool("agent_collect", {})
+    assert "No reports ready yet" in out
+    assert "a1" in out and "Still running" in out
+    assert "Keep working" in out, "must steer away from a tight polling loop"
+    gate.set()
+    _wait_bg(orch)
+
+
+def test_background_completion_posts_an_advisory(chdir_tmp):
+    """The advisory is how the leader learns without polling: the digest is
+    injected into its prompt every turn."""
+    orch = AgentOrchestrator(_make_leader([_text_response("done")]))
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    _wait_bg(orch)
+    digest = orch.advisory_digest()
+    assert "report ready" in digest
+    assert "agent_collect" in digest
+
+
+def test_background_sets_pending_and_list_surfaces_it(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([_text_response("r")]))
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    _wait_bg(orch)
+    assert orch.snapshot()[0]["bg_pending"] is True
+
+
+def test_cannot_redispatch_an_agent_with_a_background_run_in_flight(chdir_tmp):
+    import threading
+
+    gate = threading.Event()
+
+    class _Slow:
+        def send_message(self, messages, system=None, tools_override=None):
+            gate.wait(5)
+            return _text_response("x")
+
+    leader = _make_leader([])
+    leader.api = _Slow()
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "again"}]})
+    assert "background dispatch in flight" in out, out
+    gate.set()
+    _wait_bg(orch)
+
+
+def test_background_rejects_the_same_agent_twice_in_one_call(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([]))
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool(
+        "agent_dispatch",
+        {
+            "dispatches": [
+                {"agent_id": "a1", "task": "a"},
+                {"agent_id": "a1", "task": "b"},
+            ]
+        },
+    )
+    assert "appears twice" in out
+    assert orch.agents["a1"].status is AgentStatus.IDLE
+
+
+def test_collect_is_scoped_to_the_caller(chdir_tmp):
+    """A subagent must not be able to read (and clear) a sibling's report."""
+    orch = AgentOrchestrator(_make_leader([_text_response("peer report")]))
+    orch.handle_tool("agent_create", {"name": "sib", "system_prompt": "x"})
+    orch.handle_tool(
+        "agent_dispatch",
+        {"dispatches": [{"agent_id": "a1", "task": "go"}], "background": True},
+    )
+    _wait_bg(orch)
+    out = orch.handle_tool("agent_collect", {"agent_id": "a1"}, caller_id="a9")
+    assert "not yours to collect" in out
+    # The leader can still collect it.
+    assert "peer report" in orch.handle_tool("agent_collect", {})
+
+
+def test_background_unknown_agent_errors(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([]))
+    out = orch.handle_tool(
+        "agent_dispatch", {"dispatches": [{"agent_id": "a9", "task": "x"}], "background": True}
+    )
+    assert "Unknown agent" in out
+
+
+def test_collect_unknown_agent_errors(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([]))
+    assert "Unknown agent" in orch.handle_tool("agent_collect", {"agent_id": "a9"})
+
+
+def test_blocking_dispatch_is_unchanged_by_the_background_option(chdir_tmp):
+    orch = AgentOrchestrator(_make_leader([_text_response("sync report")]))
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert "sync report" in out and "all dispatches complete" in out
+    assert orch.agents["a1"].bg_pending is False, "blocking dispatch leaves nothing pending"
+
+
+def test_background_is_declared_in_the_schemas():
+    tools = json.loads(TOOLS_JSON.read_text())
+    disp = next(t for t in tools if t["name"] == "agent_dispatch")
+    assert disp["input_schema"]["properties"]["background"]["type"] == "boolean"
+    assert "agent_collect" in disp["description"]
+    collect = next(t for t in tools if t["name"] == "agent_collect")
+    assert collect["input_schema"]["required"] == []

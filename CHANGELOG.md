@@ -1,4 +1,44 @@
 # Changelog
+- **[380]** (2026-11-10 15:21) agents: background dispatch — fan out, keep working, collect reports later
+
+`agent_dispatch {background: true}` returns immediately with handles while the
+workers run on daemon threads. That was the missing half of delegation: the
+leader could dispatch and wait, or not dispatch at all, but could not start two
+agents, do its own work, and pick the reports up when they landed.
+
+The hard part is not starting threads, it is knowing when to stop working. A
+polling loop would spend model turns asking "is it done yet?" and cost more than
+the blocking call it replaced. So a finished worker posts an advisory, and
+`advisory_digest` is already injected into the leader's prompt on every turn
+(core.py:3204) — completion surfaces on the leader's next turn with no new
+mechanism and no polling. `agent_collect` then returns the reports and clears
+them, so a report is never served twice; it also reports what is still running
+and tells the caller to keep working rather than spin.
+
+State is two fields, deliberately separate: `_bg_inflight` (guarded by the
+orchestrator lock) and `SubAgent.bg_pending`. The set is populated *before* the
+thread starts, closing the window where a second dispatch in the same turn could
+grab an agent whose thread had not yet flipped it to RUNNING. `agent_collect`
+reads both under the lock and clears before rendering, so concurrent collects
+cannot double-return.
+
+Guards: an agent already in flight is rejected with a message that says to
+collect it (checked before the generic RUNNING check, so the useful error wins);
+the same agent twice in one dispatch is rejected up front rather than failing
+mid-flight in `_run`; collect is scoped to the caller's own children, so a
+subagent cannot read and clear a sibling's report.
+
+`agent_collect` is registered in AGENT_TOOL_NAMES, the +agents group and the
+meta set (meta exposes `agent_dispatch`, so background dispatch there would
+otherwise be a dead end). README set/group counts updated to the real numbers.
+
+Tests: 13 new — returns before the work finishes (gated backend proves it),
+collect returns then clears, still-running path steers away from polling,
+completion advisory reaches the digest, bg_pending in snapshot, in-flight
+redispatch rejected, duplicate agent rejected, collect scoping, unknown ids, and
+that blocking dispatch is byte-for-byte unchanged.
+
+Full suite 1330 passed (exit 0); ruff clean.
 - **[379]** (2026-11-10 15:11) agents: agent_create accepts an optional task and dispatches in the same call
 
 `agent_create` gained an optional `task`. When present the agent is created and

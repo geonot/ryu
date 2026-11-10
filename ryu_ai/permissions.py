@@ -111,6 +111,7 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "agent_create": "spawn",
     "agent_run_template": "spawn",
     "agent_dispatch": "spawn",
+    "agent_collect": "spawn",
     "agent_send": "spawn",
     "drive_start": "spawn",
     "drive_close": "spawn",

@@ -27,10 +27,18 @@ as the leader but with their OWN message list, their OWN system prompt, and a
 restricted toolset.  Subagents may themselves create and dispatch subagents
 (recursive delegation) up to ``max_depth``.
 
-Dispatch is blocking from the caller's perspective: the leader's
-``agent_dispatch`` tool call returns the aggregated results of every subtask,
-so the leader always gets a single response covering all subtasks and can
-clarify / re-dispatch / synthesize in its next turn.
+Dispatch is blocking by default: the leader's ``agent_dispatch`` tool call
+returns the aggregated results of every subtask, so the leader always gets a
+single response covering all subtasks and can clarify / re-dispatch / synthesize
+in its next turn.
+
+``agent_dispatch {background: true}`` breaks that contract deliberately. The
+call returns immediately with handles, the workers run in daemon threads, and
+each one posts an advisory when it finishes — which the leader already sees in
+its prompt on the next turn (``advisory_digest`` is injected every turn), so it
+learns of completions without polling. ``agent_collect`` returns and clears the
+pending reports. Use blocking dispatch when the leader needs the result to think
+next; use background dispatch for fan-out while the leader keeps working.
 
 Thread model: each dispatch runs in a worker thread (ThreadPoolExecutor).
 State mutations on the registry are guarded by an RLock; per-agent message
@@ -76,6 +84,7 @@ AGENT_TOOL_NAMES = {
     "agent_templates",
     "agent_run_template",
     "agent_dispatch",
+    "agent_collect",
     "agent_send",
     "agent_list",
     "agent_get",
@@ -144,6 +153,10 @@ class SubAgent:
     #: backend because neither field existed to say otherwise.
     model: str = ""
     backend: str = ""
+    #: A background dispatch is running, or finished with a report the caller
+    #: has not read yet. ``agent_list`` surfaces it and ``agent_collect``
+    #: returns-and-clears it.
+    bg_pending: bool = False
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -361,6 +374,11 @@ class AgentOrchestrator:
         #: Shared so twenty cheap workers cost one client, not twenty.
         self._backends: dict[tuple[str, str], tuple[str, str, Any]] = {}
         self._backend_lock = threading.Lock()
+        #: Agent ids with a background dispatch currently in flight. Guarded by
+        #: ``_lock``; combined with ``SubAgent.bg_pending`` (uncollected report)
+        #: it lets ``agent_collect`` tell "still running" from "ready to read"
+        #: without a lost-update window at spawn time.
+        self._bg_inflight: set[str] = set()
         self.on_event: Callable[[dict[str, Any]], None] | None = None
 
     def snapshot(self) -> list[dict[str, Any]]:
@@ -378,6 +396,7 @@ class AgentOrchestrator:
                     "result": a.result,
                     "model": a.model,
                     "backend": a.backend,
+                    "bg_pending": a.bg_pending,
                     "updated_at": a.updated_at,
                 }
                 for a in self.agents.values()
@@ -410,6 +429,8 @@ class AgentOrchestrator:
                 return self._t_run_template(inp, caller_id)
             if name == "agent_dispatch":
                 return self._t_dispatch(inp, caller_id)
+            if name == "agent_collect":
+                return self._t_collect(inp, caller_id)
             if name == "agent_send":
                 return self._t_send(inp, caller_id)
             if name == "agent_list":
@@ -520,22 +541,37 @@ class AgentOrchestrator:
         if not dispatches:
             return "Error: No dispatches provided"
         parallel = inp.get("parallel", True)
+        background = bool(inp.get("background", False))
 
         jobs: list[tuple[SubAgent, str]] = []
+        seen: set[str] = set()
         for d in dispatches:
             agent_id = (d.get("agent_id") or "").strip()
             task = (d.get("task") or "").strip()
             if not agent_id or not task:
                 return "Error: every dispatch needs agent_id and task"
+            if agent_id in seen:
+                # Two threads racing the same agent would fight over its message
+                # list; _run would reject the loser mid-flight instead of here.
+                return f"Error: agent {agent_id} appears twice in one dispatch"
+            seen.add(agent_id)
             with self._lock:
                 sub = self.agents.get(agent_id)
             if sub is None:
                 return f"Error: Unknown agent '{agent_id}' — create it first with agent_create"
+            if sub.id in self._bg_inflight:
+                return (
+                    f"Error: Agent {agent_id} already has a background dispatch in "
+                    f'flight — collect it with agent_collect first'
+                )
             if sub.status is AgentStatus.RUNNING:
                 return f"Error: Agent {agent_id} is already running"
             if caller_id and agent_id == caller_id:
                 return "Error: an agent cannot dispatch to itself"
             jobs.append((sub, task))
+
+        if background:
+            return self._dispatch_background(jobs)
 
         timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 60.0) or 0) or None
         if len(jobs) == 1 or not parallel:
@@ -570,6 +606,106 @@ class AgentOrchestrator:
             "agent, agent_dispatch to assign follow-up work, or synthesize and proceed."
         )
         return "\n\n".join(sections) + footer
+
+    def _dispatch_background(self, jobs: list[tuple[SubAgent, str]]) -> str:
+        """Start each job on a daemon thread and return handles immediately.
+
+        The caller keeps working. Each worker posts an advisory when it lands,
+        and ``advisory_digest`` is injected into the leader's prompt on every
+        turn, so completion is announced without the caller polling. The report
+        itself is collected with ``agent_collect`` (or read with ``agent_get``).
+        """
+        with self._lock:
+            # Reserve before starting the thread, so a dispatch issued in the
+            # same turn cannot grab an agent whose thread has not yet set
+            # RUNNING. _run() then takes over the status transition.
+            for sub, _task in jobs:
+                sub.bg_pending = False
+                self._bg_inflight.add(sub.id)
+
+        ids: list[str] = []
+        for sub, task in jobs:
+            ids.append(sub.id)
+            t = threading.Thread(
+                target=self._bg_run, args=(sub, task), name=f"ryu-bg-{sub.id}", daemon=True
+            )
+            t.start()
+
+        handles = ", ".join(ids)
+        return (
+            f"Started {len(ids)} background dispatch(es): {handles}.\n"
+            "They are running now — continue your own work. Each posts an advisory "
+            "when it finishes, which you will see on a later turn; then call "
+            f'agent_collect (or agent_get {{agent_id: "{ids[0]}"}}) for the report. '
+            "Do not wait on them."
+        )
+
+    def _bg_run(self, sub: SubAgent, task: str) -> None:
+        """Thread body for one background dispatch. Never raises."""
+        try:
+            self._run(sub, task)
+        except Exception:  # noqa: BLE001 — a thread must not die silently
+            log.exception("background dispatch for %s failed", sub.id)
+        finally:
+            with self._lock:
+                self._bg_inflight.discard(sub.id)
+                sub.bg_pending = True
+            try:
+                # Announcing here is what removes the need to poll: the leader's
+                # prompt already carries the advisory digest every turn.
+                self.advisories.post(
+                    sub.id,
+                    f"report ready ({sub.status.value}, {sub.iterations} iters, "
+                    f"{sub.updated_at}) — agent_collect "
+                    f'{{agent_id: "{sub.id}"}}',
+                )
+                self._notify("bg_done", sub)
+            except Exception:  # noqa: BLE001 — the report must survive a bad post
+                log.debug("background completion advisory failed", exc_info=True)
+
+    def _t_collect(self, inp: dict, caller_id: str | None) -> str:
+        """Return (and clear) reports of finished background dispatches.
+
+        Scoped to the caller's own children so a subagent cannot read — and
+        clear — a sibling's report.
+        """
+        wanted = (inp.get("agent_id") or "").strip()
+        with self._lock:
+            if wanted:
+                sub = self.agents.get(wanted)
+                if sub is None:
+                    return f"Error: Unknown agent '{wanted}'"
+                if caller_id and sub.parent_id != caller_id:
+                    return f"Error: agent {wanted} is not yours to collect"
+                targets = [sub]
+            else:
+                targets = [
+                    a for a in self.agents.values() if a.parent_id == caller_id
+                ] if caller_id else list(self.agents.values())
+            ready = [a for a in targets if a.bg_pending]
+            running = [a for a in targets if a.id in self._bg_inflight]
+            # Clear under the lock, before rendering: a concurrent collect must
+            # not return the same report twice.
+            for a in ready:
+                a.bg_pending = False
+
+        if not ready:
+            if running:
+                ids = ", ".join(a.id for a in running)
+                return (
+                    f"No reports ready yet. Still running: {ids}. Keep working — "
+                    "you will see an advisory when each finishes."
+                )
+            if wanted:
+                return f"No uncollected report for {wanted}. agent_get shows its transcript."
+            return "No background reports pending."
+
+        sections = []
+        for a in ready:
+            body = a.result or a.error or "(agent produced no report)"
+            sections.append(f"=== agent {a.id} '{a.name}' — {a.status.value} ===\n{body}")
+        still = f"\n\nStill running: {', '.join(a.id for a in running)}." if running else ""
+        return "\n\n".join(sections) + still
 
     def _t_send(self, inp: dict, caller_id: str | None = None) -> str:
         """Send a message to another agent and return its reply.

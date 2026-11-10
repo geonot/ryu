@@ -201,6 +201,7 @@ class ToolExecutor:
             "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
             "agent_run_template": lambda inp: self._exec_agent_tool("agent_run_template", inp),
             "agent_dispatch": lambda inp: self._exec_agent_tool("agent_dispatch", inp),
+            "agent_collect": lambda inp: self._exec_agent_tool("agent_collect", inp),
             "agent_send": lambda inp: self._exec_agent_tool("agent_send", inp),
             "agent_list": lambda inp: self._exec_agent_tool("agent_list", inp),
             "agent_get": lambda inp: self._exec_agent_tool("agent_get", inp),
@@ -365,6 +366,7 @@ class ToolExecutor:
                 f"agent_dispatch: {len(i.get('dispatches', []))} task(s) → {', '.join(d.get('agent_id', '?') for d in i.get('dispatches', [])[:5])}"
             ),
             "agent_send": lambda i: f"agent_send: {i.get('agent_id', '')} — {_trunc(i.get('message', ''), 40)}",
+            "agent_collect": lambda i: f"agent_collect: {i.get('agent_id') or 'all'}",
             "agent_list": lambda i: "agent_list",
             "agent_get": lambda i: f"agent_get: {i.get('agent_id', '')}",
             "advisory": lambda i: (
