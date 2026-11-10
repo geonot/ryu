@@ -1,4 +1,20 @@
 # Changelog
+- **[359]** (2026-11-10 05:39) harness: read-only tool aliases + parallel prefetch of batched reads
+
+- Tool-name aliases (read→multi_file_read, grep→search_files, ls→file_overview,
+  edit→str_replace_based_edit_tool, …) resolved before the unknown-tool error,
+  so the model's prior (Claude Code vocabulary, observed as 4 real `read`
+  errors) resolves to the right tool at zero schema cost.
+- PARALLEL_SAFE set + prefetch_readonly: a leading run of independent read-only
+  calls in one turn now executes concurrently (measured 2× on a 2-call batch)
+  with result order preserved and every signal/emit path untouched. get_user_input
+  is deliberately excluded (read-capable but blocks on the user); any mutating or
+  control tool halts the prefetch run.
+- Thread-safety: dispatch counter, audit-log write, and error counters guarded.
+- 23 new tests in tests/test_tool_refinements.py covering test-summary,
+  search output modes, replace_all, aliases, prefetch, and the git tool.
+
+All tests green.
 - **[356]** (2026-11-10 05:30) tools: summarising `test`, `search_files` output modes, replace_all, read-only `git` tool
 
 Evidence-driven refinement from live .ryu/audit.log (900 live calls, bash 64%,
