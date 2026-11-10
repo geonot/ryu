@@ -577,11 +577,20 @@ class AgentOrchestrator:
         task = (inp.get("task") or "").strip()
         if not template_name or not task:
             return "Error: template and task are required"
+        # Capture the registry before creating, then diff. Deriving the id as
+        # ``_next_id - 1`` after the fact was a race: a concurrent agent_create
+        # in another thread could advance the counter between the two reads and
+        # this would dispatch the task to the WRONG agent.
+        with self._lock:
+            before = set(self.agents)
         created = self._t_create({"template": template_name}, caller_id)
         if created.startswith("Error"):
             return created
         with self._lock:
-            agent_id = f"a{self._next_id - 1}"
+            new_ids = set(self.agents) - before
+        if len(new_ids) != 1:
+            return f"Error: could not identify the agent created from '{template_name}'"
+        agent_id = next(iter(new_ids))
         return self._t_dispatch({"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id)
 
     def _t_list(self) -> str:

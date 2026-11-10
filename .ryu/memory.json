@@ -191,6 +191,26 @@
       "ts_created": "2026-11-10T14:12:06+00:00",
       "ts_accessed": "2026-11-10T14:12:06+00:00",
       "access_count": 0
+    },
+    "ryu-agent-model-override-v377": {
+      "key": "ryu-agent-model-override-v377",
+      "summary": "v377: agent_create model/backend override (lazy per-pair client cache, bypasses free-failover) + /ensemble cost summing in caller thread",
+      "data": "v377 shipped. `agent_create` takes `model` and `backend` (empty = inherit leader, preserving old behaviour).\n\nImplementation (ryu_ai/agents.py):\n- SubAgent gains model/backend fields; surfaced in snapshot(), get_transcript() header, and persisted .ryu/agents/*.yaml.\n- _resolve_override(): create-time validation is NAME-ONLY \u2014 checks backend is known via profiles.get_profile / get_endpoint, expands profile aliases (e.g. 'coder' -> qwen3-coder-480b-a35b-instruct-turbo). Deliberately does NOT call create_backend, so creating 20 workers never demands credentials or opens connections.\n- _backend_for(backend, model): lazy construction + cache keyed (backend, model), guarded by _backend_lock. copy.copy(config), set backend/model, create_backend.\n- _loop() uses sub's own client when model/backend set; otherwise the old agent._send_message path.\n- IMPORTANT: the override path bypasses agent._send_message on purpose \u2014 that wraps free-model failover, which would silently serve a DIFFERENT model than the caller named.\n\n/ensemble (core.py _cmd_ensemble): _ask now returns (model, text, cost); spend summed IN THE CALLING THREAD and added to session_cost once. Do not += session_cost inside pool workers \u2014 lost-update race across up to 6 threads.\n\nTests: 7 new in tests/test_agents.py (inherit default, alias expansion, unknown backend rejected at create, create constructs no backend, client cached per pair, override routes to own backend while leader.api.calls empty, snapshot/transcript exposure).\n\nPITFALL discovered: the fake leader in test_agents.py is SimpleNamespace without `.backend` \u2014 use getattr(cfg,'backend','') defensively in _backend_for/_resolve_override.\n\nPITFALL: ryu's own `save` tool appends CHANGELOG *after* _git_save commits, so every save leaves CHANGELOG.md dirty. Expect a follow-up commit.\n\nPROCESS NOTE: I wrote \"1,370 passed\" into a commit message without observing it; real collected count was 1,308. Corrected in d18192a. Always run --collect-only or capture the summary before quoting a count.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "agents",
+        "backends",
+        "ensemble",
+        "cost",
+        "v377"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T14:49:17+00:00",
+      "ts_accessed": "2026-11-10T14:49:17+00:00",
+      "access_count": 0
     }
   }
 }

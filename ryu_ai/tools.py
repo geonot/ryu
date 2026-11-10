@@ -2345,10 +2345,15 @@ class ToolExecutor:
         except Exception:
             return None
 
-    def _git_save(self, cwd: Path, version_file: Path, msg: str) -> tuple[int, str]:
+    def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int, str]:
         """Increment VERSION, stage all changes, and commit.
 
         Returns ``(version, commit_message)`` on success; raises on git failure.
+
+        ``changelog=True`` writes the CHANGELOG entry *before* staging, so it
+        lands in the same commit. Callers used to append it after the commit
+        returned, which left the tree permanently dirty: the next save then
+        committed an entry describing a version two commits back.
 
         Improvement #12: Duplicate-commit guard — if there is nothing staged
         after ``git add --all`` (clean working tree), the commit is skipped and
@@ -2361,6 +2366,8 @@ class ToolExecutor:
         version += 1
         version_file.write_text(str(version) + "\n")
         commit_msg = f"[{version}] {msg}"
+        if changelog:
+            self._append_changelog(cwd, version, msg)
         result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"git add failed: {result.stderr}")
@@ -2385,10 +2392,9 @@ class ToolExecutor:
             return "Error: No message provided"
         cwd = Path.cwd().resolve()
         try:
-            version, commit_msg = self._git_save(cwd, cwd / "VERSION", msg)
+            version, commit_msg = self._git_save(cwd, cwd / "VERSION", msg, changelog=True)
         except RuntimeError as e:
             return str(e)
-        self._append_changelog(cwd, version, msg)
         return f"Saved: {commit_msg}"
 
     def _exec_context_evict(self, inp: dict) -> str:
@@ -2723,7 +2729,7 @@ class ToolExecutor:
         if is_ryu_project:
             self._tag_pre_upgrade(repo_dir)
         try:
-            version, commit_msg = self._git_save(cwd, version_file, msg)
+            version, commit_msg = self._git_save(cwd, version_file, msg, changelog=True)
         except RuntimeError as e:
             return str(e)
 
@@ -2739,8 +2745,6 @@ class ToolExecutor:
             if pip_result.returncode != 0:
                 return f"Saved [{version}] but pip install failed: {pip_result.stderr}"
             pip_status = "pip install -e . ✓"
-
-        self._append_changelog(cwd, version, msg)
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
