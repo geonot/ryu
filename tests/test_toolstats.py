@@ -179,6 +179,32 @@ def test_bypass_counts_specialist_against_shell(tmp_path):
     assert row.bypass_rate == pytest.approx(2 / 3)
 
 
+def test_piped_grep_is_not_a_search():
+    """REGRESSION. `grep -v test` consuming another command's stdout is a
+    POST-FILTER, not a search. search_files cannot accept a pipe, so counting
+    these as bypass blamed it for 114 jobs it was never offered (86.5% instead
+    of 82.8% on the real log). Same class as the pager and heredoc bugs."""
+    assert classify_segment("grep -v test", piped_in=True) is None
+    assert classify_segment("grep -E 'passed'", piped_in=True) is None
+    assert classify_segment("grep -c '[f]leet.py'", piped_in=True) is None
+
+
+def test_unpiped_grep_is_still_a_search():
+    assert classify_segment("grep -rn foo .") == "search"
+    assert classify_segment("rg pattern src/") == "search"
+
+
+def test_piped_grep_does_not_inflate_search_bypass(tmp_path):
+    rows = [
+        _rec("bash", "ls | grep -v test"),
+        _rec("bash", "grep -rn foo ."),
+        _rec("search_files"),
+    ]
+    records, _ = load_records(_write_log(tmp_path, rows))
+    row = next(r for r in bypass_table(records, ALL) if r.capability == "search")
+    assert (row.bash_segments, row.specialist_calls) == (1, 1)
+
+
 def test_lint_gap_reported_with_no_specialist(tmp_path):
     records, _ = load_records(_write_log(tmp_path, [_rec("bash", "ruff check .")]))
     row = next(r for r in bypass_table(records, ALL) if r.capability == "lint")

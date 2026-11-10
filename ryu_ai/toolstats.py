@@ -276,8 +276,12 @@ def _has_file_operand(segment: str) -> bool:
 def classify_segment(segment: str, piped_in: bool = False) -> str | None:
     """Map one shell segment to a capability name, or None.
 
-    ``piped_in`` segments that merely page stdin (``| head -60``) are NOT a
-    file read -- counting them as one is what inflated read bypass to 88%.
+    ``piped_in`` marks a stage consuming another command's stdout. That is a
+    FILTER, not a fetch: ``| head -60`` is not a file read, and ``| grep -v
+    test`` is not a search. Counting either as a bypass indicted a specialist
+    for a job it was never able to accept -- the exact mistake that once read
+    88% instead of 50.9% on reads.
+
     Phrase rules run first so ``git diff | head`` classifies as diff.
     """
     if not segment:
@@ -290,6 +294,8 @@ def classify_segment(segment: str, piped_in: bool = False) -> str | None:
                 return name
     for name, spec in CAPABILITIES.items():
         if head in spec["heads"]:
+            if name == "search" and piped_in:
+                return None
             if name == "read" and (piped_in or _is_redirect_write(segment) or not _has_file_operand(segment)):
                 return None
             return name

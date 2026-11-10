@@ -1522,18 +1522,14 @@ class Ryu:
         lines.append("  build_command, run_command, test_command")
         return "\n".join(lines)
 
-    def _cmd_stats(self, arg: str = "") -> str:
-        """``/stats`` — tool-selection telemetry over the audit log.
+    def _toolstats(self, sub: str, rest: str) -> str:
+        """Tool-selection telemetry over the audit log.
 
         Defaults to a 7-day window. All-time is reachable but must be asked
         for by name: the log spans a harness that changed underneath it, and
         a lifetime average once justified re-fixing an already-solved problem.
         """
-        from . import commands as cmdreg
         from .toolstats import toolstats_report
-
-        cmd = cmdreg.get("stats")
-        sub, rest = cmdreg.resolve_sub(cmd, arg)
 
         days: int | None = 7
         origin: str | None = None
@@ -2363,8 +2359,24 @@ class Ryu:
         lines.append("  /agents show <id>   full transcript    /agents drives   background units")
         return "\n".join(lines)
 
-    def _cmd_stats(self, arg: str) -> str:
-        """``/stats`` — session aggregates from the JSONL trace."""
+    def _cmd_stats(self, arg: str = "") -> str:
+        """``/stats`` — session aggregates, or tool-selection telemetry.
+
+        Two surfaces, one namespace: the trace aggregates (latency, tokens,
+        cache, tool mix) and the audit-log instrument (bypass, composition,
+        regret). Both used to answer to `/stats`; the trace definition was
+        declared last and silently shadowed the audit one, so the instrument
+        was documented but unreachable.
+        """
+        words = arg.split()
+        head = words[0].lower() if words else ""
+        rest = " ".join(words[1:])
+        if head == "tools":
+            sub, trest = (rest.split(None, 1) + [""])[:2] if rest else ("", "")
+            return self._toolstats(sub.lower(), trest.strip())
+        if head in ("days", "all", "all-time", "live", "test"):
+            return self._toolstats("all" if head == "all-time" else head, rest)
+
         tracer = getattr(self, "tracer", None)
         if tracer is None:
             return "Session tracer unavailable."

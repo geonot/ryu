@@ -65,6 +65,25 @@
       "ts_created": "2026-11-10T05:21:58+00:00",
       "ts_accessed": "2026-11-10T05:21:58+00:00",
       "access_count": 0
+    },
+    "ryu-tool-harness-refinements-v356-361": {
+      "key": "ryu-tool-harness-refinements-v356-361",
+      "summary": "What shipped v356-361: summarising `test`, search output_mode, replace_all, read-only `git` tool, tool aliases, parallel read prefetch. Read before touching to\u2026",
+      "data": "Shipped v356-v361 (all tests green, ruff clean, 51 tools):\n\nTOOL REFINEMENTS (tools.json + tools.py):\n1. `test` \u2014 now SUMMARISES: counts, failed IDs+messages, first traceback. `verbose=true` for raw, `max_failures` (default 10). Justified by 70 recorded `bash pytest | grep/tail` calls. Handler `_exec_test` / `_format_test_summary`; regexes `_PYTEST_*_RE`.\n2. `search_files` \u2014 new `output_mode`: content (default) | files | count. For \"where is this?\" queries that shouldn't pay for every match line (210 recorded |head).\n3. `replace_all` on multi_file_edit edits + str_replace_based_edit_tool. Fixes 11% `string appears N times` error rate; error now teaches the fix.\n4. New read-only `git` tool (status/diff/log/show/blame/branch/stash/remote/tag/describe/rev-parse/shortlog). Bounded output (max_lines default 120), counted `status` summary via `_summarise_git_status`, shell-metachar rejection. Mutations refused \u2192 use bash; `save` commits. Wired: +inspect group, read capability, project_init._RULES guidance, README tables.\n\nHARNESS (core.py + tools.py):\n5. `ToolExecutor._TOOL_ALIASES` \u2014 resolved in exec_tool before unknown-tool error. read\u2192multi_file_read, grep/glob/rg/search\u2192search_files, ls/tree/list_dir\u2192file_overview, edit/view/write/create\u2192str_replace_based_edit_tool, patch\u2192apply_patch, shell/exec/run_command\u2192bash. Rides the model's prior (4 real `read` errors).\n6. `PARALLEL_SAFE` frozenset + `prefetch_readonly(tool_uses)` called in the core loop before the dispatch for-loop. Leading run of independent read-only calls runs concurrently (2x measured), results cached by tool-use id, ORDER PRESERVED. Mutating/control tool halts the run; get_user_input excluded. Thread-safe: `_lock` (class-level default), audit write, dispatch counter.\n\nTESTS: tests/test_tool_refinements.py (23 tests). README group/set tables re-synced (inspect now 4, coding 29, max 51).\n\nKEY INSIGHT for future work: bypass is the dominant inefficiency (bash 64%, search 43% of bash). A specialist tool only wins if it is atomic AND does strictly more than the shell equivalent on an axis the model perceives (SUMMARY for test/lint/git; output shape for search_files).",
+      "kind": "decision",
+      "tags": [
+        "tools",
+        "harness",
+        "tools.py",
+        "core.py",
+        "performance"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T05:39:49+00:00",
+      "ts_accessed": "2026-11-10T05:39:49+00:00",
+      "access_count": 0
     }
   }
 }

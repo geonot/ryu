@@ -1,0 +1,14 @@
+title: Fix search bypass false positive (piped-in greps)
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-09T22:42:19'
+updated_at: '2026-11-09T22:44:49'
+result: Piped-in greps no longer classify as search bypass. Search bypass on the live
+  30d window 86.5% -> 82.8% (114 post-filters correctly excluded). 3 regression tests
+  added.
+description: 125 of 426 search segments in the live 30d window are piped-in greps
+  (grep -v "config.py", grep -E "passed") — post-filters on another command's stdout,
+  not searches a specialist owns. Same bug class as the already-fixed pager/heredoc
+  cases. Excluding them takes search bypass 86.5% -> 82.2%. Add regression tests.

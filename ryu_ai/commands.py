@@ -488,38 +488,20 @@ COMMANDS: list[Command] = [
     Command(
         name="stats",
         group="project",
-        summary="Session aggregates: API latency, tokens, cache hit-rate, tool mix",
+        summary="Session aggregates, or tool-selection telemetry",
         handler="_cmd_stats",
+        usage="[tools [days N | all | live | test]]",
+        subs=(
+            Sub("tools", "Audit-log instrument: bypass, composition, regret", "tools [days N]"),
+        ),
         detail=(
             "Computed from the structured JSONL session trace\n"
             "(.ryu/trace/session_*.jsonl): API call count with p50/p95\n"
             "latency, token totals, prompt-cache hit-rate, tool call counts\n"
-            "and error rate, time spent per tool, and lifecycle events."
-        ),
-    ),
-    Command(
-        name="status",
-        group="system",
-        summary="One-screen health: backend, context, cost, tool error rate",
-        handler="_cmd_status",
-        usage="",
-        aliases=("st",),
-    ),
-    Command(
-        name="stats",
-        group="system",
-        summary="Tool-selection telemetry: bypass, composition, regret",
-        handler="_cmd_stats",
-        usage="[days N | all | live | test]",
-        subs=(
-            Sub("days", "Window size in days (default 7)", "days <n>"),
-            Sub("all", "Disable windowing (states so explicitly)", aliases=("all-time",)),
-            Sub("live", "Only records tagged origin=live"),
-            Sub("test", "Only records tagged origin=test"),
-        ),
-        detail=(
-            "Answers: when the model reached for the shell instead of a\n"
-            "specialist tool, what did it actually do?\n\n"
+            "and error rate, time spent per tool, and lifecycle events.\n\n"
+            "`/stats tools` switches to the audit-log instrument and answers a\n"
+            "different question: when the model reached for the shell instead\n"
+            "of a specialist tool, what did it actually do?\n\n"
             "Every table states its WINDOW, and the default is NOT all-time.\n"
             "The audit log is a longitudinal record of a harness that changed\n"
             "underneath it: a lifetime cd-prefix rate of 38.1% once justified\n"
@@ -530,6 +512,14 @@ COMMANDS: list[Command] = [
             "bash calls are chains). Regret requires an intent match, so\n"
             "legitimate edit-then-test pairs are not counted."
         ),
+    ),
+    Command(
+        name="status",
+        group="system",
+        summary="One-screen health: backend, context, cost, tool error rate",
+        handler="_cmd_status",
+        usage="",
+        aliases=("st",),
     ),
     Command(
         name="trace",

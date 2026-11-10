@@ -1,0 +1,13 @@
+title: Add miss-to-bash conversion metric
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-09T22:42:19'
+updated_at: '2026-11-09T22:42:19'
+result: ''
+description: 'Record which specialist capabilities were actually OFFERED on each call
+  (compact `cap` field in the audit entry, ~30 bytes), so bash use of a capability
+  that was hidden classifies as a MISS rather than a BYPASS. toolstats then reports
+  bypass (offered, not used) and miss (not offered, fell back to bash) separately.
+  This is the R-T5 selection axis: it prices a toolset choice in bypass.'
