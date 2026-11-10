@@ -1,11 +1,18 @@
 title: 'Surface toolstats: fix shadowed duplicate /stats'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-09T22:42:19'
-updated_at: '2026-11-09T22:44:09'
-result: ''
+updated_at: '2026-11-09T22:49:06'
+result: 'Merged /stats into one command/one handler. Root cause: /stats was declared
+  twice in commands.py AND _cmd_stats defined twice on Ryu (core.py:1525 and :2366)
+  — the later trace version shadowed the toolstats one, so the entire instrument was
+  documented-but-unreachable. Bare /stats = trace aggregates; /stats tools [days N|all|live|test]
+  = audit instrument; old flags (days/all/live/test) still route. Also fixed a second
+  latent bug found by exercising the path: _toolstats read config.project_dir (nonexistent)
+  — now config.data_root. Unknown windows now error instead of silently defaulting.
+  README rows updated. 7 new tests.'
 description: '/stats is declared twice in commands.py and _cmd_stats is defined twice
   on Ryu (core.py:1525 toolstats, core.py:2366 trace). The later def wins, so the
   toolstats report (bypass/composition/regret) is unreachable. Merge into one /stats

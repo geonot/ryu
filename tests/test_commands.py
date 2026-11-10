@@ -35,6 +35,49 @@ def test_no_duplicate_command_names_or_aliases():
             seen[token] = cmd.name
 
 
+def test_no_two_commands_share_a_handler():
+    """Two registry entries pointing at one handler means one surface is a
+    decoy. `/stats` was declared twice (project + system) against the same
+    `_cmd_stats`, so help advertised two commands that ran identical code."""
+    seen: dict[str, str] = {}
+    clash: list[str] = []
+    for cmd in cmdreg.COMMANDS:
+        if cmd.handler in seen:
+            clash.append(f"{seen[cmd.handler]} and {cmd.name} both -> {cmd.handler}")
+        seen[cmd.handler] = cmd.name
+    assert not clash, f"commands sharing a handler: {clash}"
+
+
+def test_every_handler_is_defined_exactly_once():
+    """Within one class body, a later `def` silently replaces an earlier one.
+    That is dead code that still passes every registry check -- and it is how
+    the audit-log instrument shipped documented-but-unreachable: `_cmd_stats`
+    existed twice on Ryu and the trace version shadowed the toolstats one.
+
+    Property getter/setter pairs and nested closures are legal and excluded;
+    only a repeat of the same name in one class body is a shadow.
+    """
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).parent.parent / "ryu_ai" / "core.py"
+    tree = ast.parse(src.read_text())
+    shadows: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        seen: dict[str, int] = {}
+        for item in node.body:
+            if not isinstance(item, ast.FunctionDef):
+                continue
+            decos = {ast.unparse(d) for d in item.decorator_list}
+            if any(d == "property" or d.endswith(('.setter', '.deleter')) for d in decos):
+                continue
+            seen[item.name] = seen.get(item.name, 0) + 1
+        shadows += [f"{node.name}.{name} x{n}" for name, n in seen.items() if n > 1]
+    assert not shadows, f"methods shadowed within one class body: {shadows}"
+
+
 def test_every_command_belongs_to_a_declared_group():
     groups = {name for name, _ in cmdreg.GROUPS}
     for cmd in cmdreg.COMMANDS:
@@ -210,3 +253,78 @@ def test_help_all_expands_subcommands():
     text = cmdreg.help_text("all")
     assert "refresh" in text
     assert "rename" in text
+
+
+def _stats_ryu(tmp_path, log_rows=None):
+    import json
+    import types
+
+    rows = log_rows or []
+    if rows:
+        with (tmp_path / "audit.log").open("w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+    ryu = Ryu.__new__(Ryu)
+    ryu.config = types.SimpleNamespace(data_root=tmp_path)
+    ryu.tracer = types.SimpleNamespace(format_stats=lambda: "TRACE-AGGREGATES")
+    return ryu
+
+
+def _bash_entry(command, ts="2026-11-10T00:00:00+00:00", tool="bash"):
+    return {
+        "ts": ts,
+        "session": "s1",
+        "origin": "live",
+        "tool": tool,
+        "input": {"command": command} if command else {},
+        "error": False,
+    }
+
+
+def test_stats_bare_still_reports_trace_aggregates(tmp_path):
+    """The trace surface is the documented default and must not regress when
+    the audit-log instrument is folded into the same namespace."""
+    assert _stats_ryu(tmp_path)._cmd_stats("") == "TRACE-AGGREGATES"
+
+
+def test_stats_tools_reaches_the_audit_instrument(tmp_path):
+    """REGRESSION. `/stats` was declared twice in the registry and
+    `_cmd_stats` was defined twice on Ryu; the trace definition came last and
+    shadowed the audit one, so this report was documented but unreachable."""
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo .")])
+    out = ryu._cmd_stats("tools")
+    assert "tool-selection stats" in out
+    assert "bypass" in out and "composition" in out and "regret" in out
+
+
+def test_stats_tools_takes_a_window(tmp_path):
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo .")])
+    assert "last 30d" in ryu._cmd_stats("tools days 30").splitlines()[0]
+    assert "all time" in ryu._cmd_stats("tools all").splitlines()[0]
+
+
+def test_stats_accepts_the_old_window_flags(tmp_path):
+    """`/stats days 30` kept working across the merge -- a command that
+    silently changes its meaning is a worse bug than one that is missing."""
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo .")])
+    assert "last 30d" in ryu._cmd_stats("days 30").splitlines()[0]
+    assert "all time" in ryu._cmd_stats("all").splitlines()[0]
+    assert "all time" in ryu._cmd_stats("all-time").splitlines()[0]
+
+
+def test_stats_unknown_window_is_reported_not_silently_defaulted(tmp_path):
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo .")])
+    assert "Unknown window 'bogus'" in ryu._cmd_stats("tools bogus")
+
+
+def test_stats_rejects_a_zero_day_window(tmp_path):
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo .")])
+    assert "at least 1 day" in ryu._cmd_stats("tools days 0")
+
+
+def test_stats_tools_reads_the_project_audit_log(tmp_path):
+    """`_toolstats` reached for `config.project_dir`, which does not exist.
+    It never crashed because no route reached it -- the whole method was dead."""
+    ryu = _stats_ryu(tmp_path, [_bash_entry("grep -rn foo ."), _bash_entry("", tool="search_files")])
+    out = ryu._cmd_stats("tools")
+    assert "search" in out and "50.0%" in out

@@ -662,7 +662,7 @@ Three conventions hold everywhere:
 | `/memory` | project | Persistent memory — `list [query]` (key + summary), `get` (full data), `set`, `pin`, `clear` (deletes all, writes a backup first) |
 | `/cost` | project | Spend breakdown, burn rate, cheaper-alternative comparison |
 | `/credits` | project | Remaining balance on providers you hold keys for (Venice, OpenRouter) |
-| `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix |
+| `/stats` | project | Session aggregates: API latency, tokens, cache hit-rate, tool mix. `/stats tools [days N \| all \| live \| test]` for the audit-log instrument (bypass, composition, regret) |
 | `/status` | system | One-screen health: backend, context, cost, tool error rate |
 | `/trace` | system | Record and inspect raw request/response envelopes |
 | `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
@@ -706,7 +706,7 @@ Four entry points:
 | Surface | Where | What |
 | --- | --- | --- |
 | Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`, `context_evict`) |
-| `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool |
+| `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool. `/stats tools` reads the audit log instead: bypass rate per capability, composition (segments/call, cd-prefix daily series), and intent-matched regret |
 | `/trace` | in-app | Wire-level envelope debugging: `trace on` records every backend call (model, system-prompt hash, cache breakpoints, exact tool schema); `trace last` / `trace dump <path>` to inspect |
 | Audit log | `.ryu/audit.log` | Every tool execution with its (redacted) input and result, tagged with `session` and `origin=live\|test` |
 

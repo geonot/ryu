@@ -1541,11 +1541,16 @@ class Ryu:
             try:
                 days = int((rest or "7").strip())
             except ValueError:
-                return f"Not a number: {rest!r}. Usage: /stats days <n>"
+                return f"Not a number: {rest!r}. Usage: /stats tools days <n>"
             if days <= 0:
-                return "Window must be at least 1 day (or use /stats all)."
+                return "Window must be at least 1 day (or use /stats tools all)."
+        elif sub:
+            return (
+                f"Unknown window {sub!r}.\n"
+                "Usage: /stats tools [days N | all | live | test]"
+            )
 
-        log_path = self.config.project_dir / ".ryu" / "audit.log"
+        log_path = self.config.data_root / "audit.log"
         try:
             return toolstats_report(log_path, days=days, origin=origin)
         except Exception as exc:
