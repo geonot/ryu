@@ -1,0 +1,15 @@
+title: Reformulate stock system prompt template
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-09T20:39:42'
+updated_at: '2026-11-09T20:39:42'
+result: ''
+description: 'Rewrite ryu_ai/templates/system_prompt.txt: keep the substitution placeholders
+  ({{ cwd }}, {{ project_metadata }}, {{ project_commands }}, {{ max_context_token_count
+  }}, {{ max_response_token_count }}, {{ max_compaction_token_count }}), fix inaccuracies
+  (memory is pull-only/no injection, update_metadata is real, 78% auto-evict against
+  usable window), drop hand-maintained per-tool prose that drifts from the live tool
+  set, and remove fluff. Definition of done: template loads via config.py, all placeholders
+  present, tests green.'

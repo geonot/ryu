@@ -1,4 +1,33 @@
 # Changelog
+- **[352]** (2026-11-10 04:00) harness: count fixed prefix, correct memory claims, make update_metadata real
+
+Three defects found by auditing what the harness tells the model against what
+it actually does. All three left the model miscalibrated about its own state.
+
+1. context: the token accountant counted `self.messages` only, so the tool
+   schemas (~7.7k) and stable system body (~2.2k) were invisible every turn.
+   A conversation reading 25% was already at ~34% of the usable window, and
+   eviction fired at ~84% instead of the advertised 78% -- understating usage
+   is the unsafe direction. ContextUsage now carries `fixed` beside `used`, and
+   `total` is what pct/should_evict/auto_evict/evict_auto_target budget
+   against. Per-turn rows still reconcile to `used` so breakdowns stay honest.
+   Prefix cost cached on tool-set identity, published via set_system_prompt.
+
+2. prompt: the template claimed a memory section was "rebuilt each turn ...
+   relevance-gated", but nothing is injected (pinned by test). A model trusting
+   the prompt believed prior knowledge was already in view and never called
+   memory_list. Section now states plainly that nothing is auto-injected and
+   that checking memory at task start is the model's job. Fixes the prompt,
+   not the tested no-injection design.
+
+3. tools: `update_metadata` was referenced by the prompt but did not exist, and
+   MetadataStore.set() had zero callers -- {{ project_metadata }} could never
+   render, so the subsystem was read-only dead code. Added schema, handler,
+   knowledge-group membership and `state` capability, wired to MetadataStore.
+
+README set/group tables updated to match the registry (test-enforced parity).
+
+1197 tests pass; lint clean.
 - **[352]** (2026-11-10) harness: count the fixed prefix, stop lying about memory, make `update_metadata` real
 
 Three defects found by auditing what the harness *tells the model* against
