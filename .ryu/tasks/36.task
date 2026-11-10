@@ -1,11 +1,13 @@
 title: 'Harness: per-call timeout + partial output on bash/test'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-09T23:19:09'
-updated_at: '2026-11-09T23:19:09'
-result: ''
+updated_at: '2026-11-09T23:27:19'
+result: 'bash/test/build/run accept `timeout` (s; >=10000 read as ms; capped 3600).
+  Timeouts return partial stdout/stderr decoded from bytes, with Error: prefix preserved
+  so the loop still counts the failure.'
 description: 'Audit evidence: 14 live calls returned bare "Error: Command timed out"
   and lost all output; one call passed `timeout: 180000` and was rejected by arg validation
   ("unexpected argument timeout").

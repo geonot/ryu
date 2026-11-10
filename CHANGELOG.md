@@ -1,4 +1,41 @@
 # Changelog
+- **[367]** (2026-11-10 07:27) Harness: five fixes traced to measured live failures
+
+Each change answers a specific failure in the live audit log (1,208 calls),
+not a guess about what might help.
+
+1. TIMEOUT BUDGET + PARTIAL OUTPUT. 14 calls died as the bare string
+   "Error: Command timed out", discarding everything they had printed, and one
+   passed timeout=180000 which the arg validator rejected as unknown. bash /
+   test / build / run now accept `timeout` (seconds; >=10000 read as the
+   millisecond unit mix-up; capped at 3600) and a timeout returns the PARTIAL
+   stdout/stderr with an explicit marker instead of nothing. TimeoutExpired
+   carries bytes even under text=True, so partial output is decoded.
+
+2. `test` ARGS SCOPE THE RUN. args='tests/test_a.py tests/test_b.py -q'
+   previously expanded to `pytest tests/ -q tests/test_a.py tests/test_b.py -q'
+   — the whole suite PLUS the files — and timed out at 120s while the model
+   believed it had run two files. Paths in args now REPLACE the configured
+   selector; flags still append. The program head is never treated as a
+   selector (a stray `python` in the repo would otherwise be deleted).
+
+3. NESTED ITEM VALIDATION. 3 multi_file_edit calls omitted `path` inside
+   `edits` and died in the handler with "[Errno 21] Is a directory: '.'".
+   _validate_args now checks one level into array-of-object properties,
+   reporting "edits[0] missing required key(s): 'path'" before dispatch, plus
+   unknown and non-object items.
+
+4. DOCUMENTED COERCIONS HONOURED. A memory call was rejected with
+   "argument 'tags' should be array, got str" although the schema description
+   promised a comma string and the handler already split one. Added a
+   `coerce: csv-array` schema marker and honoured it in the validator.
+
+5. search_files MULTIPLE PATHS. 77 recorded `grep PAT a.py b.py` calls had no
+   specialist equivalent because search_files took one root. Added `paths`
+   (files and/or dirs, de-duplicated, searched in order). Hit headers now name
+   an explicitly-searched file instead of printing "── . ──" for each.
+   sandbox.read_paths_of was updated too: a deny rule that only inspected
+   `path` could be sidestepped by passing a secret via `paths`.
 - **[366]** (2026-11-10 07:02) packaging: macOS-targeted tarball — `make_dist.sh --platform <os>` labels the target rather than the build host, plus a preflight that fails the build if exec bits are lost or a shell script has CRLF (both break on macOS extract). README documents the flag.
 - **[359]** (2026-11-10 05:39) harness: read-only tool aliases + parallel prefetch of batched reads
 
