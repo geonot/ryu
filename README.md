@@ -372,7 +372,7 @@ everything at once with `/package <name>`. Built-ins:
 
 | Package | Backend | Model | Why |
 | --- | --- | --- | --- |
-| `venice` | `compat` | `deepseek-v4-1-flash` | **The default** (`default_package: venice`): one Venice key, no content filter, 1M-ctx DeepSeek V4.1 Flash on the `coding` surface |
+| `venice` | `compat` | `deepseek-v4-1-flash-1017` | **The default** (`default_package: venice`): one Venice key, no content filter, 1M-ctx DeepSeek V4.1 Flash on the `coding` surface |
 | `fable` | `claude-code` | `claude-fable-5` | Mythos-class Fable on Pro/Max subscription OAuth |
 | `fable-api` | `anthropic-aws` | `claude-fable-5` | Fable on metered API credit (workspace key) |
 | `opus` | `anthropic-aws` | `claude-opus-4-8` | The metered workhorse |
@@ -787,7 +787,7 @@ measures them from real API responses.
 | `groq` | `fast` | Free tier, sub-second first token — right for ryu's cheap inner calls (`task_expand`, memory consolidation) |
 | `cerebras` | — | Free daily allowance, ~2000 tok/s output |
 | `nvidia` (NIM) | — | Free signup credits; Nemotron variants also appear on OpenRouter's free tier at up to 1M context |
-| `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `deepseek-v4-1-flash` (1M ctx, $0.30/$1.20) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
+| `venice` (Venice AI) | `venice` | One key, ~124 tool-calling models with **no content filter**; privacy tiers anonymized → private → TEE → E2EE. Default `deepseek-v4-1-flash-1017` (1M ctx, $0.30/$1.20) is cheap and tool-reliable. Route via Venice *traits* (`default`, `default_code`, `most_uncensored`) to track the current best model per role |
 | `ollama` / `lmstudio` / `vllm` | `local` | Zero marginal cost, zero egress. Realistic floor for ryu's full tool loop is a 14–32B coder model; below ~14B multi-tool turns degrade into malformed tool JSON |
 | OpenRouter free tier | `free` | `/free refresh` benchmarks and ranks every free model; `/free auto on` fails over down the ranking on 429/5xx/empty — wired into the send path, not just a flag |
 | `ollama` (terminal fallback) | `free_fallback_local` | When every cloud free model has throttled, `free_fallback_local: true` serves the turn from a local server: no rate limit, no cost, the always-available floor |

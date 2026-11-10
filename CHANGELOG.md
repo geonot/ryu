@@ -1,4 +1,34 @@
 # Changelog
+- **[375]** (2026-11-10 09:05) defaults: bump Venice default model to `deepseek-v4-1-flash-1017`
+
+Changed `Profile.default_model` for `venice` (`profiles.py`), the `venice`
+package model (`config.py`), and the `v4.1-flash` alias to the `-1017` build;
+updated the shipped-default comment, README (package table + backend table) and
+the four `test_toolsets.py` assertions that pinned the old id. Full suite passes.
+- **[374]** (2026-11-10 08:20) Jobs: make running/queued work visible to the model
+
+The background-jobs framework itself was sound (spawn, poll, kill, watchdog
+all pass their tests). What was missing was the model KNOWING jobs exist: the
+`job` tool only helps an agent that remembers to call it, so a job that
+finished two turns ago was invisible — its output sat in a log nobody opened.
+
+- ToolExecutor._jobs_status_line(): one-line digest in the per-turn Live
+  Status tail naming jobs that are running and jobs that are finished but
+  unread. Silent (empty string) when there is nothing to act on, so it costs
+  no tokens in the common case.
+- Per-job `inspected` flag, set only when a FINISHED job's output is actually
+  read, or when it is killed. Polling a running job deliberately does not
+  clear it: doing so silenced the "finished, output unread" notice forever.
+- _spawn_background accepted sandbox_notice and dropped it; the foreground
+  path prefixes it. A degraded jail is now visible where the command runs
+  unattended.
+- Guidance: a bash+job rule in project_init._RULES and a background=true
+  mention in the stock system prompt, so custom prompts keep the discipline.
+
+Tests: 29 in test_background_jobs (+9), 3 guidance tests in
+test_project_init. Full suite 1298 passed across all 57 files; ruff clean.
+Verified the poll-while-running regression test fails when the guard is
+removed.
 - **[373]** (2026-11-10 07:46) Background jobs: bash(background=true) spawns detached process with log capture; new job tool (list/status/logs/kill) polls and terminates; optional per-job timeout watchdog kills the process group. Adds shared _parse_timeout_raw helper, job capability=state, +shell group of 2. 20 new tests; full suite 1287 passed.
 - **[367]** (2026-11-10 07:27) Harness: five fixes traced to measured live failures
 

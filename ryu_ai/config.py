@@ -240,7 +240,7 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
     "fable": {"backend": "anthropic", "auth": "subscription", "model": "claude-fable-5"},
     "fable-api": {"backend": "anthropic", "auth": "api_key", "model": "claude-fable-5"},
     # OpenAI-dialect endpoints: the backend *is* the endpoint now.
-    "venice": {"backend": "venice", "model": "deepseek-v4-1-flash", "tool_set": "coding"},
+    "venice": {"backend": "venice", "model": "deepseek-v4-1-flash-1017", "tool_set": "coding"},
     "openai": {"backend": "openai", "model": "gpt-4o"},
     "google": {"backend": "google", "model": "gemini-2.5-pro"},
     "free": {"backend": "openrouter", "model": "nvidia/nemotron-3-super-120b-a12b:free", "tool_set": "min"},
@@ -348,7 +348,7 @@ class Config:
     packages: dict[str, Package] = field(default_factory=dict)
     # Loaded-and-applied on every Ryu() construction unless a user/project
     # config sets ``default_package`` explicitly. `venice` (compat provider,
-    # one key, no content filter) with `deepseek-v4-1-flash` is the shipped
+    # one key, no content filter) with `deepseek-v4-1-flash-1017` is the shipped
     # default; override with `default_package: ""` to disable, or name any
     # other built-in package (fable, opus, kimi, ...).
     default_package: str = "venice"

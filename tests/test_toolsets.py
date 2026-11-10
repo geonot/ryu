@@ -439,16 +439,16 @@ def test_venice_package_pairs_the_provider_with_a_coding_surface():
     # Venice is an endpoint now, not a provider under `compat`.
     assert pkg["backend"] == "venice"
     assert "provider" not in pkg
-    assert pkg["model"] == "deepseek-v4-1-flash"
+    assert pkg["model"] == "deepseek-v4-1-flash-1017"
     assert pkg.get("tool_set") == "coding"
 
 
 def test_venice_is_the_shipped_default_package():
-    """`venice` (deepseek-v4-1-flash) loads on every Ryu() unless overridden."""
+    """`venice` (deepseek-v4-1-flash-1017) loads on every Ryu() unless overridden."""
     from ryu_ai.config import DEFAULT_PACKAGES, Config
 
     assert Config().default_package == "venice"
-    assert DEFAULT_PACKAGES["venice"]["model"] == "deepseek-v4-1-flash"
+    assert DEFAULT_PACKAGES["venice"]["model"] == "deepseek-v4-1-flash-1017"
 
 
 def test_default_package_applies_on_construction(tmp_path, monkeypatch):
@@ -480,7 +480,7 @@ def test_default_package_applies_on_construction(tmp_path, monkeypatch):
     assert ryu.active_package == "venice"
     assert ryu.api.backend_name == "venice"
     assert ryu.api.profile.name == "venice"
-    assert ryu.config.model == "deepseek-v4-1-flash"
+    assert ryu.config.model == "deepseek-v4-1-flash-1017"
     assert ryu.config.tool_set == "coding"
 
 
@@ -554,7 +554,7 @@ def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monk
     # A legacy `compat` + provider spelling still resolves to a live endpoint.
     assert ryu.api.backend_name == "moonshot"
 
-    out = ryu._apply_package(Package(name="venice", backend="venice", model="deepseek-v4-1-flash"))
+    out = ryu._apply_package(Package(name="venice", backend="venice", model="deepseek-v4-1-flash-1017"))
     assert ryu.config.backend == "venice", out
     # The live client must be rebuilt, not merely the config label.
     assert ryu.api.backend_name == "venice", out

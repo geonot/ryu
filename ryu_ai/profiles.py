@@ -113,10 +113,10 @@ PROFILES: dict[str, Profile] = {
         label="Venice AI",
         base_url="https://api.venice.ai/api/v1",
         env_var="VENICE_API_KEY",
-        default_model="deepseek-v4-1-flash",
+        default_model="deepseek-v4-1-flash-1017",
         features=(TRAITS,),
         aliases={
-            "v4.1-flash": "deepseek-v4-1-flash",
+            "v4.1-flash": "deepseek-v4-1-flash-1017",
             "v4-flash": "deepseek-v4-flash-0731",
             "glm-4.7": "zai-org-glm-4.7",
             "glm-flash": "zai-org-glm-4.7-flash",
