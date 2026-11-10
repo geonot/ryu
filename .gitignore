@@ -44,6 +44,7 @@ dist/
 /.ryu/audit.log.*
 /.ryu/agents/
 /.ryu/context/
+/.ryu/jobs/
 /lib64
 /props/
 

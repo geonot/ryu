@@ -1,4 +1,41 @@
 # Changelog
+- **[377]** (2026-11-10 14:45) agents: per-agent model/backend override, and price /ensemble
+
+`agent_create` accepts `model` and `backend`. Empty means "inherit the leader",
+which is the pre-existing behaviour, so every agent defined before this works
+unchanged. This is the narrow version of "let me make a model request with a
+chosen model" — it reuses machinery that already has depth caps, tool
+restriction, persistence, parallel dispatch and per-agent cost recording,
+instead of adding a 53rd tool with none of those.
+
+- `SubAgent` gains `model`/`backend`; `snapshot()`, `get_transcript()` and the
+  persisted `.ryu/agents/*.yaml` all surface them, so a mixed-tier fleet is
+  legible instead of every worker looking identical.
+- `_resolve_override` validates at create time, name-only: an unknown backend
+  fails in the tool result the model reads ("Available: openai, google,
+  openrouter, venice, anthropic") rather than inside a worker thread later.
+  Profile aliases expand here, so `coder` reports the id that will be billed.
+- `_backend_for` constructs the client lazily and caches it per (backend, model)
+  pair: twenty queued cheap workers share one client, and creating an agent
+  never demands credentials or opens a connection.
+- The override path deliberately bypasses `agent._send_message`: that wraps
+  free-model failover, which would silently serve the request from a different
+  model than the caller named. A named model is never swapped underneath you.
+
+`/ensemble` now sums `total_cost` across its fan-out and adds the spend to
+`session_cost`, so the one path that spends six times at once is no longer
+invisible in the budget. Summed in the calling thread — a bare `+=` on
+`session_cost` from six workers is a lost-update race.
+
+Tests: 7 new in `test_agents.py` — inherit-by-default, alias expansion, unknown
+backend rejected at create, create constructs no client, client cached per
+pair, override agent actually routes to its own backend while the leader's
+backend is never consulted, and snapshot/transcript exposure. Added a shared
+`copy` import for the per-agent Config clone.
+
+Full suite: 1,308 collected, all passing; ruff clean. Verified live: `coder` → venice:qwen3-
+coder, `anthropic:sonnet` critic, plain worker inheriting, and a typo rejected
+at create.
 - **[376]** (2026-11-10 14:17) registry: stop warning on intended `get_user_input` filtering
 
 `validate_tool_registry` diffed handlers against `config.tools` only, so two
