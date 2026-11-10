@@ -82,7 +82,7 @@ Other helpers in the repo root:
 | `install.sh` | Create/upgrade the venv and link the CLIs |
 | `run.sh` | Launch ryu from its own venv, regardless of `PATH` |
 | `uninstall.sh` | Remove the venv and symlinks (`--purge` also deletes `~/.ryu`) |
-| `make_dist.sh` | Build a clean, distributable `.tar.gz` under `dist/` |
+| `make_dist.sh` | Build a clean, distributable `.tar.gz` under `dist/` (`--platform macos` labels the target; the payload is pure Python and runs on both) |
 
 ### Manual install
 

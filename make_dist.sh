@@ -9,6 +9,7 @@
 #   ./make_dist.sh                build the tarball
 #   ./make_dist.sh --with-git     keep the .git directory (full history)
 #   ./make_dist.sh --zip          also produce a .zip (Finder-friendly)
+#   ./make_dist.sh --platform N   label the artifact for a target OS (e.g. macos)
 #   ./make_dist.sh --platform-tag embed build host's os/arch in the filename
 #   ./make_dist.sh --out DIR      write to DIR instead of ./dist
 # ============================================================
@@ -22,14 +23,16 @@ OUT_DIR="$SRC_DIR/dist"
 WITH_GIT=0
 MAKE_ZIP=0
 PLATFORM_TAG=0
+PLATFORM=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-git)     WITH_GIT=1 ;;
     --zip)          MAKE_ZIP=1 ;;
+    --platform)     shift; PLATFORM="$1" ;;
     --platform-tag) PLATFORM_TAG=1 ;;
     --out)          shift; OUT_DIR="$1" ;;
-    -h|--help)      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -37,8 +40,11 @@ done
 
 # The payload is pure Python plus portable shell — no compiled artifacts — so
 # the default name is OS/arch-neutral and the same tarball runs on macOS and
-# Linux. Pass --platform-tag to embed the build host's os/arch instead.
-if [ "$PLATFORM_TAG" -eq 1 ]; then
+# Linux. --platform labels the TARGET os (honest: the payload does not care
+# what built it). --platform-tag embeds the BUILD host instead.
+if [ -n "$PLATFORM" ]; then
+  NAME="ryu-${VERSION}-${PLATFORM}"
+elif [ "$PLATFORM_TAG" -eq 1 ]; then
   NAME="ryu-${VERSION}-${OS}-${ARCH}"
 else
   NAME="ryu-${VERSION}"
@@ -92,6 +98,18 @@ for f in pyproject.toml install.sh run.sh ryu_ai/core.py tui.py; do
   [ -e "$DEST/$f" ] || { echo "  ✗ missing $f in staging — aborting" >&2; exit 1; }
 done
 ok "essential files present"
+
+# macOS preflight: two ways an archive that works on Linux extracts broken on
+# a Mac. (1) a lost exec bit turns `./install.sh` into "permission denied";
+# (2) CRLF endings make bash fail on `\r` in the shebang line.
+for f in install.sh run.sh uninstall.sh make_dist.sh; do
+  [ -x "$DEST/$f" ] || { echo "  ✗ $f is not executable in staging — aborting" >&2; exit 1; }
+done
+if LC_ALL=C grep -q $'\r' "$DEST"/*.sh 2>/dev/null; then
+  echo "  ✗ CRLF line endings in a shell script — macOS bash will fail" >&2
+  exit 1
+fi
+ok "macOS preflight passed (exec bits, LF endings)"
 
 # ── tarball ──────────────────────────────────────────────────
 hdr "Writing archive"
