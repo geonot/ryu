@@ -1,4 +1,26 @@
 # Changelog
+- **[353]** (2026-11-10 04:42) reformulate stock system prompt template (ryu_ai/templates/system_prompt.txt)
+
+Rewrote the shipped default system prompt to match the harness's actual
+behaviour and stop hand-maintaining content that drifts from the live tool set.
+
+- Corrected the memory section: it now states plainly that nothing is
+  auto-injected and that checking memory at task start is the model's job
+  (the previous template advertised injection that does not exist).
+- Documented the real context model: usable window, 78% auto-evict against
+  usable window, effort scoping, evict_file, context_status/context_evict
+  before compact.
+- Folded the stale per-tool catalog into concise principle-first rules
+  (prefer dedicated tools over shell equivalents) plus the groups the model
+  actually uses, dropping the hand-maintained list that referenced tools the
+  active set may not contain.
+- Removed filler ("world-class", inspiration name-drops) and the inaccurate
+  "do not include code comments" absolute.
+- Kept all six substitution placeholders required by core.py:3134-3145 and
+  the sequence-tool reference syntax.
+
+Tests: test_project_init, test_ir, test_prompt_cache, test_config_readers,
+test_new_features, test_slash_dispatch all green.
 - **[352]** (2026-11-10 04:00) harness: count fixed prefix, correct memory claims, make update_metadata real
 
 Three defects found by auditing what the harness tells the model against what

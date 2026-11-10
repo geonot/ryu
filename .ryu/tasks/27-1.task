@@ -1,11 +1,13 @@
 title: Reformulate stock system prompt template
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-09T20:39:42'
-updated_at: '2026-11-09T20:39:42'
-result: ''
+updated_at: '2026-11-09T20:42:49'
+result: Reformulated ryu_ai/templates/system_prompt.txt (the shipped stock prompt,
+  not the stale .ryu/ review override). All six substitution placeholders retained;
+  renders clean through Config.load(); prompt-adjacent tests green; committed at v353.
 description: 'Rewrite ryu_ai/templates/system_prompt.txt: keep the substitution placeholders
   ({{ cwd }}, {{ project_metadata }}, {{ project_commands }}, {{ max_context_token_count
   }}, {{ max_response_token_count }}, {{ max_compaction_token_count }}), fix inaccuracies
