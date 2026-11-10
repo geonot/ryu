@@ -120,6 +120,7 @@ class ToolExecutor:
             "memory": self._exec_memory,
             "memory_list": self._exec_memory_list,
             "memory_get": self._exec_memory_get,
+            "update_metadata": self._exec_update_metadata,
             "checkpoint": self._exec_checkpoint,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
             "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
@@ -2150,6 +2151,47 @@ class ToolExecutor:
         if not keys:
             return "Error: provide 'key' or 'keys'"
         return self.agent.memory.get_many(keys)
+
+    def _exec_update_metadata(self, inp: dict) -> str:
+        """Write durable project metadata that renders into every prompt.
+
+        Deliberately separate from ``memory``: memories are fetched on demand
+        and cost nothing resident, while metadata is injected into the stable
+        system body -- so it must be short and stable, and it clears the cache
+        prefix whenever it changes.
+        """
+        action = (inp.get("action") or "set").strip().lower()
+        store = getattr(self.agent, "metadata", None)
+        if store is None:
+            from pathlib import Path
+
+            from .metadata import MetadataStore
+
+            store = MetadataStore(Path.cwd())
+            self.agent.metadata = store
+
+        if action == "list":
+            return store.build_prompt_section() or "No project metadata stored."
+
+        key = (inp.get("key") or "").strip()
+        if not key:
+            return "Error: 'key' is required for set/delete"
+
+        if action == "delete":
+            return store.delete(key)
+        if action != "set":
+            return f"Error: unknown action {action!r} (use 'set', 'list', or 'delete')"
+
+        value = inp.get("value")
+        if value is None:
+            return "Error: 'value' is required for set"
+        return store.set(
+            key,
+            str(value),
+            category=inp.get("category"),
+            confidence=inp.get("confidence"),
+            source="agent",
+        )
 
     def _exec_checkpoint(self, inp: dict) -> str:
         import json as _json

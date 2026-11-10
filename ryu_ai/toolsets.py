@@ -110,7 +110,7 @@ GROUPS: dict[str, frozenset[str]] = {
             "effort",
         }
     ),
-    "knowledge": frozenset({"memory", "memory_list", "memory_get", "checkpoint"}),
+    "knowledge": frozenset({"memory", "memory_list", "memory_get", "update_metadata", "checkpoint"}),
     "agents": frozenset(
         {
             "agent_create",

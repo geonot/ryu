@@ -1087,5 +1087,37 @@
         "drive_id"
       ]
     }
+  },
+  {
+    "name": "update_metadata",
+    "description": "Set, list, or delete durable PROJECT-LEVEL metadata (identity, stack, conventions, goals, hard constraints). Unlike `memory`, metadata is injected into the `## Project Metadata` section of EVERY prompt, so it costs a small fixed amount of context each turn — keep values short and stable, and use `memory` for anything bulky. Prefer this for facts the whole session must respect (e.g. 'no breaking API changes', 'tests live in tests/').",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Operation: 'set' (default), 'list', or 'delete'."
+        },
+        "key": {
+          "type": "string",
+          "description": "Metadata key, e.g. 'stack', 'convention-tests', 'constraint-no-breaking-api'. Required for set/delete."
+        },
+        "value": {
+          "type": "string",
+          "description": "Value for 'set'. Keep it short — it is injected into every prompt."
+        },
+        "category": {
+          "type": "string",
+          "description": "Optional grouping: identity | stack | constraint | convention | goal | note."
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Optional confidence in [0,1]. Low-confidence values render with a (~0.5) marker; stale ones with a stale flag."
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
   }
 ]

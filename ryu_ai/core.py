@@ -3144,6 +3144,15 @@ class Ryu:
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
+        # Publish the stable body to the token accountant so the usage figure
+        # the model is shown includes the system prompt it is standing on.
+        # Done here because this is the single place the stable half is
+        # finalised; the volatile tail below is message-sized and counted there.
+        try:
+            self.context_mgr.set_system_prompt(base_system)
+        except Exception:
+            log.debug("could not publish system prompt to context accountant", exc_info=True)
+
         tail_parts: list[str] = []
 
         usage = self._context_usage()

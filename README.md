@@ -452,16 +452,16 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     6 |  −86%  | Shell + file/multifile reads + writes — the minimum     |
-| `min`          |     8 |  −82%  | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    17 |  −59%  | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    28 |  −38%  | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    34 |  −29%  | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    36 |  −30%  | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    39 |  −17%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    47 |   −3%  | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    16 |  −73%  | Inspection only; derived from permission capabilities   |
-| `max`          |    49 |     —  | The raw registry, including plugins (**the default**)    |
+| `base`         |     6 |  −87%  | Shell + file/multifile reads + writes — the minimum     |
+| `min`          |     8 |  −83%  | Small/local/free models; edit, read, search, shell, save |
+| `kit`          |    17 |  −61%  | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    28 |  −40%  | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    34 |  −31%  | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    36 |  −32%  | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    39 |  −20%  | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    47 |   −7%  | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    16 |  −74%  | Inspection only; derived from permission capabilities   |
+| `max`          |    50 |     —  | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -529,7 +529,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
-| `+knowledge` |  4 | `memory`, `memory_list`, `memory_get`, `checkpoint` |
+| `+knowledge` |  5 | `memory`, `memory_list`, `memory_get`, `update_metadata`, `checkpoint` |
 | `+agents`    |  8 | Subagent creation, dispatch, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |

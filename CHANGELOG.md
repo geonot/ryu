@@ -1,4 +1,54 @@
 # Changelog
+- **[352]** (2026-11-10) harness: count the fixed prefix, stop lying about memory, make `update_metadata` real
+
+Three defects found by auditing what the harness *tells the model* against
+what it *does*. All three made the model miscalibrated about its own state.
+
+- **context: the token accountant ignored the fixed prefix.** `context_usage`
+  counted `self.messages` only, so the 49 tool schemas (~7.7k) and the stable
+  system body (~2.2k) were invisible on every turn. Measured: a conversation
+  reading 25% was already at ~34% of the usable window, and eviction fired at
+  ~84% instead of the advertised 78% — understating usage is the unsafe
+  direction, since the failure mode is a provider-side overflow.
+  `ContextUsage` now carries `fixed` alongside `used`, and `total` (used+fixed)
+  is what `pct`, `should_evict`, `auto_evict` and `evict_auto_target` budget
+  against. Per-turn rows still reconcile to `used`, so the breakdown stays
+  internally consistent. Prefix cost is cached per tool-count and published
+  once per prompt build via `ContextManager.set_system_prompt`.
+- **prompt: it advertised memory injection that does not exist.** The template
+  claimed a memory section was "rebuilt each turn ... relevance-gated", but
+  nothing is injected (pinned by `test_status_tail_has_no_memory_digest_...`).
+  A model trusting the prompt believed its prior knowledge was already in view
+  and never called `memory_list`. The section now states plainly that nothing
+  is auto-injected, that the stored-count is the only free signal, and that
+  checking memory at task start is the model's job.
+- **tools: `update_metadata` was referenced but did not exist**, and
+  `MetadataStore.set()` had zero callers — so `{{ project_metadata }}` could
+  never render and the whole metadata subsystem was read-only dead code. Added
+  the tool (schema, handler, `knowledge` group, `state` capability), wired to
+  `MetadataStore`, with a description that warns it costs fixed context per
+  turn so it should carry short, stable facts — bulk belongs in memory.
+
+README set/group tables updated to match the registry (test-enforced parity).
+Suite: 100% pass. Lint: clean.
+- **[351]** (2026-11-06 01:41) macOS-ready packaging: add install/run/uninstall scripts, platform-aware fonts, fix anthropic pin, clean tarball
+
+- install.sh: PEP668-safe venv bootstrap, prefers py3.12/3.13 (tiktoken
+  wheels), links 6 CLIs into ~/.local/bin, prints PATH fix
+- run.sh: portable launcher that bypasses PATH entirely
+- uninstall.sh: removes venv + only our symlinks; --purge/--dry-run
+- make_dist.sh: clean tarball excluding venv/caches/secrets/local state;
+  platform-neutral name; COPYFILE_DISABLE for macOS; zip degrades gracefully
+- tui.py: font detection now platform-aware (~/Library/Fonts on macOS,
+  filesystem scan fallback when fc-list absent)
+- scripts/install_fonts.sh: ~/Library/Fonts + atsutil on Darwin
+- pyproject/requirements: add anthropic as core dep (default backend),
+  pin <1.0 (1.x uses httpx2 and rejects httpx.Timeout from backends.py),
+  drop stale boto3
+- docs/MACOS.md: end-to-end macOS guide
+
+Verified: clean extract -> ./install.sh -> 6 entry points, imports OK,
+full test suite 100% pass with anthropic==0.125.0. Archive 584K (from 613M).
 - **[346]** (2026-11-04 03:42) fix(free): /free refresh rejected the openrouter backend it asked for
 
 The freebie guard used isinstance(self.api, OpenRouterBackend), but

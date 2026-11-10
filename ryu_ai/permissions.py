@@ -85,6 +85,7 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "memory": "state",
     "memory_list": "read",
     "memory_get": "read",
+    "update_metadata": "state",
     "checkpoint": "state",
     "set_system": "state",
     "advisory": "state",

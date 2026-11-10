@@ -16,6 +16,39 @@ from .config import Config
 log = logging.getLogger("ryu")
 
 
+_ENCODER: Any = None
+_ENCODER_FAILED = False
+
+
+def _text_tokens(text: str) -> int:
+    """Token count for a fixed string (system body, tool schema).
+
+    Mirrors :meth:`ryu_ai.backends.Backend._get_tiktoken_encoder` -- tiktoken's
+    ``cl100k_base`` when the optional extra is installed, otherwise the
+    chars/4 heuristic. The failure is cached: without that flag a missing
+    package would cost an ImportError on every context snapshot.
+
+    These are *approximations* for every non-OpenAI model, which is fine here:
+    the value sizes a budget guard, and erring high is the safe direction.
+    """
+    global _ENCODER, _ENCODER_FAILED
+    if not text:
+        return 0
+    if _ENCODER is None and not _ENCODER_FAILED:
+        try:
+            import tiktoken
+
+            _ENCODER = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _ENCODER_FAILED = True
+    if _ENCODER is not None:
+        try:
+            return len(_ENCODER.encode(text))
+        except Exception:
+            log.debug("tiktoken encode failed; using char heuristic", exc_info=True)
+    return len(text) // 4
+
+
 @dataclass
 class ConversationTurn:
     """Metadata for a single user→assistant exchange including tool loops."""
@@ -80,6 +113,21 @@ class ContextUsage:
 
     ``counter`` records provenance: ``"exact"`` (provider-side token count) or
     ``"est"`` (local estimate), so a figure is never silently mislabelled.
+
+    ``used`` is *conversation* tokens only -- the per-turn rows and category
+    bars reconcile against it. ``fixed`` is the part of the request that is
+    not the message list but is still sent on every turn: the tool schemas and
+    the stable system body. It is counted separately because the two have
+    different lifetimes, but :attr:`total` (the figure that actually decides
+    whether a request overflows) includes both.
+
+    Why ``fixed`` is not folded into ``used``: the token accountant used to
+    count ``messages`` alone. With 48 tool schemas plus a system prompt, that
+    hid ~8.5k tokens of fixed overhead on every turn -- the model was told it
+    had 25% headroom while the request was already at ~34%, and eviction fired
+    at ~84% of the window instead of the 78% it advertises. Understating usage
+    is the unsafe direction, because the failure mode is a provider-side
+    overflow, not an early eviction.
     """
 
     used: int
@@ -88,9 +136,13 @@ class ContextUsage:
     reserved: int
     compaction: int
     counter: str = "est"
+    #: Tool schemas + stable system body, counted once per turn.
+    fixed: int = 0
 
     @classmethod
-    def from_config(cls, config: Config, used: int, counter: str = "est") -> ContextUsage:
+    def from_config(
+        cls, config: Config, used: int, counter: str = "est", fixed: int = 0
+    ) -> ContextUsage:
         window = int(getattr(config, "max_context_token_count", 0) or 0)
         reserved = int(getattr(config, "max_response_token_count", 0) or 0)
         compaction = int(getattr(config, "max_compaction_token_count", 0) or 0)
@@ -101,26 +153,34 @@ class ContextUsage:
             reserved=reserved,
             compaction=compaction,
             counter=counter,
+            fixed=max(0, int(fixed)),
         )
 
     @property
+    def total(self) -> int:
+        """Every token the request carries: conversation plus fixed prefix."""
+        return self.used + self.fixed
+
+    @property
     def pct(self) -> float:
-        return (self.used / self.usable * 100) if self.usable > 0 else 0.0
+        return (self.total / self.usable * 100) if self.usable > 0 else 0.0
 
     @property
     def source_note(self) -> str:
         return "" if self.counter == "exact" else ", est"
 
     def short(self) -> str:
-        """One-line ``used / usable (pct, source)`` -- the canonical figure."""
-        return f"{self.used:,} / {self.usable:,} tokens ({self.pct:.1f}%{self.source_note})"
+        """One-line ``total / usable (pct, source)`` -- the canonical figure."""
+        note = f"{self.source_note}; {self.fixed:,} fixed prefix" if self.fixed else self.source_note
+        return f"{self.total:,} / {self.usable:,} tokens ({self.pct:.1f}%{note})"
 
     def live(self) -> str:
         """Status-tail variant: leads with usable, exposes the reservation."""
+        prefix = f"; {self.fixed:,} fixed prefix (tools + system)" if self.fixed else ""
         return (
-            f"~{self.used:,} / {self.usable:,} usable "
+            f"~{self.total:,} / {self.usable:,} usable "
             f"({self.pct:.0f}%{self.source_note}; {self.reserved:,} reserved for output, "
-            f"{self.window:,} hard limit)"
+            f"{self.window:,} hard limit{prefix})"
         )
 
 
@@ -151,6 +211,8 @@ class ContextManager:
         self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
         self._count_cache_source: str | None = None
+        self._schema_tokens_cache: tuple[int, int] | None = None
+        self._system_prompt_tokens: int = 0
 
         self._efforts: list[EffortBlock] = []
         self._pinned_files: set[str] = set()
@@ -352,7 +414,7 @@ class ContextManager:
         against). Callers must not recompute this locally.
         """
         used, source = self.count_tokens_with_source(messages)
-        return ContextUsage.from_config(self.config, used, source)
+        return ContextUsage.from_config(self.config, used, source, fixed=self.fixed_overhead())
 
     def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
         self.turns = []
@@ -449,6 +511,43 @@ class ContextManager:
     def _available_tokens(self) -> int:
         return self.config.max_context_token_count - self.config.max_response_token_count
 
+    def set_system_prompt(self, text: str) -> None:
+        """Record the stable system body so the accountant can count it.
+
+        The system prompt is built by :class:`ryu_ai.core.Ryu`, not here, so it
+        is pushed in rather than recomputed -- duplicating prompt assembly in
+        the accountant would let the two drift, which is the exact class of bug
+        this split exists to remove. Only the *stable* body belongs here; the
+        per-turn status tail is message-sized and already counted.
+        """
+        self._system_prompt_tokens = _text_tokens(text)
+
+    def _tool_schema_tokens(self) -> int:
+        """Tokens of the tool schemas sent on every turn.
+
+        Cached on the *identity* of the active set (count plus names), not just
+        the count: switching between two sets with equal membership size would
+        otherwise return the previous set's figure.
+        """
+        tools = list(getattr(self.config, "tools", None) or [])
+        key = (len(tools), tuple(t.get("name") for t in tools))
+        if self._schema_tokens_cache is not None and self._schema_tokens_cache[0] == key:
+            return self._schema_tokens_cache[1]
+        total = 0
+        for tool in tools:
+            total += _text_tokens(json.dumps(tool))
+        self._schema_tokens_cache = (key, total)
+        return total
+
+    def fixed_overhead(self) -> int:
+        """Tokens carried by every request that are not the message list.
+
+        Tool schemas plus the stable system body. This is the figure the old
+        accountant silently omitted, which is why a conversation could read
+        25% while the request was already at a third of the window.
+        """
+        return self._tool_schema_tokens() + self._system_prompt_tokens
+
     def should_evict(self, messages: list[dict[str, Any]]) -> bool:
         """True once usage crosses the single auto-eviction trigger.
 
@@ -459,7 +558,7 @@ class ContextManager:
         avail = self._available_tokens()
         if avail <= 0:
             return bool(messages)
-        return self.count_tokens(messages) > avail * self.AUTO_EVICT_TRIGGER
+        return self.count_tokens(messages) + self.fixed_overhead() > avail * self.AUTO_EVICT_TRIGGER
 
     def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         """Cache-aware automatic eviction.
@@ -482,7 +581,7 @@ class ContextManager:
            rewrite would cost more in lost cache than it saves).
         """
         self.index_turns(messages)
-        current = self.count_tokens(messages)
+        current = self.count_tokens(messages) + self.fixed_overhead()
         avail = self._available_tokens()
 
         compaction_headroom = getattr(self.config, "max_compaction_token_count", 0)
@@ -552,7 +651,7 @@ class ContextManager:
         self, messages: list[dict[str, Any]], target_pct: float = 0.55
     ) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
-        current = self.count_tokens(messages)
+        current = self.count_tokens(messages) + self.fixed_overhead()
         avail = self._available_tokens()
         target = int(avail * target_pct)
         to_free = current - target
