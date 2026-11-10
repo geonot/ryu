@@ -452,16 +452,16 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     6 |  −88% | Shell + file/multifile reads + writes — the minimum     |
-| `min`          |     8 |  −84% | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    17 |  −67% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    29 |  −43% | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    35 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    37 |  −27% | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    40 |  −22% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    48 |   −6% | Everything genuinely usable — curated, unlike `max`     |
+| `base`         |     7 |  −87% | Shell + file/multifile reads + writes — the minimum     |
+| `min`          |     9 |  −83% | Small/local/free models; edit, read, search, shell, save |
+| `kit`          |    18 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    30 |  −42% | `min` + build/run/test/lint, tasks, memory, context ctl |
+| `standard`     |    36 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    38 |  −27% | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    41 |  −21% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    49 |   −6% | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    17 |  −67% | Inspection only; derived from permission capabilities   |
-| `max`          |    51 |     — | The raw registry, including plugins (**the default**)    |
+| `max`          |    52 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -522,7 +522,7 @@ bundle of related tool functions, referenced as `+name`:
 
 | Group | Tools | Contents |
 |-------|------:|----------|
-| `+shell`     |  1 | `bash` |
+| `+shell`     |  2 | `bash`, `job` |
 | `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
 | `+inspect`   |  4 | `multi_file_read`, `file_overview`, `search_files`, `git` |
 | `+project`   |  4 | `build`, `run`, `test`, `lint` |

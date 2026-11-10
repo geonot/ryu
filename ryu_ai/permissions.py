@@ -76,6 +76,7 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "agent_get": "read",
     "drive_status": "read",
     "get_user_input": "read",
+    "job": "state",  # polling is bookkeeping; killing only reaches jobs the agent started
     "task_create": "state",
     "task_update": "state",
     "task_delete": "state",

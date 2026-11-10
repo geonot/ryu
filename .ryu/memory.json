@@ -97,6 +97,25 @@
       "ts_created": "2026-11-10T06:54:42+00:00",
       "ts_accessed": "2026-11-10T07:10:18+00:00",
       "access_count": 1
+    },
+    "ryu-harness-v367-productivity": {
+      "key": "ryu-harness-v367-productivity",
+      "summary": "v367 harness fixes: per-call timeout+partial output, test args scope the run, nested item validation, csv-array coercion, search_files multiple paths. Read bef\u2026",
+      "data": "SHIPPED v367 (all tests green, ruff clean, 51 tools, tests/test_harness_productivity.py = 28 tests).\n\nMethod: read .ryu/audit.log and picked only failures that actually happened, not guesses. Live window: 1,208 calls, bash 66%, 505/820 bash calls still cd-prefixed to the project root despite persistent cwd.\n\n1) TIMEOUT BUDGET + PARTIAL OUTPUT (tools.py)\n- 14 recorded calls returned the bare string \"Error: Command timed out\" and lost ALL output. One call passed timeout=180000 and was rejected by _validate_args as an unknown argument.\n- New `_call_timeout(inp)`: reads `timeout` (int or numeric str), does NOTHING if unset (falls back to config.shell_timeout), treats values >=10000 as milliseconds (the recorded unit mix-up), caps at _MAX_CALL_TIMEOUT=3600, ignores <=0/garbage.\n- New `_timeout_partial(exc)` + `_timeout_output(exc, timeout, detail)`.\n- CRITICAL PITFALL: subprocess.TimeoutExpired.stdout is BYTES even when the call used text=True (verified CPython 3.14). Must decode via _coerce_text or the partial output is a b'...' repr.\n- CRITICAL PITFALL: the loop counts failures with result.startswith(\"Error\") (core.py ~3308-3320). Any timeout message MUST keep the Error: prefix or the failure silently stops being counted. Same reason _format_test_summary(timed_out_after=...) prefixes \"Error:\".\n- Applied to _exec_bash (both the danger-mode branch and the normal branch), _exec_project_cmd (build/run), _exec_test.\n\n2) `test` ARGS SCOPE THE RUN (tools.py)\n- Recorded: args='tests/test_project_init.py tests/test_commands.py -q' expanded to `pytest tests/ -q tests/test_project_init.py tests/test_commands.py -q` \u2014 whole suite PLUS files \u2014 died at 120s while the model believed it ran two files.\n- `_build_test_command(base_cmd, extra_args)`: tokens in args that name a real path REPLACE base tokens that name a real path; flags still append; flags already present in args are not duplicated.\n- `_is_selector(token)` is deliberately narrow (path separator, or suffix, or is_dir). A bare `python` can exist in a checkout \u2014 treating the program head as a selector would delete the program. Index 0 of base_tokens is never a selector.\n\n3) NESTED ITEM VALIDATION (tools.py)\n- 3 recorded multi_file_edit calls omitted `path` inside `edits`; the top-level schema was satisfied, the handler got Path(\"\") -> cwd -> \"[Errno 21] Is a directory: '.'\".\n- New `_validate_items(name, key, spec, val)` called from _validate_args for every prop whose `items` is an object schema. Reports `edits[0] missing required key(s): 'path'`, unknown item keys (with did-you-mean), and non-object items. One level only, by design.\n\n4) DOCUMENTED COERCIONS (tools.json + tools.py)\n- 1 recorded memory call rejected: \"argument 'tags' should be array, got str\", although the schema description promised a comma string and _exec_memory already splits it.\n- New schema marker `\"coerce\": \"csv-array\"`; _validate_args skips the type check for a str when present. Set on memory.tags only.\n\n5) search_files MULTIPLE PATHS (tools.json + tools.py + sandbox.py)\n- 77 recorded `grep PAT a.py b.py` bash calls had NO specialist equivalent \u2014 structural bypass, not a description problem.\n- New `paths` array (files and/or directories, de-duplicated by resolved path, searched in caller order); `path` still works. Missing paths error clearly.\n- DISPLAY BUG found by the new test: when the caller searched a bare file, fpath.relative_to(root) is '.' so every hit printed under an identical \"\u2500\u2500 . \u2500\u2500\" header. New `_display(fpath, root)` names explicitly-searched files relative to cwd.\n- SECURITY GAP closed: sandbox.read_paths_of only inspected the singular `path`, so a deny rule for secrets could be sidestepped by passing the secret via `paths`. Now returns paths + path.\n\nLESSON reinforced from v356-365: a specialist only wins if it is atomic AND strictly more than the shell equivalent on an axis the model perceives. The multi-path and test-scoping fixes are structural \u2014 the tool literally could not express what the shell could.\n",
+      "kind": "decision",
+      "tags": [
+        "tools",
+        "harness",
+        "tools.py",
+        "validation",
+        "timeout"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T07:27:53+00:00",
+      "ts_accessed": "2026-11-10T07:27:53+00:00",
+      "access_count": 0
     }
   }
 }

@@ -69,7 +69,7 @@ from typing import Any
 log = logging.getLogger("ryu")
 
 GROUPS: dict[str, frozenset[str]] = {
-    "shell": frozenset({"bash"}),
+    "shell": frozenset({"bash", "job"}),
     "edit": frozenset(
         {
             "multi_file_edit",
@@ -169,6 +169,7 @@ MINIMAL: tuple[str, ...] = (
 
 KIT: tuple[str, ...] = (
     "bash",
+    "job",
     "multi_file_read",
     "file_overview",
     "multi_file_edit",

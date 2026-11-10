@@ -5,7 +5,9 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import os
 import re as _re
+import signal
 import subprocess
 import sys
 import threading
@@ -107,6 +109,8 @@ class ToolExecutor:
         self.task_mgr = TaskManager()
         self._lock = threading.Lock()
         self._prefetch = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._job_seq: int = 0
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
@@ -162,6 +166,7 @@ class ToolExecutor:
             "task_expand": self._exec_task_expand,
             "focus_task": self._exec_focus_task,
             "bash": self._exec_bash,
+            "job": self._exec_job,
             "build": lambda inp: self._exec_project_cmd("build", inp),
             "run": lambda inp: self._exec_project_cmd("run", inp),
             "test": self._exec_test,
@@ -1181,6 +1186,10 @@ class ToolExecutor:
         timeout = self._call_timeout(inp)
         danger_mode = self.config.dangerous_commands
         exec_cmd, sandbox_notice = self.sandbox.wrap_bash(cmd, run_cwd)
+        if inp.get("background"):
+            return self._spawn_background(
+                cmd, exec_cmd, run_cwd, inp.get("timeout"), sandbox_notice, danger_mode
+            )
         if danger_mode != "allow":
             for pattern in DANGEROUS_COMMAND_PATTERNS:
                 if _re.search(pattern, cmd):
@@ -1229,15 +1238,27 @@ class ToolExecutor:
         raw = inp.get("timeout")
         if raw in (None, ""):
             return self.config.shell_timeout
+        parsed = self._parse_timeout_raw(raw)
+        return parsed if parsed is not None else self.config.shell_timeout
+
+    @staticmethod
+    def _parse_timeout_raw(raw: Any) -> int | None:
+        """Normalise a caller-supplied timeout, or None when absent/invalid.
+
+        Shared by the foreground budget and the background watchdog so the
+        millisecond mix-up and the cap are read the same way in both places.
+        """
+        if raw in (None, ""):
+            return None
         try:
             value = int(float(raw))
         except (TypeError, ValueError):
-            return self.config.shell_timeout
+            return None
         if value <= 0:
-            return self.config.shell_timeout
+            return None
         if value >= 10_000:
             value = value // 1000
-        return max(1, min(value, self._MAX_CALL_TIMEOUT))
+        return max(1, min(value, ToolExecutor._MAX_CALL_TIMEOUT))
 
     @staticmethod
     def _coerce_text(value: Any) -> str:
@@ -1278,11 +1299,243 @@ class ToolExecutor:
         partial = self._timeout_partial(exc).strip()
         head = (
             f"Error: timed out after {timeout}s (killed). "
-            f"Output below is PARTIAL — narrow the work, or pass timeout=N.\n{detail}"
+            f"Output below is PARTIAL — narrow the work, or pass timeout=N. "
+            "If the work must outlive this turn, re-run with background=true and poll with `job`."
+            f"\n{detail}"
         ).rstrip()
         if not partial:
             return head + "\n(no output before the kill)"
         return head + "\n--- partial output ---\n" + partial
+
+    _MAX_JOBS = 50
+    _JOB_TAIL_LINES = 40
+
+    def _job_dir(self) -> Path:
+        d = Path(getattr(self.config, "data_root", Path.cwd() / ".ryu")) / "jobs"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _spawn_background(
+        self,
+        cmd: str,
+        exec_cmd: str,
+        run_cwd: str | None,
+        timeout_raw: Any,
+        sandbox_notice: str,
+        danger_mode: str,
+    ) -> str:
+        """Start a command detached and return a job id immediately.
+
+        Motivation is measured, not speculative: 14 recorded calls were killed
+        by the foreground timeout and lost their output, and several of them had
+        already defied the limit with ``timeout 900`` or a 100s ``sleep`` inside
+        the command. Those workloads — full test suites, migrations, builds,
+        servers — cannot be made short by a better tool description. What they
+        need is to stop occupying the turn.
+
+        The child is started in its own session (``start_new_session``) so a
+        later ``kill`` reaches the whole process group rather than orphaning
+        grandchildren, and its output goes to a log file the model can read
+        incrementally with ``job``. Nothing polls on the model's behalf: this
+        returns in milliseconds.
+        """
+        if danger_mode != "allow":
+            for pattern in DANGEROUS_COMMAND_PATTERNS:
+                if _re.search(pattern, cmd):
+                    warning = f"Dangerous command detected (matched: {pattern}): {cmd}"
+                    log.warning("WARNING: %s", warning)
+                    if danger_mode == "block":
+                        return f"Error: Command blocked by safety guardrail.\n{warning}"
+
+        with self._lock:
+            self._job_seq += 1
+            jid = f"job-{self._job_seq}"
+        log_path = self._job_dir() / f"{jid}.log"
+        try:
+            fh = open(log_path, "w")
+        except OSError as e:
+            return f"Error: cannot create job log '{log_path}': {e}"
+        try:
+            proc = subprocess.Popen(
+                exec_cmd,
+                shell=True,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                cwd=run_cwd,
+                start_new_session=True,
+                text=True,
+            )
+        except OSError as e:
+            fh.close()
+            return f"Error: failed to start background command: {e}"
+        # The child owns a dup of the fd; holding it open here would keep the
+        # log from ever looking complete.
+        fh.close()
+
+        timeout = self._parse_timeout_raw(timeout_raw)
+        record: dict[str, Any] = {
+            "id": jid,
+            "cmd": cmd,
+            "cwd": str(run_cwd or Path.cwd()),
+            "pid": proc.pid,
+            "proc": proc,
+            "log": log_path,
+            "started": time.monotonic(),
+            "timeout": timeout,
+            "killed": False,
+        }
+        with self._lock:
+            self._jobs[jid] = record
+            self._prune_jobs()
+        if timeout:
+            threading.Thread(
+                target=self._job_watchdog,
+                args=(record, timeout),
+                daemon=True,
+                name=f"ryu-{jid}-watchdog",
+            ).start()
+        limit = f" (watchdog kills it after {timeout}s)" if timeout else ""
+        return (
+            f"Started background {jid}{limit}: {cmd[:120]}\n"
+            f"  pid {proc.pid}, cwd {record['cwd']}\n"
+            f"  Poll with job(action='status', id='{jid}') — returns running/finished, "
+            f"exit code, and the log tail. Use action='logs' for more, 'kill' to stop it.\n"
+            f"  Do not sleep to wait for it; keep working and check back."
+        )
+
+    def _prune_jobs(self) -> None:
+        """Forget the oldest FINISHED jobs once the table exceeds its bound."""
+        while len(self._jobs) > self._MAX_JOBS:
+            for jid, rec in list(self._jobs.items()):
+                if rec["proc"].poll() is not None:
+                    self._jobs.pop(jid, None)
+                    break
+            else:
+                return
+
+    def _job_watchdog(self, record: dict[str, Any], timeout: int) -> None:
+        """Kill a background job that outlives its stated budget.
+
+        Background work must not become an unbounded leak; without this a
+        mistyped command would run until the session ends.
+        """
+        deadline = record["started"] + timeout
+        proc = record["proc"]
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                if proc.poll() is not None:
+                    return
+            except Exception:
+                return
+            time.sleep(min(remaining, 1.0))
+        try:
+            if proc.poll() is None:
+                record["killed"] = True
+                self._kill_job(record)
+        except Exception:
+            log.debug("background watchdog kill failed", exc_info=True)
+
+    @staticmethod
+    def _kill_job(record: dict[str, Any]) -> bool:
+        """Terminate a job's whole process group. False if already done."""
+        proc = record["proc"]
+        if proc.poll() is not None:
+            return False
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except Exception:
+                return False
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return True
+
+    @staticmethod
+    def _tail_text(path: Path, lines: int) -> str:
+        try:
+            text = path.read_text(errors="replace")
+        except OSError as e:
+            return f"(log unreadable: {e})"
+        rows = text.splitlines()
+        if not rows:
+            return "(no output yet)"
+        if len(rows) > lines:
+            return f"… [{len(rows) - lines} earlier line(s) omitted]\n" + "\n".join(rows[-lines:])
+        return "\n".join(rows)
+
+    @staticmethod
+    def _elapsed(record: dict[str, Any]) -> str:
+        secs = int(time.monotonic() - record["started"])
+        return f"{secs // 60}m{secs % 60:02d}s" if secs >= 60 else f"{secs}s"
+
+    def _exec_job(self, inp: dict) -> str:
+        """Inspect or stop a background job started by ``bash(background=true)``."""
+        action = str(inp.get("action", "") or "").strip().lower()
+        jid = str(inp.get("id", "") or "").strip()
+        try:
+            tail_lines = int(inp.get("lines", self._JOB_TAIL_LINES) or self._JOB_TAIL_LINES)
+        except (TypeError, ValueError):
+            tail_lines = self._JOB_TAIL_LINES
+        tail_lines = max(1, min(tail_lines, 2000))
+
+        if not action:
+            action = "status" if jid else "list"
+
+        if action == "list":
+            if not self._jobs:
+                return "No background jobs. Start one with bash(command=..., background=true)."
+            rows = ["Background jobs:"]
+            for rec in self._jobs.values():
+                rc = rec["proc"].poll()
+                state = "running" if rc is None else f"finished(exit {rc})"
+                if rec.get("killed"):
+                    state += " killed-by-watchdog"
+                rows.append(f"  {rec['id']:<8} {state:<26} {self._elapsed(rec):>8}  {rec['cmd'][:70]}")
+            return "\n".join(rows)
+
+        if not jid:
+            return "Error: 'id' is required (action='list' shows the ids)."
+        record = self._jobs.get(jid)
+        if record is None:
+            near = difflib.get_close_matches(jid, list(self._jobs), n=1, cutoff=0.5)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            return f"Error: no job '{jid}'.{hint} Use action='list' to see running jobs."
+
+        if action == "kill":
+            rc = record["proc"].poll()
+            if rc is None and self._kill_job(record):
+                return f"Job {jid}: terminated."
+            rc = record["proc"].poll()
+            return f"Job {jid}: already finished (exit {rc}); nothing to kill."
+
+        if action in ("status", "logs"):
+            rc = record["proc"].poll()
+            state = "running" if rc is None else f"finished, exit {rc}"
+            if record.get("killed"):
+                state += " (killed by watchdog after " f"{record['timeout']}s)"
+            head = (
+                f"Job {jid}: {state}, {self._elapsed(record)} elapsed\n"
+                f"  $ {record['cmd'][:160]}\n"
+                f"  cwd {record['cwd']}  log {record['log']}"
+            )
+            if rc is None:
+                head += "\n  Still running — do not sleep on it; continue other work and check back."
+            return head + "\n--- log tail ---\n" + self._tail_text(record["log"], tail_lines)
+
+        return f"Error: unknown job action {action!r}. Use list | status | logs | kill."
 
     def _capture_final_cwd(self, cmd: str, run_cwd: str | None) -> None:
         """Persist a directory change made *inside* a command.

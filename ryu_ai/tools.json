@@ -328,14 +328,40 @@
           "type": "string",
           "description": "Optional working directory for this command. Also becomes the persistent cwd for later calls. Defaults to the persistent cwd."
         },
+        "background": {
+          "type": "boolean",
+          "description": "Run detached and return a job id IMMEDIATELY instead of waiting. Use for anything long: full test suites, builds, migrations, servers, downloads. Poll with the `job` tool (action='status'); never `sleep` to wait. Output is captured to a log you can read incrementally."
+        },
         "timeout": {
           "type": "integer",
-          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds, the usual unit mix-up). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever the command printed before the kill."
+          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds, the usual unit mix-up). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever the command printed before the kill. With background=true it becomes a watchdog that kills the job rather than a limit on the turn."
         }
       },
       "required": [
         "command"
       ]
+    }
+  },
+  {
+    "name": "job",
+    "description": "Inspect or stop background jobs started by bash(background=true). action='list' shows every job and whether it is still running; 'status'/'logs' return the state, exit code and log tail for one job; 'kill' terminates its whole process group. Use this instead of sleeping or re-running a command to see whether it finished.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "'list' (default when no id given) | 'status' (default when an id is given) | 'logs' | 'kill'"
+        },
+        "id": {
+          "type": "string",
+          "description": "Job id, e.g. 'job-3'. Required for status/logs/kill."
+        },
+        "lines": {
+          "type": "integer",
+          "description": "How many trailing log lines to show. Default 40, max 2000."
+        }
+      },
+      "required": []
     }
   },
   {
