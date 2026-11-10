@@ -41,6 +41,7 @@ a UI can refresh live — TUI bridges it with ``call_from_thread``.
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -54,6 +55,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .agent_templates import format_template_table, get_template
+from .backends import create_backend
 
 log = logging.getLogger("ryu")
 
@@ -137,6 +139,11 @@ class SubAgent:
     result: str = ""
     error: str = ""
     iterations: int = 0
+    #: Model/backend override, resolved at create time. Empty means "same as the
+    #: leader", which is the old behaviour: subagents inherited the leader's
+    #: backend because neither field existed to say otherwise.
+    model: str = ""
+    backend: str = ""
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -350,6 +357,10 @@ class AgentOrchestrator:
         self.drives: dict[str, DriveUnit] = {}
         self._drive_threads: dict[str, threading.Thread] = {}
         self._next_drive_id = 1
+        #: ``(backend, model) -> (resolved_model, resolved_backend, Backend)``.
+        #: Shared so twenty cheap workers cost one client, not twenty.
+        self._backends: dict[tuple[str, str], tuple[str, str, Any]] = {}
+        self._backend_lock = threading.Lock()
         self.on_event: Callable[[dict[str, Any]], None] | None = None
 
     def snapshot(self) -> list[dict[str, Any]]:
@@ -365,6 +376,8 @@ class AgentOrchestrator:
                     "status": a.status.value,
                     "iterations": a.iterations,
                     "result": a.result,
+                    "model": a.model,
+                    "backend": a.backend,
                     "updated_at": a.updated_at,
                 }
                 for a in self.agents.values()
@@ -375,9 +388,10 @@ class AgentOrchestrator:
             sub = self.agents.get(agent_id)
         if sub is None:
             return f"(unknown agent {agent_id})"
+        model_note = f", model {sub.model}" if sub.model else ""
         header = (
             f"agent {sub.id} '{sub.name}' — {sub.status.value}"
-            f" (depth {sub.depth}, {sub.iterations} iterations)\n"
+            f" (depth {sub.depth}, {sub.iterations} iterations{model_note})\n"
             f"{'─' * 50}\n"
             f"[system] {sub.system_prompt[:300]}\n"
             f"{'─' * 50}\n"
@@ -432,6 +446,9 @@ class AgentOrchestrator:
             return "Error: No name provided"
         if not system_prompt:
             return 'Error: No system_prompt provided (or pass template: "<name>")'
+        model, backend, err = self._resolve_override(inp)
+        if err:
+            return err
         depth = 1
         if caller_id:
             with self._lock:
@@ -449,14 +466,17 @@ class AgentOrchestrator:
                 parent_id=caller_id,
                 depth=depth,
                 leader=leader,
+                model=model,
+                backend=backend,
             )
             self.agents[agent_id] = sub
         self._notify("create", sub)
         can_recurse = depth < self.max_depth
         recurse = " It may delegate further (agent_create/agent_dispatch)." if can_recurse else ""
         tier = "leader-tier coordinator" if leader else f"worker (depth {depth})"
+        where = f" on {backend + ':' if backend else ''}{model}" if model or backend else ""
         return (
-            f"Created agent {agent_id} '{name}' — {tier}.{recurse}\n"
+            f"Created agent {agent_id} '{name}' — {tier}{where}.{recurse}\n"
             f'Dispatch work with agent_dispatch: {{dispatches: [{{agent_id: "{agent_id}", task: "..."}}]}}'
         )
 
@@ -789,7 +809,16 @@ class AgentOrchestrator:
         tools = self._tools_for(sub)
         system = self._system_for(sub)
         last_text = ""
-        send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
+        if sub.model or sub.backend:
+            try:
+                _, _, client = self._backend_for(
+                    sub.backend or getattr(self.agent.config, "backend", "") or "", sub.model
+                )
+            except Exception as e:
+                return f"Error: agent {sub.id} backend unavailable: {e}"
+            send = client.send_message
+        else:
+            send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
         for _ in range(self.max_iterations):
             resp = send(sub.messages, system=system, tools_override=tools)
             self._record_cost(resp)
@@ -856,6 +885,70 @@ class AgentOrchestrator:
             allowed |= AGENT_TOOL_NAMES - DRIVE_TOOL_NAMES
         return [t for t in self.agent.config.tools if t.get("name") in allowed]
 
+    def _resolve_override(self, inp: dict[str, Any]) -> tuple[str, str, str]:
+        """Resolve optional ``model``/``backend`` overrides at create time.
+
+        Returns ``(model, backend, error)``. Both empty means "inherit the
+        leader", which is the pre-existing behaviour and keeps every agent
+        created before this existed working unchanged.
+
+        Validation here is deliberately *name-only*: it confirms the backend is
+        one ryu knows and expands profile aliases to the id that will actually
+        be billed. It does NOT construct the client, so creating twenty cheap
+        workers cannot demand credentials or open connections before any work
+        is dispatched. Construction happens once, lazily, in ``_backend_for``.
+        """
+        model = str(inp.get("model") or "").strip()
+        backend = str(inp.get("backend") or "").strip().lower()
+        if not model and not backend:
+            return "", "", ""
+
+        from .profiles import BACKEND_NAMES, get_endpoint, get_profile
+
+        target = backend or getattr(self.agent.config, "backend", "") or ""
+        profile = get_profile(target)
+        if profile is None:
+            if backend and get_endpoint(backend) is None:
+                known = ", ".join(BACKEND_NAMES)
+                return "", "", f"Error: unknown backend '{backend}'. Available: {known}"
+            resolved = model or getattr(self.agent.config, "model", "")
+        else:
+            resolved = profile.resolve(model)
+        return resolved, target, ""
+
+    def _backend_for(self, backend: str, model: str) -> tuple[str, str, Any]:
+        """Return ``(model, backend, client)`` for an override pair, cached.
+
+        ``backend`` empty means the leader's. ``model`` empty means the target
+        backend's default. Profile aliases are expanded here so the caller
+        sees the id that will actually be billed, and the client is cached per
+        pair so twenty cheap workers share one connection pool.
+
+        Deliberately NOT routed through ``agent._send_message``: that path
+        applies free-model failover, which would silently serve a request from
+        a different model than the one the caller named.
+        """
+        from .profiles import get_profile
+
+        key = (backend, model)
+        with self._backend_lock:
+            hit = self._backends.get(key)
+            if hit is not None:
+                return hit
+
+        cfg = copy.copy(self.agent.config)
+        if backend:
+            cfg.backend = backend
+        effective_backend = getattr(cfg, "backend", "") or ""
+        profile = get_profile(effective_backend)
+        resolved = profile.resolve(model) if profile else (model or getattr(cfg, "model", ""))
+        cfg.model = resolved
+        client = create_backend(cfg)
+        value = (resolved, effective_backend, client)
+        with self._backend_lock:
+            self._backends[key] = value
+        return value
+
     def _system_for(self, sub: SubAgent) -> str:
         can_recurse = sub.leader or sub.depth < self.max_depth
         recurse = (
@@ -916,6 +1009,8 @@ class AgentOrchestrator:
                         "parent_id": sub.parent_id,
                         "depth": sub.depth,
                         "leader": sub.leader,
+                        "model": sub.model,
+                        "backend": sub.backend,
                         "status": sub.status.value,
                         "iterations": sub.iterations,
                         "system_prompt": sub.system_prompt,

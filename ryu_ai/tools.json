@@ -996,6 +996,14 @@
         "leader": {
           "type": "boolean",
           "description": "If true, create a leader-tier coordinator (broad toolset, plans+synthesizes, delegates below the depth cap). Default false (a restricted worker), or the template's tier when template is given."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional model override for this agent's own requests. Omit to inherit the leader's model. Use a profile alias ('coder', 'v4.1-flash', 'reasoning') or a raw model id. Lets one dispatch put a cheap model on mechanical subtasks and a strong one on the reasoning-heavy subtask, or run a critic on a different model family than the one that wrote the code."
+        },
+        "backend": {
+          "type": "string",
+          "description": "Optional backend override, only meaningful with `model` (or to use another backend's default model). One of: openai, google, openrouter, venice, anthropic. Omit to inherit the leader's backend. Requests from this agent bill against that backend's credentials, and they are NOT covered by free-model failover — a named model is never silently swapped."
         }
       },
       "required": []

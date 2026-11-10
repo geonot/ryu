@@ -379,3 +379,110 @@ def test_write_paths_of_read_only_tools_return_nothing():
     assert _write_paths_of("bash", {"command": "rm -rf /tmp/x"}) == []
     assert _write_paths_of("multi_file_read", {"files": [{"path": "a.py"}]}) == []
     assert _write_paths_of("search_files", {"query": "x"}) == []
+
+
+# --- per-agent model/backend override ---------------------------------------
+
+
+def test_no_override_inherits_leader(orch):
+    """Empty model/backend is the old behaviour, byte for byte."""
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    sub = orch.agents["a1"]
+    assert (sub.model, sub.backend) == ("", "")
+
+
+def test_model_override_recorded_and_aliased(orch):
+    """A profile alias expands to the id that will actually be billed."""
+    out = orch.handle_tool(
+        "agent_create",
+        {"name": "cheap", "system_prompt": "x", "backend": "venice", "model": "v4.1-flash"},
+    )
+    assert not out.startswith("Error"), out
+    assert orch.agents["a1"].model == "deepseek-v4-1-flash-1017"
+    assert "deepseek-v4-1-flash-1017" in out
+
+
+def test_unknown_backend_rejected_at_create(orch):
+    """A typo fails in the tool result the model reads, not inside a thread later."""
+    out = orch.handle_tool(
+        "agent_create", {"name": "w", "system_prompt": "x", "backend": "nonsense"}
+    )
+    assert out.startswith("Error: unknown backend")
+    assert "nonsense" in out
+    assert "a1" not in orch.agents
+
+
+def test_create_does_not_construct_a_backend(orch, monkeypatch):
+    """Creating agents must not require credentials for the target backend.
+
+    Resolving the name only is the point: twenty queued workers should not
+    open twenty clients (or fail at create time on a missing key).
+    """
+    import ryu_ai.agents as agents_mod
+
+    def boom(*a, **k):  # pragma: no cover - only runs on regression
+        raise AssertionError("create_backend must not run during agent_create")
+
+    monkeypatch.setattr(agents_mod, "create_backend", boom)
+    out = orch.handle_tool(
+        "agent_create", {"name": "w", "system_prompt": "x", "backend": "venice", "model": "coder"}
+    )
+    assert not out.startswith("Error"), out
+
+
+def test_backend_client_is_cached_per_pair(orch, monkeypatch):
+    """Same (backend, model) shares one client; a different model does not."""
+    import ryu_ai.agents as agents_mod
+
+    built: list[tuple[str, str]] = []
+
+    class _Client:
+        def send_message(self, messages, system=None, tools_override=None):
+            return _text_response("ok")
+
+    def fake_create(cfg):
+        built.append((cfg.backend, cfg.model))
+        return _Client()
+
+    monkeypatch.setattr(agents_mod, "create_backend", fake_create)
+    first = orch._backend_for("venice", "coder")
+    second = orch._backend_for("venice", "coder")
+    third = orch._backend_for("venice", "reasoning")
+    assert first[2] is second[2], "identical pair must reuse the client"
+    assert first[2] is not third[2], "different model must not share the client"
+    assert len(built) == 2
+
+
+def test_override_agent_uses_its_own_backend(chdir_tmp, monkeypatch):
+    """The worker talks to its overridden model, not the leader's backend."""
+    import ryu_ai.agents as agents_mod
+
+    seen: list[str] = []
+
+    class _Client:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def send_message(self, messages, system=None, tools_override=None):
+            seen.append(self.tag)
+            return _text_response(f"report from {self.tag}")
+
+    monkeypatch.setattr(
+        agents_mod,
+        "create_backend",
+        lambda cfg: _Client(cfg.model),
+    )
+    leader = _make_leader([])
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x", "model": "cheap-model"})
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert "report from cheap-model" in out
+    # The leader's own backend was never consulted for the worker turn.
+    assert not leader.api.calls
+
+
+def test_snapshot_and_transcript_surface_the_model(orch):
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x", "model": "cheap-model"})
+    snap = orch.snapshot()
+    assert snap[0]["model"] == "cheap-model"
+    assert "model cheap-model" in orch.get_transcript("a1")

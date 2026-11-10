@@ -2455,7 +2455,7 @@ class Ryu:
 
         messages = [{"role": "user", "content": [{"type": "text", "text": arg}]}]
 
-        def _ask(model: str) -> tuple[str, str]:
+        def _ask(model: str) -> tuple[str, str, float]:
             import copy
 
             try:
@@ -2464,17 +2464,20 @@ class Ryu:
                 backend = create_backend(cfg)
                 resp = backend.send_message(messages, system=None, tools_override=[])
                 text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
-                return model, text or "(empty response)"
+                spend = float((resp.get("cost") or {}).get("total_cost", 0.0) or 0.0)
+                return model, text or "(empty response)", spend
             except Exception as e:
-                return model, f"(failed: {type(e).__name__}: {e})"
+                return model, f"(failed: {type(e).__name__}: {e})", 0.0
 
         if progress_callback:
             progress_callback(f"Querying {len(models)} models in parallel…")
 
         results: list[tuple[str, str]] = []
+        spent = 0.0
         with cf.ThreadPoolExecutor(max_workers=min(len(models), 6)) as pool:
-            for model, text in pool.map(_ask, models):
+            for model, text, cost in pool.map(_ask, models):
                 results.append((model, text))
+                spent += cost
                 if progress_callback:
                     progress_callback(f"  {model} responded ({len(text)} chars)")
 
@@ -2492,6 +2495,12 @@ class Ryu:
                 f"{spread} chars. Wide spread usually means the question was "
                 f"underspecified, not that one model is wrong."
             )
+        # Costs are summed in the calling thread, not incremented inside the
+        # workers: a bare `+=` on session_cost from six threads is a lost-update
+        # race, and this fan-out is the one path that spends six times at once.
+        if spent:
+            self.session_cost += spent
+            lines.append(f"Spend: ${spent:.4f} across {len(results)} model(s).")
         return "\n".join(lines).rstrip()
 
     def _cmd_init(self, arg: str = "", progress_callback=None) -> str:
