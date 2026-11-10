@@ -323,7 +323,6 @@ class Config:
     planner_prompt_template: str = ""
     task_expand_prompt_template: str = ""
     custom_prompt_meta_template: str = ""
-    custom_prompt_tools_section_template: str = ""
     crashover_prompt_template: str = ""
     driver_prompt_template: str = ""
     worker_prompt_template: str = ""
@@ -494,7 +493,6 @@ class Config:
         for tpl_name, attr_name in [
             ("task_expand_prompt.txt", "task_expand_prompt_template"),
             ("custom_prompt_meta.txt", "custom_prompt_meta_template"),
-            ("custom_prompt_tools_section.txt", "custom_prompt_tools_section_template"),
             ("crashover_prompt.txt", "crashover_prompt_template"),
             ("driver_prompt.txt", "driver_prompt_template"),
             ("worker_prompt.txt", "worker_prompt_template"),

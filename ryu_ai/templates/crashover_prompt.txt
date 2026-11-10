@@ -1,7 +1,12 @@
-CONTEXT CRASHOVER REQUEST:
-Context must be cleared completely. Produce a short, structured summary
-that contains ONLY the essential facts required to continue work (bulleted), any pending tasks,
-and the minimal state needed for the next user instruction. Respond concisely with 
+CONTEXT CRASHOVER — the conversation must be cleared completely. Produce a short, structured summary of the essential state so work can continue in a fresh context. Include:
 
-a short instruction set that will be re-sent after context is cleared.
+- **Goal**: what the session is ultimately trying to achieve.
+- **Done**: what has been completed, with the file paths or commands that prove it.
+- **In flight**: what is currently being worked on and exactly where it stands.
+- **Pending**: remaining tasks, in order, with any dependencies between them.
+- **Key facts**: decisions made, pitfalls hit, conventions established, and the minimal state (paths, values, identifiers) the next instruction will need.
 
+Rules:
+- Bulleted and terse. Facts only — no narration, no filler, no restating this request.
+- Include a path, value, or command wherever one exists; omit anything the next context can re-derive by reading the code.
+- End with a one-line "next step" that the re-sent instruction can act on directly.
