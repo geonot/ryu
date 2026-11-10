@@ -95,8 +95,9 @@ class ToolExecutor:
             "bash": self._exec_bash,
             "build": lambda inp: self._exec_project_cmd("build", inp),
             "run": lambda inp: self._exec_project_cmd("run", inp),
-            "test": lambda inp: self._exec_project_cmd("test", inp),
+            "test": self._exec_test,
             "lint": self._exec_lint,
+            "git": self._exec_git,
             "file_overview": self._exec_file_overview,
             "multi_file_read": self._exec_multi_file_read,
             "multi_file_edit": self._exec_multi_file_edit,
@@ -1115,8 +1116,217 @@ class ToolExecutor:
             out += f"\n[Exit code: {result.returncode}]"
         return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
 
+    _PYTEST_COUNT_RE = _re.compile(
+        r"(?P<n>\d+)\s+(?P<kind>passed|failed|error|errors|skipped|xfailed|xpassed|deselected)"
+    )
+    _PYTEST_FAIL_RE = _re.compile(r"^(?P<mark>FAILED|ERROR)\s+(?P<test>\S+)(?:\s+-\s+(?P<msg>.*))?$")
+    _PYTEST_SUMMARY_RE = _re.compile(r"^=+\s*(?P<body>.*(?:passed|failed|error).*)\s*=+$")
+    _PYTEST_SHORT_RE = _re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):\s*(?P<msg>.*)$")
+
+    def _exec_test(self, inp: dict) -> str:
+        """Run the configured test command and SUMMARISE it.
+
+        The audit log shows 70 ``bash`` calls running ``pytest ... | grep/tail``
+        — the model hand-rolling a summary because a full test log is tens of
+        thousands of tokens it cannot afford to read. This is the same
+        justification ``lint`` carries: atomic, and strictly more than the
+        shell equivalent on an axis the model can perceive (SUMMARY). Raw
+        output stays one flag away via ``verbose``.
+        """
+        cmds = self.config.get_effective_commands()
+        base_cmd = cmds.get("test", "")
+        if not base_cmd:
+            return (
+                "Error: No 'test' command configured. "
+                "Set 'test_command' in .ryu/config.yml or set 'project_type' for preset defaults."
+            )
+        extra_args = str(inp.get("args", "") or "").strip()
+        full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
+        try:
+            result = subprocess.run(
+                full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout
+            )
+        except subprocess.TimeoutExpired:
+            return f"Error: 'test' command timed out after {self.config.shell_timeout}s: {full_cmd}"
+        out = (result.stdout or "") + (result.stderr or "")
+        if inp.get("verbose"):
+            if result.returncode != 0:
+                out += f"\n[Exit code: {result.returncode}]"
+            return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
+        try:
+            max_failures = int(inp.get("max_failures", 10) or 10)
+        except (TypeError, ValueError):
+            max_failures = 10
+        max_failures = max(1, min(max_failures, 100))
+        return self._format_test_summary(full_cmd, out, result.returncode, max_failures)
+
+    def _format_test_summary(self, cmd: str, out: str, returncode: int, max_failures: int) -> str:
+        lines = out.splitlines()
+        counts: list[str] = []
+        seen_kinds: set[str] = set()
+        for line in lines:
+            m = self._PYTEST_SUMMARY_RE.match(line.strip())
+            if not m:
+                continue
+            for cm in self._PYTEST_COUNT_RE.finditer(m.group("body")):
+                kind = cm.group("kind")
+                if kind not in seen_kinds:
+                    seen_kinds.add(kind)
+                    counts.append(f"{cm.group('n')} {kind}")
+            if counts:
+                break
+        failures: list[str] = []
+        for line in lines:
+            fm = self._PYTEST_FAIL_RE.match(line.strip())
+            if fm:
+                msg = (fm.group("msg") or "").strip()
+                failures.append(f"{fm.group('mark')} {fm.group('test')}" + (f" — {msg}" if msg else ""))
+        header = f"$ {cmd}"
+        if counts:
+            header += "\n" + ", ".join(counts) + f"  [exit {returncode}]"
+        elif returncode != 0:
+            header += f"\n[exit {returncode}] — could not parse a test summary; use verbose=true for raw output"
+
+        if not failures:
+            if returncode == 0:
+                return header + "\nNo failures."
+            tail = "\n".join(ln for ln in lines[-12:] if ln.strip())
+            return header + ("\n" + tail if tail else "")
+
+        shown = failures[:max_failures]
+        body = [header, "", f"Failures ({len(failures)}):"]
+        body += [f"  {f}" for f in shown]
+        if len(failures) > len(shown):
+            body.append(f"  ... {len(failures) - len(shown)} more (raise max_failures to see)")
+
+        first = None
+        for i, line in enumerate(lines):
+            fm = self._PYTEST_FAIL_RE.match(line.strip())
+            if fm:
+                test_id = fm.group("test").split("::")[-1]
+                for j in range(i + 1, min(i + 30, len(lines))):
+                    if test_id in lines[j] or "_____" in lines[j]:
+                        first = i
+                        break
+            if first is not None:
+                break
+        if first is not None:
+            traceback = "\n".join(lines[first : first + 25]).rstrip()
+            if traceback:
+                body += ["", "First failure detail:", traceback]
+        return "\n".join(body)
+
     _LINT_LINE_RE = _re.compile(r"^(?P<path>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<rest>.*)$")
     _LINT_RULE_RE = _re.compile(r"\b([A-Z]{1,5}\d{2,4})\b")
+
+    _GIT_SUBCOMMANDS: frozenset[str] = frozenset(
+        {"status", "diff", "log", "show", "blame", "branch", "stash", "remote", "tag", "describe", "rev-parse", "shortlog"}
+    )
+
+    def _exec_git(self, inp: dict) -> str:
+        """Read-only git inspection with structured, bounded output.
+
+        Follows the ``lint`` precedent: a specialist earns its slot iff it is
+        atomic and does strictly more than the shell equivalent. Recorded
+        ``bash`` git calls are mostly ``git diff``/``log``/``status`` piped
+        through ``head``/``tail`` because the raw output is unbounded — the
+        model was hand-rolling truncation. This caps and shapes the output.
+
+        Deliberately read-only: mutating git (commit, push, checkout) stays in
+        ``bash`` where the permission model already classes it ``exec``. ``save``
+        owns committing. Rejecting writes here means the tool cannot be used to
+        smuggle a mutation past that gate.
+        """
+        sub = str(inp.get("subcommand", "") or "").strip().lower()
+        if not sub:
+            return "Error: 'subcommand' is required (e.g. status, diff, log)."
+        if sub not in self._GIT_SUBCOMMANDS:
+            near = difflib.get_close_matches(sub, sorted(self._GIT_SUBCOMMANDS), n=1, cutoff=0.5)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            return (
+                f"Error: unsupported git subcommand '{sub}'.{hint} "
+                f"Read-only options: {', '.join(sorted(self._GIT_SUBCOMMANDS))}. "
+                f"Use bash for mutations (commit/push/checkout)."
+            )
+        extra = str(inp.get("args", "") or "").strip()
+        if _re.search(r"[;&|`$><]|\$\(|&&|\|\|", extra):
+            return "Error: 'args' must not contain shell metacharacters; pass plain git arguments."
+        try:
+            max_lines = int(inp.get("max_lines", 120) or 120)
+        except (TypeError, ValueError):
+            max_lines = 120
+        max_lines = max(1, min(max_lines, 2000))
+
+        cmd = ["git", sub, *([extra] if extra else [])]
+        try:
+            r = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self.config.shell_timeout
+            )
+        except FileNotFoundError:
+            return "Error: git is not installed."
+        except subprocess.TimeoutExpired:
+            return f"Error: git {sub} timed out after {self.config.shell_timeout}s."
+        out = (r.stdout or "").rstrip()
+        err = (r.stderr or "").rstrip()
+        if r.returncode != 0 and not out:
+            return f"Error: git {sub} failed (exit {r.returncode}):\n{err[:2000]}"
+
+        lines = out.splitlines()
+        if sub == "status":
+            out = self._summarise_git_status(lines)
+        if len(lines) > max_lines:
+            shown = "\n".join(lines[:max_lines])
+            out = f"{shown}\n… [{len(lines) - max_lines} more lines — raise max_lines or narrow args]"
+        if r.returncode != 0:
+            out += f"\n[Exit code: {r.returncode}]"
+        if err and r.returncode != 0:
+            out += f"\n--- stderr ---\n{err[:1000]}"
+        return out.strip() if out.strip() else f"[git {sub}: no output]"
+
+    @staticmethod
+    def _summarise_git_status(lines: list[str]) -> str:
+        """Collapse a porcelain/long ``git status`` into a counted summary.
+
+        A repo mid-refactor can emit hundreds of untracked paths; the model
+        almost always wants the counts and the changed-file set, not every
+        ``??`` line. Long form is preserved when the tree is clean or tiny.
+        """
+        staged: list[str] = []
+        unstaged: list[str] = []
+        untracked = 0
+        branch = ""
+        for raw in lines:
+            line = raw.rstrip()
+            if line.startswith("On branch "):
+                branch = line[len("On branch ") :]
+                continue
+            if line.startswith("??"):
+                untracked += 1
+                continue
+            if len(line) >= 2 and line[:2].strip():
+                code = line[:2]
+                path = line[3:] if len(line) > 3 else ""
+                if code[0] != " " and code[0] != "?":
+                    staged.append(f"{code[0]} {path}")
+                if len(code) > 1 and code[1] not in (" ", "?"):
+                    unstaged.append(f"{code[1]} {path}")
+        total = len(staged) + len(unstaged) + untracked
+        if total == 0:
+            return (f"On branch {branch}\nworking tree clean" if branch else "working tree clean")
+        out = [f"On branch {branch}" if branch else "git status"]
+        if staged:
+            out.append(f"Staged ({len(staged)}):")
+            out += [f"  {s}" for s in staged[:20]]
+            if len(staged) > 20:
+                out.append(f"  … {len(staged) - 20} more")
+        if unstaged:
+            out.append(f"Modified, unstaged ({len(unstaged)}):")
+            out += [f"  {s}" for s in unstaged[:20]]
+            if len(unstaged) > 20:
+                out.append(f"  … {len(unstaged) - 20} more")
+        if untracked:
+            out.append(f"Untracked: {untracked} file(s)")
+        return "\n".join(out)
 
     def _exec_lint(self, inp: dict) -> str:
         """Run the configured linter and SUMMARISE it.
@@ -1297,23 +1507,28 @@ class ToolExecutor:
             content = ep.read_text()
             old = edit.get("old_str", "")
             new = edit.get("new_str", "")
+            replace_all = bool(edit.get("replace_all", False))
             count = content.count(old)
             if count == 0:
                 results.append(f"Edit {i + 1} ({ep}): Error: string not found")
                 if not continue_on_error:
                     break
                 continue
-            if count > 1:
-                results.append(f"Edit {i + 1} ({ep}): Error: string appears {count} times")
+            if count > 1 and not replace_all:
+                results.append(
+                    f"Edit {i + 1} ({ep}): Error: string appears {count} times. "
+                    f"Set replace_all=true to change all {count}, or include more "
+                    f"surrounding context to make old_str unique."
+                )
                 if not continue_on_error:
                     break
                 continue
             if str(ep) not in self._undo_history:
                 self._undo_history[str(ep)] = []
             self._undo_history[str(ep)].append(content)
-            new_content = content.replace(old, new, 1)
+            new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
             ep.write_text(new_content)
-            results.append(f"Edit {i + 1} ({ep}): OK")
+            results.append(f"Edit {i + 1} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {i + 1} ({ep}): OK")
         return "\n".join(results)
 
     def _exec_evict_file(self, inp: dict) -> str:
@@ -1417,17 +1632,23 @@ class ToolExecutor:
             content = p.read_text()
             old = inp.get("old_str", "")
             new = inp.get("new_str", "")
+            replace_all = bool(inp.get("replace_all", False))
             count = content.count(old)
             if count == 0:
                 return "Error: String not found in file"
-            if count > 1:
-                return f"Error: String appears {count} times. Must be unique."
+            if count > 1 and not replace_all:
+                return (
+                    f"Error: String appears {count} times. "
+                    f"Set replace_all=true to change all {count}, or include more "
+                    f"surrounding context to make old_str unique."
+                )
             if str(p) not in self._undo_history:
                 self._undo_history[str(p)] = []
             self._undo_history[str(p)].append(content)
-            new_content = content.replace(old, new, 1)
+            new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
             p.write_text(new_content)
-            return f"Successfully replaced string in {p}"
+            verb = f"all {count} occurrences" if replace_all else "string"
+            return f"Successfully replaced {verb} in {p}"
         elif cmd == "insert":
             p = Path(path).expanduser()
             if not p.exists():
@@ -1939,6 +2160,9 @@ class ToolExecutor:
         mode = inp.get("mode", "literal")
         if mode not in ("literal", "regex", "symbol"):
             return "Error: mode must be 'literal', 'regex', or 'symbol'"
+        output_mode = inp.get("output_mode", "content")
+        if output_mode not in ("content", "files", "count"):
+            return "Error: output_mode must be 'content', 'files', or 'count'"
         search_path = Path(inp.get("path") or ".").resolve()
         extensions: list[str] | None = inp.get("extensions")
         if extensions:
@@ -1960,6 +2184,7 @@ class ToolExecutor:
             return f"Error: Invalid regex — {exc}"
 
         results: list[str] = []
+        file_hits: list[tuple[str, int]] = []
         total_matches = 0
         output_chars = 0
         MAX_CHARS = 8000
@@ -2001,9 +2226,11 @@ class ToolExecutor:
                 continue
             lines_list = text.splitlines()
             file_matches: list[str] = []
+            file_count = 0
             for lineno, line in enumerate(lines_list, 1):
                 if pattern.search(line):
                     total_matches += 1
+                    file_count += 1
                     ctx_start = max(0, lineno - 1 - context_lines)
                     ctx_end = min(len(lines_list), lineno + context_lines)
                     block_lines = []
@@ -2015,6 +2242,7 @@ class ToolExecutor:
                         break
             if file_matches:
                 rel = fpath.relative_to(search_path) if fpath.is_relative_to(search_path) else fpath
+                file_hits.append((str(rel), file_count))
                 header = f"\n── {rel} ──"
                 block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)
                 output_chars += len(block)
@@ -2024,6 +2252,22 @@ class ToolExecutor:
 
         if not results:
             return f"No matches found for {query!r} (mode={mode})."
+
+        if output_mode == "files":
+            lines = [f"Found {total_matches} match(es) in {len(file_hits)} file(s):"]
+            for rel, n in file_hits:
+                lines.append(f"  {n:>4}  {rel}")
+            if total_matches >= max_results:
+                lines.append(f"\n[Capped at {max_results} matches — use max_results to increase]")
+            return "\n".join(lines)
+
+        if output_mode == "count":
+            lines = [f"Found {total_matches} match(es) in {len(file_hits)} file(s):"]
+            for rel, n in sorted(file_hits, key=lambda h: -h[1]):
+                lines.append(f"  {n:>4}  {rel}")
+            if total_matches >= max_results:
+                lines.append(f"\n[Capped at {max_results} matches — use max_results to increase]")
+            return "\n".join(lines)
 
         summary = f"Found {total_matches} match(es) across {len(results)} file(s):"
         output = summary + "".join(results)

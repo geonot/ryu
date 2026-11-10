@@ -270,7 +270,7 @@
   },
   {
     "name": "multi_file_edit",
-    "description": "Apply multiple str_replace edits across one or more files in a single call. Each edit must have a unique old_str in its file. Edits are applied in order. Stops on first error unless continue_on_error is true.",
+    "description": "Apply multiple str_replace edits across one or more files in a single call. Each edit's old_str must be unique in its file unless replace_all is set. Edits are applied in order. Stops on first error unless continue_on_error is true.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -286,11 +286,15 @@
               },
               "old_str": {
                 "type": "string",
-                "description": "String to find and replace (must be unique in the file)"
+                "description": "String to find and replace (must be unique in the file unless replace_all is set)"
               },
               "new_str": {
                 "type": "string",
                 "description": "Replacement string"
+              },
+              "replace_all": {
+                "type": "boolean",
+                "description": "Replace every occurrence of old_str instead of requiring it to be unique. Default: false"
               }
             },
             "required": [
@@ -312,7 +316,7 @@
   },
   {
     "name": "bash",
-    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` — so you can see where you are and do NOT need to re-state the directory on every call.",
+    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` — so you can see where you are and do NOT need to re-state the directory on every call. Prefer a dedicated tool where one exists (test, lint, search_files, git, multi_file_read); reach for bash for what none covers: git mutations, package managers, running programs, one-off system commands.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -360,13 +364,21 @@
   },
   {
     "name": "test",
-    "description": "Run the project's configured test command (from .ryu/config.yml test_command or project_type preset). Appends optional extra args.",
+    "description": "Run the project's configured test command and return a SUMMARY: pass/fail counts, the failed test IDs with their assertion messages, and the first failure's traceback — not the full multi-thousand-line log. Prefer this over `bash pytest ... | grep/tail`; it does the parsing for you. Pass verbose=true for the raw output.",
     "input_schema": {
       "type": "object",
       "properties": {
         "args": {
           "type": "string",
-          "description": "Optional extra arguments to append (e.g. '-k test_name', '--no-capture', '-- --nocapture')"
+          "description": "Optional extra arguments to append (e.g. '-k test_name', '-x', '--no-capture')"
+        },
+        "verbose": {
+          "type": "boolean",
+          "description": "Return the raw, untruncated command output instead of the summary. Default: false"
+        },
+        "max_failures": {
+          "type": "integer",
+          "description": "Max failed tests to list individually before summarising the rest. Default: 10"
         }
       },
       "required": []
@@ -395,8 +407,32 @@
     }
   },
   {
+    "name": "git",
+    "description": "Read-only git inspection with bounded, summarised output: status, diff, log, show, blame, branch, stash list, remote, tag, describe, rev-parse, shortlog. Prefer this over `bash git ... | head` — it caps the output and collapses `status` into a counted summary. Mutations (commit, push, checkout, reset) are rejected; use `bash` for those, and `save` to commit.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "subcommand": {
+          "type": "string",
+          "description": "One of: status, diff, log, show, blame, branch, stash, remote, tag, describe, rev-parse, shortlog."
+        },
+        "args": {
+          "type": "string",
+          "description": "Extra arguments passed to git verbatim, e.g. '--stat HEAD~3' or '-p ryu_ai/tools.py'. No shell metacharacters."
+        },
+        "max_lines": {
+          "type": "integer",
+          "description": "Cap on output lines before truncation. Default: 120"
+        }
+      },
+      "required": [
+        "subcommand"
+      ]
+    }
+  },
+  {
     "name": "str_replace_based_edit_tool",
-    "description": "View or edit a single file. Commands: view, create, str_replace, insert, undo_edit. Prefer multi_file_read/multi_file_edit when working with multiple files.",
+    "description": "View or edit a single file. Commands: view, create, str_replace, insert, undo_edit. old_str must be unique unless replace_all is set. Prefer multi_file_read/multi_file_edit when working with multiple files.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -414,11 +450,15 @@
         },
         "old_str": {
           "type": "string",
-          "description": "String to replace"
+          "description": "String to replace (must be unique unless replace_all is set)"
         },
         "new_str": {
           "type": "string",
           "description": "Replacement string"
+        },
+        "replace_all": {
+          "type": "boolean",
+          "description": "For str_replace: replace every occurrence of old_str instead of requiring it to be unique. Default: false"
         },
         "insert_line": {
           "type": "integer",
@@ -671,7 +711,7 @@
   },
   {
     "name": "search_files",
-    "description": "Search for a string, regex pattern, or symbol (function/class name) across project files. Returns matching lines with file path, line number, and context. Faster and cleaner than bash grep.",
+    "description": "Search for a string, regex pattern, or symbol (function/class name) across project files. Faster, cleaner, and cheaper than bash grep. Use output_mode to control the shape: 'content' (matching lines with context), 'files' (just paths + match counts — use this when you only need to know where), or 'count' (totals per file).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -682,6 +722,10 @@
         "mode": {
           "type": "string",
           "description": "Search mode: 'literal' (default), 'regex', or 'symbol' (finds class/function definitions in .py files)"
+        },
+        "output_mode": {
+          "type": "string",
+          "description": "'content' (default: matching lines + context), 'files' (paths + match counts only), or 'count' (total and per-file counts). Use 'files'/'count' when you do not need the lines themselves — it is far cheaper in context."
         },
         "path": {
           "type": "string",

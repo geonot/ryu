@@ -46,6 +46,11 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         "Search code with `search_files` (literal, regex, or symbol mode) — not `grep`/`rg` through bash.",
     ),
     (
+        ("git",),
+        "Inspect history and diffs with `git` (status, diff, log, show, blame) — it caps output and "
+        "summarises status, unlike `bash git ... | head`. Commit with `save`.",
+    ),
+    (
         ("str_replace_based_edit_tool",),
         "Edit or create a single file with `str_replace_based_edit_tool` — never `sed -i`, `echo >`, "
         "heredocs, or python one-liners to write files.",

@@ -1,0 +1,13 @@
+title: Add `git` read-only inspection tool
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-09T21:22:21'
+updated_at: '2026-11-09T21:22:21'
+result: ''
+description: 'New tool following the lint precedent (atomic, summarising, strictly-more-than-shell):
+  read-only git ops (status/diff/log/show/blame/branch) with structured, truncated,
+  summary-first output. 34 git bash calls; git diff output is unbounded and always
+  piped to head/tail. Done = tool in tools.json, handler, group+capability+guidance
+  wired, tests green.'

@@ -1,0 +1,13 @@
+title: 'Harness: tool-name aliases + teaching errors'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-09T21:22:21'
+updated_at: '2026-11-09T21:22:21'
+result: ''
+description: 'Ride the model''s prior at zero schema cost: alias map (read→multi_file_read,
+  edit→str_replace_based_edit_tool, grep→search_files, glob→search_files, ls→file_overview)
+  resolved in exec_tool before unknown-tool error. Observed: 4 genuine `read` errors.
+  Also make error messages teach the fix (e.g. ''string appears N times'' → suggest
+  replace_all). Done = aliases work, tests green.'

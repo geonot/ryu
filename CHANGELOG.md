@@ -1,4 +1,22 @@
 # Changelog
+- **[355]** (2026-11-10 04:50) perfect prompt templates; remove stale review override and dead template
+
+- Remove .ryu/system_prompt.txt (the stale review-writing override that was
+  silently hijacking the stock prompt in this repo, and was tracked despite the
+  gitignore rule) and the leftover .ryu/cmbf_prompt.txt.
+- Delete the dead custom_prompt_tools_section.txt: custom_prompt_tools_section_template
+  was declared and loaded but never read as an attribute (tool guidance is
+  generated live in project_init.tool_guidance). Drop the field and its loader entry.
+- Perfect the remaining templates:
+  - crashover: structured Goal/Done/In flight/Pending/Key facts + terse facts-only rules.
+  - planner: sharper decision criteria, correct context-budget facts (usable window,
+    context_status), no stale tool catalog.
+  - custom_prompt_meta: forbid tool/path lists (harness appends live guidance),
+    require domain "done" criteria, tighten length to 200-400 words.
+  - task_expand: stricter atomicity, ordering, imperative titles, coverage.
+
+Tests: project_init, ir, prompt_cache, config_readers, crashover, autodrive,
+config all green.
 - **[353]** (2026-11-10 04:42) reformulate stock system prompt template (ryu_ai/templates/system_prompt.txt)
 
 Rewrote the shipped default system prompt to match the harness's actual

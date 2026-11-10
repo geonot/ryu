@@ -1,0 +1,14 @@
+title: Refine tool descriptions & functionality
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-09T21:22:21'
+updated_at: '2026-11-09T21:22:21'
+result: ''
+description: 'Evidence-driven: (1) `test` tool becomes summarising (parse pytest,
+  mirror lint) — 94% bypass, 70 hand-rolled `pytest|tail/grep`. (2) `search_files`
+  gains output_mode=content|files|count — 43% of bash is search, 210 |head. (3) replace_all
+  on multi_file_edit + str_replace — 11.1% error rate from ''string appears N times''.
+  (4) Sharpen descriptions so specialists win. Done = tools.json + handlers updated,
+  tests green.'

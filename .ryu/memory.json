@@ -52,6 +52,19 @@
       "ts_created": "2026-11-06T01:34:57+00:00",
       "ts_accessed": "2026-11-06T01:34:57+00:00",
       "access_count": 0
+    },
+    "ryu-tool-audit-live": {
+      "key": "ryu-tool-audit-live",
+      "summary": "Live audit.log findings (900 live calls): bash 64%, search 43% of bash, multi_file_edit 11% error; drives the tool/harness refinement plan.",
+      "data": "Live .ryu/audit.log (900 live calls, 2026-11):\n- bash 64.2% (578), str_replace 9.0%, search_files 7.2% (65), multi_file_read 6.7%, multi_file_edit 3.0%, file_overview 1.7%, save 1.2%, memory 1.1%, test 0.6% (5), lint 0.4%.\n- bash intents: SEARCH(grep/rg) 43.2%, CD 25.4%, TEST(pytest) 11.7%, WRITE 10.5%, READ 6%.\n- 70% of bash use pipes; 58.8% ';' chains; 49.5% '&&'; 210 |head, 126 |tail, 103 sed -n.\n- 70 bash calls = pytest + pipe-to-tail/grep (hand-rolled summarisation).\n- 48 heredocs, 40 inline `python - <<`, 249 output redirects.\n- 58 curl/wget; 34 git.\n- Error rates: multi_file_edit 11.1% (string appears N times), test 20%, str_replace 2.5%, bash 2.2%.\n- 186 timestamp-groups contain >1 call (parallel batches).\nConclusion: bypass is the dominant inefficiency; fixes = summarising `test`, replace_all, search_files output modes, sharper descriptions, a git tool (lint precedent), parallel read-only dispatch.",
+      "kind": "fact",
+      "tags": [],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T05:21:58+00:00",
+      "ts_accessed": "2026-11-10T05:21:58+00:00",
+      "access_count": 0
     }
   }
 }
