@@ -233,16 +233,28 @@ class ToolExecutor:
         Composed tools (handled by ``_exec_composed_tool``) are exempt from
         needing a direct handler entry.  Called at startup so missing or
         stale handlers surface immediately rather than at tool-call time.
+
+        A handler whose definition lives in ``config.all_tools`` but not in the
+        active ``config.tools`` is not a mismatch: the tool set deliberately
+        withheld it from this session.  ``get_user_input`` is exempt outright
+        when the agent is non-interactive -- ``Ryu.__init__`` strips it from
+        both lists while leaving the handler registered.  Only a handler with
+        no definition anywhere is orphaned.
         """
         warnings: list[str] = []
         warnings.extend(getattr(self.config, "plugin_errors", []) or [])
-        declared = {t.get("name") for t in self.config.tools if t.get("name")}
-        composed = {t.get("name") for t in self.config.tools if t.get("name") and "composed" in t}
+        active = [t for t in (getattr(self.config, "tools", None) or []) if isinstance(t, dict)]
+        available = [t for t in (getattr(self.config, "all_tools", None) or []) if isinstance(t, dict)]
+        declared = {t.get("name") for t in active if t.get("name")}
+        known = declared | {t.get("name") for t in available if t.get("name")}
+        composed = {t.get("name") for t in active if t.get("name") and "composed" in t}
         handled = set(self._handlers)
+        if getattr(self.agent, "allow_user_input", True) is False:
+            handled.discard("get_user_input")
 
         for name in sorted(declared - handled - composed):
             warnings.append(f"tool '{name}' declared in tools.json has no handler")
-        for name in sorted(handled - declared):
+        for name in sorted(handled - known):
             warnings.append(f"handler '{name}' has no matching tools.json definition")
         for w in warnings:
             log.warning("tool registry mismatch: %s", w)

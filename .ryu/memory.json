@@ -172,6 +172,25 @@
       "ts_created": "2026-11-10T10:09:09+00:00",
       "ts_accessed": "2026-11-10T10:09:09+00:00",
       "access_count": 0
+    },
+    "ryu-registry-warning-get-user-input": {
+      "key": "ryu-registry-warning-get-user-input",
+      "summary": "`tool registry mismatch: handler 'get_user_input'...` was a false positive; validate_tool_registry now checks all_tools and exempts non-interactive get_user_in\u2026",
+      "data": "Symptom: at startup every Ryu session logged `tool registry mismatch: handler 'get_user_input' has no matching tools.json definition`.\n\nCause: Ryu.__init__ (core.py:299-301) strips get_user_input from BOTH config.tools and config.all_tools when allow_user_input=False, but leaves the handler in ToolExecutor._handlers. validate_tool_registry (tools.py) diffed handlers against config.tools only, so intended filtering looked like drift.\n\nFix (v-current, in tools.py validate_tool_registry):\n- declared/known sets now built from config.tools (active) unioned with config.all_tools (unfiltered registry), so a tool withheld by a tool_set is no longer reported as an orphaned handler.\n- when agent.allow_user_input is False, `get_user_input` is discarded from `handled` outright, since core strips it from all_tools too.\n- missing-handler direction still strict: anything in active tools without a handler still warns.\n\nTests: tests/test_tool_registry.py \u2014 test_validate_exempts_tool_withheld_from_active_set, test_validate_silent_for_noninteractive_get_user_input (flips allow_user_input True and asserts the warning DOES fire), test_validate_detects_handler_with_no_definition_anywhere.\n\nNote: the SimpleNamespace fake agent in that test file has no allow_user_input attribute; getattr default True is why the pre-existing tests still see all_tools absent -> falls back to tools.\n\nStill open (review.md item 9): _check_registry does not validate GROUPS membership in toolsets.py.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "tools",
+        "registry",
+        "warning",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T14:12:06+00:00",
+      "ts_accessed": "2026-11-10T14:12:06+00:00",
+      "access_count": 0
     }
   }
 }

@@ -64,6 +64,44 @@ def test_validate_detects_missing_handler(tmp_path):
     assert any("phantom_tool" in w and "no handler" in w for w in warnings)
 
 
+def test_validate_exempts_tool_withheld_from_active_set(tool_defs, tmp_path):
+    """A tool filtered out of the session is not an orphaned handler.
+
+    Every ``tool_set`` narrower than ``max`` withholds tools only from
+    ``config.tools``, leaving ``all_tools`` as the unfiltered registry.
+    """
+    active = [t for t in tool_defs if t.get("name") != "get_user_input"]
+    te = _make_executor(active, tmp_path)
+    te.agent.config.all_tools = tool_defs
+    assert te.validate_tool_registry() == []
+
+
+def test_validate_silent_for_noninteractive_get_user_input(tool_defs, tmp_path):
+    """Mirrors ``Ryu(allow_user_input=False)`` exactly: stripped from *both*
+    tool lists, handler still registered.  This is intended state and must not
+    warn, or the operator learns to ignore a check meant to catch real drift.
+    """
+    active = [t for t in tool_defs if t.get("name") != "get_user_input"]
+    te = _make_executor(active, tmp_path)
+    te.agent.config.all_tools = active
+    te.agent.allow_user_input = False
+    assert "get_user_input" in te._handlers
+    assert te.validate_tool_registry() == []
+    te.agent.allow_user_input = True
+    assert te.validate_tool_registry() == [
+        "handler 'get_user_input' has no matching tools.json definition"
+    ]
+
+
+def test_validate_detects_handler_with_no_definition_anywhere(tool_defs, tmp_path):
+    te = _make_executor(tool_defs, tmp_path)
+    te.agent.config.all_tools = tool_defs
+    te._handlers["ghost_tool"] = lambda inp: ""
+    warnings = te.validate_tool_registry()
+    assert warnings == ["handler 'ghost_tool' has no matching tools.json definition"]
+
+
+
 def test_unknown_tool_returns_error(tool_defs, tmp_path):
     te = _make_executor(tool_defs, tmp_path)
     result = te.exec_tool({"name": "does_not_exist", "input": {}})
