@@ -541,9 +541,56 @@ class ToolExecutor:
             spec = props.get(key)
             if not isinstance(spec, dict):
                 continue
+            if spec.get("coerce") == "csv-array" and isinstance(val, str):
+                # The schema advertises a comma string and the handler splits
+                # it; rejecting it here indicted a documented spelling.
+                continue
             jtype = spec.get("type")
             if jtype and not self._type_ok(val, jtype):
                 return f"Error: tool '{name}' argument '{key}' should be {jtype}, got {type(val).__name__}."
+            item_err = self._validate_items(name, key, spec, val)
+            if item_err is not None:
+                return item_err
+        return None
+
+    @classmethod
+    def _validate_items(cls, name: str, key: str, spec: dict, val: Any) -> str | None:
+        """Validate one level into an array whose ``items`` is an object schema.
+
+        Recorded failure mode: three ``multi_file_edit`` calls omitted ``path``
+        inside ``edits`` items and reached the handler, which only found out
+        when ``Path("")`` resolved to the cwd (``[Errno 21] Is a directory:
+        '.'``). The top-level schema was satisfied — nothing ever looked at the
+        item shape. Checking it before dispatch turns a confusing I/O error
+        into a message that names the offending element.
+        """
+        items = spec.get("items")
+        if not isinstance(items, dict) or not isinstance(val, list):
+            return None
+        required = items.get("required") or []
+        props = items.get("properties") or {}
+        if not required and not props:
+            return None
+        for i, item in enumerate(val):
+            if not isinstance(item, dict):
+                return (
+                    f"Error: tool '{name}' argument '{key}[{i}]' should be an object, "
+                    f"got {type(item).__name__}."
+                )
+            missing = [r for r in required if r not in item or item.get(r) in (None, "")]
+            if missing:
+                return (
+                    f"Error: tool '{name}' argument '{key}[{i}]' missing required key(s): "
+                    f"{', '.join(repr(m) for m in missing)}. Each item needs: {required}."
+                )
+            unknown = [k for k in item if k not in props]
+            if unknown:
+                hints = difflib.get_close_matches(unknown[0], list(props), n=1, cutoff=0.5)
+                hint = f" Did you mean '{hints[0]}'?" if hints else ""
+                return (
+                    f"Error: tool '{name}' argument '{key}[{i}]' has unknown key(s): "
+                    f"{', '.join(unknown)}.{hint} Valid keys: {sorted(props)}."
+                )
         return None
 
     def exec_tool(self, tool_use: dict[str, Any]) -> str:
@@ -1131,6 +1178,7 @@ class ToolExecutor:
 
         if cwd_override:
             self._shell_cwd = run_cwd
+        timeout = self._call_timeout(inp)
         danger_mode = self.config.dangerous_commands
         exec_cmd, sandbox_notice = self.sandbox.wrap_bash(cmd, run_cwd)
         if danger_mode != "allow":
@@ -1140,23 +1188,101 @@ class ToolExecutor:
                     log.warning(warning)
                     if danger_mode == "block":
                         return f"Error: Command blocked by safety guardrail.\n{warning}"
-                    result = subprocess.run(
-                        exec_cmd,
-                        shell=True,
-                        capture_output=True,
-                        text=True,
-                        timeout=self.config.shell_timeout,
-                        cwd=run_cwd,
-                    )
+                    try:
+                        result = subprocess.run(
+                            exec_cmd,
+                            shell=True,
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout,
+                            cwd=run_cwd,
+                        )
+                    except subprocess.TimeoutExpired as exc:
+                        return self._timeout_output(exc, timeout)
                     out = self._format_bash_output(result, prefix=sandbox_notice + warning + "\n")
                     return out
-        result = subprocess.run(
-            exec_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout, cwd=run_cwd
-        )
+        try:
+            result = subprocess.run(
+                exec_cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=run_cwd
+            )
+        except subprocess.TimeoutExpired as exc:
+            self._capture_final_cwd(cmd, run_cwd)
+            return self._timeout_output(exc, timeout)
         before = self._shell_cwd
         self._capture_final_cwd(cmd, run_cwd)
         notice = f"[cwd: {self._shell_cwd}]\n" if self._shell_cwd != before else ""
         return self._format_bash_output(result, prefix=sandbox_notice + notice)
+
+    _MAX_CALL_TIMEOUT = 3600
+
+    def _call_timeout(self, inp: dict) -> int:
+        """Resolve a per-call timeout from the tool input.
+
+        A call that needs longer than the project default had no way to say so
+        except by abandoning the tool for ``bash`` — and one recorded call
+        tried ``bash(timeout=180000)`` anyway, which the arg validator rejected
+        as an unknown argument (the value was milliseconds, the third unit
+        ambiguity in this harness). Accept seconds, read an implausible
+        millisecond value as such, and cap it so a typo cannot pin a worker for
+        an hour.
+        """
+        raw = inp.get("timeout")
+        if raw in (None, ""):
+            return self.config.shell_timeout
+        try:
+            value = int(float(raw))
+        except (TypeError, ValueError):
+            return self.config.shell_timeout
+        if value <= 0:
+            return self.config.shell_timeout
+        if value >= 10_000:
+            value = value // 1000
+        return max(1, min(value, self._MAX_CALL_TIMEOUT))
+
+    @staticmethod
+    def _coerce_text(value: Any) -> str:
+        """Decode a captured stream from either a text or a killed process.
+
+        ``subprocess.TimeoutExpired`` carries raw bytes even when the call used
+        ``text=True`` (verified on CPython 3.14), so partial output needs an
+        explicit decode before it can be shown to the model.
+        """
+        if value is None:
+            return ""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        return str(value)
+
+    @classmethod
+    def _timeout_partial(cls, exc: subprocess.TimeoutExpired) -> str:
+        """Whatever the process managed to print before it was killed."""
+        return cls._coerce_text(getattr(exc, "stdout", "")) + cls._coerce_text(
+            getattr(exc, "stderr", "")
+        )
+
+    def _timeout_output(
+        self, exc: subprocess.TimeoutExpired, timeout: int, detail: str = ""
+    ) -> str:
+        """Report a timeout WITHOUT throwing away the output produced so far.
+
+        Recorded failure: 14 live calls returned the bare string ``Error:
+        Command timed out``. For a long pytest run or a health check with a
+        ``sleep``, that discards the only evidence the call produced — the
+        model has to re-run the work to learn anything. Partial output plus an
+        explicit ``[Killed after Ns]`` marker keeps those tokens useful.
+
+        The ``Error:`` prefix is load-bearing: the loop counts failures by
+        ``result.startswith("Error")`` (core.py), so a timeout that reported
+        itself as plain text would silently stop counting as a failure.
+        """
+        partial = self._timeout_partial(exc).strip()
+        head = (
+            f"Error: timed out after {timeout}s (killed). "
+            f"Output below is PARTIAL — narrow the work, or pass timeout=N.\n{detail}"
+        ).rstrip()
+        if not partial:
+            return head + "\n(no output before the kill)"
+        return head + "\n--- partial output ---\n" + partial
 
     def _capture_final_cwd(self, cmd: str, run_cwd: str | None) -> None:
         """Persist a directory change made *inside* a command.
@@ -1225,12 +1351,13 @@ class ToolExecutor:
             )
         extra_args = inp.get("args", "").strip()
         full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
+        timeout = self._call_timeout(inp)
         try:
             result = subprocess.run(
-                full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout
+                full_cmd, shell=True, capture_output=True, text=True, timeout=timeout
             )
-        except subprocess.TimeoutExpired:
-            return f"Error: '{cmd_name}' command timed out after {self.config.shell_timeout}s: {full_cmd}"
+        except subprocess.TimeoutExpired as exc:
+            return self._timeout_output(exc, timeout, f"'{cmd_name}' command: {full_cmd}\n")
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             out += f"\n[Exit code: {result.returncode}]"
@@ -1264,13 +1391,19 @@ class ToolExecutor:
                 "Set 'test_command' in .ryu/config.yml or set 'project_type' for preset defaults."
             )
         extra_args = str(inp.get("args", "") or "").strip()
-        full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
+        full_cmd = self._build_test_command(base_cmd, extra_args)
+        timeout = self._call_timeout(inp)
         try:
             result = subprocess.run(
-                full_cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout
+                full_cmd, shell=True, capture_output=True, text=True, timeout=timeout
             )
-        except subprocess.TimeoutExpired:
-            return f"Error: 'test' command timed out after {self.config.shell_timeout}s: {full_cmd}"
+        except subprocess.TimeoutExpired as exc:
+            partial = self._timeout_partial(exc)
+            if inp.get("verbose"):
+                return self._timeout_output(exc, timeout)
+            return self._format_test_summary(
+                full_cmd, partial, -1, 10, timed_out_after=timeout
+            )
         out = (result.stdout or "") + (result.stderr or "")
         if inp.get("verbose"):
             if result.returncode != 0:
@@ -1283,7 +1416,56 @@ class ToolExecutor:
         max_failures = max(1, min(max_failures, 100))
         return self._format_test_summary(full_cmd, out, result.returncode, max_failures)
 
-    def _format_test_summary(self, cmd: str, out: str, returncode: int, max_failures: int) -> str:
+    @staticmethod
+    def _is_selector(token: str) -> bool:
+        """True if *token* names a path on disk, so it selects work.
+
+        Deliberately narrow. A bare ``python`` happens to exist in some checkouts
+        (and in ``bin/``), and classifying the command head as a selector would
+        delete the very program being run. A path separator, a file extension,
+        or being a directory are the shapes a test selector actually takes.
+        """
+        if not token or token.startswith("-"):
+            return False
+        has_shape = ("/" in token or "\\" in token or Path(token).suffix != "")
+        try:
+            path = Path(token)
+            if not path.exists():
+                return False
+            return path.is_dir() or has_shape
+        except (OSError, ValueError):
+            return False
+
+    def _build_test_command(self, base_cmd: str, extra_args: str) -> str:
+        """Let paths in ``args`` SCOPE the run instead of being appended.
+
+        Recorded failure: ``test`` with ``args='tests/test_project_init.py
+        tests/test_commands.py -q'`` expanded to ``pytest tests/ -q
+        tests/test_project_init.py tests/test_commands.py -q`` — the whole
+        suite *plus* the two files — and timed out at 120s. The model believed
+        it had run two files. Appending is right for flags; a selector the
+        caller names must REPLACE the configured selector, which is also what
+        the shell equivalent does.
+        """
+        if not extra_args:
+            return base_cmd
+        base_tokens = base_cmd.split()
+        extra_tokens = extra_args.split()
+        targets = [t for t in extra_tokens if self._is_selector(t)]
+        if not targets:
+            return f"{base_cmd} {extra_args}".strip()
+        flags = [t for t in extra_tokens if t not in targets]
+        # Index 0 is the program itself; never treat it as a selector.
+        kept = [
+            t
+            for i, t in enumerate(base_tokens)
+            if i == 0 or (not self._is_selector(t) and t not in flags)
+        ]
+        return " ".join([*kept, *targets, *flags])
+
+    def _format_test_summary(
+        self, cmd: str, out: str, returncode: int, max_failures: int, timed_out_after: int | None = None
+    ) -> str:
         lines = out.splitlines()
         counts: list[str] = []
         seen_kinds: set[str] = set()
@@ -1308,15 +1490,27 @@ class ToolExecutor:
                     failures.append(f"{mark} {fm.group('test')}" + (f" — {msg}" if msg else ""))
                 else:
                     failures.append(f"{fm.group('mark2')} {line.strip()}")
-        header = f"$ {cmd}"
+        if timed_out_after is not None:
+            # The "Error:" prefix is how the loop counts a failed call; a
+            # timeout that reported itself as ordinary output would vanish from
+            # the error tally.
+            header = (
+                f"Error: test command timed out after {timed_out_after}s — "
+                f"results below are PARTIAL\n$ {cmd}"
+            )
+        else:
+            header = f"$ {cmd}"
         if counts:
-            header += "\n" + ", ".join(counts) + f"  [exit {returncode}]"
-        elif returncode != 0:
+            header += "\n" + ", ".join(counts) + (f"  [exit {returncode}]" if timed_out_after is None else "")
+        elif returncode != 0 and timed_out_after is None:
             header += f"\n[exit {returncode}] — could not parse a test summary; use verbose=true for raw output"
 
         if not failures:
-            if returncode == 0:
+            if returncode == 0 and timed_out_after is None:
                 return header + "\nNo failures."
+            if timed_out_after is not None:
+                tail = "\n".join(ln for ln in lines[-12:] if ln.strip())
+                return header + ("\n" + tail if tail else "\n(no output before the kill)")
             tail = "\n".join(ln for ln in lines[-12:] if ln.strip())
             return header + ("\n" + tail if tail else "")
 
@@ -2293,7 +2487,28 @@ class ToolExecutor:
         output_mode = inp.get("output_mode", "content")
         if output_mode not in ("content", "files", "count"):
             return "Error: output_mode must be 'content', 'files', or 'count'"
-        search_path = Path(inp.get("path") or ".").resolve()
+        raw_paths = inp.get("paths") or []
+        if isinstance(raw_paths, str):
+            raw_paths = [raw_paths]
+        roots = [Path(p or ".").expanduser() for p in (raw_paths or [inp.get("path") or "."])]
+        missing = [str(r) for r in roots if not r.exists()]
+        if missing:
+            return (
+                f"Error: path(s) not found: {', '.join(missing)}. "
+                "Pass an existing file or directory (default '.', the project root)."
+            )
+        if not roots:
+            roots = [Path(".")]
+        # Resolve only for de-duplication; display names stay as the caller
+        # wrote them so `grep a.py b.py` reads back the same either way.
+        seen_roots: set[str] = set()
+        search_roots: list[Path] = []
+        for root in roots:
+            key = str(root.resolve())
+            if key in seen_roots:
+                continue
+            seen_roots.add(key)
+            search_roots.append(root)
         extensions: list[str] | None = inp.get("extensions")
         if extensions:
             extensions = [e.lstrip(".").lower() for e in extensions]
@@ -2338,7 +2553,31 @@ class ToolExecutor:
                 files.append(item)
             return files
 
-        for fpath in _walk(search_path):
+        candidates: list[tuple[Path, Path]] = []
+        seen_files: set[str] = set()
+        for root in search_roots:
+            for fpath in _walk(root):
+                key = str(fpath.resolve())
+                if key in seen_files:
+                    continue
+                seen_files.add(key)
+                candidates.append((fpath, root))
+
+        def _display(fpath: Path, root: Path) -> str:
+            """Name a hit the way the caller would recognise it.
+
+            When the caller searched a bare file, ``relative_to`` yields '.' and
+            every hit prints under an identical ``── . ──`` header — the file
+            naming is lost, which defeats ``grep a.py b.py``.
+            """
+            if root.is_file():
+                try:
+                    return str(fpath.resolve().relative_to(Path.cwd().resolve()))
+                except (ValueError, OSError):
+                    return str(fpath)
+            return str(fpath.relative_to(root)) if fpath.is_relative_to(root) else str(fpath)
+
+        for fpath, search_path in candidates:
             if output_chars >= MAX_CHARS:
                 break
             try:
@@ -2346,7 +2585,7 @@ class ToolExecutor:
             except OSError:
                 continue
             if file_size > MAX_FILE_BYTES:
-                rel = fpath.relative_to(search_path) if fpath.is_relative_to(search_path) else fpath
+                rel = _display(fpath, search_path)
                 results.append(f"\n── {rel} ── [skipped: {file_size:,} bytes > {MAX_FILE_BYTES:,} byte limit]")
                 output_chars += 60
                 continue
@@ -2371,7 +2610,7 @@ class ToolExecutor:
                     if total_matches >= max_results:
                         break
             if file_matches:
-                rel = fpath.relative_to(search_path) if fpath.is_relative_to(search_path) else fpath
+                rel = _display(fpath, search_path)
                 file_hits.append((str(rel), file_count))
                 header = f"\n── {rel} ──"
                 block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)

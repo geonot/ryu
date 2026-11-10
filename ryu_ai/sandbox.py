@@ -95,7 +95,14 @@ def read_paths_of(name: str, inp: dict) -> list[str]:
         p = inp.get("path")
         return [p] if p else []
     if name in ("file_overview", "search_files"):
-        return [inp[k] for k in ("path",) if inp.get(k)]
+        # search_files accepts several roots; a deny rule that only inspects
+        # "path" would be sidestepped by passing a secret file via "paths".
+        multi = inp.get("paths")
+        if isinstance(multi, str):
+            multi = [multi]
+        return [p for p in (multi or []) if isinstance(p, str) and p] + (
+            [inp["path"]] if inp.get("path") else []
+        )
     return []
 
 

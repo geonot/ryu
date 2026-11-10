@@ -1,0 +1,17 @@
+title: 'Harness: per-call timeout + partial output on bash/test'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-09T23:19:09'
+updated_at: '2026-11-09T23:19:09'
+result: ''
+description: 'Audit evidence: 14 live calls returned bare "Error: Command timed out"
+  and lost all output; one call passed `timeout: 180000` and was rejected by arg validation
+  ("unexpected argument timeout").
+
+
+  Add `timeout` (integer seconds, capped) to bash and test schemas. In _exec_bash
+  catch TimeoutExpired locally and return the PARTIAL stdout/stderr captured before
+  the kill, with a clear notice and a hint to narrow scope. Same for _exec_project_cmd/_exec_test.
+  Done: tests cover partial-output-on-timeout and schema acceptance of timeout.'

@@ -1,4 +1,5 @@
 # Changelog
+- **[366]** (2026-11-10 07:02) packaging: macOS-targeted tarball — `make_dist.sh --platform <os>` labels the target rather than the build host, plus a preflight that fails the build if exec bits are lost or a shell script has CRLF (both break on macOS extract). README documents the flag.
 - **[359]** (2026-11-10 05:39) harness: read-only tool aliases + parallel prefetch of batched reads
 
 - Tool-name aliases (read→multi_file_read, grep→search_files, ls→file_overview,

@@ -1,0 +1,17 @@
+title: 'search_files: accept multiple paths'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-09T23:19:09'
+updated_at: '2026-11-09T23:19:09'
+result: ''
+description: 'Audit evidence: 77 live bash greps name several explicit files (grep
+  -n PAT a.py b.py, grep -rn PAT dir1 dir2) — search_files cannot express that, so
+  the bypass is structural.
+
+
+  Add optional `paths` (array of files/dirs) to search_files, searched in order and
+  de-duplicated, with `path` kept as the single-path form. Group results by file and
+  keep the existing cap/output_mode semantics. Done: tests for two explicit files
+  and mixed file+dir.'

@@ -327,6 +327,10 @@
         "cwd": {
           "type": "string",
           "description": "Optional working directory for this command. Also becomes the persistent cwd for later calls. Defaults to the persistent cwd."
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds, the usual unit mix-up). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever the command printed before the kill."
         }
       },
       "required": [
@@ -343,6 +347,10 @@
         "args": {
           "type": "string",
           "description": "Optional extra arguments to append (e.g. '--release', '--features foo')"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever was printed before the kill."
         }
       },
       "required": []
@@ -357,6 +365,10 @@
         "args": {
           "type": "string",
           "description": "Optional extra arguments to append (e.g. '--port 8080', '-- --help')"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever was printed before the kill."
         }
       },
       "required": []
@@ -364,13 +376,17 @@
   },
   {
     "name": "test",
-    "description": "Run the project's configured test command and return a SUMMARY: pass/fail counts, the failed test IDs with their assertion messages, and the first failure's traceback — not the full multi-thousand-line log. Prefer this over `bash pytest ... | grep/tail`; it does the parsing for you. Pass verbose=true for the raw output.",
+    "description": "Run the project's configured test command and return a SUMMARY: pass/fail counts, the failed test IDs with their assertion messages, and the first failure's traceback — not the full multi-thousand-line log. Prefer this over `bash pytest ... | grep/tail`; it does the parsing for you. Passing paths in `args` SCOPES the run: the configured selector (`tests/`, `.`) is replaced, not unioned, so `args='tests/test_x.py -q'` runs one file. Pass verbose=true for the raw output.",
     "input_schema": {
       "type": "object",
       "properties": {
         "args": {
           "type": "string",
-          "description": "Optional extra arguments to append (e.g. '-k test_name', '-x', '--no-capture')"
+          "description": "Optional extra arguments. Paths given here replace the configured selector (e.g. 'tests/test_x.py -q' runs only that file); other flags are appended (e.g. '-k test_name', '-x', '--no-capture')."
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Optional wall-clock limit in SECONDS (values >=10000 read as milliseconds), capped at 3600. Default: the project shell timeout. On expiry the summary reports what had run so far."
         },
         "verbose": {
           "type": "boolean",
@@ -731,6 +747,13 @@
           "type": "string",
           "description": "Root directory or file to search. Default: '.' (project root)"
         },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Search several files and/or directories in one call, in the order given (e.g. ['ryu_ai/tools.py', 'tests/']). Use this instead of `grep PAT a.py b.py`; files named by more than one entry are searched once."
+        },
         "extensions": {
           "type": "array",
           "items": {
@@ -846,7 +869,8 @@
           "items": {
             "type": "string"
           },
-          "description": "For 'set': tags for filtering (comma-separated string also accepted)."
+          "coerce": "csv-array",
+          "description": "For 'set': tags for filtering (a comma-separated string is accepted and split)."
         },
         "confidence": {
           "type": "number",

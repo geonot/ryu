@@ -1,0 +1,19 @@
+title: 'test: args that name files must scope the run, not union it'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-09T23:19:09'
+updated_at: '2026-11-09T23:19:09'
+result: ''
+description: 'Audit evidence: `test` with args "tests/test_project_init.py tests/test_commands.py
+  -q" ran "python -m pytest tests/ -q tests/test_project_init.py tests/test_commands.py
+  -q" — the whole suite plus the files — and timed out at 120s. The model believed
+  it ran two files.
+
+
+  Add _build_test_command: when an arg token resolves to an existing path and the
+  base command has a token resolving to an existing directory (or file) selector,
+  substitute it; de-duplicate repeated flag tokens (e.g. -q). Document in the tool
+  description. Done: unit tests for substitution, flag dedupe, and unchanged passthrough
+  for -k/--no-capture style args.'

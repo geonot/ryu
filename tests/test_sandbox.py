@@ -52,6 +52,14 @@ def test_read_paths_multi_file_read_and_view():
     assert read_paths_of("str_replace_based_edit_tool", {"command": "view", "path": "/a"}) == ["/a"]
 
 
+def test_read_paths_covers_search_files_multiple_roots():
+    """A deny rule that only saw 'path' was bypassable via the 'paths' list."""
+    assert read_paths_of("search_files", {"paths": ["/a", "/b"]}) == ["/a", "/b"]
+    assert read_paths_of("search_files", {"path": "/solo"}) == ["/solo"]
+    assert read_paths_of("search_files", {"paths": "/one"}) == ["/one"]
+    assert read_paths_of("search_files", {"query": "x"}) == []
+
+
 def test_off_mode_is_a_total_noop(tmp_path):
     sb = _policy(tmp_path, mode="off")
     assert sb.gate("str_replace_based_edit_tool", {"command": "create", "path": "/etc/passwd"}) is None
