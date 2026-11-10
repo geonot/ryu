@@ -1,4 +1,24 @@
 # Changelog
+- **[356]** (2026-11-10 05:30) tools: summarising `test`, `search_files` output modes, replace_all, read-only `git` tool
+
+Evidence-driven refinement from live .ryu/audit.log (900 live calls, bash 64%,
+search 43% of bash, 70 hand-rolled `pytest|tail/grep`, multi_file_edit 11% error).
+
+- `test` now returns a summary (counts, failed IDs + messages, first traceback)
+  instead of a raw multi-thousand-line log — same justification as `lint`:
+  atomic and strictly more than the shell equivalent. `verbose=true` for raw.
+- `search_files` gains `output_mode`: content (default) | files | count, so the
+  "where is this?" query stops paying for every matching line.
+- `multi_file_edit` / `str_replace_based_edit_tool` gain `replace_all`, and the
+  "appears N times" error now teaches the fix instead of just refusing.
+- New read-only `git` tool (status/diff/log/show/blame/…) with bounded output
+  and a counted `status` summary; mutations rejected (bash owns those, `save`
+  owns committing). Wired into +inspect group, read capability, and live
+  tool guidance.
+- Sharpened `bash`/edit descriptions to steer toward specialists.
+- README group/set tables re-synced (51 tools).
+
+All tests green.
 - **[355]** (2026-11-10 04:50) perfect prompt templates; remove stale review override and dead template
 
 - Remove .ryu/system_prompt.txt (the stale review-writing override that was
