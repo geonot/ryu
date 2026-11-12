@@ -1,0 +1,36 @@
+title: 'Eval guard breadth: add eviction-under-pressure, streaming, free-failover
+  mid-tool-loop'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-11T17:46:05'
+updated_at: '2026-11-11T17:46:05'
+result: ''
+description: 'Item 3 of old task 11 (review.md §3.3). Expand the deterministic eval
+  guard so a self-modification that corrupts the loop cannot ship green.
+
+
+  EXISTS at v380: tests/eval/test_loop_evals.py has exactly 7 scenarios — bash roundtrip,
+  bash error does not wedge the loop, multi_file_read, task lifecycle, memory roundtrip,
+  subagent dispatch, unknown-tool graceful. Note agent dispatch is ALREADY covered
+  (test_eval_subagent_dispatch), so the old task''s "add agent dispatch" item is dropped
+  from scope.
+
+
+  ADD three scenarios:
+
+  1. eviction under pressure — fill the context to the threshold and assert auto-evict
+  fires at the advertised point and leaves coherent state. A corrupt eviction currently
+  has no end-to-end guard; this is the highest-value one.
+
+  2. streaming — a streamed turn must reach the same final state as a non-streamed
+  one.
+
+  3. free-failover mid-tool-loop — a 429/5xx arrives between tool calls; the loop
+  fails over and continues rather than wedging or dropping tool messages.
+
+
+  DoD: three new eval scenarios passing inside the finish gate, each of which FAILS
+  when its subsystem is deliberately broken (verify by breaking each one and confirming
+  the gate aborts).'

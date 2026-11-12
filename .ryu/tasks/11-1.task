@@ -1,0 +1,39 @@
+title: 'finish: verify the INSTALLED package after pip install, roll back on failure,
+  record authoring model'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-11T17:46:05'
+updated_at: '2026-11-11T17:46:05'
+result: ''
+description: 'Item 2 of old task 11 (review.md §1.4, §3.3). After `pip install -e
+  .` inside finish, verify the INSTALLED package and roll back on failure.
+
+
+  EVIDENCE at v380 (ryu_ai/tools.py, _exec_finish and _exec_upgrade): the sequence
+  is ruff -> smoke (`sys.executable -c "import ryu_ai; import tui"`, cwd=repo_dir)
+  -> eval guard, and only THEN tag -> commit -> `pip install -e .`. So the smoke runs
+  before the install and against the SOURCE TREE; it structurally cannot catch an
+  install that yields a broken or shadowed package. On install failure finish returns
+  "Saved [version] but pip install failed: <stderr>" — the commit stands and nothing
+  is rolled back. _tag_pre_upgrade() exists (tools.py:2615) but its use on this path
+  only prints a hint string.
+
+
+  WORK:
+
+  1. Smoke the INSTALLED package after pip install, in a fresh subprocess, importing
+  the installed module rather than the source tree.
+
+  2. On failure, auto-rollback to the pre-upgrade tag that _tag_pre_upgrade already
+  creates, instead of returning a rollback hint the model may ignore.
+
+  3. Record the authoring model in commit metadata. Nothing currently pins which model
+  authored which commit — a real non-determinism gap when several models drive the
+  repo.
+
+
+  DoD: regression tests proving the guard fires on a deliberately broken install and
+  that rollback actually restores the pre-upgrade tag; the commit trailer pinned by
+  a test.'

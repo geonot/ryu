@@ -2,44 +2,30 @@ title: 'H8: LSP integration (definitions, references, diagnostics, rename)'
 status: pending
 atomic: false
 priority: low
-blocked_by:
-- '21'
-- '20'
+blocked_by: []
 created_at: '2026-08-14T12:10:15'
-updated_at: '2026-08-15T10:51:48'
+updated_at: '2026-11-11T17:46:05'
 result: ''
 description: 'review.md §6 H8. LSP integration (definitions, references, diagnostics,
   rename).
 
 
-  Blocked by 20-2 (ToolResult — LSP results are structured artifacts and need somewhere
-
-  typed to live) and now ALSO by 20-4 (specialist policy).
-
-
-  WHY 20-4 GATES THIS: LSP tools are exactly the case the specialist rule was written
-  for.
-
-  Measured bypass for read/search-class specialists is 71-81% because the shell composes
-  and
-
-  they do not. An LSP `find_references` tool must be judged against the same rule
-  before it
-
-  is built: it IS atomic, and it DOES do strictly more than `grep` (true symbol resolution,
-
-  not text matching) — which is the strongest justification any specialist in this
-  codebase
-
-  has. That is an argument FOR building it, but it must be made explicitly rather
-  than
-
-  assumed, and it should be built as ONE atomic tool that returns structured results,
-  not as
-
-  four composable ones that will lose to `grep | head`.
+  UNBLOCKED at v380 triage: both recorded blockers are complete — task 21 (ToolResult
+  substrate, structured returns replace str+sentinels) and task 20 (tool-selection
+  measurement + specialist policy). This task was reading as blocked when it was simply
+  open.
 
 
-  DoD unchanged from H8, plus: written justification against the 20-4 rule before
+  WHY THE 20-4 RULE MATTERS HERE: LSP tools are exactly the case the specialist rule
+  was written for. Measured bypass for read/search-class specialists is 71-81% because
+  the shell composes and they do not. An LSP `find_references` tool must be judged
+  against the same rule before it is built: it IS atomic, and it DOES do strictly
+  more than `grep` (true symbol resolution, not text matching) — the strongest justification
+  any specialist in this codebase has. That is an argument FOR building it, but it
+  must be made explicitly rather than assumed, and it should be built as ONE atomic
+  tool returning structured results (ToolResult), not as four composable ones that
+  will lose to `grep | head`.
 
-  implementation; measured bypass rate for the new tools in a follow-up audit.'
+
+  DoD: written justification against the 20-4 rule before implementation; ONE atomic
+  structured-result tool; measured bypass rate for the new tool in a follow-up audit.'

@@ -1,0 +1,27 @@
+title: 'Effort auto-close: unclosed efforts pin files forever'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-11T17:46:06'
+updated_at: '2026-11-11T17:46:06'
+result: ''
+description: 'Item 6 of old task 11 (review.md §2a). An effort whose `end` is never
+  called keeps its files pinned indefinitely, silently defeating eviction for the
+  rest of the session — the pin machinery protects context exactly until the model
+  forgets to close something, after which it protects the wrong thing.
+
+
+  EVIDENCE at v380: ryu_ai/context.py defines EffortBlock (line 68) and begin_effort
+  (line 235) with no idle-timeout, staleness or auto-close logic anywhere.
+
+
+  WORK: auto-close an effort after N idle turns (N configurable, sensible default),
+  surface the auto-close to the model rather than closing silently, and release the
+  pinned files. Do NOT auto-close an effort that is still the most recent one being
+  read/written — an active effort must never be closed out from under the model.
+
+
+  DoD: regression test — an effort left open past N idle turns is auto-closed, its
+  pinned files become evictable, and the model is told; an actively-used effort is
+  not closed.'

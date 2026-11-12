@@ -1,50 +1,41 @@
-title: 'H3: Harness hygiene & self-trust'
+title: 'H3: Self-modification safety — remaining (11-1..11-3)'
 status: pending
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-08-14T12:10:26'
-updated_at: '2026-08-14T17:09:17'
+updated_at: '2026-11-11T17:46:05'
 result: ''
-description: 'review.md §6 H3, §3.2-3.4. The agent''s ability to safely modify itself
-  is the COMPOUNDING asset — every leak here taxes all future work.
+description: 'H3 narrowed at the v380 triage. Three of the original seven items are
+  CLOSED as already shipped; the real remaining debt is split into three atomic subtasks
+  (11-1, 11-2, 11-3).
 
 
-  1. Invert tiktoken default (§3.2): accurate token counting should be the default
-  install, heuristic the fallback. Under-counting causes REAL context overflow, not
-  premature eviction. The unsafe path is currently the default.
+  CLOSED AS SHIPPED (each verified in the tree at v380, not inferred from the changelog):
+
+  1. tiktoken default INVERTED. It is now a core dependency (pyproject.toml:20) with
+  the safety rationale in-comment; backends.py:153 and context.py:26 both prefer it
+  and the char heuristic is the documented fallback. The unsafe under-counting path
+  is no longer the default.
+
+  4. Dead-flag guard EXISTS (tests/test_config_readers.py, incl. test_free_auto_failover_has_a_behavioural_reader)
+  and free_auto_failover has been wired live on the send path since v338. Accepted,
+  documented limit: a reader-grep cannot distinguish "read to report" from "read to
+  behave" — no further guard is planned.
+
+  7. Venv-in-project-root is documented and fenced (.gitignore:2-3, 18-19, pyvenv.cfg),
+  so the wildcard-.gitignore hazard that swallowed 18 files in v269 is gone.
 
 
-  2. finish post-install verification (§1.4, §3.3): after pip install -e ., run the
-  import smoke against the INSTALLED package; auto-rollback to the pre-upgrade tag
-  on failure. Record model version in commit metadata (non-determinism gap — nothing
-  currently pins which model authored which commit).
+  REMAINING:
+
+  - 11-1 finish post-install verification + auto-rollback + authoring-model commit
+  trailer.
+
+  - 11-2 eval guard breadth: eviction-under-pressure, streaming, free-failover mid-tool-loop.
+
+  - 11-3 effort auto-close for unclosed efforts that pin files forever.
 
 
-  3. Expand eval guard beyond 7 scenarios (§3.3): add eviction-under-pressure, agent
-  dispatch, and streaming scenarios so a self-modification corrupting eviction cannot
-  ship green.
-
-
-  4. NEW — audit for other DEAD FLAGS in the style of free_auto_failover (task 12):
-  config fields that are written and asserted but never read on any execution path.
-  Write a test that greps for config fields with no reader outside config/tests. This
-  class of bug — tests certifying state mutation rather than effect — is the most
-  dangerous one found in the entire review, because the test suite actively conceals
-  it.
-
-
-  5. Fix OpenRouter ctor mutating process-global MODEL_ALIASES (backends.py:301) —
-  recorded pitfall, breaks test isolation.
-
-
-  6. Effort blocks: timeout/auto-close for unclosed efforts that pin files forever
-  (§2a).
-
-
-  7. Structural: stop the project dir doubling as its own virtualenv (venv wrote a
-  wildcard .gitignore that swallowed 18 files in v269); document or relocate venv.
-
-
-  DoD: each item fixed with a regression test, or explicitly split into its own task
-  if larger than expected.'
+  DoD: each subtask fixed with a regression test that fails when its subsystem is
+  deliberately broken.'

@@ -1,32 +1,57 @@
-# Roadmap — carried forward from the pre-reset task list (v343)
+# Roadmap — the durable record of open work
 
-`/reset` wipes `.ryu/tasks/`; this file is the durable record of what was kept and what was dropped.
+`.ryu/tasks/` is the DISPOSABLE copy: `/reset` wipes it, and it drifts. This file is the durable
+record. Task IDs below are the current live ones; the "was" note gives the pre-v380 numbering.
+
+Re-synced at v380 (2026-11-12) against the tree, not against the changelog. Six task files had
+not been touched since 2026-08-14/18 — v304–v307 — and four carried items already shipped.
 
 ## Kept (worth building)
 
-1. **`finish` post-install verification + rollback** (was 11.2). After `pip install -e .`, import the
-   *installed* package; on failure `git reset --hard` to the pre-upgrade tag that `_tag_pre_upgrade`
-   already creates. Record the authoring model in the commit trailer. This makes self-modification safe.
-2. **Eval guard coverage** (was 11.3). There are only 7 loop evals. Add: eviction under pressure, agent
-   dispatch, streaming, and free-failover mid-tool-loop.
-3. **Effort auto-close** (was 11.6). Efforts that are never closed keep files pinned forever; close them after N turns idle.
-4. **Live free-tier soak test** (was the DoD for task 12). An overnight drive with `free_auto_failover: true` and $0
-   spend, surviving a real 429 storm. The code paths are unit-tested; the actual run has never been done.
-5. **Non-blocking dispatch** (the cheap half of task 7). `agent_dispatch` waits for the slowest agent, so it
-   should stream results as each agent finishes. Worktree isolation is the expensive half; build it only if parallel
-   agents become a real workflow.
+1. **`finish` post-install verification + rollback** — task `11-1` (was 11.2). After `pip install -e .`,
+   import the *installed* package; on failure `git reset --hard` to the pre-upgrade tag that
+   `_tag_pre_upgrade` already creates. Record the authoring model in the commit trailer.
+   Verified at v380: the smoke currently runs BEFORE the install and against the source tree, so it
+   cannot catch a broken install; on failure the commit stands and nothing rolls back. Makes
+   self-modification safe.
+2. **Eval guard coverage** — task `11-2` (was 11.3). There are only 7 loop evals. Add: eviction under
+   pressure, streaming, and free-failover mid-tool-loop. NOTE: agent dispatch is already covered
+   (`test_eval_subagent_dispatch`), so that item from the old draft is dropped.
+3. **Effort auto-close** — task `11-3` (was 11.6). Efforts that are never closed keep files pinned
+   forever; close them after N turns idle. `context.py` still has no staleness logic at v380.
+4. **Worktree isolation** — task `7` (H5). The expensive half. `FileClaimRegistry` is still advisory;
+   worktrees make it structural. Defers the last-write-wins hazard where the warning arrives after
+   the write. Build when parallel agents are a real workflow, not speculatively.
+5. **Live free-tier soak test** (was the DoD for task 12). An overnight drive with `free_auto_failover: true`
+   and $0 spend, surviving a real 429 storm. The code paths are unit-tested; the actual run has never been done.
+
+## Needs budget, not engineering
+
+- **Min-vs-max tool-set A/B** — task `22`. Needs live model budget. The instrument is verified present
+  and wired at v380 (`--tool-set` at `core.py:3780`, pinned by two tests). PRECONDITION: v341's generated
+  tool guidance changed the baseline, so re-measure post-v341 bypass rates with `ryu-toolstats` first.
+- **Paid model ranking, Part B** — task `23-1`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
+  Part B needs podman, SWE-bench and real spend; it has never been run on real instances. The ceiling
+  effect on Part A (11/12 score cap=10.0) is exactly why Part B has to run.
 
 ## Dropped / deferred (with reasons)
 
-- **Min-vs-max tool-set A/B** (22). Needs live model budget, and v341's generated tool guidance changed the
-  baseline anyway. Rerun only after measuring bypass rates post-v341 with `ryu-toolstats`.
-- **Paid model ranking, Part B** (23). Part A shipped (`/models rank`). Part B needs podman, SWE-bench and real spend; deferred.
-- **LSP integration** (9). Low priority; it was blocked on the ToolResult/specialist-policy work.
-- **SWE-bench trajs/** (19). Only matters for a leaderboard submission, which `bench/LEADERBOARD.md` advises against.
-- **Global `MODEL_ALIASES` writes** (11.5). Now per-profile, and the registry is the intended writer. This is a test-isolation
-  concern, not a production bug.
+- **SWE-bench trajs/** (19). RETIRED to this file. Only matters for a leaderboard submission, which
+  `bench/LEADERBOARD.md` advises against — Verified is closed to non-academic submissions and the open
+  split tests what Ryu is worst at. Reopen only if we take Path C (publish a report) or confirm Lite eligibility.
+- **LSP integration** (9). UNBLOCKED at v380 — both recorded blockers (20, 21) are complete, so it was
+  reading as blocked when it was merely open. Still low priority; build as ONE atomic structured-result
+  tool justified against the 20-4 specialist rule, not four composable ones.
+- **Global `MODEL_ALIASES` writes** (11.5). Now per-profile, and the registry is the intended writer.
+  Test-isolation concern, not a production bug.
 
 ## Closed during triage
 
-- 11.1 tiktoken is now a core dependency (v343). 11.4 dead-flag guard (v340, `test_config_readers.py`).
-  11.7 the venv in the repo root is documented in `.gitignore`. 12 is all shipped (see v338–v343).
+- 11.1 tiktoken is now a core dependency (v343), so accurate counting is the default and the char
+  heuristic is the fallback. Re-verified v380 at `pyproject.toml:20`.
+- 11.4 dead-flag guard (v340, `test_config_readers.py`, including a behavioural-reader test);
+  `free_auto_failover` itself has been live on the send path since v338.
+- 11.7 the venv in the repo root is documented and fenced in `.gitignore` (lines 2-3, 18-19).
+- Task 12 is all shipped (v338–v343).
+- Non-blocking dispatch (the cheap half of task 7) shipped v379–v380: `agent_create{task}`,
+  `agent_dispatch{background:true}` + `agent_collect`.

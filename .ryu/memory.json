@@ -211,6 +211,26 @@
       "ts_created": "2026-11-10T14:49:17+00:00",
       "ts_accessed": "2026-11-10T14:49:17+00:00",
       "access_count": 0
+    },
+    "ryu-bg-dispatch-v380": {
+      "key": "ryu-bg-dispatch-v380",
+      "summary": "v379-380: agent_create{task} one-call spawn+run; agent_dispatch{background:true}+agent_collect for non-blocking fan-out, announced via advisory digest (no poll\u2026",
+      "data": "Shipped v379 + v380 in ryu_ai/agents.py.\n\nv379 \u2014 agent_create gained optional `task`. `_t_create` body was extracted into\n`_create_agent(inp, caller_id) -> (agent_id | None, message)`; `_t_create` and\n`_t_run_template` both use it, so neither recovers the new id by parsing the\n\"Created agent aN\" string or by diffing the registry (that diff was the v378\nrace fix; it's now deleted, not just made safe). Passing `task` dispatches\nimmediately and returns the report; the \"Dispatch work with agent_dispatch\" hint\nis suppressed in that case since it would contradict the report below it.\n\nv380 \u2014 non-blocking fan-out:\n- `agent_dispatch {background: true}` -> `_dispatch_background(jobs)`: reserves\n  every id in `self._bg_inflight` (under `_lock`) BEFORE starting threads, then\n  one daemon thread per job running `_bg_run` -> `_run`.\n- `_bg_run` finally-block: discards from `_bg_inflight`, sets\n  `sub.bg_pending = True`, posts an advisory \"report ready (...) \u2014 agent_collect\".\n  THE KEY INSIGHT: `_system_prompt_ir` injects `advisory_digest()` into the\n  leader's prompt every turn (core.py ~3204), so completion is announced with no\n  new mechanism and no polling loop.\n- `agent_collect {agent_id?}` -> `_t_collect`: returns refs, clears them under\n  the lock BEFORE rendering (no double-serve); reports still-running ids and says\n  \"Keep working\"; scoped to caller's own children (sub.parent_id == caller_id).\n- Guard order matters: `_bg_inflight` check comes BEFORE the generic\n  `status is RUNNING` check, else the caller gets a useless \"already running\"\n  instead of \"collect it first\".\n- Same agent twice in one dispatch is rejected up front.\n- `agent_collect` registered in AGENT_TOOL_NAMES, toolsets +agents group AND the\n  `meta` set (meta has agent_dispatch, so bg there would be a dead end),\n  permissions.py NATURE map, tools.py handler + audit formatter, tools.json.\n- tests/test_toolsets.py pins README set/group counts to code \u2014 adding a tool\n  requires updating README tables (orchestrator 38->39, meta 41->42,\n  complete 49->50, max 52->53, +agents 8->9).\n\nBlocking dispatch is unchanged (verified by test). Full suite 1330 passed.\nRemaining limitation: if the leader's turn continues with no further tool calls,\nit won't see the advisory until its NEXT turn \u2014 there is no mid-turn wakeup.\nBackground work is daemon threads, so a process exit drops it (agent specs/state\nstill persist to .ryu/agents/*.yaml).",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "agents",
+        "dispatch",
+        "concurrency",
+        "v379",
+        "v380"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-10T15:21:59+00:00",
+      "ts_accessed": "2026-11-10T15:21:59+00:00",
+      "access_count": 0
     }
   }
 }

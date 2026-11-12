@@ -4,25 +4,29 @@ atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-08-16T17:35:02'
-updated_at: '2026-08-16T17:35:02'
+updated_at: '2026-11-11T17:46:05'
 result: ''
-description: "SPUN OUT of task 20 Part 3 at v304. The INSTRUMENT is built; the EXPERIMENT\
-  \ is not run.\n\nWhat exists: `ryu-cli --tool-set {min|coding|...|max}` (v304),\
-  \ so the arms are expressible:\n  python bench/harness_ab.py --arm max --arm min=--tool-set,min\
-  \ --repeats 3 --limit N\n\nTHE QUESTION (the remnant of H2): does a smaller tool\
-  \ surface actually improve TASK\nCOMPLETION RATE on a 30B-class free model? Tool\
-  \ sets already beat H2's schema-savings\ntarget statically (min = 8 tools, -82%\
-  \ vs H2's -62% goal), so the only open question is\nwhether that saving BUYS anything\
-  \ behavioural.\n\nWHY IT IS NOT DONE: it needs live model budget on a free/local\
-  \ model. Recording a\ncompletion-rate number without running it would be the exact\
-  \ failure this program has\nalready been burned by twice (see memory instrumentation_confirms_mechanism_not_effect).\n\
-  \nDoD:\n- min vs max, same instances, model pinned, --repeats >= 3 (repeats are\
-  \ MANDATORY:\n  a single run cannot separate a harness effect from sampling noise).\n\
-  - Report n, methodology, and the paired per-instance matrix, not just an aggregate.\n\
-  - Explicit BUILD-OR-KILL decision on argument-level lazy loading:\n  * If min >=\
-  \ max on completion rate, the surface reduction is free — ship min as the\n    default\
-  \ for small models and CLOSE lazy loading won't-do.\n  * If min < max, the smaller\
-  \ surface costs capability; investigate miss-to-bash\n    telemetry before considering\
-  \ lazy loading.\n  * If no significant difference at achievable n, say so and close\
-  \ won't-do rather than\n    manufacturing a verdict.\n- Whatever the result, record\
-  \ it as a memory with the window and n."
+description: "SPUN OUT of task 20 Part 3 at v304. The INSTRUMENT is built and verified\
+  \ present at v380; the EXPERIMENT is not run.\n\nWhat exists (re-verified v380):\
+  \ `--tool-set` is live at ryu_ai/core.py:3780 and pinned by tests/test_toolsets.py:648\
+  \ (CLI exposes the flag) and :668 (the flag actually FILTERS the surface, not merely\
+  \ parses). So the arms are expressible:\n  python bench/harness_ab.py --arm max\
+  \ --arm min=--tool-set,min --repeats 3 --limit N\nharness_ab.py already takes repeatable\
+  \ --arm and a --repeats whose help text says it is mandatory to separate a harness\
+  \ effect from sampling noise.\n\nTHE QUESTION (remnant of H2): does a smaller tool\
+  \ surface actually improve TASK COMPLETION RATE on a 30B-class free model? Tool\
+  \ sets already beat H2's schema-savings target statically (min = 8 tools, -82% vs\
+  \ H2's -62% goal), so the only open question is whether that saving BUYS anything\
+  \ behavioural.\n\nPRECONDITION BEFORE ANY BUDGET IS SPENT (per docs/ROADMAP.md):\
+  \ v341's generated tool guidance changed the baseline, so re-measure post-v341 bypass\
+  \ rates with `ryu-toolstats` first. An A/B against a stale baseline measures the\
+  \ wrong thing. This is a budget/decision task, not an engineering one — nothing\
+  \ here needs building.\n\nDoD:\n- min vs max, same instances, model pinned, --repeats\
+  \ >= 3.\n- Report n, methodology, and the paired per-instance matrix, not just an\
+  \ aggregate.\n- Explicit BUILD-OR-KILL decision on argument-level lazy loading:\n\
+  \  * min >= max on completion rate -> the surface reduction is free; ship min as\
+  \ the default for small models and CLOSE lazy loading won't-do.\n  * min < max ->\
+  \ the smaller surface costs capability; investigate miss-to-bash telemetry before\
+  \ considering lazy loading.\n  * no significant difference at achievable n -> say\
+  \ so and close won't-do rather than manufacturing a verdict.\n- Whatever the result,\
+  \ record it as a memory with the window and n."

@@ -1,11 +1,15 @@
 title: Emit per-instance trajectory files (trajs/) for benchmark submissions
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-08-14T20:25:04'
-updated_at: '2026-08-14T20:25:04'
-result: ''
+updated_at: '2026-11-11T17:46:31'
+result: 'RETIRED, not implemented. Moved to docs/ROADMAP.md §Dropped with its reason:
+  trajs/ is only required for a SWE-bench leaderboard submission, and bench/LEADERBOARD.md
+  §5 advises against chasing a ranking now (Verified is closed to non-academic submissions
+  as of 2025-11-18; the open Multimodal split tests what Ryu is worst at). Nothing
+  was built. Reopen only if we take Path C (publish a report) or confirm Lite eligibility.'
 description: "From bench/LEADERBOARD.md §3. The ONLY required submission artifact\
   \ Ryu cannot currently produce.\n\nSWE-bench submissions to Lite/Verified/Multilingual\
   \ require:\n  evaluation/<split>/<date>_<model>/\n    all_preds.jsonl   <- we have\
