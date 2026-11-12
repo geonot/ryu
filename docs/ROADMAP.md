@@ -30,7 +30,7 @@ not been touched since 2026-08-14/18 — v304–v307 — and four carried items 
 - **Min-vs-max tool-set A/B** — task `22`. Needs live model budget. The instrument is verified present
   and wired at v380 (`--tool-set` at `core.py:3780`, pinned by two tests). PRECONDITION: v341's generated
   tool guidance changed the baseline, so re-measure post-v341 bypass rates with `ryu-toolstats` first.
-- **Paid model ranking, Part B** — task `23-1`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
+- **Paid model ranking, Part B** — task `41`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
   Part B needs podman, SWE-bench and real spend; it has never been run on real instances. The ceiling
   effect on Part A (11/12 score cap=10.0) is exactly why Part B has to run.
 

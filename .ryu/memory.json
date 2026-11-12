@@ -231,6 +231,25 @@
       "ts_created": "2026-11-10T15:21:59+00:00",
       "ts_accessed": "2026-11-10T15:21:59+00:00",
       "access_count": 0
+    },
+    "ryu-task-graph-drift": {
+      "key": "ryu-task-graph-drift",
+      "summary": "Open task files are a stale disposable mirror of docs/ROADMAP.md \u2014 re-verify every premise against the tree before acting; plus the 23-1 hidden-subtask ID trap.",
+      "data": "docs/ROADMAP.md is the DURABLE record; .ryu/tasks/ is the DISPOSABLE copy that /reset wipes. They drift badly.\n\nMeasured at v380 (2026-11-12): six open task files had not been updated since 2026-08-14/18 (v304-v307), 40+ versions stale. Concrete drift found:\n1. Task 11 was an 8-item bundle of which 4 were already shipped (tiktoken now a core dep; dead-flag guard exists at tests/test_config_readers.py; venv fenced in .gitignore; free_auto_failover live since v338).\n2. Task 9 listed blocked_by [21, 20] and BOTH were complete \u2014 it read as blocked when it was merely open.\n3. Task 7 described the dispatch-stall problem as open; non-blocking dispatch had shipped in v379-v380.\n4. Task 22's premise (`--tool-set` flag) was still TRUE, but only after verifying: a `grep ... | head` truncated the match and made it look like the flag had been lost. Never conclude a feature was removed from a head-truncated grep.\n5. Task 23 was titled \"both deliverables\" while Part A had shipped at v307; re-describing a shipped task every cycle is how staleness compounds.\n\nRULE: before evaluating or acting on an open task, re-verify each premise against the TREE (file paths + line numbers), not against the changelog and not against the task text. Then correct the task, don't just work around it.\n\nID HYGIENE PITFALL: creating subtask `23-1` under a task 23 that is itself complete HIDES the pending subtask from the default task tree (the ticked parent suppresses it). Spun-out follow-ups of a COMPLETED task must be created top-level (next free ID), not as children of it.\n\nTriage applied v381-v383: task 11 narrowed + split into 11-1/11-2/11-3; 7 rescoped to worktree isolation only; 9 unblocked; 22 re-scoped with the v341 bypass-remeasurement precondition; 19 retired to ROADMAP; 23 closed with Part B spun out as task 41.\n",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "tasks",
+        "roadmap",
+        "process",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-12T01:47:47+00:00",
+      "ts_accessed": "2026-11-12T01:47:47+00:00",
+      "access_count": 0
     }
   }
 }

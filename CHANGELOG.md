@@ -1,4 +1,28 @@
 # Changelog
+- **[383]** (2026-11-12 01:47) tasks: v380 triage — resync the graph to docs/ROADMAP.md and retire stale premises
+
+Six open task files had not been touched since v304-v307 (40+ versions) and
+four carried items that had already shipped. Re-verified every premise against
+the tree, then corrected the graph rather than working around it.
+
+- 11 was an 8-item bundle: 4 items closed as shipped (tiktoken is a core dep
+  since v343, dead-flag guard exists at tests/test_config_readers.py, venv
+  fenced in .gitignore, free_auto_failover live since v338). The 3 real
+  remainders split into atomic 11-1 (verify the INSTALLED package after pip
+  install + auto-rollback + authoring-model trailer), 11-2 (eviction,
+  streaming, free-failover-mid-loop evals), 11-3 (effort auto-close).
+- 7 rescoped: non-blocking dispatch shipped in v379-v380, so only worktree
+  isolation and structural FileClaimRegistry remain.
+- 9 unblocked: both recorded blockers (20, 21) are complete — it read as
+  blocked when it was merely open.
+- 22 rescoped with its real precondition: v341's generated tool guidance moved
+  the baseline, so bypass rates must be re-measured before any A/B spend.
+- 19 retired to ROADMAP with its reason; nothing built.
+- 23 closed (Part A shipped v307); Part B spun out as top-level 41, NOT as
+  23-1 — a subtask of a completed parent is hidden from the default tree.
+
+ROADMAP rewritten as the durable mirror; every task ID it cites resolves.
+
 - **[380]** (2026-11-10 15:21) agents: background dispatch — fan out, keep working, collect reports later
 
 `agent_dispatch {background: true}` returns immediately with handles while the

@@ -1,0 +1,60 @@
+title: 'Part B: agentic model scoring — cost per solved SWE-bench instance, frontier-anchored'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-11T17:47:28'
+updated_at: '2026-11-11T17:47:28'
+result: ''
+description: 'Part B of old task 23 (closed v382). A NEW top-level task rather than
+  a re-description of a shipped one, because Part A shipped at v307 and Part B has
+  never been run.
+
+
+  (Re-parented from 23-1 at v383: that ID made it a child of task 23, which is itself
+  complete, so the pending subtask was hidden from the default task tree under a ticked
+  parent.)
+
+
+  WHAT EXISTS: bench/model_bench.py, deliberately the INVERSE of bench/harness_ab.py
+  — it pins the harness and varies `-m MODEL`, so the harness effect is held constant
+  while the model varies. Headline metric is COST PER SOLVED INSTANCE, not tokens/sec
+  or a capability score. It emits SWE-bench predictions for OFFICIAL grading and does
+  NOT self-grade (correct: self-grading reintroduces the instrumentation-confirms-mechanism-not-effect
+  failure).
+
+
+  WHY IT MUST RUN: Part A''s cheap battery has a documented ceiling effect — 11/12
+  models scored cap=10.0, so it separates broken from working but NOT good from great.
+  A cheap model scoring 6/10 is uninterpretable without a known-good frontier anchor
+  measured on the SAME task set. Part B is the only instrument that breaks that ceiling.
+
+
+  BLOCKER: needs podman + the SWE-bench dataset + real spend. bench/setup_podman.sh
+  exists for the environment.
+
+
+  CANDIDATES (from the v307 candidate list, spanning 4 orders of magnitude of blended
+  $/Mtok): deepseek/deepseek-v4-flash-0731 (blend 0.98), qwen/qwen3.8-27b (10.05),
+  deepseek/deepseek-v4-flash (0.41), z-ai/glm-4.7-flash (1.26), openai/gpt-5-nano
+  (1.25), minimax/minimax-m2.5 (2.92), moonshotai/kimi-k2.6 (7.38), google/gemini-3.7-flash
+  (6.00), plus frontier anchors anthropic/claude-sonnet-4.5 (48.00) and openai/gpt-5.1
+  (31.25) as the ceiling reference. A subset is acceptable for a first run; state
+  n.
+
+
+  DoD:
+
+  - A real run on real instances (not a smoke set), environment pinned via podman.
+
+  - Report cost per solved instance with n, methodology, and the per-instance matrix
+  — not just an aggregate.
+
+  - Frontier anchor included, so cheap-model numbers are interpretable.
+
+  - Predictions graded by the OFFICIAL harness, not self-graded.
+
+  - Result recorded as a memory with the window and n.
+
+  - If spend is not approved, say so and leave this open rather than recording an
+  unmeasured verdict.'
