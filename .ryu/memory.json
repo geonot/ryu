@@ -250,6 +250,26 @@
       "ts_created": "2026-11-12T01:47:47+00:00",
       "ts_accessed": "2026-11-12T01:47:47+00:00",
       "access_count": 0
+    },
+    "ryu-claude-stop-reason-swallowing": {
+      "key": "ryu-claude-stop-reason-swallowing",
+      "summary": "Fixed: Anthropic refusal/pause_turn/max_tokens/context_exceeded decoded to end_turn; now distinct StopReasons + exit codes, partial tool calls not executed, un\u2026",
+      "data": "Claude/Anthropic responses were being reported as clean `end_turn`/exit 0 when they were actually truncated or declined.\n\nRoot cause: `STOP_MAP` in ryu_ai/dialects/anthropic.py mapped only 4 stop_reasons with an `end_turn` default, so `refusal`, `pause_turn`, `model_context_window_exceeded` all arrived at the loop as a finished turn. `max_tokens` decoded correctly but nothing acted on it, and `TurnResult.truncated` only covered MAX_TURNS/MAX_TOOL_CALLS.\n\nFixes shipped:\n1. `STOP_MAP` now covers every Anthropic value; unknown-but-present stop_reasons log a warning and map to `api_error` (never silently `end_turn`). Decoder also emits `provider_stop_reason` when it differs.\n2. New StopReasons MAX_TOKENS(3), CONTEXT_EXCEEDED(3), REFUSAL(4) with exit codes; `TurnResult.truncated` covers the first two.\n3. Both loops (core.py `send_user_message`, tui.py `_handle_response`) check provider terminations BEFORE the `if not tool_uses` shortcut, and drop partial tool_use blocks via `_drop_partial_tool_uses` \u2014 a truncated tool call's input decodes to `{}`/partial, so running it executes with defaults. This was the actively dangerous one.\n4. `pause_turn` now resumes (resend history) bounded by `_MAX_PAUSE_TURN_RESUMES = 8`, then reports MAX_TOKENS.\n5. Subagents (agents.py `_loop`) tag short/declined turns `[INCOMPLETE: ...]` instead of returning partial text as a finished report.\n6. Unpriced Anthropic models (`backends.py _to_ryu_response`) now return `cost: {..., total_cost: 0.0, pricing_known: False}` + a WARNING, instead of omitting `cost` entirely \u2014 which made `_record_cost` fall through to a flat $0.50/$1.50 per-M estimate that understates Opus ~30-50x.\n7. `send_user_message` refactored: duplicated send blocks folded into `_send_next(after_tools=)`.\n\nPricing gotcha: `claude-sonnet-5-5` is in neither `ANTHROPIC_AWS_PRICING` nor the alias maps \u2014 a real model needing a price entry.\n\nNOT changed (deliberately): empty 200 responses still return `end_turn`; existing tests pin `{\"type\":\"text\",\"text\":\"\"}` as the end_turn placeholder.\n\nTests: regression suite added to tests/test_noninteractive.py (7 tests) + tests/test_backends.py unpriced-model tests. Full suite green, ruff clean.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "anthropic",
+        "stop_reason",
+        "error-handling",
+        "truncation",
+        "cost"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-12T11:18:22+00:00",
+      "ts_accessed": "2026-11-12T11:18:22+00:00",
+      "access_count": 0
     }
   }
 }

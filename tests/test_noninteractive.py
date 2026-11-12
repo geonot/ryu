@@ -243,3 +243,96 @@ def test_network_allowed_by_default(base_config):
     policy = SandboxPolicy.from_config(base_config)
     cmd, _ = policy.wrap_bash("curl https://example.com", None)
     assert "--unshare-net" not in cmd
+
+
+# ---------------------------------------------------------------------------
+# Provider-side terminations (v-?): max_tokens / refusal / context_exceeded
+# / pause_turn all used to decode to a clean ``end_turn`` at exit 0.
+# ---------------------------------------------------------------------------
+
+
+def _truncated(msg: str = "cut off mid-") -> dict:
+    return {"content": [{"type": "text", "text": msg}], "stop_reason": "max_tokens"}
+
+
+def test_max_tokens_is_reported_as_truncation_not_success(eval_ryu):
+    """A reply cut off by the output cap must not claim the turn finished."""
+    ryu = eval_ryu([_truncated()])
+    res = ryu.send_user_message("hi", quiet=True)
+    assert res.stop_reason is StopReason.MAX_TOKENS
+    assert res.exit_code == 3
+    assert res.truncated is True
+    assert res.ok is False
+
+
+def test_max_tokens_does_not_execute_a_half_formed_tool_call(eval_ryu):
+    """The dangerous shape: truncation lands *after* a tool_use block.
+
+    The decoded input of an unfinished tool call falls back to ``{}``/partial,
+    so running it executes the tool with defaults. Nothing may run.
+    """
+    ryu = eval_ryu(
+        [
+            {
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "echo SHOULD_NOT_RUN"}},
+                ],
+                "stop_reason": "max_tokens",
+            }
+        ]
+    )
+    res = ryu.send_user_message("hi", quiet=True)
+    assert res.stop_reason is StopReason.MAX_TOKENS
+    assert res.tool_calls == 0
+    # No dangling tool_use left behind for the next request.
+    assert not any(
+        b.get("type") == "tool_use" for m in ryu.messages for b in (m.get("content") or []) if isinstance(b, dict)
+    )
+
+
+def test_refusal_exits_nonzero(eval_ryu):
+    ryu = eval_ryu([{"content": [{"type": "text", "text": ""}], "stop_reason": "refusal"}])
+    res = ryu.send_user_message("hi", quiet=True)
+    assert res.stop_reason is StopReason.REFUSAL
+    assert res.exit_code == 4
+    assert res.error
+
+
+def test_context_window_exceeded_is_truncation(eval_ryu):
+    ryu = eval_ryu([{"content": [{"type": "text", "text": "partial"}], "stop_reason": "context_exceeded"}])
+    res = ryu.send_user_message("hi", quiet=True)
+    assert res.stop_reason is StopReason.CONTEXT_EXCEEDED
+    assert res.exit_code == 3
+    assert res.truncated is True
+
+
+def test_pause_turn_resumes_and_finishes(eval_ryu):
+    """pause_turn is a continuation request: resend and let the model continue."""
+    ryu = eval_ryu(
+        [
+            {"content": [{"type": "text", "text": "part one "}], "stop_reason": "pause_turn"},
+            {"content": [{"type": "text", "text": "part two"}], "stop_reason": "end_turn"},
+        ]
+    )
+    res = ryu.send_user_message("go", quiet=True)
+    assert res.stop_reason is StopReason.END_TURN
+    assert len(ryu.api.calls) == 2
+    assert "part one" in res.text and "part two" in res.text
+
+
+def test_pause_turn_resume_is_bounded(eval_ryu):
+    """A server that pauses forever must not spin the agent forever."""
+    from ryu_ai.core import _MAX_PAUSE_TURN_RESUMES
+
+    ryu = eval_ryu([{"content": [{"type": "text", "text": "x"}], "stop_reason": "pause_turn"}] * 40)
+    res = ryu.send_user_message("go", quiet=True)
+    assert res.stop_reason is StopReason.MAX_TOKENS
+    assert res.exit_code == 3
+    assert len(ryu.api.calls) == _MAX_PAUSE_TURN_RESUMES + 1
+
+
+def test_provider_truncation_counts_as_truncated_not_ok():
+    assert TurnResult(stop_reason=StopReason.MAX_TOKENS).truncated
+    assert TurnResult(stop_reason=StopReason.CONTEXT_EXCEEDED).truncated
+    assert not TurnResult(stop_reason=StopReason.REFUSAL).truncated
+    assert TurnResult(stop_reason=StopReason.REFUSAL).exit_code != 0

@@ -689,6 +689,27 @@ class AnthropicBackend(Backend):
                         "input_rate_per_m": pricing.get("input", 0),
                         "output_rate_per_m": pricing.get("output", 0),
                     }
+                else:
+                    # No price entry: this used to return no ``cost`` key at
+                    # all, which made ``_record_cost`` fall through to a flat
+                    # $0.50/$1.50 estimate. For an Opus-class model that
+                    # understates spend by 30-50x, silently, for as long as
+                    # the model goes unpriced (a new Claude release, a vendor
+                    # prefix we do not know). Say so instead of guessing.
+                    log.warning(
+                        "anthropic: no price entry for model %r — session cost for this reply is "
+                        "NOT included; add it to ANTHROPIC_AWS_PRICING in ryu_ai/config.py",
+                        pricing_key,
+                    )
+                    result["cost"] = {
+                        "model": model,
+                        "input_tokens": usage.get("input_tokens", 0),
+                        "output_tokens": usage.get("output_tokens", 0),
+                        "cache_read": cache.get("read", 0),
+                        "cache_write": cache.get("write", 0),
+                        "total_cost": 0.0,
+                        "pricing_known": False,
+                    }
         return result
 
     def send_message(

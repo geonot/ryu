@@ -1003,6 +1003,23 @@ class AgentOrchestrator:
                 last_text = "\n".join(t for t in texts if t).strip() or last_text
 
             stop = resp.get("stop_reason")
+            if stop in ("max_tokens", "refusal", "context_exceeded", "api_error"):
+                # A subagent turn the provider cut short (or declined) must not
+                # run its truncated tool calls, and must say so rather than
+                # returning the partial text as a finished report.
+                if tool_uses:
+                    sub.messages[-1] = {
+                        "role": "assistant",
+                        "content": [b for b in content if b.get("type") != "tool_use"]
+                        or [{"type": "text", "text": last_text or ""}],
+                    }
+                tag = {
+                    "max_tokens": "output cap reached; report truncated",
+                    "refusal": "model declined the request",
+                    "context_exceeded": "context window exceeded",
+                    "api_error": "provider returned an unrecognised stop reason",
+                }[stop]
+                return (last_text + f"\n\n[INCOMPLETE: {tag}]").strip() if last_text else f"[INCOMPLETE: {tag}]"
             if not tool_uses or stop in ("end_turn", "stop_sequence"):
                 if tool_uses:
                     sub.messages[-1] = {

@@ -71,6 +71,11 @@ class StopReason(str, Enum):
     ``MAX_TURNS``/``MAX_TOOL_CALLS`` mean we cut it off with work possibly
     outstanding. A pipeline that cannot tell those apart will silently treat
     partial work as complete — see bench/README.md §4 for what that costs.
+
+    ``MAX_TOKENS``/``CONTEXT_EXCEEDED`` are the same distinction one layer
+    down: the *provider* cut the reply off. They used to decode as
+    ``end_turn``, which is how a truncated answer reached a caller looking
+    exactly like a complete one.
     """
 
     END_TURN = "end_turn"
@@ -79,6 +84,17 @@ class StopReason(str, Enum):
     COMPACT = "compact"
     MAX_TURNS = "max_turns"
     MAX_TOOL_CALLS = "max_tool_calls"
+    #: Output cap hit mid-reply. The provider said so explicitly
+    #: (``stop_reason=max_tokens`` / ``finish_reason=length``); reporting this
+    #: as ``end_turn`` made a cut-off answer indistinguishable from a complete
+    #: one, and returning exit 0 told pipelines the work was finished.
+    MAX_TOKENS = "max_tokens"
+    #: The context window ran out before the model answered
+    #: (Anthropic ``model_context_window_exceeded``). Truncation, not success.
+    CONTEXT_EXCEEDED = "context_exceeded"
+    #: The model declined the request (Anthropic ``refusal``). A finished turn
+    #: that did not do the work, so it must not read as success.
+    REFUSAL = "refusal"
     API_ERROR = "api_error"
     INTERRUPTED = "interrupted"
 
@@ -90,9 +106,19 @@ EXIT_CODES: dict[StopReason, int] = {
     StopReason.COMPACT: 0,
     StopReason.MAX_TURNS: 3,
     StopReason.MAX_TOOL_CALLS: 3,
+    StopReason.MAX_TOKENS: 3,
+    StopReason.CONTEXT_EXCEEDED: 3,
+    StopReason.REFUSAL: 4,
     StopReason.API_ERROR: 4,
     StopReason.INTERRUPTED: 130,
 }
+
+
+#: How many times a ``pause_turn`` reply may be resumed before the turn is
+#: reported as truncated. The API uses ``pause_turn`` for long-running work and
+#: expects the caller to resend and continue; an unbounded resume loop would
+#: hang the agent if a server paused every time.
+_MAX_PAUSE_TURN_RESUMES = 8
 
 
 @dataclass
@@ -119,8 +145,18 @@ class TurnResult:
 
     @property
     def truncated(self) -> bool:
-        """True when a cap stopped the loop, i.e. work may be unfinished."""
-        return self.stop_reason in (StopReason.MAX_TURNS, StopReason.MAX_TOOL_CALLS)
+        """True when a cap stopped the loop, i.e. work may be unfinished.
+
+        Covers both ryu's own caps and the provider's: a reply cut off by
+        ``max_tokens`` or by the context window is exactly as incomplete as
+        one stopped by ``--max-turns``.
+        """
+        return self.stop_reason in (
+            StopReason.MAX_TURNS,
+            StopReason.MAX_TOOL_CALLS,
+            StopReason.MAX_TOKENS,
+            StopReason.CONTEXT_EXCEEDED,
+        )
 
     @property
     def exit_code(self) -> int:
@@ -3340,24 +3376,54 @@ class Ryu:
             result.tool_errors = max(0, getattr(self.tool_executor, "_session_tool_errors", 0) - _err0)
             return result
 
+        def _send_next(after_tools: bool = False) -> dict[str, Any] | None:
+            """One backend round-trip. ``None`` means the error was reported.
+
+            Both send sites in the turn (the opening request and every
+            continuation) had the same six lines with one word of difference.
+            Folding them into one closure is what makes resuming a
+            ``pause_turn`` a loop iteration rather than a third copy.
+            """
+            label = "API error while continuing after tool results" if after_tools else "API error"
+            try:
+                augmented_system = self._build_system_blocks()
+                _t0 = time.monotonic()
+                resp = self._send_message(
+                    self.messages_with_status(), system=augmented_system, on_fallback=_emit
+                )
+                self._trace_api(resp, time.monotonic() - _t0)
+                self._record_cost(resp)
+                result.turns += 1
+                return resp
+            except Exception as e:
+                log.error("%s: %s", label, e)
+                _emit(f"{label}: {e}")
+                result.error = str(e)
+                return None
+
+        def _drop_partial_tool_uses(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """Remove tool_use blocks from a reply the provider cut short.
+
+            A truncated turn's tool_use blocks describe a call the model had
+            not finished emitting: the decoded ``input`` falls back to ``{}``
+            or a half-parsed dict, so executing one runs the tool with
+            defaults. The assistant turn is removed outright when nothing
+            survives, so no dangling tool_use is left in the history.
+            """
+            kept = [b for b in content if b.get("type") != "tool_use"]
+            if kept:
+                self.messages[-1] = {"role": "assistant", "content": kept}
+            elif self.messages:
+                self.messages.pop()
+            return kept
+
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:
             _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
         self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
-        try:
-            augmented_system = self._build_system_blocks()
-            _t0 = time.monotonic()
-            resp = self._send_message(
-                self.messages_with_status(), system=augmented_system, on_fallback=_emit
-            )
-            self._trace_api(resp, time.monotonic() - _t0)
-            self._record_cost(resp)
-            result.turns += 1
-        except Exception as e:
-            log.error("API error: %s", e)
-            _emit(f"API error: {e}")
-            result.error = str(e)
+        resp = _send_next()
+        if resp is None:
             return _done(StopReason.API_ERROR)
 
         te = self.tool_executor
@@ -3380,6 +3446,60 @@ class Ryu:
                     tool_uses.append(block)
 
             stop_reason = resp.get("stop_reason")
+
+            # -- provider-side terminations ---------------------------------
+            # These are checked BEFORE the "no tool_use => done" shortcut so
+            # a refusal, a truncation or a context overflow is never reported
+            # as a clean end_turn. Each stops the loop without executing any
+            # tool block, because a reply the provider cut short may carry a
+            # half-formed tool_use.
+            if stop_reason == "refusal":
+                _emit("[stop] model declined the request (stop_reason=refusal)")
+                result.error = "model declined the request (refusal)"
+                _drop_partial_tool_uses(assistant_content)
+                return _done(StopReason.REFUSAL)
+            if stop_reason == "context_exceeded":
+                _emit("[stop] context window exceeded — work may be incomplete")
+                result.error = "context window exceeded before the model finished"
+                _drop_partial_tool_uses(assistant_content)
+                return _done(StopReason.CONTEXT_EXCEEDED)
+            if stop_reason == "api_error":
+                _emit("[stop] provider reported an unmapped stop reason — see logs")
+                result.error = result.error or "provider returned an unrecognised stop reason"
+                _drop_partial_tool_uses(assistant_content)
+                return _done(StopReason.API_ERROR)
+            if stop_reason == "max_tokens":
+                # Truncation. Report it as such and execute nothing: a cut-off
+                # tool_use describes a call the model never finished emitting.
+                _emit(f"[stop] output cap reached (max_tokens={self.config.max_tokens}); reply is truncated")
+                result.error = result.error or "output token cap reached; reply is truncated"
+                if tool_uses:
+                    _emit("[stop] discarding truncated tool call(s) rather than running them half-formed")
+                _drop_partial_tool_uses(assistant_content)
+                return _done(StopReason.MAX_TOKENS)
+            if stop_reason == "pause_turn":
+                # Anthropic's long-running-turn continuation. The reply is
+                # complete as far as it goes; resend the history unchanged to
+                # let the model keep going. Give up after a bounded number of
+                # resumes so a server that always pauses cannot spin forever.
+                resumes = getattr(self, "_pause_turn_resumes", 0) + 1
+                self._pause_turn_resumes = resumes
+                if resumes > _MAX_PAUSE_TURN_RESUMES:
+                    _emit(f"[stop] model paused {resumes}x without finishing; giving up")
+                    result.error = "model repeatedly paused without completing the turn"
+                    _drop_partial_tool_uses(assistant_content)
+                    return _done(StopReason.MAX_TOKENS)
+                _emit(f"[resume] model paused (pause_turn), resuming [{resumes}/{_MAX_PAUSE_TURN_RESUMES}]")
+                self.messages, freed = self.context_mgr.auto_evict(self.messages)
+                if freed:
+                    _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+                self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
+                resp = _send_next(after_tools=True)
+                if resp is None:
+                    return _done(StopReason.API_ERROR)
+                continue
+            self._pause_turn_resumes = 0
+
             if not tool_uses:
                 return _done(StopReason.END_TURN)
             if stop_reason in ("end_turn", "stop_sequence"):
@@ -3559,19 +3679,8 @@ class Ryu:
             if freed:
                 _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
-            try:
-                augmented_system = self._build_system_blocks()
-                _t0 = time.monotonic()
-                resp = self._send_message(
-                    self.messages_with_status(), system=augmented_system, on_fallback=_emit
-                )
-                self._trace_api(resp, time.monotonic() - _t0)
-                self._record_cost(resp)
-                result.turns += 1
-            except Exception as e:
-                log.error("API error after tool results: %s", e)
-                _emit(f"API error while continuing after tool results: {e}")
-                result.error = str(e)
+            resp = _send_next(after_tools=True)
+            if resp is None:
                 return _done(StopReason.API_ERROR)
 
     def _execute_compaction(self, summary: str) -> None:

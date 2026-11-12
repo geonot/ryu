@@ -215,7 +215,14 @@ def test_anthropic_aws_count_tokens_empty_is_zero():
     assert AnthropicAWSBackend.count_tokens(aws, []) == 0
 
 
-def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
+def test_anthropic_aws_unknown_model_is_flagged_unpriced():
+    """An unpriced model must SAY it is unpriced.
+
+    Returning no ``cost`` key made ``_record_cost`` fall through to a flat
+    $0.50/$1.50 per-M estimate — for Opus that understates spend 30-50x, with
+    no warning anywhere. The reply now carries ``pricing_known: False`` and
+    the warning path is exercised instead of being silently skipped.
+    """
     usage = SimpleNamespace(
         input_tokens=10,
         output_tokens=5,
@@ -225,7 +232,24 @@ def test_anthropic_aws_unknown_model_has_usage_but_no_cost():
     resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
     out = _DummyAnthropicAWS()._to_ryu_response(resp, "totally-unknown-model")
     assert out["usage"] == {"input_tokens": 10, "output_tokens": 5}
-    assert "cost" not in out
+    assert out["cost"]["pricing_known"] is False
+    assert out["cost"]["total_cost"] == 0.0
+    # Token counts are still reported: only the money is unknown.
+    assert out["cost"]["input_tokens"] == 10
+    assert out["cost"]["output_tokens"] == 5
+
+
+def test_anthropic_aws_unknown_model_logs_a_warning(caplog):
+    """Silence was the defect; the warning is the fix."""
+    import logging
+
+    usage = SimpleNamespace(
+        input_tokens=10, output_tokens=5, cache_read_input_tokens=0, cache_creation_input_tokens=0
+    )
+    resp = _fake_anthropic_response([SimpleNamespace(type="text", text="x")], usage=usage)
+    with caplog.at_level(logging.WARNING, logger="ryu"):
+        _DummyAnthropicAWS()._to_ryu_response(resp, "claude-sonnet-5-5")
+    assert any("no price entry" in r.getMessage() for r in caplog.records)
 
 
 def test_system_to_text_flattens_structured_blocks():

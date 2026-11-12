@@ -1,4 +1,24 @@
 # Changelog
+- **[384]** (2026-11-12 11:29) Stop swallowing provider terminations on Claude models
+
+Anthropic replies that were truncated, declined or paused were reported as
+clean end_turn at exit 0, so callers could not tell a cut-off answer from a
+finished one.
+
+- STOP_MAP now covers every Anthropic stop_reason (refusal, pause_turn,
+  model_context_window_exceeded); unknown values log and map to api_error
+  instead of silently defaulting to end_turn.
+- New StopReasons MAX_TOKENS(3), CONTEXT_EXCEEDED(3), REFUSAL(4);
+  TurnResult.truncated covers provider-side truncation too.
+- Both loops (core.send_user_message, tui._handle_response) check provider
+  terminations before the "no tool_use => done" shortcut. A truncated reply's
+  tool_use blocks are dropped, not executed: a half-parsed input decodes to {}
+  and would have run the tool with defaults.
+- pause_turn now actually resumes the turn, bounded at 8 attempts.
+- Subagent turns tag incomplete results [INCOMPLETE: ...].
+- Unpriced Anthropic models report pricing_known=False and warn, instead of
+  omitting cost entirely and letting _record_cost understate spend 30-50x.
+- send_user_message: two duplicated send blocks folded into _send_next().
 - **[383]** (2026-11-12 01:47) tasks: v380 triage — resync the graph to docs/ROADMAP.md and retire stale premises
 
 Six open task files had not been touched since v304-v307 (40+ versions) and

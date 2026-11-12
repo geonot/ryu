@@ -21,11 +21,20 @@ from ..ir import STATUS_MESSAGE_KEY, SystemPrompt, drop_empty_text_blocks, is_st
 log = logging.getLogger("ryu")
 
 #: Anthropic stop_reason -> ryu stop reason. ``stop_sequence`` ends a turn.
+#:
+#: Every value the API can return must appear here. This used to map only
+#: four, with an ``end_turn`` default -- so ``refusal``, ``pause_turn`` and
+#: ``model_context_window_exceeded`` all arrived at the agent loop as a clean
+#: finish. A truncated reply and a declined request were then
+#: indistinguishable from successful work, at exit code 0.
 STOP_MAP = {
     "end_turn": "end_turn",
     "tool_use": "tool_use",
     "max_tokens": "max_tokens",
     "stop_sequence": "end_turn",
+    "refusal": "refusal",
+    "pause_turn": "pause_turn",
+    "model_context_window_exceeded": "context_exceeded",
 }
 
 
@@ -156,10 +165,21 @@ class AnthropicDialect:
                         "input": block.input,
                     }
                 )
+        raw_stop = resp.stop_reason or ""
+        if raw_stop and raw_stop not in STOP_MAP:
+            # Unknown-but-present: surface it rather than claiming the model
+            # finished. A new API value must not silently become success.
+            log.warning("anthropic: unmapped stop_reason %r, reporting as api_error", raw_stop)
+            stop = "api_error"
+        else:
+            stop = STOP_MAP.get(raw_stop, "end_turn")
         result: dict[str, Any] = {
             "content": content if content else [{"type": "text", "text": ""}],
-            "stop_reason": STOP_MAP.get(resp.stop_reason or "", "end_turn"),
+            "stop_reason": stop,
         }
+        if raw_stop and raw_stop != stop:
+            # Keep the provider's word available to the tracer / debugging.
+            result["provider_stop_reason"] = raw_stop
         usage = getattr(resp, "usage", None)
         if usage:
             result["usage"] = {

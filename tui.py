@@ -37,7 +37,7 @@ from textual.widgets import (
 )
 
 from ryu_ai import Ryu
-from ryu_ai.core import ToolAction, interpret_tool_result
+from ryu_ai.core import _MAX_PAUSE_TURN_RESUMES, ToolAction, interpret_tool_result
 
 _SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
 
@@ -5577,6 +5577,55 @@ SummaryCard {{
             self._update_status()
 
             stop_reason = resp.get("stop_reason")
+
+            # Provider-side terminations, checked before the "no tool_use =>
+            # done" shortcut. A refusal, a truncation or a context overflow
+            # used to fall through as a clean end_turn here, so a cut-off
+            # answer was rendered as a finished one with no indication.
+            if stop_reason in ("refusal", "context_exceeded", "api_error", "max_tokens"):
+                self.ryu.messages[-1] = {
+                    "role": "assistant",
+                    "content": [b for b in assistant_content if b.get("type") != "tool_use"]
+                    or [{"type": "text", "text": ""}],
+                }
+                if stop_reason == "max_tokens":
+                    self._add_message(
+                        f"[output cap reached — reply truncated at {self.ryu.config.max_tokens} tokens]",
+                        "assistant",
+                    )
+                    if tool_uses:
+                        self._add_message("[truncated tool call discarded, not run]", "assistant")
+                elif stop_reason == "refusal":
+                    self._add_message("[model declined the request]", "assistant")
+                elif stop_reason == "context_exceeded":
+                    self._add_message("[context window exceeded — work may be incomplete]", "assistant")
+                else:
+                    self._add_message("[provider returned an unrecognised stop reason — see logs]", "assistant")
+                self._update_status()
+                return
+
+            if stop_reason == "pause_turn":
+                resumes = getattr(self, "_pause_turn_resumes", 0) + 1
+                self._pause_turn_resumes = resumes
+                if resumes > _MAX_PAUSE_TURN_RESUMES:
+                    self._add_message(f"[model paused {resumes}x without finishing; stopping]", "assistant")
+                    self._update_status()
+                    return
+                self._add_message(f"[model paused — resuming {resumes}/{_MAX_PAUSE_TURN_RESUMES}]", "assistant")
+                self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
+                if freed:
+                    self._update_status()
+                try:
+                    resp = await self._send_streaming(self.ryu._build_system_blocks())
+                    self.ryu._record_cost(resp)
+                    suppress_text = self._last_stream_had_text
+                except Exception as e:
+                    self._discard_stream()
+                    self._add_message(f"API error: {str(e)}", "assistant")
+                    return
+                continue
+            self._pause_turn_resumes = 0
+
             if not tool_uses:
                 break
             if stop_reason in ("end_turn", "stop_sequence"):
