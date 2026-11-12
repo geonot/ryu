@@ -118,6 +118,16 @@ class Backend(ABC):
         """
         return False
 
+    def supports_thinking(self) -> bool:
+        """Whether ``thinking_budget_tokens`` actually reaches the wire.
+
+        Exists so ``/think`` can report the truth instead of inferring support
+        from a backend *name* -- which is how the default Claude backend came
+        to report "not supported; setting is recorded but inert" while the
+        setting was in fact inert on every backend.
+        """
+        return False
+
     def count_tokens_estimate(self, messages: list[dict[str, Any]]) -> int:
         """Cheap character-based token *estimate* (no network call).
 
@@ -516,6 +526,10 @@ class AnthropicBackend(Backend):
     def subscription_type(self) -> str:
         return getattr(getattr(self, "_creds", None), "subscription_type", "")
 
+    def supports_thinking(self) -> bool:
+        """Extended thinking is wired for this backend (see ``_thinking_budget``)."""
+        return True
+
     #: Tier aliases resolve per credential mode, because the plan and the
     #: metered API expose different model versions under the same name.
     #: Previously this was two backends with two tables, so switching between
@@ -602,7 +616,44 @@ class AnthropicBackend(Backend):
             max_tokens=self.config.max_tokens,
             cache_on=self._cache_enabled(),
             system_prefix=self.IDENTITY if self.auth == "subscription" else "",
+            thinking_budget=self._thinking_budget(),
         )
+
+    #: Anthropic's floor for an extended-thinking budget.
+    MIN_THINKING_TOKENS = 1024
+
+    def _thinking_budget(self) -> int:
+        """Clamp the configured thinking budget to what the API will accept.
+
+        ``/think`` has always recorded ``thinking_budget_tokens`` and nothing
+        ever read it, so the setting was inert on every backend despite
+        ``/think`` claiming it mapped to Anthropic ``budget_tokens``. It is
+        read here -- the one place that knows both the budget and
+        ``max_tokens``, which is what the clamp needs:
+
+        * ``budget < max_tokens`` is required -- equal is rejected, and there
+          would be no room left for the answer anyway;
+        * ``budget >= 1024`` is required (the API's documented floor), unless
+          the whole request is smaller than that, in which case thinking is
+          simply left off rather than sending a payload guaranteed to 400.
+        """
+        budget = int(getattr(self.config, "thinking_budget_tokens", 0) or 0)
+        if budget <= 0:
+            return 0
+        max_tokens = int(getattr(self.config, "max_tokens", 0) or 0)
+        # Leave the model room to actually answer: half the output budget.
+        ceiling = max_tokens // 2 if max_tokens else 0
+        budget = min(budget, ceiling)
+        if budget < self.MIN_THINKING_TOKENS:
+            log.warning(
+                "anthropic: thinking budget %d is below the %d-token minimum "
+                "(max_tokens=%d); extended thinking left disabled",
+                int(getattr(self.config, "thinking_budget_tokens", 0) or 0),
+                self.MIN_THINKING_TOKENS,
+                max_tokens,
+            )
+            return 0
+        return budget
 
     def _classify(self, exc: BaseException, attempt: int) -> str:
         if isinstance(exc, self._anthropic.AuthenticationError):
@@ -613,7 +664,11 @@ class AnthropicBackend(Backend):
         if isinstance(exc, self._anthropic.RateLimitError):
             return "retry" if self._should_retry_rate_limit(exc, attempt) else "raise"
         if isinstance(exc, self._anthropic.APIStatusError):
-            return "retry" if exc.status_code in (502, 503) else "raise"
+            # RETRYABLE_STATUS, not a local pair. This used to hardcode
+            # (502, 503), so a 500 or a 529 "overloaded" aborted the turn here
+            # while the identical code was retried on every OpenAI-dialect
+            # backend -- the exact drift policy.py exists to prevent.
+            return "retry" if exc.status_code in RETRYABLE_STATUS else "raise"
         if isinstance(exc, (self._anthropic.APIConnectionError, self._anthropic.APITimeoutError)):
             return "retry"
         return "raise"

@@ -2048,8 +2048,13 @@ class Ryu:
                 lines.append(f" {mark} {lvl:<8} {desc}")
             lines.append("")
             lines.append(f"Mapping for backend '{self.api.backend_name}':")
-            if self.api.backend_name in ("anthropic-aws", "claude-code"):
-                lines.append("  → extended thinking `budget_tokens`")
+            # ``backend_name`` is "anthropic" for BOTH credential modes; the
+            # old ("anthropic-aws", "claude-code") test never matched, so the
+            # most important backend reported "not supported". Ask the backend
+            # whether it implements the knob instead of guessing from a name.
+            supports = getattr(self.api, "supports_thinking", None)
+            if callable(supports) and supports():
+                lines.append("  → extended thinking `budget_tokens` (applied on send)")
             elif self.api.backend_name in ("openrouter", "compat"):
                 lines.append("  → `reasoning_effort` enum")
             elif self.api.backend_name == "google":

@@ -1,4 +1,35 @@
 # Changelog
+- **[385]** (2026-11-12 11:37) Wire extended thinking, unify Anthropic retry codes
+
+Follow-up to v384. Both were verified inert/broken in the audit.
+
+Extended thinking (/think was a no-op on every backend):
+- thinking_budget_tokens was recorded by /think and read by nothing. AnthropicDialect.encode now emits thinking={type: enabled, budget_tokens: n}.
+- AnthropicBackend._thinking_budget() clamps to what the API accepts: below
+  max_tokens (half the budget, so the model has room to answer) and above the
+  1024-token floor. A budget that cannot be satisfied disables thinking with a
+  warning instead of sending a payload guaranteed to 400.
+- Decoder now PRESERVES thinking and redacted_thinking blocks. This was the
+  other half of the dead setting: with thinking on, the next request is
+  rejected unless the assistant turn replays its thinking blocks verbatim
+  (the signature proves they were the model's own), and they were dropped.
+- New Backend.supports_thinking() (False; True on Anthropic) so /think reports
+  the truth. It previously inferred support from backend *names*
+  ("anthropic-aws"/"claude-code") that never match -- backend_name is
+  "anthropic" for both credential modes, so the default Claude backend claimed
+  "not supported; setting is recorded but inert".
+
+Anthropic retry codes:
+- _classify hardcoded (502, 503) while policy.RETRYABLE_STATUS is
+  {500, 502, 503, 529}, so a 500 or 529 "overloaded" aborted the turn on
+  Anthropic where the identical code retried on every OpenAI-dialect backend --
+  the exact drift policy.py exists to prevent.
+
+Not included: is_error on tool_result. Attempted, then reverted: bash failures
+surface as "[Exit code: 127]" rather than an "Error" prefix, and the repo's own
+error counter only counts the "Error" prefix, so the two would disagree. Needs
+a real failure signal (non-zero exit propagated structurally), not a string
+heuristic. Left out rather than shipped half-designed.
 - **[384]** (2026-11-12 11:29) Stop swallowing provider terminations on Claude models
 
 Anthropic replies that were truncated, declined or paused were reported as

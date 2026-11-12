@@ -109,6 +109,7 @@ class AnthropicDialect:
         max_tokens: int,
         cache_on: bool = True,
         system_prefix: str = "",
+        thinking_budget: int = 0,
     ) -> dict[str, Any]:
         """Full request payload for one attempt.
 
@@ -140,6 +141,12 @@ class AnthropicDialect:
             kwargs["system"] = blocks
         if tools:
             kwargs["tools"] = cls.with_tools_cache_breakpoint(tools) if cache_on else tools
+        if thinking_budget > 0:
+            # Extended thinking. The caller has already clamped this below
+            # max_tokens and above the 1,024 floor -- the API rejects either
+            # violation outright, so the guard belongs where both numbers are
+            # known (AnthropicBackend._build_request), not here.
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
         return kwargs
 
     # -- decode ----------------------------------------------------------
@@ -156,6 +163,22 @@ class AnthropicDialect:
             btype = getattr(block, "type", None)
             if btype == "text":
                 content.append({"type": "text", "text": block.text})
+            elif btype == "thinking":
+                # MUST be preserved, not just rendered. With extended thinking
+                # enabled, Anthropic rejects the next request unless the
+                # assistant turn replays its thinking blocks verbatim -- the
+                # signature is what proves they were the model's own. Dropping
+                # them here is why ``/think`` could never have worked on this
+                # backend even once the request side was wired.
+                content.append(
+                    {
+                        "type": "thinking",
+                        "thinking": getattr(block, "thinking", ""),
+                        "signature": getattr(block, "signature", ""),
+                    }
+                )
+            elif btype == "redacted_thinking":
+                content.append({"type": "redacted_thinking", "data": getattr(block, "data", "")})
             elif btype == "tool_use":
                 content.append(
                     {

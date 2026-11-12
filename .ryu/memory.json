@@ -270,6 +270,25 @@
       "ts_created": "2026-11-12T11:18:22+00:00",
       "ts_accessed": "2026-11-12T11:18:22+00:00",
       "access_count": 0
+    },
+    "ryu-session-state-2026-11-12": {
+      "key": "ryu-session-state-2026-11-12",
+      "summary": "v384 committed; in-progress work: thinking wiring, Anthropic retry codes, tool_result id/is_error fixes",
+      "data": "Session 2026-11-12, v384 committed (\"Stop swallowing provider terminations on Claude models\").\n\nDONE in v384 (tests green, ruff clean):\n- Anthropic STOP_MAP covers all stop_reasons; unknown -> api_error.\n- StopReasons MAX_TOKENS(3)/CONTEXT_EXCEEDED(3)/REFUSAL(4); TurnResult.truncated covers provider truncation.\n- core.send_user_message + tui._handle_response check provider terminations BEFORE `if not tool_uses`; _drop_partial_tool_uses prevents executing half-formed tool calls.\n- pause_turn resumes, bounded _MAX_PAUSE_TURN_RESUMES=8.\n- Subagents tag [INCOMPLETE: ...].\n- Unpriced Anthropic models -> cost.pricing_known=False + warning.\n\nIN PROGRESS (uncommitted, after v384):\n1. Anthropic _classify now uses RETRYABLE_STATUS (was hardcoded 502/503). DONE.\n2. /think wiring: added thinking_budget param to AnthropicDialect.encode (+ `thinking` kwarg), decoder now preserves thinking/redacted_thinking blocks. STILL NEEDED: pass thinking_budget from AnthropicBackend._build_request with clamping (>=1024 floor, < max_tokens), and fix core.py /think display (backend_name is \"anthropic\", not \"anthropic-aws\"/\"claude-code\"; and it says \"disabled\" for level 'off' while off actually leaves setting inert).\n3. Tool results: Anthropic dialect leaves dangling tool_use by dropping tool_result blocks with unknown ids; missing tool_use_id; no is_error flag on tool errors. Check anthropic.py encode/encode_messages tool_result handling.\n\nVerify with: timeout 300 python -m pytest tests/ -q --tb=no  (exit 0) and ruff check .",
+      "kind": "todo",
+      "tags": [
+        "ryu",
+        "session",
+        "todo",
+        "thinking",
+        "tool-result"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-12T11:30:29+00:00",
+      "ts_accessed": "2026-11-12T11:30:29+00:00",
+      "access_count": 0
     }
   }
 }

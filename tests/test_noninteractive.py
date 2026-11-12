@@ -336,3 +336,4 @@ def test_provider_truncation_counts_as_truncated_not_ok():
     assert TurnResult(stop_reason=StopReason.CONTEXT_EXCEEDED).truncated
     assert not TurnResult(stop_reason=StopReason.REFUSAL).truncated
     assert TurnResult(stop_reason=StopReason.REFUSAL).exit_code != 0
+
