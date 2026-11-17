@@ -287,8 +287,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-12T11:30:29+00:00",
-      "ts_accessed": "2026-11-12T11:30:29+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-17T13:41:40+00:00",
+      "access_count": 1
     },
     "ryu-image-generate-tool": {
       "key": "ryu-image-generate-tool",
@@ -329,6 +329,27 @@
       "pinned": false,
       "ts_created": "2026-11-17T13:26:37+00:00",
       "ts_accessed": "2026-11-17T13:33:10+00:00",
+      "access_count": 0
+    },
+    "ryu-collab-session-design": {
+      "key": "ryu-collab-session-design",
+      "summary": "Collaborative sessions: NO hole punching needed \u2014 one owner + N guests over unix socket; real blocker is single-writer state, and two ryu procs already corrupt\u2026",
+      "data": "Investigated 2026-11-17. Full write-up committed to docs/COLLAB.md.\n\nCONCLUSION: hole punching / STUN / TURN are the WRONG frame. Ryu is single-writer\n(tui.py:5530 @work(exclusive=True); core.py:390-420 delegates messages to active Session).\nCollab needs one authoritative transcript, so it's \"N clients -> 1 owner\", not peer-to-peer.\nOutbound dials cross every NAT including symmetric/CGNAT; P2P does not.\n\nMEASURED on this host: local 172.20.20.20, public 67.161.100.52, NAT present,\nmapping ENDPOINT-INDEPENDENT (one socket -> one mapping across Google/Cloudflare/\nNextcloud/sipgate STUN). No UPnP/NAT-PMP gateway replied to SSDP. LAN UDP broadcast works.\nwebsockets 17.0.1 + aiohttp installed but websockets is NOT a declared dep.\n\nMY OWN PROBE BUGS (both gave wrong answers first \u2014 remember these):\n1. Querying STUN from a FRESH socket per server shows differing mappings -> looks like\n   symmetric NAT. Must reuse ONE socket.\n2. STUN attribute walk must bound at 20+length, NOT 8+length. Wrong bound silently skips\n   XorMappedAddress in Google/Cloudflare replies -> reads as \"no NAT data\".\n\nHARD BLOCKER = concurrency, not reachability:\n- Two writers doing read-modify-write on messages kept 300/600 turns (last-write-wins).\n- Peer text as its OWN user turn between tool_use and tool_result: sanitize_tool_pairs\n  (context.py:713) rewrites in=4 -> out=1 and DELETES the peer's message. Fix: inject as a\n  text block appended to the tool_results turn, like the steering queue (tui.py:5781-5786).\n  Verified: that path preserves all 3 msgs.\n- NO cross-process locking anywhere (grep fcntl|flock|LOCK_EX in ryu_ai/ + tui.py = nothing).\n\nLIVE PRE-EXISTING BUG: two ryu procs in one repo already corrupt state \u2014\nmemory.json written via Path.write_text (memory.py:242, non-atomic) and _load catches\nJSONDecodeError -> \"starting fresh\" (memory.py:217-220) = silent store reset.\nconversations payloads ARE atomic (tmp+replace) but _write_index is read-modify-write.\naudit.log uses a per-process threading.Lock only (tools.py:483).\n\nRECOMMENDED: tmux-attach shape. Owner holds state + sole API creds; guests attach.\nPrototype verified 2 guests converged identically, 1 API call/input, late joiner replayed\nbacklog. Transport order: (1) unix socket ~/.ryu/ryu/<id>.sock mode 0600 + SO_PEERCRED\n[same host = stated goal, zero NAT]; (2) owner listens 127.0.0.1 + ssh -L [cross-machine];\n(3) outbound wss:// relay [hosted, add websockets dep]; (4) never UDP punching.\ntextual 8.2.8 has web_driver with single self._app (same shape); no `textual serve` script.\n\nPHASING: 0) fcntl lock on .ryu + os.replace for memory.json (worth doing regardless, live\ndata-loss bug) 1) ShareServer unix socket + `ryu --attach` 2) guest capability cap\n(read-only default, owner-escalated approvals) 3) wss relay.\nOpen design Qs: attribution (prefix [alice] in role:user = cheapest), authority (guest must\nnever approve gated exec), get_user_input recipient, steering-queue ownership, eviction\nowner-only invariant. Slash surface: one Command(name=\"share\") in commands.py registry.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "collab",
+        "networking",
+        "nat",
+        "concurrency",
+        "design",
+        "docs"
+      ],
+      "confidence": 0.93,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-17T13:46:17+00:00",
+      "ts_accessed": "2026-11-17T13:46:17+00:00",
       "access_count": 0
     }
   }

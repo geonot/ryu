@@ -1,4 +1,5 @@
 # Changelog
+- **[386]** (2026-11-17 13:46) Add docs/COLLAB.md: collaborative-session investigation (no hole punching needed; single-writer concurrency is the real blocker)
 - **[385]** (2026-11-12 11:37) Wire extended thinking, unify Anthropic retry codes
 
 Follow-up to v384. Both were verified inert/broken in the audit.
