@@ -509,7 +509,7 @@ class Ryu:
         return True, (f"Restored conversation {conv.meta.id} ({conv.meta.label()}) — {len(conv.messages)} messages.")
 
     def _cmd_conversation(self, arg: str) -> str:
-        """`/conversations` — list / restore / save / rename / delete archives."""
+        """`/conversations` — list / restore / save / rename / delete / export / import / share."""
         parts = arg.split(None, 1)
         sub = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
@@ -559,6 +559,28 @@ class Ryu:
             if rest == self._active_conversation_id:
                 self._active_conversation_id = None
             return f"Deleted conversation {rest}."
+
+        if sub in ("export", "dump"):
+            if not rest:
+                return "Usage: /conversations export <id> [path]"
+            ref, _, target = rest.partition(" ")
+            _ok, msg = self.conversations.export_archive(ref, target.strip() or None)
+            return msg
+
+        if sub in ("import", "load-file", "file"):
+            if not rest:
+                return "Usage: /conversations import <path>"
+            new_id, msg = self.conversations.import_archive_file(rest)
+            if new_id is None:
+                return msg
+            return msg + f" Restore it with: /conversations restore {new_id}"
+
+        if sub in ("share", "md", "markdown"):
+            if not rest:
+                return "Usage: /conversations share <id> [path]"
+            ref, _, target = rest.partition(" ")
+            _ok, msg = self.conversations.share_markdown(ref, target.strip() or None)
+            return msg
 
         from . import commands as cmdreg
 

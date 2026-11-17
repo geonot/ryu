@@ -101,6 +101,9 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "str_replace_based_edit_tool": "write",
     "apply_patch": "write",
     "bash": "exec",
+    # Paid outbound API call that also writes bytes: gated exactly like exec,
+    # because the consequence the operator cares about is the bill, not the file.
+    "image_generate": "exec",
     "build": "exec",
     "run": "exec",
     "test": "exec",
@@ -157,6 +160,8 @@ def _summarize_call(name: str, inp: dict) -> str:
         return "apply unified-diff patch"
     if name in ("save", "upgrade", "finish"):
         return f"{name}: {(inp.get('message') or '')[:120]}"
+    if name == "image_generate":
+        return f"generate {inp.get('count') or 1} image(s): {(inp.get('prompt') or '')[:120]}"
     if name in ("agent_dispatch",):
         return f"dispatch {len(inp.get('dispatches') or [])} agent task(s)"
     if name in ("drive_start",):

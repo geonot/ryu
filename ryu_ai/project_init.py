@@ -77,6 +77,12 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         "wait for it, and do not re-run it: its output is in the job log.",
     ),
     (
+        ("image_generate",),
+        "Generate images with `image_generate` — it routes to Venice/Gemini/OpenRouter, "
+        "decodes each vendor's own response shape, and writes real files. Not a hand-rolled "
+        "curl/httpx call through bash.",
+    ),
+    (
         ("sequence",),
         "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
     ),

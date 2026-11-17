@@ -84,6 +84,10 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
         return [e.get("path") for e in edits if isinstance(e, dict) and e.get("path")]
     if name == "apply_patch":
         return _patch_target_paths(inp.get("patch") or "")
+    if name == "image_generate":
+        # Omitted path means <data_root>/images, which is inside a write root.
+        p = inp.get("path")
+        return [p] if isinstance(p, str) and p else []
     return []
 
 

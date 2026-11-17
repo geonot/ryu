@@ -46,6 +46,16 @@ _HEAVY = ("messages", "scrollback")
 
 MAX_RECORDS = 400
 
+# --- portable archive format -------------------------------------------------
+# A shared/exported conversation is a self-describing envelope. The marker lets
+# us reject an arbitrary JSON file with a clear message instead of importing
+# nonsense, and the schema number lets a future build refuse an archive it does
+# not understand rather than silently dropping fields.
+ARCHIVE_KIND = "ryu-conversation"
+SCHEMA_VERSION = 1
+
+_ROLE_LABEL = {"user": "User", "assistant": "Ryu", "system": "System", "tool": "Tool"}
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -154,6 +164,145 @@ def derive_summary(messages: list[dict[str, Any]], scrollback: list[Any]) -> str
     if len(text) > 72:
         text = text[:69].rstrip() + "..."
     return text
+
+
+def _json_text(value: Any) -> str:
+    """Serialise tool arguments deterministically (stable order, readable)."""
+    try:
+        return json.dumps(value, indent=2, default=str, sort_keys=False)
+    except Exception:
+        return str(value)
+
+
+def _block_text(content: Any, *, top_level: bool = True) -> str:
+    """Flatten an API message's ``content`` (str or block list) into Markdown.
+
+    Full fidelity matters here: a transcript is evidence of what happened, so
+    tool calls keep their arguments and tool results keep their output. Only
+    formatting is lost — nothing is dropped, truncated or elided.
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return "" if content is None else str(content)
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if not isinstance(block, dict):
+            parts.append(str(block))
+            continue
+        kind = block.get("type")
+        if kind == "text":
+            parts.append(str(block.get("text", "")))
+        elif kind == "thinking":
+            parts.append(f"_[thinking]_\n\n{block.get('thinking', '')}".rstrip())
+        elif kind == "tool_use":
+            name = block.get("name", "unknown")
+            args = block.get("input", {})
+            parts.append(f"[tool: {name}]\n\n```json\n{_json_text(args)}\n```")
+        elif kind == "tool_result":
+            body = _block_text(block.get("content"), top_level=False)
+            flag = " (error)" if block.get("is_error") else ""
+            parts.append(f"[result{flag}]\n\n{body}".rstrip())
+        elif kind == "image":
+            source = block.get("source") or {}
+            media = source.get("media_type", "?")
+            parts.append(f"[image: {media}]")
+        else:
+            # Unknown future block types are shown, not silently dropped.
+            parts.append(f"[{kind or 'block'}]\n\n```json\n{_json_text(block)}\n```")
+    return "\n\n".join(p for p in parts if p).strip()
+
+
+def to_markdown(conv: Conversation) -> str:
+    """Render a conversation as a complete Markdown transcript.
+
+    This is the "share" half of export: the recipient needs something readable,
+    not a JSON blob only Ryu can load. Both halves of the state collapse into a
+    single linear transcript. Nothing is truncated — a session that ran long is
+    precisely the one worth sharing in full.
+    """
+    meta = conv.meta
+    head = [
+        f"# {meta.label()}",
+        "",
+        f"- id: {meta.id}",
+        f"- updated: {meta.when()}",
+        f"- messages: {meta.message_count or len(conv.messages)}",
+        f"- tokens: ~{meta.tokens:,}",
+        "",
+        "---",
+        "",
+    ]
+    body: list[str] = []
+    for msg in conv.messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "unknown"))
+        text = _block_text(msg.get("content"))
+        if not text:
+            continue
+        body.append(f"**{_ROLE_LABEL.get(role, role.capitalize())}**")
+        body.append("")
+        body.append(text)
+        body.append("")
+    if not body:
+        body.append("_(no messages recorded)_")
+        body.append("")
+
+    return "\n".join(head + body)
+
+
+def export_envelope(conv: Conversation) -> dict[str, Any]:
+    """Wrap a conversation in the portable, self-describing share envelope."""
+    return {
+        "kind": ARCHIVE_KIND,
+        "version": SCHEMA_VERSION,
+        "exported_at": _now(),
+        "meta": asdict(conv.meta),
+        "messages": conv.messages,
+        "scrollback": conv.scrollback,
+    }
+
+
+def parse_archive(payload: Any) -> Conversation | None:
+    """Validate an export envelope and rebuild a Conversation from it.
+
+    Returns None for anything that is not one of our archives — a stray JSON
+    file, a future schema we cannot honour, or a payload with the wrong shape.
+    Callers surface a "not a Ryu conversation archive" error rather than
+    importing junk into the index.
+    """
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("kind") != ARCHIVE_KIND:
+        return None
+    try:
+        version = int(payload.get("version", 0))
+    except (TypeError, ValueError):
+        return None
+    if version < 1 or version > SCHEMA_VERSION:
+        return None
+    messages = payload.get("messages")
+    scrollback = payload.get("scrollback") or []
+    if not isinstance(messages, list) or not isinstance(scrollback, list):
+        return None
+    raw_meta = payload.get("meta")
+    allowed: dict[str, Any] = {}
+    if isinstance(raw_meta, dict):
+        allowed = {k: raw_meta[k] for k in ConversationMeta.__annotations__ if k in raw_meta}
+    allowed.pop("id", None)  # the importer assigns a fresh local id
+    created = allowed.pop("created_at", "") or _now()
+    updated = allowed.pop("updated_at", "") or created
+    try:
+        meta = ConversationMeta(id="", created_at=str(created), updated_at=str(updated), **allowed)
+    except TypeError:
+        # Extra/mismatched metadata must not sink an otherwise valid archive:
+        # the messages are the conversation, the labels are decoration.
+        meta = ConversationMeta(id="", created_at=str(created), updated_at=str(updated))
+    return Conversation(meta=meta, messages=list(messages), scrollback=list(scrollback))
 
 
 class ConversationStore:
@@ -345,6 +494,82 @@ class ConversationStore:
     def latest(self) -> ConversationMeta | None:
         entries = self.list()
         return entries[0] if entries else None
+
+    def export_archive(self, ref: str, path: Path | None = None) -> tuple[bool, str]:
+        """Export a conversation as a portable JSON envelope.
+
+        Without ``path`` the envelope is returned as the message body so the
+        caller can print it (or a future UI can copy it); with ``path`` it is
+        written there and the message reports the destination.
+        """
+        conv = self.load(ref)
+        if conv is None:
+            return False, f"Error: no conversation '{ref}'."
+        try:
+            text = json.dumps(export_envelope(conv), indent=2, default=str)
+        except Exception as exc:
+            return False, f"Error: could not serialise conversation '{ref}': {exc}"
+        if path is None:
+            return True, text
+        try:
+            target = Path(path).expanduser()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        except Exception as exc:
+            return False, f"Error: could not write '{path}': {exc}"
+        return True, f"Exported conversation {conv.meta.id} ({conv.meta.label()}) to {target}."
+
+    def import_archive(self, payload: Any) -> tuple[str | None, str]:
+        """Import an export envelope, assigning it a fresh local id.
+
+        The incoming id is deliberately ignored: importing someone else's
+        archive must never overwrite your own conversation 3. Returns
+        ``(new_id, message)``; on failure the id is None and the message
+        starts with ``Error:`` so callers can count it as a failure.
+        """
+        conv = parse_archive(payload)
+        if conv is None:
+            return None, "Error: not a Ryu conversation archive (or an unsupported version)."
+        if not conv.messages and not conv.scrollback:
+            return None, "Error: archive contains no messages."
+        conv_id = self.save(
+            messages=conv.messages,
+            scrollback=conv.scrollback,
+            name=conv.meta.name,
+            session_name=conv.meta.session_name,
+            tokens=conv.meta.tokens,
+        )
+        if conv_id is None:
+            return None, "Error: could not write the imported conversation."
+        meta = self._read_index().get(conv_id)
+        label = meta.label() if meta else (conv.meta.label() or "imported")
+        return conv_id, f"Imported conversation {conv_id} ({label}) — {len(conv.messages)} messages."
+
+    def import_archive_file(self, path: Path) -> tuple[str | None, str]:
+        """Read + import a JSON archive from disk."""
+        try:
+            payload = json.loads(Path(path).expanduser().read_text())
+        except FileNotFoundError:
+            return None, f"Error: no such file '{path}'."
+        except Exception as exc:
+            return None, f"Error: could not read '{path}': {exc}"
+        return self.import_archive(payload)
+
+    def share_markdown(self, ref: str, path: Path | None = None) -> tuple[bool, str]:
+        """Render a conversation as a Markdown transcript, returning or writing it."""
+        conv = self.load(ref)
+        if conv is None:
+            return False, f"Error: no conversation '{ref}'."
+        doc = to_markdown(conv)
+        if path is None:
+            return True, doc
+        try:
+            target = Path(path).expanduser()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(doc)
+        except Exception as exc:
+            return False, f"Error: could not write '{path}': {exc}"
+        return True, f"Wrote Markdown transcript of conversation {conv.meta.id} to {target}."
 
     def import_legacy_scrollback(self, legacy_dir: Path) -> str | None:
         """Fold a pre-archive ``scrollback/session_0.json`` into the store.

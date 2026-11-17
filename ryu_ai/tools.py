@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
 from .redact import redact, redact_obj
@@ -197,6 +199,7 @@ class ToolExecutor:
             "memory_get": self._exec_memory_get,
             "update_metadata": self._exec_update_metadata,
             "checkpoint": self._exec_checkpoint,
+            "image_generate": self._exec_image_generate,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
             "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
             "agent_run_template": lambda inp: self._exec_agent_tool("agent_run_template", inp),
@@ -361,6 +364,12 @@ class ToolExecutor:
             "memory_list": lambda i: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
             "memory_get": lambda i: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
             "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
+            "image_generate": lambda i: (
+                f"image_generate: {_trunc(i.get('prompt', ''), 60)}"
+                f" [{i.get('provider') or 'auto'}"
+                + (f", {i['count']}x" if i.get("count") else "")
+                + "]"
+            ),
             "agent_create": lambda i: f"agent_create: {_trunc(i.get('name', ''), 40)}",
             "agent_dispatch": lambda i: (
                 f"agent_dispatch: {len(i.get('dispatches', []))} task(s) → {', '.join(d.get('agent_id', '?') for d in i.get('dispatches', [])[:5])}"
@@ -3143,6 +3152,87 @@ class ToolExecutor:
             confidence=inp.get("confidence"),
             source="agent",
         )
+
+    def _exec_image_generate(self, inp: dict) -> str:
+        """Generate image(s) through Venice/Google/OpenRouter and write them.
+
+        The provider decision, payload shapes, and decoding live in
+        :mod:`ryu_ai.images`; this method owns only the tool contract — a
+        prompt in, file paths out, and ``Error:`` on anything else so the loop
+        counts the failure (``core`` counts results starting with ``Error``).
+        """
+        from . import images as _images
+
+        prompt = str(inp.get("prompt") or "").strip()
+        if not prompt:
+            return "Error: 'prompt' is required — describe the image to generate."
+
+        raw_count = inp.get("count", 1)
+        try:
+            count = int(raw_count) if raw_count not in (None, "") else 1
+        except (TypeError, ValueError):
+            return f"Error: 'count' must be an integer, got {raw_count!r}."
+
+        seed = inp.get("seed")
+        if seed not in (None, ""):
+            try:
+                seed = int(seed)
+            except (TypeError, ValueError):
+                return f"Error: 'seed' must be an integer, got {seed!r}."
+        else:
+            seed = None
+
+        timeout = inp.get("timeout")
+        if timeout in (None, ""):
+            timeout = _images.DEFAULT_TIMEOUT
+        else:
+            try:
+                timeout = float(timeout)
+            except (TypeError, ValueError):
+                return f"Error: 'timeout' must be a number of seconds, got {timeout!r}."
+            if timeout <= 0:
+                timeout = _images.DEFAULT_TIMEOUT
+
+        try:
+            result = _images.generate(
+                prompt,
+                config=self.config,
+                provider=str(inp.get("provider") or "auto"),
+                model=str(inp.get("model") or ""),
+                size=str(inp.get("size") or ""),
+                count=count,
+                negative_prompt=str(inp.get("negative_prompt") or ""),
+                seed=seed,
+                timeout=timeout,
+            )
+        except _images.ImageError as e:
+            return f"Error: {e}"
+        except httpx.HTTPError as e:
+            return f"Error: image request to the provider failed: {e}"
+
+        try:
+            written = _images.save(
+                result, path=str(inp.get("path") or ""), prompt=prompt, config=self.config
+            )
+        except OSError as e:
+            return f"Error: generated {len(result.images)} image(s) but could not write them: {e}"
+
+        n = len(written)
+        lines = [f"Generated {n} image{'s' if n != 1 else ''} via {result.provider} ({result.model})."]
+        for p in written:
+            try:
+                size_kb = p.stat().st_size / 1024
+                lines.append(f"  {p}  ({size_kb:.0f} KB)")
+            except OSError:
+                lines.append(f"  {p}")
+        detail = f"{result.width}x{result.height}"
+        if result.cost is not None:
+            detail += f", ${result.cost:.4f}"
+        detail += f", {result.elapsed:.1f}s"
+        lines.append(f"  {detail}")
+        if result.text:
+            lines.append(f"  Model said: {self.truncate_output(result.text, 300)}")
+        return "\n".join(lines)
 
     def _exec_checkpoint(self, inp: dict) -> str:
         import json as _json

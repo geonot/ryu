@@ -19,7 +19,7 @@ another toward a goal.
 ## Features
 
 - **Tool-use agent loop** — the model calls structured tools and observes their
-  results. 48 built-in tools:
+  results. 54 built-in tools:
 
   | Group | Tools |
   | --- | --- |
@@ -28,6 +28,7 @@ another toward a goal.
   | Shell & project | `bash`, `build`, `run`, `test` |
   | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
   | Memory & checkpoints | `memory`, `memory_list`, `memory_get`, `checkpoint` |
+  | Images | `image_generate` |
   | Context management | `context_status`, `context_evict`, `evict_file`, `compact`, `clear_context`, `effort` |
   | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_collect`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
   | Background drive units | `drive_start`, `drive_status`, `drive_close` |
@@ -298,6 +299,8 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `sandbox_write_roots`     | `[]`            | Extra directories writable in jail mode                   |
 | `sandbox_network`         | `true`          | Allow network in jail/docker sandbox                      |
 | `sandbox_docker_image`    | `python:3.12-slim` | Image used by `sandbox_mode: docker`                   |
+| `image_provider`          | —               | Default vendor for `image_generate`: `venice` \| `google` \| `openrouter`. Empty = infer (model id → session backend → whichever key exists) |
+| `image_model`             | —               | Default image model per provider; empty uses `venice-sd35` / `gemini-2.5-flash-image` |
 | `project_name`            | —               | Name of the current project                               |
 | `project_type`            | —               | Project type preset, e.g. `python`, `rust`, `node`, `go`, … |
 | `build_command` / `run_command` / `test_command` | — | Commands used by the `build` / `run` / `test` tools |
@@ -441,8 +444,8 @@ Guarantees worth knowing:
 
 ### Tool sets
 
-Ryu ships 49 tools. All of them ride in the system prompt on every turn —
-**7,570 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
+Ryu ships 54 tools. All of them ride in the system prompt on every turn —
+**10,565 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
 each is a branch the model can take. That is right for a frontier model driving
 a self-modifying harness and wrong for a small local model that starts
 inventing tool names once the menu passes ~20 entries.
@@ -452,16 +455,16 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     7 |  −87% | Shell + file/multifile reads + writes — the minimum     |
-| `min`          |     9 |  −83% | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    18 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    30 |  −42% | `min` + build/run/test/lint, tasks, memory, context ctl |
-| `standard`     |    36 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    39 |  −27% | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    42 |  −21% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    50 |   −6% | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    17 |  −67% | Inspection only; derived from permission capabilities   |
-| `max`          |    53 |     — | The raw registry, including plugins (**the default**)    |
+| `base`         |     7 |  −85% | Shell + file/multifile reads + writes — the minimum     |
+| `min`          |     9 |  −81% | Small/local/free models; edit, read, search, shell, save |
+| `kit`          |    18 |  −64% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    31 |  −36% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
+| `standard`     |    37 |  −30% | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    39 |  −32% | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    43 |  −15% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    51 |   −5% | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    17 |  −76% | Inspection only; derived from permission capabilities   |
+| `max`          |    54 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -482,7 +485,7 @@ Two boundaries are load-bearing:
 Sizes and savings are **measured at display time** (`/toolset list`), not
 hardcoded — an earlier revision documented `readonly` as 16 tools while the code
 said 15, so the numbers now come from the live registry. Counts above are
-against the full 48-tool registry; a running session may show one fewer, since
+against the full 54-tool registry; a running session may show one fewer, since
 non-interactive runs strip `get_user_input`.
 
 Membership in `min` is selected by **session breadth** — the share of sessions
@@ -508,10 +511,10 @@ surface is a function of exactly that — so packages carry a `tool_set`:
 ```
 
 The frontier packages (`fable`, `opus`, `claude-code`) pin nothing and keep the
-full surface. The reasoning is cost asymmetry: on a cached backend the 48-tool
+full surface. The reasoning is cost asymmetry: on a cached backend the 54-tool
 block sits in the cached prefix and is nearly free, so breadth is worth it. The
 free/local/cheap providers mostly ignore `cache_control`, so the same block is
-billed *every turn* — and a 48-way choice measurably degrades a smaller model's
+billed *every turn* — and a 54-way choice measurably degrades a smaller model's
 tool selection. Pairing the two makes that automatic instead of expert
 knowledge. Override any time with `/toolset <name>`.
 
@@ -530,6 +533,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+tasks`     | 10 | Task tracking and planning |
 | `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
 | `+knowledge` |  5 | `memory`, `memory_list`, `memory_get`, `update_metadata`, `checkpoint` |
+| `+media`     |  1 | `image_generate` — paid outbound requests, saved to disk |
 | `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |

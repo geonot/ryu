@@ -266,6 +266,18 @@ class Config:
     google_api_key: str = ""
     openai_api_key: str = ""
     venice_api_key: str = ""
+    #: Default vendor for the ``image_generate`` tool: venice | google |
+    #: openrouter. Empty means "infer" — model id first, then the session
+    #: backend, then whichever image key is present. Naming a vendor that has
+    #: no key is an error at call time, never a silent fallback: switching
+    #: vendors quietly would bill an account the user did not choose.
+    image_provider: str = ""
+    #: Default image model for the resolved provider. Empty uses that
+    #: provider's default (venice-sd35, gemini-2.5-flash-image). Model ids are
+    #: provider-specific and partially unknown to us — Venice alone exposes ~50
+    #: — so this is free-form rather than validated against a table that would
+    #: go stale.
+    image_model: str = ""
     compat_api_keys: dict[str, str] = field(default_factory=dict)
     reasoning_effort: str = ""
     thinking_budget_tokens: int = 0

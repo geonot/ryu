@@ -82,8 +82,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T05:39:49+00:00",
-      "ts_accessed": "2026-11-10T07:10:18+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-17T12:04:27+00:00",
+      "access_count": 2
     },
     "ryu-toolstats-instrument-v362-365": {
       "key": "ryu-toolstats-instrument-v362-365",
@@ -114,8 +114,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T07:27:53+00:00",
-      "ts_accessed": "2026-11-10T07:27:53+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-17T12:04:27+00:00",
+      "access_count": 1
     },
     "ryu-background-jobs-v373": {
       "key": "ryu-background-jobs-v373",
@@ -288,6 +288,47 @@
       "pinned": false,
       "ts_created": "2026-11-12T11:30:29+00:00",
       "ts_accessed": "2026-11-12T11:30:29+00:00",
+      "access_count": 0
+    },
+    "ryu-image-generate-tool": {
+      "key": "ryu-image-generate-tool",
+      "summary": "image_generate tool (Venice/Google/OpenRouter): provider resolution, 3 payload shapes, base64/ratio pitfalls, +media group",
+      "data": "SHIPPED: `image_generate` tool + `ryu_ai/images.py` (registry now 54 tools, schema 10,565 tok).\n\nARCHITECTURE \u2014 one tool, three payload builders, NOT three tools. The model should not have to know which key exists, and all three providers end in the same artifact (a file path). Vendor differences are mechanical:\n- venice: POST /image/generate \u2192 JSON `images` = list of base64. Native width/height, `variants` (count in ONE request), negative_prompt, seed.\n- google: `{base}/models/{model}:generateContent`, `generationConfig.responseModalities=[TEXT,IMAGE]`, bytes in `parts[].inlineData.data`+mimeType. Sizing is `imageConfig.aspectRatio`, NOT pixels \u2014 `google_aspect_ratio()` snaps WxH to the nearest of 1:1,3:2,2:3,3:4,4:3,9:16,16:9,21:9. Older models 400 on imageConfig \u2192 retry once without it.\n- openrouter: chat/completions + `modalities:[\"image\",\"text\"]`; bytes are a data URI in `message.images[].image_url.url`; cost in `usage.cost`. Called once PER image (no variants equiv).\n\nPROVIDER RESOLUTION (images.resolve_provider), precedence each step load-bearing:\nexplicit provider (errors if no key \u2014 silent fallback would bill the wrong account) \u2192 model id (\"vendor/model\"\u2192openrouter, \"gemini*\"\u2192google) \u2192 config `image_provider` \u2192 session backend if it is an image provider \u2192 first provider with a key.\n\nNEW CONFIG: `image_provider`, `image_model` (both \"\"). Key lookup: `<provider>_api_key`, then for venice the `compat_api_keys` map, then env (VENICE_API_KEY / GOOGLE_API_KEY|GEMINI_API_KEY / OPENROUTER_API_KEY). Venice was routinely configured via compat_api_keys, so reading only venice_api_key told users with a working key that they had none.\n\nPITFALLS FOUND BY TESTS:\n1. base64.urlsafe payload silently decoded to b'' by stdlib b64decode (validate=False DROPS '-'/'_' rather than raising) \u2014 so \"try, then fall back\" returns SHORT GARBAGE, not an exception. Must CHOOSE the alphabet by inspecting the payload, not by trial.\n2. Exact-filename multi-image save must keep `hero.png` for image #1 and number only the extras (#2 \u2192 hero-2.png). Numbering from 1 produced hero-1.png.\n3. save() takes no `path` \u2014 path is a TOOL argument, handled in `_exec_image_generate`, not in images.generate().\n4. Results must keep the `Error:` prefix (core counts failures by startswith(\"Error\")).\n\nWIRING: handler in _build_handler_registry, formatter in format_tool_call, capability `exec` (paid outbound API call \u2014 gate it like bash; the operator cares about the bill), sandbox.write_paths_of honours `path`, new `+media` group, added to coding/standard/meta/complete (not min/kit/base \u2014 keeps the ladder strict), guidance rule in project_init._RULES, README counts re-synced (tests pin README \u2194 code).\n\nVERIFICATION: 32 tests in tests/test_image_generate.py (all HTTP through the `images._http_post` seam), full suite green, ruff clean. LIVE Venice end-to-end through the real ToolExecutor: 1024x1024 PNG, 1.5 MB, 7.3s, written to <data_root>/images/. OpenRouter live returns 402 \"requires at least $1.00 in balance for image or video output\" on this account (mapped to a clear error). Google path NOT exercised live \u2014 no key in this environment; its builders are covered by mocks only.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tools",
+        "images",
+        "venice",
+        "google",
+        "openrouter",
+        "toolsets"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-17T12:18:07+00:00",
+      "ts_accessed": "2026-11-17T12:18:07+00:00",
+      "access_count": 0
+    },
+    "ryu-conversation-export-import-share": {
+      "key": "ryu-conversation-export-import-share",
+      "summary": "How /conversations export/import/share works: envelope format, fresh-id-on-import invariant, FULL-FIDELITY markdown (no truncation, keeps tool args + results),\u2026",
+      "data": "FEATURE (2026-11-17): conversation export / import / share.\n\nFormat (ryu_ai/conversations.py):\n- ARCHIVE_KIND = \"ryu-conversation\", SCHEMA_VERSION = 1. Envelope = {kind, version, exported_at, meta, messages, scrollback}.\n- parse_archive(payload) is the ONLY validation gate: rejects non-dict, wrong kind, version outside [1, SCHEMA_VERSION], non-list messages/scrollback. Returns None on rejection so callers produce \"Error: not a Ryu conversation archive\".\n- Import deliberately DROPS the incoming meta.id and allocates a fresh local id via save(). Key invariant: importing someone else's archive can never overwrite your conversation 3. Two stores both starting at id 1 is the normal case, not an edge case.\n- parse_archive rebuilds meta with a try/except TypeError fallback so unknown/extra meta fields from a newer build degrade to bare meta instead of sinking the messages.\n- Import is additive (not idempotent): importing the same file twice yields two entries.\n- Empty archive (valid shape, no messages AND no scrollback) is rejected \u2014 matches save() refusing to archive blank conversations.\n\nStore methods returning (bool|id, str): export_archive(ref, path=None), import_archive(payload), import_archive_file(path), share_markdown(ref, path=None). Path=None means \"return the content as the message\". Errors always start with \"Error:\".\n\nto_markdown() \u2014 FULL FIDELITY, NO TRUNCATION (user directive 2026-11-17; the earlier MAX_SHARE_CHARS 20000 / MAX_MESSAGE_CHARS 4000 caps were REMOVED \u2014 do not reintroduce). Layout: \"# label\" header + bullet meta + --- + per-message \"**User**\" / \"**Ryu**\". _block_text flattens str-or-block-list content and renders, separated by blank lines:\n- text -> as-is\n- thinking -> \"_[thinking]_\" + body\n- tool_use -> \"[tool: name]\" + ```json fenced args (json.dumps indent=2, default=str)\n- tool_result -> \"[result]\" or \"[result (error)]\" when is_error, + recursively flattened content\n- image -> \"[image: media_type]\"\n- unknown future block type -> \"[kind]\" + fenced JSON dump (never silently dropped)\nA transcript is evidence: tool args and outputs are the point, not noise.\n\nCLI (core._cmd_conversation): export|dump, import|file, share|md|markdown. Registered in commands.py Sub entries with aliases; tests in tests/test_conversation_share.py (29 tests) cover round-trip, id collision, malformed payloads, no-truncation of 50k chars, tool args + results retained, thinking/unknown blocks, and the command surface via a _FakeRyu that borrows Ryu._cmd_conversation.\n\nFull suite: 1399 passed. Lint clean.",
+      "kind": "decision",
+      "tags": [
+        "conversations",
+        "export",
+        "import",
+        "share",
+        "archive",
+        "markdown"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-17T13:26:37+00:00",
+      "ts_accessed": "2026-11-17T13:33:10+00:00",
       "access_count": 0
     }
   }

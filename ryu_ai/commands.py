@@ -102,7 +102,7 @@ COMMANDS: list[Command] = [
         group="session",
         summary="Browse and restore saved conversations",
         handler="_cmd_conversation",
-        usage="[list | restore <id> | save [name] | rename <id> <name> | delete <id>]",
+        usage="[list | restore <id> | save [name] | rename <id> <name> | delete <id> | export <id> [path] | import <path> | share <id> [path]]",
         aliases=("conversation", "conv", "convo", "history"),
         subs=(
             Sub("list", "Show saved conversations with date + summary", aliases=("ls",)),
@@ -110,6 +110,9 @@ COMMANDS: list[Command] = [
             Sub("save", "Archive the current conversation", "save [name]", ("new",)),
             Sub("rename", "Name a conversation", "rename <id> <name>", ("mv",)),
             Sub("delete", "Delete a conversation", "delete <id>", ("rm", "del")),
+            Sub("export", "Write a conversation to a portable JSON file", "export <id> [path]", ("dump",)),
+            Sub("import", "Load a conversation from an exported JSON file", "import <path>", ("file",)),
+            Sub("share", "Write a readable Markdown transcript", "share <id> [path]", ("md", "markdown")),
         ),
         detail=(
             "Ryu starts every run with a FRESH conversation — prior history is\n"
@@ -120,7 +123,15 @@ COMMANDS: list[Command] = [
             "  /conversations save api  archive the current one under a name\n\n"
             "Restoring brings back BOTH the model's message history and the\n"
             "visible transcript, and archives the current conversation first so\n"
-            "nothing is lost. In the TUI, alt+c opens the conversation picker."
+            "nothing is lost. In the TUI, alt+c opens the conversation picker.\n\n"
+            "Sharing and moving between machines:\n"
+            "  /conversations export 3 backup.json   portable archive (JSON)\n"
+            "  /conversations import backup.json     add it here under a new id\n"
+            "  /conversations share 3 notes.md       readable Markdown transcript\n\n"
+            "Omitting the path prints the content instead of writing a file.\n"
+            "Importing never overwrites an existing conversation — the archive\n"
+            "gets a fresh local id, so another machine's ids cannot clash with\n"
+            "yours."
         ),
     ),
     Command(

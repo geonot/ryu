@@ -976,6 +976,54 @@
     }
   },
   {
+    "name": "image_generate",
+    "description": "Generate images from a text prompt and save them to disk. Routes to Venice, Google Gemini, or OpenRouter — pick one with `provider`, or let `auto` choose by model id, then config `image_provider`, then the session backend, then whichever key exists. Returns the file paths. Use this instead of scripting an API call through bash: it handles each vendor's differing wire format (Venice returns base64 JSON, Gemini returns inline data parts, OpenRouter returns a data URI in the message), decodes it, and writes real image files. Costs real credit per image — check pricing before generating batches.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "What to draw. Be specific about subject, style, lighting, and composition — image models reward concrete nouns and penalise abstract instructions."
+        },
+        "provider": {
+          "type": "string",
+          "description": "auto (default) | venice | google | openrouter. `auto` infers from the model id (a 'vendor/model' id means OpenRouter, a 'gemini-*' id means Google) before falling back to config. Naming a provider that has no key is an error, not a silent fallback — a silent switch would bill the wrong account."
+        },
+        "model": {
+          "type": "string",
+          "description": "Model id for the chosen provider. Defaults: venice-sd35, gemini-2.5-flash-image, google/gemini-2.5-flash-image. Venice offers ~50 (nano-banana-pro, flux-2-pro, seedream-v5-pro, qwen-image-3-pro, ideogram-v4-5, recraft-v4-pro, …)."
+        },
+        "size": {
+          "type": "string",
+          "description": "square | portrait | landscape | tall | wide, or explicit 'WxH' (e.g. '1216x832'). Default square (1024x1024). Gemini gets the nearest aspect ratio; Venice gets exact pixels."
+        },
+        "count": {
+          "type": "integer",
+          "description": "How many images, 1-4. Default 1. On Venice this is `variants` in one request; Gemini and OpenRouter are called once per image, so cost scales linearly."
+        },
+        "negative_prompt": {
+          "type": "string",
+          "description": "What to avoid (Venice only; ignored by the other two, which take no negative prompt)."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Seed for reproducible output (Venice only). Reuse a seed with the same prompt to iterate on one composition."
+        },
+        "path": {
+          "type": "string",
+          "description": "Where to write. Omit for <data_root>/images/<timestamp>-<prompt-slug>.png. A value with a file suffix is taken as an exact filename (single image only); anything else is a directory."
+        },
+        "timeout": {
+          "type": "number",
+          "description": "Per-request timeout in seconds. Default 300 — image generation is far slower than a chat completion."
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  {
     "name": "agent_create",
     "description": "Create a subagent with custom system instructions, OR instantiate a named template (see agent_templates). Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true for a LEADER-TIER coordinator: broad toolset (task management, memory, observability, and delegation below the depth cap), meant to plan+synthesize rather than do grunt work. With template, name/system_prompt/leader are seeded from the template and any explicit field overrides it. Pass task to create AND dispatch in one call — the agent runs the task immediately and its report is returned, so there is no window where an agent exists but was never assigned work. Returns the new agent's ID (plus its report when task is given).",
     "input_schema": {
