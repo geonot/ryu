@@ -976,7 +976,6 @@ class AgentOrchestrator:
 
     def _loop(self, sub: SubAgent) -> str:
         tools = self._tools_for(sub)
-        system = self._system_for(sub)
         last_text = ""
         if sub.model or sub.backend:
             try:
@@ -989,6 +988,15 @@ class AgentOrchestrator:
         else:
             send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
         for _ in range(self.max_iterations):
+            # Rebuilt per iteration, not hoisted: the tail carries the advisory
+            # digest, which is how peer activity and "report ready" notices
+            # reach the agent. Computing it once before the loop meant a
+            # coordinator that background-dispatched still never learned its
+            # own workers had finished — the leader refreshes every turn, so
+            # only subagents were blind. The digest is length-capped, so the
+            # cost is a few hundred tokens, and the stable prefix above it is
+            # unchanged either way.
+            system = self._system_for(sub)
             resp = send(sub.messages, system=system, tools_override=tools)
             self._record_cost(resp)
             content = resp.get("content", [])

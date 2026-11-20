@@ -120,6 +120,43 @@ def tool_guidance(tool_names: set[str] | list[str]) -> str:
     return "\n".join(lines).rstrip()
 
 
+_TOOL_REF_RE = re.compile(r"`([a-z][a-z0-9_]*)`")
+
+
+def filter_prompt_for_tools(prompt: str, active: set[str] | list[str], known: set[str] | None = None) -> str:
+    """Drop instruction bullets that name only tools the model cannot see.
+
+    The stock and planner templates are hand-written, so they drift from the
+    registry: measured against the live sets, the stock prompt still told a
+    ``coding`` model to delegate with ``agent_create``/``agent_dispatch`` and to
+    use ``update_metadata``, and a ``kit`` model was named 16 tools it did not
+    have. An instruction naming an absent tool is worse than no instruction: it
+    spends a turn discovering the tool is missing.
+
+    Only *bullets* are candidates, and a bullet survives when it references at
+    least one tool that IS active. Lines naming no known tool (principles,
+    prose) are always kept -- the filter must never delete guidance it does not
+    understand.
+
+    ``known`` is the full registry, used to tell a tool reference from a bare
+    backticked word (e.g. ``\u0060job\u0060`` the tool vs a directory name). It defaults to
+    ``active``, which is safe but cannot recognise a tool the set omits.
+    """
+    active_names = {n for n in active if n}
+    known_names = {n for n in (known or active_names) if n}
+    if not known_names:
+        return prompt
+
+    kept: list[str] = []
+    for line in prompt.splitlines(keepends=True):
+        if line.lstrip().startswith("- "):
+            refs = {t for t in _TOOL_REF_RE.findall(line) if t in known_names}
+            if refs and not (refs & active_names):
+                continue
+        kept.append(line)
+    return "".join(kept)
+
+
 def strip_legacy_tools_section(prompt: str) -> str:
     """Drop the old static '## Available Tools' list baked into custom prompts."""
     idx = prompt.find(LEGACY_TOOLS_MARKER)

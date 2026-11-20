@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import re
+import threading
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -207,6 +208,13 @@ class MemoryStore:
         self._entries: dict[str, MemoryEntry] = {}
         self._index: dict[str, dict[str, int]] = {}
         self._index_dirty = True
+        #: Guards the read-modify-write in ``_touch`` and the whole-file rewrite
+        #: in ``_flush``. Both are reachable concurrently: ``memory_get`` and
+        #: ``memory_list`` are in ``ToolExecutor.PARALLEL_SAFE``, so a turn that
+        #: batches two ``memory_get`` calls runs them on two threads. Without
+        #: this, two ``access_count += 1`` increments could collapse into one
+        #: and two interleaved ``write_text`` calls could truncate the store.
+        self._lock = threading.RLock()
         self._load()
 
     # ── persistence ────────────────────────────────────────────────────
@@ -233,15 +241,21 @@ class MemoryStore:
             self._flush()
 
     def _flush(self) -> None:
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "version": 3,
-                "entries": {k: e.to_dict() for k, e in self._entries.items()},
-            }
-            self._path.write_text(json.dumps(payload, indent=2))
-        except OSError:
-            log.debug("Failed to persist memory store", exc_info=True)
+        with self._lock:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "version": 3,
+                    "entries": {k: e.to_dict() for k, e in self._entries.items()},
+                }
+                # Write-then-rename: a crash or a concurrent reader must never
+                # observe a half-written memory.json. ``write_text`` truncates
+                # first, so a failure mid-write used to destroy the store.
+                tmp = self._path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(payload, indent=2))
+                tmp.replace(self._path)
+            except OSError:
+                log.debug("Failed to persist memory store", exc_info=True)
 
     # ── ranking ────────────────────────────────────────────────────────
     def _rebuild_index(self) -> None:
@@ -289,13 +303,14 @@ class MemoryStore:
         return score
 
     def _touch(self, entries: Iterable[MemoryEntry]) -> None:
-        touched = False
-        for e in entries:
-            e.access_count += 1
-            e.ts_accessed = _now_iso()
-            touched = True
-        if touched:
-            self._flush()
+        with self._lock:
+            touched = False
+            for e in entries:
+                e.access_count += 1
+                e.ts_accessed = _now_iso()
+                touched = True
+            if touched:
+                self._flush()
 
     # ── writes ─────────────────────────────────────────────────────────
     def set(

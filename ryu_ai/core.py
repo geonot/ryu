@@ -3170,7 +3170,18 @@ class Ryu:
         Single entry point for the stable/volatile split. Backends no longer
         receive Anthropic-shaped blocks unless they are the Anthropic codec --
         they receive this and place it themselves.
+
+        Within one round-trip this is built ONCE and reused by both consumers
+        (``_build_system_blocks`` for the cached prefix and
+        ``messages_with_status`` for the volatile tail). Building it twice was
+        not merely wasteful: ``_build_system_parts`` re-reads
+        ``.ryu/metadata.json`` from disk, re-counts live context tokens, and
+        re-renders the advisory digest, so the two halves of one request could
+        disagree about the same moment in time.
         """
+        cached = getattr(self, "_ir_cache", None)
+        if cached is not None:
+            return cached
         return SystemPrompt.coerce(self._build_system_parts())
 
     def _build_system_prompt(self) -> str:
@@ -3219,6 +3230,23 @@ class Ryu:
         else:
             base_system = self.config.system_prompt_template or ""
             self.system_mode = "code"
+
+        if self.system_mode in ("code", "plan"):
+            # The stock and planner templates are hand-written against the full
+            # registry, so they name tools the active set may not contain (a
+            # ``coding`` model was still told to delegate with agent_create).
+            # The custom-prompt branch already re-attaches guidance generated
+            # from the live set; do the mirror-image thing here and drop the
+            # bullets that cannot be obeyed. User-authored custom prompts are
+            # deliberately left alone -- filtering prose someone wrote by hand
+            # would be presumptuous.
+            from .project_init import filter_prompt_for_tools
+
+            active_names = {t.get("name") for t in (self.config.tools or []) if t.get("name")}
+            known_names = {
+                t.get("name") for t in (getattr(self.config, "all_tools", None) or []) if t.get("name")
+            }
+            base_system = filter_prompt_for_tools(base_system, active_names, known_names or active_names)
 
         base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
         base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
@@ -3297,7 +3325,7 @@ class Ryu:
         Backends that understand structured ``system`` apply the marker;
         others flatten (see ``Backend._system_to_text``).
         """
-        stable, _volatile = self._system_prompt_ir().as_tuple()
+        stable = self._system_prompt_ir().stable
         return [
             {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
         ]
@@ -3316,7 +3344,7 @@ class Ryu:
         if not self.messages:
             return self.messages
         try:
-            _stable, volatile = self._system_prompt_ir().as_tuple()
+            volatile = self._system_prompt_ir().volatile
         except Exception:
             log.debug("status tail unavailable; sending without it", exc_info=True)
             return self.messages
@@ -3413,6 +3441,9 @@ class Ryu:
             """
             label = "API error while continuing after tool results" if after_tools else "API error"
             try:
+                # Built once here; both the cached prefix and the volatile tail
+                # read this same snapshot (see _system_prompt_ir).
+                self._ir_cache = self._system_prompt_ir()
                 augmented_system = self._build_system_blocks()
                 _t0 = time.monotonic()
                 resp = self._send_message(
@@ -3427,6 +3458,8 @@ class Ryu:
                 _emit(f"{label}: {e}")
                 result.error = str(e)
                 return None
+            finally:
+                self._ir_cache = None
 
         def _drop_partial_tool_uses(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
             """Remove tool_use blocks from a reply the provider cut short.

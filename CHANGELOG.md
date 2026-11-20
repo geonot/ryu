@@ -1,4 +1,38 @@
 # Changelog
+- **[387]** (2026-11-20 20:43) Harness effectiveness pass: prompt/toolset coherence, single prompt snapshot, live subagent advisories, memory durability
+
+Four defects found reading the harness end to end, each with tests in
+tests/test_harness_effectiveness.py (12 tests).
+
+1. Prompt/toolset drift (project_init.py, core.py). The stock and planner
+   templates are hand-written against the FULL registry but injected verbatim
+   for every active set. Measured: a `coding` model was still told to delegate
+   with agent_create/agent_dispatch and use update_metadata — tools it did not
+   have; `kit` was named 16 absent tools. New filter_prompt_for_tools() drops
+   only BULLET lines that reference >=1 known tool and none that are active;
+   a bullet naming no known tool is prose and is always kept, and custom
+   user-authored prompts are never filtered.
+
+2. System prompt built twice per round-trip (core.py). _build_system_blocks()
+   and messages_with_status() each called _system_prompt_ir(), re-reading
+   metadata.json, re-counting tokens via the provider, and re-rendering the
+   advisory digest — two snapshots of one request that could disagree.
+   _system_prompt_ir() now serves a per-round-trip cache set and cleared in
+   _send_next's finally. Kept the public signatures intact: threading an `ir`
+   parameter through broke 8 tests that monkeypatch those methods.
+
+3. Subagent system prompt frozen (agents.py). _loop hoisted _system_for above
+   the iteration loop, but its tail carries the advisory digest, and
+   background completion is announced ONLY via an advisory. A coordinator that
+   background-dispatched never learned its workers finished — the leader
+   refreshes every turn, so only subagents were blind. Rebuilt per iteration.
+
+4. memory.json unsafe under concurrency (memory.py). memory_list/memory_get
+   are PARALLEL_SAFE, so batched calls run on threads; get() did an unlocked
+   access_count increment then a whole-file write_text (truncates first).
+   Added an RLock and write-then-rename so a crash cannot destroy the store.
+
+Verification: ruff clean; full suite EXIT=0.
 - **[386]** (2026-11-17 13:46) Add docs/COLLAB.md: collaborative-session investigation (no hole punching needed; single-writer concurrency is the real blocker)
 - **[385]** (2026-11-12 11:37) Wire extended thinking, unify Anthropic retry codes
 

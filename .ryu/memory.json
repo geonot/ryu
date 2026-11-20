@@ -63,8 +63,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T05:21:58+00:00",
-      "ts_accessed": "2026-11-10T07:10:18+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 2
     },
     "ryu-tool-harness-refinements-v356-361": {
       "key": "ryu-tool-harness-refinements-v356-361",
@@ -82,8 +82,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T05:39:49+00:00",
-      "ts_accessed": "2026-11-17T12:04:27+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 3
     },
     "ryu-toolstats-instrument-v362-365": {
       "key": "ryu-toolstats-instrument-v362-365",
@@ -95,8 +95,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T06:54:42+00:00",
-      "ts_accessed": "2026-11-10T07:10:18+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 2
     },
     "ryu-harness-v367-productivity": {
       "key": "ryu-harness-v367-productivity",
@@ -114,8 +114,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T07:27:53+00:00",
-      "ts_accessed": "2026-11-17T12:04:27+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 2
     },
     "ryu-background-jobs-v373": {
       "key": "ryu-background-jobs-v373",
@@ -209,8 +209,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T14:49:17+00:00",
-      "ts_accessed": "2026-11-10T14:49:17+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 1
     },
     "ryu-bg-dispatch-v380": {
       "key": "ryu-bg-dispatch-v380",
@@ -229,8 +229,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T15:21:59+00:00",
-      "ts_accessed": "2026-11-10T15:21:59+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 1
     },
     "ryu-task-graph-drift": {
       "key": "ryu-task-graph-drift",
@@ -248,8 +248,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-12T01:47:47+00:00",
-      "ts_accessed": "2026-11-12T01:47:47+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-20T20:16:10+00:00",
+      "access_count": 1
     },
     "ryu-claude-stop-reason-swallowing": {
       "key": "ryu-claude-stop-reason-swallowing",
@@ -350,6 +350,27 @@
       "pinned": false,
       "ts_created": "2026-11-17T13:46:17+00:00",
       "ts_accessed": "2026-11-17T13:46:17+00:00",
+      "access_count": 0
+    },
+    "ryu-harness-effectiveness-v385": {
+      "key": "ryu-harness-effectiveness-v385",
+      "summary": "v385: prompt filtered to active tool set, system prompt built once/round-trip (not twice), subagent advisories refreshed per iteration, memory.json lock+atomic\u2026",
+      "data": "Shipped v385 (harness effectiveness pass). Four defects found by reading the harness end to end, all with tests in tests/test_harness_effectiveness.py (12 tests).\n\n1) PROMPT/TOOLSET DRIFT (project_init.py + core.py).\nThe stock and planner templates are hand-written against the FULL registry, but the system prompt is injected verbatim regardless of the active tool_set. Measured with the real registry: a `coding` model was still told to delegate with agent_create/agent_dispatch, use update_metadata, and drive tasks with task_next \u2014 tools it did not have. `kit` was named 16 absent tools; `min` 22.\nFix: new `project_init.filter_prompt_for_tools(prompt, active, known)`. Only BULLET lines (`- `) are candidates. A bullet is dropped when it references >=1 tool name from `known` and NONE of them are active. A bullet naming no known tool is prose and is always kept \u2014 the filter must never delete guidance it does not understand. Prose outside bullets is never touched (so \"Intro mentioning agent_dispatch\" survives).\nApplied in `_build_system_parts` ONLY for system_mode in (\"code\",\"plan\"). Custom user prompts are deliberately NOT filtered \u2014 trimming prose a human wrote by hand would be presumptuous; that branch already re-attaches generated `tool_guidance`.\n`known` comes from `config.all_tools` (the unfiltered registry) with fallback to active.\nPITFALL: `_TOOL_REF_RE` only matches backticked lowercase identifiers; `job` the directory name must not read as the `job` tool \u2014 hence the `known` set is required, not optional.\n\n2) SYSTEM PROMPT BUILT TWICE PER ROUND-TRIP (core.py).\n`_send_next` called `_build_system_blocks()` AND `messages_with_status()`, each of which called `_system_prompt_ir()` -> `_build_system_parts()`. That re-read `.ryu/metadata.json` from disk, re-counted live context tokens (provider token-count API on Anthropic), and re-rendered the advisory digest \u2014 twice for one request, from two different snapshots that could disagree.\nFix: `_system_prompt_ir()` returns `self._ir_cache` when set; `_send_next` sets it once and clears it in a `finally` (so the next turn gets a fresh live token count).\nPITFALL: my FIRST attempt threaded an `ir` parameter through `_build_system_blocks`/`messages_with_status` and broke 8 tests in test_noninteractive.py \u2014 those tests monkeypatch `_build_system_blocks` with `lambda self: ...`, so any signature change is a breaking change to the test surface. The cache keeps every existing patch point intact. Always check `grep monkeypatch.setattr` before changing a signature.\n\n3) SUBAGENT SYSTEM PROMPT FROZEN (agents.py).\n`_loop` hoisted `system = self._system_for(sub)` above the iteration loop. The tail of that prompt is the advisory digest, and background completion is announced ONLY via an advisory (\"report ready \u2014 agent_collect\"). So a coordinator (leader:true) that background-dispatched its own workers never learned they finished \u2014 the leader refreshes every turn, so only subagents were blind. This undercut the whole v380 no-polling design.\nFix: build `_system_for` per iteration. Digest is length-capped (600 chars / 6 items), so cost is bounded and the stable prefix above it is unchanged.\n\n4) memory.json UNSAFE UNDER CONCURRENCY (memory.py).\n`memory_list`/`memory_get` are in `ToolExecutor.PARALLEL_SAFE`, so a turn batching two `memory_get` calls runs them on two threads. `get()` -> `_touch()` did `access_count += 1` then rewrote the whole file via `write_text` (which truncates first). Two increments could collapse and two interleaved writes could truncate the store.\nFix: `threading.RLock` around `_touch` and `_flush`; `_flush` now writes `memory.json.tmp` then `Path.replace` (atomic, and a crash mid-write can no longer destroy the store).\n\nVERIFICATION: ruff clean; 12 new tests green; full suite re-run after the change (see CHANGELOG).\n\nREMAINING (not done, worth doing next):\n- Subagent `_loop` has NO auto_evict / compaction at all. A subagent that runs 30 iterations accumulates unbounded context and dies with a provider error mid-task. `_tools_for` gives it context tools to self-manage, and stop_reason handling reports \"[INCOMPLETE: context window exceeded]\", but there is no automatic safety net.\n- `agent_dispatch` background path spawns one daemon thread per job with NO `max_concurrency` cap (the blocking path caps with ThreadPoolExecutor). Dispatch 20 background jobs and you get 20 concurrent API streams.\n- `_background` work is daemon threads: process exit silently drops in-flight agent work (state persists to .ryu/agents/*.yaml but the report is lost).",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "harness",
+        "prompts",
+        "toolsets",
+        "orchestration",
+        "memory",
+        "v385"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-20T20:36:57+00:00",
+      "ts_accessed": "2026-11-20T20:36:57+00:00",
       "access_count": 0
     }
   }
