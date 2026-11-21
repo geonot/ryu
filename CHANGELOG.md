@@ -1,4 +1,88 @@
 # Changelog
+- **[389]** (2026-11-21 19:54) Projects sidebar: one ryu terminal per project, orchestrated from any instance
+
+The user runs one ryu terminal per project; until now each was an island with
+no way to see what the others were doing or hand one of them work.
+
+Adds a `projects` pane (alt+p) listing every ryu terminal on the machine, plus
+a center view per project showing live status and transcript, with a prompt box
+that dispatches into that terminal. The instance you sit in is the main one.
+
+Two new modules, split so transport is testable without Textual:
+
+* ryu_ai/ipc.py -- length-prefixed JSON over a unix socket, one request per
+  connection. Unix socket not TCP: same-host by definition, no NAT, and
+  SO_PEERCRED gives a same-uid check free. Length-prefixed not line-delimited
+  because prompts contain newlines. chmod 0600 before listen(): it is an
+  execution channel.
+* ryu_ai/projects.py -- presence files + discovery. Path/name/pid recorded so a
+  project still lists after its terminal exits; dead pids are reaped on sight.
+  Socket names are hashed because project paths exceed the 108-byte sun_path.
+
+Load-bearing details:
+
+* _clear_stale only unlinks a socket when nothing answers ping -- unlinking a
+  live one would orphan a running terminal, so a second instance in one project
+  refuses the channel instead of stealing it.
+* Discovery and transcript fetches run on a @work(thread=True) worker: probes
+  block for their timeout when a peer is wedged, which on the 2s UI tick would
+  stutter typing in a healthy instance because a sibling hung.
+* A prompt arriving at a busy instance is folded in as steering input rather
+  than racing a second @work(exclusive=True) worker.
+* Ambiguous project names are refused, not resolved to the first match.
+
+App._registry is Textual's own attribute -- the instance registry is
+_instance_registry, since shadowing it made every widget unmount raise
+TypeError: 'NoneType' object is not iterable.
+
+Verified: 20 new tests in tests/test_projects.py, full suite green, ruff clean.
+
+- **[389]** (2026-11-21 23:10) Projects sidebar: one ryu terminal per project, orchestrated from any instance
+
+The user runs one ryu terminal per project. Until now each was an island: no
+way to see what the others were doing, and no way to hand one of them work
+without alt-tabbing to it and typing.
+
+Adds a `projects` pane (`alt+p`) listing every ryu terminal on the machine, and
+a center view per project that shows its live status and transcript and lets
+you dispatch a prompt into it. The instance you are sitting in is the main one;
+every sibling is addressable by project name.
+
+Two new modules, split so the transport is testable without Textual:
+
+* `ryu_ai/ipc.py` — length-prefixed JSON over a unix socket, one request per
+  connection. Unix socket rather than TCP because this is same-host by
+  definition (no NAT), and `SO_PEERCRED` gives a same-uid check for free.
+  Length-prefixed rather than line-delimited because prompts contain newlines
+  and a newline protocol truncates them silently. The socket is chmod 0600
+  before `listen()`: it is an execution channel, not a data feed.
+* `ryu_ai/projects.py` — presence files + discovery. A presence file records
+  path/name/pid so a project still lists after its terminal exits, and a dead
+  pid is reaped on sight rather than leaving a phantom row forever. Socket
+  filenames are hashed because project paths routinely exceed the 108-byte
+  `sun_path` limit.
+
+Details that are load-bearing rather than incidental:
+
+* `_clear_stale` only unlinks a socket when nothing answers `ping`. Unlinking a
+  live instance's socket would orphan a running terminal on an unreachable
+  inode, so two instances in one project *refuse* to share a channel instead.
+* Discovery and transcript fetches run on a `@work(thread=True)` worker. Socket
+  probes block for their timeout when a peer is wedged; on the 2s UI tick that
+  would stutter typing in a healthy instance because a *sibling* hung.
+* A prompt arriving at a busy instance is folded into the in-flight turn as
+  steering input, not handed to a second `@work(exclusive=True)` worker.
+* Ambiguous project names (two checkouts sharing a dirname) are refused rather
+  than resolved to the first match — dispatching to the wrong window is worse
+  than a clear error.
+
+`App._registry` is Textual's own attribute; the instance registry is
+`_instance_registry`, since shadowing it made every widget unmount raise
+`TypeError: 'NoneType' object is not iterable`.
+
+Verified: 20 new tests in `tests/test_projects.py`, full suite green (was
+already green apart from the pre-existing `openrouter`/`fable` alias gap,
+which is unrelated and untouched), `ruff check` clean.
 - **[388]** (2026-11-21 19:02) Fix package discovery: ship ryu_ai.dialects, silence templates warning
 
 pyproject.toml hand-listed `packages = ["ryu_ai", "ryu_ai.freebie"]`, which

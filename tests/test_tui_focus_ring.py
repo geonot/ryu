@@ -70,7 +70,7 @@ async def _test_chat_content_is_not_a_tab_stop(project):
 
         ring = app._focus_ring()
         assert not any(isinstance(w, tui.MessageBlock) for w in ring), "conversation blocks must never be tab stops"
-        assert _ring_ids(app) == ["user-input", "nav-tree", "task-list", "agent-list"]
+        assert _ring_ids(app) == ["user-input", "nav-tree", "task-list", "agent-list", "project-list"]
 
 
 async def _test_tab_cycles_panes_in_order(project):
@@ -85,11 +85,11 @@ async def _test_tab_cycles_panes_in_order(project):
         await pilot.pause()
 
         seen = []
-        for _ in range(4):
+        for _ in range(5):
             await pilot.press("tab")
             await pilot.pause()
             seen.append(app.focused.id)
-        assert seen == ["nav-tree", "task-list", "agent-list", "user-input"]
+        assert seen == ["nav-tree", "task-list", "agent-list", "project-list", "user-input"]
 
 
 async def _test_shift_tab_reverses(project):
@@ -100,7 +100,7 @@ async def _test_shift_tab_reverses(project):
         await pilot.pause()
         await pilot.press("shift+tab")
         await pilot.pause()
-        assert app.focused.id == "agent-list"
+        assert app.focused.id == "project-list"
 
 
 async def _test_open_file_joins_the_ring(project):

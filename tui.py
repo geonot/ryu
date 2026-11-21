@@ -37,7 +37,9 @@ from textual.widgets import (
 )
 
 from ryu_ai import Ryu
+from ryu_ai.agents import format_transcript
 from ryu_ai.core import _MAX_PAUSE_TURN_RESUMES, ToolAction, interpret_tool_result
+from ryu_ai.projects import InstanceRegistry, discover, fetch_transcript, send_prompt
 
 _SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
 
@@ -107,6 +109,12 @@ global
   alt+r       minimise / restore right column (alias f9)
               (collapsing the last pane minimises it automatically;
                click a vertical rail label to pop that pane back out)
+  alt+p       projects pane — every ryu terminal, one per project
+
+projects
+  select a project to read its live status and transcript in the main pane;
+  the prompt box there dispatches that prompt to THAT terminal, which runs
+  it as its own turn. Offline projects stay listed until their pid dies.
 
 editor
   ctrl+s      save             ctrl+w    close tab (prompts if unsaved)
@@ -1871,6 +1879,127 @@ class AgentPanel(Vertical):
             lv.index = prev_index
 
 
+class ProjectPanel(Vertical):
+    """Every ryu terminal on this machine, one row per project.
+
+    You run one terminal per project; this pane is the roster of them.  A live
+    row is a terminal that answered on its control socket, so `●` means "there
+    is a process I can actually talk to", not "a directory exists".  Offline
+    rows are remembered projects whose terminal has exited — they stay visible
+    until their pid dies so the list does not flicker as instances restart.
+
+    Selecting a row opens :class:`ProjectView` in the center, which is where
+    the transcript is read and prompts are dispatched.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._signature: tuple | None = None
+        self._last: list = []
+
+    def compose(self) -> ComposeResult:
+        yield PaneHeader("projects", "projects-panel", glyph="⬢", classes="pane-header")
+        yield SafeListView(id="project-list")
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        self._signature = None
+        self.refresh_projects(self._last)
+
+    def relayout_content(self) -> None:
+        self._signature = None
+        self.refresh_projects(self._last)
+
+    def refresh_projects(self, instances: list | None = None) -> None:
+        """Rebuild rows from *instances* (a list of ProjectInstance)."""
+        if instances is not None:
+            self._last = instances
+        instances = self._last
+        avail = _pane_content_width(self)
+        sig = (
+            avail,
+            tuple((i.path, i.alive, i.busy, i.model, i.name) for i in instances),
+        )
+        if sig == self._signature:
+            return
+        self._signature = sig
+        try:
+            live = sum(1 for i in instances if i.alive)
+            busy = sum(1 for i in instances if i.busy)
+            badge = f"{busy}▸" if busy else (str(live) if instances else "")
+            self.query_one(PaneHeader).set_badge(badge)
+        except Exception:
+            pass
+
+        lv = self.query_one("#project-list", ListView)
+        prev_index = lv.index
+        lv.clear()
+        for inst in instances:
+            dot = "●" if inst.alive else "○"
+            suffix = ""
+            if inst.alive:
+                suffix = "  " + (_short_model(inst.model) if inst.model else "")
+                if inst.busy:
+                    suffix += " ▸"
+            prefix = f"{dot} "
+            name = _ellipsize(inst.name, max(4, avail - len(prefix) - len(suffix)))
+            item = ListItem(Label(f"{prefix}{name}{suffix}", markup=False), classes="row-live" if inst.alive else "row-idle")
+            item.project_path = inst.path
+            lv.append(item)
+        if not instances:
+            empty = ListItem(Label("no other projects yet", markup=False), classes="row-empty")
+            empty.project_path = None
+            empty.disabled = True
+            lv.append(empty)
+        if prev_index is not None and 0 <= prev_index < len(lv):
+            lv.index = prev_index
+
+
+class ProjectView(Vertical):
+    """Center-pane view of one project instance: status, transcript, prompt.
+
+    This is the orchestrating half of the sidebar.  Reading is passive (the
+    transcript is pulled from the peer's socket); writing dispatches a prompt
+    into that terminal, which runs it as a normal turn in its own session.  The
+    peer keeps its own conversation and context — this view never mutates it
+    behind its back.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.project_path: str | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="project-header", markup=False)
+        yield AgentTranscript(id="project-transcript")
+        yield Input(placeholder="prompt this project — enter to dispatch, esc to go back", id="project-prompt")
+
+    def show(self, instance, transcript: str = "") -> None:
+        self.project_path = instance.path
+        state = "running" if instance.alive else "offline"
+        busy = " · working" if instance.busy else ""
+        header = [f"⬢ {instance.name}   {state}{busy}", instance.path]
+        if instance.alive:
+            bits = []
+            if instance.model:
+                bits.append(instance.model)
+            if instance.session:
+                bits.append(f"session {instance.session}")
+            if instance.tokens:
+                bits.append(f"{_fmt_tokens(instance.tokens)} tok")
+            if instance.pid:
+                bits.append(f"pid {instance.pid}")
+            if bits:
+                header.append("  ·  ".join(bits))
+        else:
+            header.append("not running — start ryu in that project to dispatch to it")
+        try:
+            self.query_one("#project-header", Static).update("\n".join(header))
+            self.query_one("#project-transcript", AgentTranscript).show(transcript)
+            self.query_one("#project-prompt", Input).disabled = not instance.alive
+        except Exception:
+            pass
+
+
 class TaskView(_CopyableMixin):
     """Read-only center-pane view of a single task.
 
@@ -3621,7 +3750,8 @@ class RyuTUI(App):
 
     #right-panels.rail FileTreePanel,
     #right-panels.rail TaskPanel,
-    #right-panels.rail AgentPanel {
+    #right-panels.rail AgentPanel,
+    #right-panels.rail ProjectPanel {
         height: 1fr;
         min-height: 3;
         max-height: 100%;
@@ -3629,7 +3759,7 @@ class RyuTUI(App):
         border-bottom: solid #252535;
     }
 
-    #right-panels.rail AgentPanel {
+    #right-panels.rail ProjectPanel {
         border-bottom: none;
     }
 
@@ -3692,6 +3822,11 @@ class RyuTUI(App):
         height: 2fr;
     }
 
+    ProjectPanel {
+        height: 2fr;
+        border-top: solid #252535;
+    }
+
     /* Collapsed panes shrink to just their header row and sink to the
        bottom of the column, yielding their flexible space to the rest.
        height: 2 = 1 row for the border-top + 1 row for the PaneHeader;
@@ -3699,7 +3834,8 @@ class RyuTUI(App):
        title + arrow are clipped to nothing, making re-expand impossible. */
     FileTreePanel.collapsed,
     TaskPanel.collapsed,
-    AgentPanel.collapsed {
+    AgentPanel.collapsed,
+    ProjectPanel.collapsed {
         height: 2;
         min-height: 2;
         max-height: 2;
@@ -3709,7 +3845,8 @@ class RyuTUI(App):
 
     FileTreePanel.collapsed NavTree,
     TaskPanel.collapsed ListView,
-    AgentPanel.collapsed ListView {
+    AgentPanel.collapsed ListView,
+    ProjectPanel.collapsed ListView {
         display: none;
     }
 
@@ -3746,6 +3883,59 @@ class RyuTUI(App):
     #task-list > ListItem.row-section, #agent-list > ListItem.row-section {
         color: #3a4a5a;
         background: #0a0a12;
+    }
+
+    /* ── projects: one row per ryu terminal ─────────────────── */
+    #project-list {
+        height: 1fr;
+        background: #0a0a12;
+        scrollbar-size: 1 1;
+    }
+
+    #project-list > ListItem {
+        background: #0a0a12;
+        color: #888899;
+        padding: 0 1;
+    }
+
+    #project-list > ListItem.--highlight {
+        background: #1a3328;
+        color: #00ff88;
+    }
+
+    #project-list > ListItem.row-live { color: #66ccaa; }
+    #project-list > ListItem.row-idle { color: #44506a; }
+    #project-list > ListItem.row-empty {
+        color: #44506a;
+        text-style: italic;
+    }
+
+    ProjectView {
+        height: 1fr;
+    }
+
+    #project-header {
+        height: auto;
+        max-height: 4;
+        padding: 0 1;
+        color: #66aa88;
+        background: #12121e;
+    }
+
+    #project-transcript {
+        height: 1fr;
+    }
+
+    #project-prompt {
+        dock: bottom;
+        height: 3;
+        border: solid #252535;
+        background: #0e0e18;
+        color: #c8c8d4;
+    }
+
+    #project-prompt:focus {
+        border: solid #00ff88;
     }
 
     #task-list > ListItem.row-empty, #agent-list > ListItem.row-empty {
@@ -4156,7 +4346,12 @@ class RyuTUI(App):
             "files-panel": False,
             "task-panel": False,
             "agent-panel": False,
+            "projects-panel": False,
         }
+        self._project_path: str | None = None
+        self._project_instances: list = []
+        self._instance_registry: InstanceRegistry | None = None
+        self._discovering: bool = False
         self._rail: bool = False
         self._pre_rail: dict[str, bool] = {}
         self._auto_rail: bool = False
@@ -4259,11 +4454,13 @@ class RyuTUI(App):
                 yield FileEditorPanel(id="editor")
                 yield AgentTranscript(id="agent-view")
                 yield TaskView(id="task-view")
+                yield ProjectView(id="project-view")
                 yield SettingsView(self._tui_settings, id="settings-view")
             with Vertical(id="right-panels"):
                 yield FileTreePanel(id="files-panel")
                 yield TaskPanel(id="task-panel")
                 yield AgentPanel(id="agent-panel")
+                yield ProjectPanel(id="projects-panel")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
 
@@ -4287,6 +4484,7 @@ class RyuTUI(App):
         self.set_interval(2.0, self._refresh_panels)
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
+        self._start_registry()
         self._refresh_panels()
         self.set_interval(30.0, self._persist_scrollback)
         self.call_after_refresh(self._import_legacy_scrollback)
@@ -4323,6 +4521,7 @@ class RyuTUI(App):
                 self.query_one("#agent-view", AgentTranscript).show(transcript)
         except Exception:
             pass
+        self._refresh_projects()
 
     def _reload_file_tree(self) -> None:
         """Refresh the nav tree from disk, preserving expand state + cursor."""
@@ -4362,11 +4561,14 @@ class RyuTUI(App):
             self.call_after_refresh(lambda: self._safe_focus("#task-view"))
         elif view == "settings-view":
             self.call_after_refresh(lambda: self._safe_focus("#settings-view"))
+        elif view == "project-view":
+            self.call_after_refresh(lambda: self._safe_focus("#project-prompt"))
 
     _RING_PANES = (
         ("files-panel", "#nav-tree"),
         ("task-panel", "#task-list"),
         ("agent-panel", "#agent-list"),
+        ("projects-panel", "#project-list"),
     )
 
     def _focus_ring(self) -> list:
@@ -4395,6 +4597,8 @@ class RyuTUI(App):
                     ring.append(area)
         elif current in ("task-view", "agent-view", "settings-view"):
             _add(f"#{current}")
+        elif current == "project-view":
+            _add("#project-prompt")
 
         if not self._rail:
             for pane_id, selector in self._RING_PANES:
@@ -4490,7 +4694,7 @@ class RyuTUI(App):
             container = self.query_one("#right-panels", Vertical)
         except Exception:
             return
-        order = ["files-panel", "task-panel", "agent-panel"]
+        order = list(self._PANE_ORDER)
         expanded = [p for p in order if not self._collapsed_panes.get(p, False)]
         collapsed = [p for p in order if self._collapsed_panes.get(p, False)]
         desired = expanded + collapsed
@@ -4512,7 +4716,12 @@ class RyuTUI(App):
                 pass
 
     _RAIL_WIDTH = 4
-    _PANE_ORDER: ClassVar[tuple[str, ...]] = ("files-panel", "task-panel", "agent-panel")
+    _PANE_ORDER: ClassVar[tuple[str, ...]] = (
+        "files-panel",
+        "task-panel",
+        "agent-panel",
+        "projects-panel",
+    )
 
     def _all_panes_collapsed(self) -> bool:
         return all(self._collapsed_panes.get(p, False) for p in self._PANE_ORDER)
@@ -4733,7 +4942,11 @@ class RyuTUI(App):
 
     def _relayout_right_panes(self) -> None:
         """Ask each right-column pane to re-render its content at the new width."""
-        for selector, kind in (("#task-panel", TaskPanel), ("#agent-panel", AgentPanel)):
+        for selector, kind in (
+            ("#task-panel", TaskPanel),
+            ("#agent-panel", AgentPanel),
+            ("#projects-panel", ProjectPanel),
+        ):
             try:
                 self.query_one(selector, kind).relayout_content()
             except Exception:
@@ -4741,6 +4954,7 @@ class RyuTUI(App):
         self.refresh(layout=True)
 
     _PANEL_PAGE_ACTIONS: dict[str, str] = {
+        "alt+p": "toggle_projects",
         "alt+h": "narrow_right",
         "alt+l": "widen_right",
         "f5": "narrow_right",
@@ -4761,6 +4975,7 @@ class RyuTUI(App):
     }
 
     _ALT_CHAR_ACTIONS: dict[str, str] = {
+        "p": "toggle_projects",
         "h": "narrow_right",
         "l": "widen_right",
         "j": "page_editor_prev",
@@ -4931,6 +5146,8 @@ SummaryCard {{
                 panel._mark_active_row()
             except Exception:
                 pass
+        if switcher.current == "project-view":
+            self._project_path = None
         if switcher.current != "conversation":
             self._show_view("conversation")
 
@@ -5556,6 +5773,214 @@ SummaryCard {{
             self._add_message(f"Internal error: {str(e)}", "assistant")
         finally:
             self._set_processing(False)
+
+    # ── projects: sibling instances, one per project ──────────────────
+
+    def _project_name(self) -> str:
+        try:
+            return str(self.ryu.config.project_name or Path.cwd().name) if self.ryu else Path.cwd().name
+        except Exception:
+            return Path.cwd().name
+
+    def _start_registry(self) -> None:
+        """Publish this instance and start serving sibling requests.
+
+        A second ryu in the same project is a mistake but not a fatal one: it
+        loses its control socket (``registry.error``) and keeps working, rather
+        than refusing to open a terminal.
+        """
+        try:
+            registry = InstanceRegistry(Path.cwd(), name=self._project_name())
+            registry.start(self._handle_ipc_request)
+        except Exception:  # noqa: BLE001 - registry is best-effort
+            self._instance_registry = None
+            return
+        self._instance_registry = registry
+        if registry.error and not registry.serving:
+            self.notify(
+                f"Projects: control channel unavailable ({registry.error}). "
+                "This terminal is not dispatchable.",
+                severity="warning",
+                timeout=6.0,
+            )
+        self._refresh_projects()
+
+    def on_unmount(self) -> None:
+        if self._instance_registry is not None:
+            try:
+                self._instance_registry.stop()
+            except Exception:
+                pass
+            self._instance_registry = None
+
+    def _instance_status(self) -> dict[str, Any]:
+        """Snapshot handed to a sibling asking `status`. Cheap on purpose."""
+        out: dict[str, Any] = {"project": self._project_name(), "processing": bool(self._processing)}
+        if self.ryu is not None:
+            try:
+                out["model"] = self.ryu.config.model
+                out["session"] = self.ryu.sessions.active.name
+                out["messages"] = len(self.ryu.messages)
+                out["cwd"] = str(Path.cwd())
+                # Active session memoises by message signature; counting afresh
+                # here would run on every peer poll.
+                out["tokens"] = self.ryu.sessions.active.summary(
+                    self.ryu.api.count_tokens_estimate
+                )["tokens"]
+            except Exception:
+                pass
+        return out
+
+    def _handle_ipc_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Serve one sibling request. Runs on the control server's thread.
+
+        Nothing here touches widgets: UI work is handed to the app thread via
+        ``call_from_thread``, which is the only safe crossing.
+        """
+        op = str(payload.get("op") or "status")
+        if op == "status":
+            return {"ok": True, **self._instance_status()}
+        if op == "transcript":
+            try:
+                limit = max(1, int(payload.get("limit") or 40))
+            except (TypeError, ValueError):
+                limit = 40
+            messages = self.ryu.messages if self.ryu is not None else []
+            truncated = len(messages) > limit
+            body = format_transcript(messages[-limit:]) if messages else ""
+            if not body:
+                body = "(no messages yet)"
+            if truncated:
+                body = f"… showing the last {limit} of {len(messages)} messages\n\n" + body
+            return {"ok": True, "transcript": body, "messages": len(messages)}
+        if op == "send":
+            text = str(payload.get("text") or "").strip()
+            if not text:
+                return {"ok": False, "error": "empty prompt"}
+            if self.ryu is None:
+                return {"ok": False, "error": "instance has no backend"}
+            try:
+                self.call_from_thread(self._dispatch_remote_prompt, text)
+            except Exception as exc:  # noqa: BLE001 - app thread may be gone
+                return {"ok": False, "error": f"could not dispatch: {exc}"}
+            return {"ok": True, "queued": True, "busy": bool(self._processing)}
+        return {"ok": False, "error": f"unknown op {op!r}"}
+
+    def _dispatch_remote_prompt(self, text: str) -> None:
+        """Run a prompt another terminal sent us, as a normal turn."""
+        if self.ryu is None:
+            return
+        self._show_view("conversation")
+        self._add_message(text, "user")
+        self._update_status()
+        if self._processing:
+            # A turn is in flight: fold it into that turn as steering input
+            # rather than dropping it or racing a second exclusive worker.
+            self._steering_queue.append(text)
+            return
+        self._process_message(text)
+
+    def _refresh_projects(self) -> None:
+        """Kick a background discovery pass; rows update when it returns."""
+        if self._discovering:
+            return
+        self._discovering = True
+        self._discover_worker()
+
+    @work(thread=True, exclusive=True)
+    def _discover_worker(self) -> None:
+        """Discover siblings and the selected transcript off the UI thread.
+
+        Socket probes block (up to their timeout) when a peer is wedged; doing
+        that on the 2s UI tick would stutter typing in a healthy instance
+        because a *sibling* hung.
+        """
+        try:
+            instances = discover()
+        except Exception:
+            instances = []
+        path = self._project_path
+        transcript = ""
+        if path:
+            target = next((i for i in instances if i.path == path), None)
+            if target is not None and target.alive:
+                try:
+                    reply = fetch_transcript(path, limit=40, timeout=1.5)
+                    if reply.get("ok"):
+                        transcript = str(reply.get("transcript") or "")
+                except Exception:
+                    transcript = ""
+        try:
+            self.call_from_thread(self._apply_projects, instances, transcript)
+        except Exception:
+            self._discovering = False
+
+    def _apply_projects(self, instances: list, transcript: str = "") -> None:
+        self._discovering = False
+        self._project_instances = instances
+        try:
+            self.query_one("#projects-panel", ProjectPanel).refresh_projects(instances)
+        except Exception:
+            pass
+        path = self._project_path
+        if not path:
+            return
+        inst = next((i for i in instances if i.path == path), None)
+        if inst is None:
+            self._project_path = None
+            self._show_view("conversation")
+            return
+        try:
+            self.query_one("#project-view", ProjectView).show(inst, transcript)
+        except Exception:
+            pass
+
+    @on(ListView.Selected, "#project-list")
+    def _on_project_selected(self, event: ListView.Selected) -> None:
+        path = getattr(event.item, "project_path", None)
+        if not path:
+            self._show_view("conversation")
+            return
+        inst = next((i for i in self._project_instances if i.path == path), None)
+        if inst is None:
+            self.notify("That project is no longer listed.", timeout=2.0)
+            return
+        self._project_path = path
+        try:
+            self.query_one("#project-view", ProjectView).show(inst, "loading…")
+        except Exception:
+            pass
+        self._show_view("project-view")
+        self._refresh_projects()
+
+    @on(Input.Submitted, "#project-prompt")
+    def _on_project_prompt(self, event: Input.Submitted) -> None:
+        """Dispatch a prompt to the selected project's terminal."""
+        text = (event.value or "").strip()
+        event.input.value = ""
+        path = self._project_path
+        if not text or not path:
+            return
+        inst = next((i for i in self._project_instances if i.path == path), None)
+        name = inst.name if inst is not None else path
+        reply = send_prompt(path, text, timeout=3.0)
+        if reply.get("ok"):
+            state = " (queued as steering — it is mid-turn)" if reply.get("busy") else ""
+            self.notify(f"Sent to {name}{state}", timeout=2.5)
+        else:
+            self.notify(f"{name}: {reply.get('error', 'send failed')}", severity="error", timeout=4.0)
+        self._refresh_projects()
+
+    def action_toggle_projects(self) -> None:
+        """alt+p — reveal the projects pane and focus its list."""
+        if self._rail:
+            self.exit_rail(only="projects-panel")
+        elif self._collapsed_panes.get("projects-panel", False):
+            self._collapsed_panes["projects-panel"] = False
+            self._apply_pane_collapse("projects-panel")
+            self._reorder_right_panes()
+        self._refresh_projects()
+        self.call_after_refresh(lambda: self._safe_focus("#project-list"))
 
     async def _handle_response(self, resp: dict[str, Any], streamed: bool = False) -> None:
         suppress_text = streamed

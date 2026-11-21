@@ -1,0 +1,326 @@
+"""Cross-instance project registry: who is running, where, and how to reach them.
+
+A user runs one ryu terminal per project.  Each instance publishes a *presence
+file* and listens on a control socket (see :mod:`ryu_ai.ipc`), so any instance
+can enumerate its siblings, read their state, and hand them a prompt.  That is
+the whole orchestration model: the instance you are sitting in is the main
+one, and every other instance is addressable by project.
+
+Why a presence file *and* a socket
+----------------------------------
+The socket alone only answers "something is listening" — it cannot tell you a
+project exists but is not running, and enumerating sockets cannot recover the
+project path from a hashed name.  The presence file records the path, name and
+pid; the pid lets a dead instance be reaped without connecting to anything.
+
+Storage lives under ``~/.ryu`` (user scope), never ``.ryu`` (project scope): a
+registry in the project directory would be one registry per project, which is
+precisely the thing it exists to see across.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .ipc import ControlServer, IpcError, probe, request
+
+__all__ = [
+    "ProjectInstance",
+    "InstanceRegistry",
+    "instances_dir",
+    "socket_path_for",
+    "discover",
+    "record_project",
+    "known_projects",
+    "send_prompt",
+    "fetch_transcript",
+]
+
+_KNOWN_FILE = "projects.json"
+
+
+def _root() -> Path:
+    """User-level ryu state dir, honouring a relocated config home."""
+    return Path.home() / ".ryu"
+
+
+def instances_dir() -> Path:
+    d = _root() / "instances"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def instance_key(project_path: str | Path) -> str:
+    """Stable short key for a project path.
+
+    The key is a hash rather than the path itself because the socket filename
+    has to fit ``sun_path`` (108 bytes on Linux) and project paths routinely
+    do not.  Hashing also makes the key safe to use as a filename verbatim.
+    """
+    resolved = str(Path(project_path).resolve())
+    return hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:12]
+
+
+def socket_path_for(project_path: str | Path) -> Path:
+    return instances_dir() / f"{instance_key(project_path)}.sock"
+
+
+def _presence_path(project_path: str | Path) -> Path:
+    return instances_dir() / f"{instance_key(project_path)}.json"
+
+
+def _pid_alive(pid: int) -> bool:
+    """True if *pid* is a running process we are allowed to signal."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Someone else's process — alive, just not ours.
+        return True
+    except OSError:
+        return False
+    return True
+
+
+@dataclass
+class ProjectInstance:
+    """One ryu terminal, running or merely known."""
+
+    path: str
+    name: str
+    pid: int = 0
+    socket: str = ""
+    started: float = 0.0
+    alive: bool = False
+    status: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.status.get("processing"))
+
+    @property
+    def model(self) -> str:
+        return str(self.status.get("model", "") or "")
+
+    @property
+    def session(self) -> str:
+        return str(self.status.get("session", "") or "")
+
+    @property
+    def tokens(self) -> int:
+        try:
+            return int(self.status.get("tokens", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def summary(self) -> dict[str, Any]:
+        """Flat view for the sidebar and the ``projects`` tool."""
+        return {
+            "path": self.path,
+            "name": self.name,
+            "pid": self.pid,
+            "alive": self.alive,
+            "busy": self.busy,
+            "model": self.model,
+            "session": self.session,
+            "tokens": self.tokens,
+            "socket": self.socket,
+        }
+
+
+def record_project(project_path: str | Path, name: str = "") -> None:
+    """Remember a project path so it still shows once its terminal exits.
+
+    Best-effort and non-atomic-by-design: this file is a convenience index, not
+    state.  A torn write loses the offline list for one launch, which is why
+    :func:`known_projects` treats a decode error as "empty" rather than raising.
+    """
+    path = str(Path(project_path).resolve())
+    data = known_projects()
+    entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
+    data = [d for d in data if d.get("path") != path]
+    data.append(entry)
+    data.sort(key=lambda d: str(d.get("name", "")).lower())
+    # Bound the list: this is a shortcut, not an archive.
+    data = data[-50:]
+    try:
+        target = _root() / _KNOWN_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"projects": data}, indent=2))
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def known_projects() -> list[dict[str, Any]]:
+    try:
+        raw = json.loads((_root() / _KNOWN_FILE).read_text())
+    except (OSError, json.JSONDecodeError):
+        return []
+    projects = raw.get("projects") if isinstance(raw, dict) else None
+    return [p for p in projects if isinstance(p, dict)] if isinstance(projects, list) else []
+
+
+def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[ProjectInstance]:
+    """Every known project, with live status where an instance answers.
+
+    Dead presence files are removed as they are found: a crashed terminal must
+    not leave a phantom entry forever.  Probes run sequentially with a short
+    timeout — a handful of local unix sockets costs microseconds when healthy,
+    and the timeout only matters for a wedged instance.
+    """
+    found: dict[str, ProjectInstance] = {}
+
+    for presence in sorted(instances_dir().glob("*.json")):
+        try:
+            data = json.loads(presence.read_text())
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if not isinstance(data, dict) or not data.get("path"):
+            try:
+                presence.unlink()
+            except OSError:
+                pass
+            continue
+        path = str(data["path"])
+        pid = int(data.get("pid") or 0)
+        if not _pid_alive(pid):
+            try:
+                presence.unlink()
+            except OSError:
+                pass
+            continue
+        sock = str(data.get("socket") or socket_path_for(path))
+        inst = ProjectInstance(
+            path=path,
+            name=str(data.get("name") or Path(path).name),
+            pid=pid,
+            socket=sock,
+            started=float(data.get("started") or 0.0),
+        )
+        status = probe(sock, timeout=timeout)
+        if status is not None:
+            inst.alive = True
+            inst.status = status
+        found[path] = inst
+
+    if include_offline:
+        for entry in known_projects():
+            path = str(entry.get("path") or "")
+            if path and path not in found:
+                found[path] = ProjectInstance(
+                    path=path,
+                    name=str(entry.get("name") or Path(path).name),
+                    alive=False,
+                )
+
+    return sorted(found.values(), key=lambda i: (not i.alive, i.name.lower()))
+
+
+def send_prompt(project: str, prompt: str, *, timeout: float = 3.0) -> dict[str, Any]:
+    """Hand *prompt* to the instance for *project*.
+
+    *project* may be a path or a project name (resolved against the live
+    registry), because nobody wants to type an absolute path to talk to the
+    window sitting in the next tab.
+    """
+    inst = _resolve(project)
+    if inst is None:
+        return {"ok": False, "error": f"No running instance for project {project!r}"}
+    if not inst.socket:
+        return {"ok": False, "error": f"Instance for {project!r} has no control socket"}
+    try:
+        return request(inst.socket, {"op": "send", "text": prompt}, timeout=timeout)
+    except IpcError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def fetch_transcript(project: str, limit: int = 40, *, timeout: float = 3.0) -> dict[str, Any]:
+    inst = _resolve(project)
+    if inst is None:
+        return {"ok": False, "error": f"No running instance for project {project!r}"}
+    try:
+        return request(inst.socket, {"op": "transcript", "limit": limit}, timeout=timeout)
+    except IpcError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _resolve(project: str) -> ProjectInstance | None:
+    """Look *project* up by exact path, then by name (case-insensitive)."""
+    insts = discover(include_offline=False)
+    for inst in insts:
+        if inst.path == project:
+            return inst
+    wanted = project.strip().lower()
+    matches = [i for i in insts if i.name.lower() == wanted]
+    if len(matches) > 1:
+        # Ambiguous names are a real hazard when two checkouts share a dirname;
+        # refuse rather than silently picking the first.
+        return None
+    if matches:
+        return matches[0]
+    partial = [i for i in insts if wanted and wanted in i.name.lower()]
+    return partial[0] if len(partial) == 1 else None
+
+
+class InstanceRegistry:
+    """This process's presence file + control server, in one lifecycle object."""
+
+    def __init__(self, project_path: str | Path, name: str = "") -> None:
+        self.path = str(Path(project_path).resolve())
+        self.name = name or Path(self.path).name
+        self.socket = socket_path_for(self.path)
+        self._server: ControlServer | None = None
+        self._presence = _presence_path(self.path)
+        self.error: str = ""
+
+    def start(self, handler) -> None:
+        """Publish presence and begin serving. Never raises."""
+        try:
+            self._server = ControlServer(self.socket, handler)
+            self._server.start()
+        except (IpcError, OSError) as exc:
+            # A second instance in the same project is a legitimate mistake, not
+            # a startup failure: run without a socket rather than refusing to
+            # open the terminal.
+            self._server = None
+            self.error = str(exc)
+        try:
+            self._presence.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "path": self.path,
+                "name": self.name,
+                "pid": os.getpid(),
+                "socket": str(self.socket),
+                "started": time.time(),
+            }
+            tmp = self._presence.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2))
+            os.replace(tmp, self._presence)
+        except OSError:
+            pass
+        record_project(self.path, self.name)
+
+    @property
+    def serving(self) -> bool:
+        return self._server is not None and self._server.running
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.stop()
+            self._server = None
+        try:
+            if self._presence.exists():
+                self._presence.unlink()
+        except OSError:
+            pass
