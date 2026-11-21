@@ -43,8 +43,22 @@ ryu-eval = "ryu_ai.evalcli:main"
 ryu-toolstats = "ryu_ai.toolstats:main"
 ryu-setup = "ryu_ai.setup_wizard:main"
 
+[tool.setuptools.packages.find]
+# Discovery, not an explicit list. The list used to name only `ryu_ai` and
+# `ryu_ai.freebie`, which silently dropped `ryu_ai.dialects` -- and
+# `backends.py` imports that at module load, so every wheel/sdist built
+# without a stale `ryu_ai.egg-info/SOURCES.txt` was missing it. Editable
+# installs from a working tree looked fine only because the stale manifest
+# shipped the files as package *data*. Enumerating packages by hand is the
+# bug; let setuptools walk the tree.
+include = ["ryu_ai*"]
+# `namespaces = true` is load-bearing: it makes data-only directories such as
+# `ryu_ai/templates/` count as packages, which is what silences the
+# "Package 'ryu_ai.templates' is absent from the `packages` configuration"
+# BuildBackendWarning without having to exclude it.
+namespaces = true
+
 [tool.setuptools]
-packages = ["ryu_ai", "ryu_ai.freebie"]
 py-modules = ["tui"]
 
 [tool.setuptools.package-data]

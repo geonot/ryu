@@ -1,4 +1,40 @@
 # Changelog
+- **[388]** (2026-11-21 19:02) Fix package discovery: ship ryu_ai.dialects, silence templates warning
+
+pyproject.toml hand-listed `packages = ["ryu_ai", "ryu_ai.freebie"]`, which
+silently omitted `ryu_ai.dialects` -- a package that `backends.py` imports at
+module load. Any wheel or sdist built without a stale, gitignored
+`ryu_ai.egg-info/SOURCES.txt` shipped without it and would raise ImportError
+on first use. Working-tree editable installs hid the bug, because the stale
+manifest listed `ryu_ai/dialects/*.py` and they arrived as package *data*.
+
+The build backend's warning about `ryu_ai.templates` was the same defect seen
+from the other side: a data-only directory that Python considers importable
+but that no `packages` entry claimed.
+
+Replace the explicit list with discovery:
+
+    [tool.setuptools.packages.find]
+    include = ["ryu_ai*"]
+    namespaces = true
+
+`namespaces = true` is load-bearing -- it makes data-only dirs such as
+`ryu_ai/templates/` count as declared packages, which is what clears the
+BuildBackendWarning without an exclusion hack.
+
+Verified from a clean tree (no .git, no egg-info): wheel and sdist both now
+carry ryu_ai/dialects/{__init__,anthropic,openai}.py and all 7 templates; a
+wheel built from the resulting sdist does too; no `absent from packages`
+warning. Full suite and `ruff check .` pass.
+
+The remaining "Editable installation / Please be careful with folders" notice
+is setuptools InformationOnly, not a defect. Clearing it requires
+`package-dir = {"" = "."}`, which switches the editable strategy to a bare
+.pth putting the repo root (tests/, scripts/, bin/) on sys.path and warns that
+package-data "may have no effect" -- strictly worse, so left as-is.
+
+Add tests/test_packaging.py to pin discovery, including a check that every
+ryu_ai subpackage containing .py files is discovered.
 - **[387]** (2026-11-20 20:43) Harness effectiveness pass: prompt/toolset coherence, single prompt snapshot, live subagent advisories, memory durability
 
 Four defects found reading the harness end to end, each with tests in

@@ -372,6 +372,19 @@
       "ts_created": "2026-11-20T20:36:57+00:00",
       "ts_accessed": "2026-11-20T20:36:57+00:00",
       "access_count": 0
+    },
+    "ryu-packaging-packages-find": {
+      "key": "ryu-packaging-packages-find",
+      "summary": "ryu_ai.dialects was missing from published sdists: explicit [tool.setuptools] packages hid it; fixed with packages.find + namespaces",
+      "data": "Symptom: build log warned \"Package 'ryu_ai.templates' is absent from the `packages` configuration\".\n\nRoot cause (worse than the warning): pyproject.toml declared\n  [tool.setuptools]\n  packages = [\"ryu_ai\", \"ryu_ai.freebie\"]\nso ryu_ai.dialects was NEVER a declared package. backends.py imports it at module load\n(`from .dialects.anthropic import AnthropicDialect`), so the published artifact was broken.\nA local `pip install -e .` masked it because ryu_ai.egg-info/SOURCES.txt (gitignored, stale)\nlisted dialects/*.py, so the manifest-data path shipped the .py files by accident.\nProof: build_sdist() from a tree with no .git and no egg-info produced an sdist with\nryu_ai/freebie + ryu_ai/templates but NO ryu_ai/dialects at all.\n\nFix: replace explicit packages list with\n  [tool.setuptools.packages.find]\n  include = [\"ryu_ai*\"]\n  namespaces = true\n(namespaces=true is needed so the data-only ryu_ai/templates dir counts as a declared package,\nwhich silences the BuildBackendWarning.)\n\nVerification: wheel + sdist now contain ryu_ai/dialects/{__init__,anthropic,openai}.py and\nall 7 ryu_ai/templates/*.txt; no \"absent from `packages`\" warning.\n\nSecond warning in the same log (\"Editable installation / Please be careful with folders...\")\nis setuptools InformationOnly, emitted because a flat layout uses the _TopLevelFinder\nmeta-path strategy (dist.package_dir == {}). Silence it only by setting package-dir={\"\"=\".\"},\nwhich switches to _StaticPth and puts the whole repo root on sys.path (makes tests/scripts\nimportable) and warns package-data \"may have no effect\" -- a downgrade. Leave it.\n\nRegression test: tests/test_packaging.py asserts every ryu_ai subdir with .py files is\nmatched by find_namespace_packages(include=...) from pyproject.",
+      "kind": "pitfall",
+      "tags": [],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-21T18:59:48+00:00",
+      "ts_accessed": "2026-11-21T18:59:48+00:00",
+      "access_count": 0
     }
   }
 }
