@@ -1,4 +1,32 @@
 # Changelog
+- **[401]** (2026-11-22 23:53) Bound bash output at write time (head+tail + spill), add persist opt-out
+
+The saving on large tool results has to come from what gets STORED, not from
+what gets deleted later. ryu marks a moving cache breakpoint at the tail of the
+last message, so history is effectively append-only: mutating a message at
+position k preserves the cache for [0,k) and misses everything after. Trimming
+an OLD result (small k) therefore destroys nearly the whole cached prefix, and
+old results are where the bytes are. "Clear results after N turns" reclaims
+tokens and spends more money — it is self-defeating at any N > 1.
+
+So bash now bounds at write time. Over 20KB, the default keeps head+tail, elides
+the middle with explicit byte accounting, and spills the full text to
+.ryu/out/ with the path in the notice. Head-only truncation was the wrong shape:
+for curl/grep/sed the answer is the last line, and the old cap discarded exactly
+that. bash is 60.3% of all tool-result bytes vs 24.4% for reads, and 2.1% of
+calls produce 17% of those bytes.
+
+`persist=true` opts back into the old inline cap for the rare case where the
+middle genuinely matters. Spill files are pruned to the newest 40 so `.ryu`
+does not become a second audit log.
+
+Deliberately NOT done: no rewriting of results already in history, and no
+per-turn expiry. Both are cache-hostile and the measured addressable surface
+does not justify the risk.
+
+7 new tests pin the contract: head AND tail survive, the middle is accounted for
+and recoverable from disk, persist restores capped output, small output is
+untouched, spills are pruned, and the schema advertises the flag.
 - **[400]** (2026-11-22 23:36) Header: context gauge to the primary row, drop the diamond and the package label
 
 - `RYU@399` replaces `◆ ryu 399`. The diamond was decoration on the

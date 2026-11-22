@@ -335,6 +335,10 @@
         "timeout": {
           "type": "integer",
           "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds, the usual unit mix-up). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever the command printed before the kill. With background=true it becomes a watchdog that kills the job rather than a limit on the turn."
+        },
+        "persist": {
+          "type": "boolean",
+          "description": "Default false. Large output is bounded at write time: head+tail kept, the middle elided, and the full text spilled to a .ryu/out/ file named in the notice — read that path if you need the middle. Pass true only when the middle of a large result matters for the rest of the session."
         }
       },
       "required": [

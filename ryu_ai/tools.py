@@ -1275,7 +1275,9 @@ class ToolExecutor:
                         )
                     except subprocess.TimeoutExpired as exc:
                         return self._timeout_output(exc, timeout)
-                    out = self._format_bash_output(result, prefix=sandbox_notice + warning + "\n")
+                    out = self._format_bash_output(
+                        result, prefix=sandbox_notice + warning + "\n", persist=bool(inp.get("persist"))
+                    )
                     return out
         try:
             result = subprocess.run(
@@ -1287,7 +1289,9 @@ class ToolExecutor:
         before = self._shell_cwd
         self._capture_final_cwd(cmd, run_cwd)
         notice = f"[cwd: {self._shell_cwd}]\n" if self._shell_cwd != before else ""
-        return self._format_bash_output(result, prefix=sandbox_notice + notice)
+        return self._format_bash_output(
+            result, prefix=sandbox_notice + notice, persist=bool(inp.get("persist"))
+        )
 
     _MAX_CALL_TIMEOUT = 3600
 
@@ -1697,24 +1701,52 @@ class ToolExecutor:
 
     _MAX_BASH_OUTPUT_BYTES = 20_000
 
-    @staticmethod
-    def _format_bash_output(result: subprocess.CompletedProcess, prefix: str = "") -> str:
-        """Format subprocess output with structure when both streams are populated.
+    #: ``persist=False`` (the default for bash) renders a large result as
+    #: head+tail rather than head-only, and spills the full text to disk. The
+    #: tail is the part that matters: the interesting line of a ``curl`` /
+    #: ``grep`` / ``sed`` run is almost always the last one, and head-only
+    #: truncation threw it away. This is decided at WRITE time and never
+    #: rewritten, so it cannot invalidate a cached prefix.
+    _BASH_HEAD_BYTES = 6_000
+    _BASH_TAIL_BYTES = 4_000
+
+    #: How many spill files to keep. .ryu must not become a second audit log.
+    _SPILL_KEEP = 40
+
+    def _spill_output(self, text: str, kind: str = "bash") -> str | None:
+        """Write a full tool result to ``.ryu/out/`` and return its path."""
+        try:
+            out_dir = Path(self.config.data_root) / "out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+            path = out_dir / f"{kind}-{stamp}-{os.getpid()}.txt"
+            path.write_text(text)
+            self._prune_spill(out_dir)
+            return str(path)
+        except OSError:
+            return None
+
+    def _prune_spill(self, out_dir: Path) -> None:
+        """Keep only the newest ``_SPILL_KEEP`` spill files."""
+        try:
+            files = sorted(out_dir.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale in files[self._SPILL_KEEP :]:
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _format_bash_output(self, result: subprocess.CompletedProcess, prefix: str = "", *, persist: bool = False) -> str:
+        """Format subprocess output, bounded at write time.
 
         - Single stream: plain output (backward-compatible).
         - Both streams: labeled '--- stdout ---' / '--- stderr ---' sections.
         - Non-zero exit: always append '[Exit code: N]'.
-        - Truncates each stream at 20KB with notice.
+        - Over the cap: ``persist=True`` head-truncates (the old behaviour);
+          ``persist=False`` keeps head+tail and spills the full text to disk.
         """
-        cap = ToolExecutor._MAX_BASH_OUTPUT_BYTES
+        cap = self._MAX_BASH_OUTPUT_BYTES
         stdout = (result.stdout or "").rstrip()
         stderr = (result.stderr or "").rstrip()
-
-        if len(stdout) > cap:
-            stdout = stdout[:cap] + f"\n… [stdout truncated at {cap} bytes]"
-        if len(stderr) > cap:
-            stderr = stderr[:cap] + f"\n… [stderr truncated at {cap} bytes]"
-
         exit_suffix = f"\n[Exit code: {result.returncode}]" if result.returncode != 0 else ""
 
         if stdout and stderr:
@@ -1725,8 +1757,23 @@ class ToolExecutor:
             out = f"{prefix}{stderr}{exit_suffix}"
         else:
             out = f"{prefix}[Exit code: {result.returncode}]"
+        out = out.strip() or f"[Exit code: {result.returncode}]"
 
-        return out.strip() if out.strip() else f"[Exit code: {result.returncode}]"
+        if len(out) <= cap:
+            return out
+        if persist:
+            return out[:cap] + f"\n… [truncated at {cap} bytes]"
+
+        spill = self._spill_output(out, "bash")
+        head, tail = self._BASH_HEAD_BYTES, self._BASH_TAIL_BYTES
+        omitted = max(0, len(out) - head - tail)
+        where = f"full output: {spill}" if spill else "output discarded"
+        return (
+            out[:head]
+            + f"\n… [{omitted:,} of {len(out):,} bytes omitted — {where}; "
+            f"narrow the command (grep/head/tail) or pass persist=true]\n"
+            + out[-tail:]
+        )
 
     def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
         cmds = self.config.get_effective_commands()
