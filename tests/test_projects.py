@@ -28,6 +28,9 @@ tui = pytest.importorskip("tui")
 def isolated_home(tmp_path, monkeypatch):
     """Every test gets its own ~/.ryu so the real registry is never touched."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    # The autouse conftest fixture redirects the registry root to its own tmp
+    # dir; point it at this test's HOME so ``tmp_path/.ryu`` is the real one.
+    monkeypatch.setattr(projects, "_root", lambda: tmp_path / ".ryu")
     return tmp_path
 
 
@@ -225,6 +228,49 @@ def test_send_to_offline_project_reports_clearly(isolated_home):
     assert "No running instance" in reply["error"]
 
 
+def test_duplicate_instance_does_not_clobber_owner(isolated_home):
+    """A second terminal in one project must not steal the owner's presence.
+
+    It cannot bind the socket (correctly), so it must also not publish itself:
+    the presence file names the pid that owns the channel.  Overwriting it
+    pointed every sibling at a process with no socket.
+    """
+    project = isolated_home / "proj"
+    project.mkdir()
+    owner = projects.InstanceRegistry(project, "proj")
+    owner.start(_echo_handler)
+    presence = projects._presence_path(project)
+    owner_pid = json.loads(presence.read_text())["pid"]
+    dup = projects.InstanceRegistry(project, "proj")
+    try:
+        dup.start(_echo_handler)
+        assert not dup.serving and "already listening" in dup.error
+        assert json.loads(presence.read_text())["pid"] == owner_pid, "duplicate overwrote the owner's presence"
+        dup.stop()
+        assert presence.exists(), "duplicate unlinked the owner's presence"
+        (inst,) = [i for i in projects.discover() if i.alive]
+        assert inst.pid == owner_pid
+    finally:
+        dup.stop()
+        owner.stop()
+
+
+def test_known_projects_prunes_vanished_directories(isolated_home):
+    """A deleted checkout must not linger as a phantom offline project."""
+    real = isolated_home / "real"
+    gone = isolated_home / "gone"
+    real.mkdir()
+    gone.mkdir()
+    projects.record_project(real, "real")
+    projects.record_project(gone, "gone")
+    assert {p["name"] for p in projects.known_projects()} == {"real", "gone"}
+    gone.rmdir()
+    assert [p["name"] for p in projects.known_projects()] == ["real"]
+    # And the next write purges the stale entry from disk, not just the view.
+    projects.record_project(real, "real")
+    assert [p["name"] for p in json.loads((isolated_home / ".ryu" / "projects.json").read_text())["projects"]] == ["real"]
+
+
 # ── TUI surface ──────────────────────────────────────────────────────────
 
 
@@ -251,6 +297,7 @@ def tui_project(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.chdir(work)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(projects, "_root", lambda: home / ".ryu")
     monkeypatch.setattr(tui, "_SETTINGS_PATH", cfg / "tui_settings.json")
     try:
         yield work
@@ -348,6 +395,72 @@ def test_hotkey_resolves_for_alt_p():
         alt = False
 
     assert tui.RyuTUI.resolve_hotkey(_Event()) == "toggle_projects"
+
+
+async def _test_remote_steering_renders_like_local(tui_project, monkeypatch):
+    """Bug: a prompt from a sibling showed bare text, while a locally typed
+    steering message showed ``[steering] …``. Both must render identically."""
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "_process_message", lambda text: None)
+        app._processing = True
+        app._dispatch_remote_prompt("also check the docs")
+        await pilot.pause()
+        texts = [block.text for block in app.query(tui.MessageBlock)]
+        assert "[steering] also check the docs" in texts, texts
+
+
+async def _test_discovery_pass_does_not_cancel_the_turn(tui_project, monkeypatch):
+    """Bug: discovery and the chat turn shared Textual's *default* worker group.
+
+    ``@work(exclusive=True)`` cancels every worker in its group, so the 2s
+    ``_refresh_panels`` tick silently killed whatever turn was in flight — the
+    terminal looked frozen when a second instance appeared.
+    """
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        log: list[str] = []
+
+        async def slow_send(system):
+            log.append("start")
+            try:
+                for _ in range(12):
+                    await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                log.append("cancelled")
+                raise
+            log.append("done")
+            return {"content": [{"type": "text", "text": "ok"}], "usage": {}}
+
+        monkeypatch.setattr(app, "_send_streaming", slow_send)
+        app._process_message("hello")
+        await asyncio.sleep(0.15)
+        app._discover_worker()  # exactly what the 2s pane tick runs
+        await asyncio.sleep(0.35)
+        assert log == ["start"], f"the discovery pass interfered with the turn: {log}"
+        assert app._processing, "the turn ended when discovery ran"
+        # Let the turn finish: tearing the app down mid-turn queries widgets
+        # that no longer exist and masks the real failure.
+        await asyncio.sleep(1.0)
+        assert log == ["start", "done"], log
+
+
+def test_remote_steering_renders_like_local(tui_project, monkeypatch):
+    asyncio.run(_test_remote_steering_renders_like_local(tui_project, monkeypatch))
+
+
+def test_discovery_pass_does_not_cancel_the_turn(tui_project, monkeypatch):
+    asyncio.run(_test_discovery_pass_does_not_cancel_the_turn(tui_project, monkeypatch))
+
+
+def test_remote_prompt_runs_as_a_turn(tui_project, monkeypatch):
+    asyncio.run(_test_remote_prompt_runs_as_a_turn(tui_project, monkeypatch))
+
+
+def test_remote_prompt_escalates_to_steering_while_busy(tui_project, monkeypatch):
+    asyncio.run(_test_escalates_to_steering_while_busy(tui_project, monkeypatch))
 
 
 def test_projects_pane_lists_the_running_instance(tui_project):

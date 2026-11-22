@@ -145,13 +145,16 @@ def record_project(project_path: str | Path, name: str = "") -> None:
     :func:`known_projects` treats a decode error as "empty" rather than raising.
     """
     path = str(Path(project_path).resolve())
+    # ``known_projects`` already drops entries whose directory is gone, so
+    # rewriting the file below purges them for good.
     data = known_projects()
-    entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
-    data = [d for d in data if d.get("path") != path]
-    data.append(entry)
-    data.sort(key=lambda d: str(d.get("name", "")).lower())
-    # Bound the list: this is a shortcut, not an archive.
-    data = data[-50:]
+    if _is_project(path):
+        entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
+        data = [d for d in data if d.get("path") != path]
+        data.append(entry)
+        data.sort(key=lambda d: str(d.get("name", "")).lower())
+        # Bound the list: this is a shortcut, not an archive.
+        data = data[-50:]
     try:
         target = _root() / _KNOWN_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -168,7 +171,22 @@ def known_projects() -> list[dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return []
     projects = raw.get("projects") if isinstance(raw, dict) else None
-    return [p for p in projects if isinstance(p, dict)] if isinstance(projects, list) else []
+    if not isinstance(projects, list):
+        return []
+    # Drop entries whose directory no longer exists: this index is a shortcut to
+    # projects you have opened, and a deleted checkout must not linger as an
+    # offline row forever.
+    return [p for p in projects if isinstance(p, dict) and _is_project(p.get("path"))]
+
+
+def _is_project(path: Any) -> bool:
+    """True if *path* is a directory a ryu terminal could actually run in."""
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
 
 
 def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[ProjectInstance]:
@@ -282,6 +300,7 @@ class InstanceRegistry:
         self.socket = socket_path_for(self.path)
         self._server: ControlServer | None = None
         self._presence = _presence_path(self.path)
+        self._owns_presence = False
         self.error: str = ""
 
     def start(self, handler) -> None:
@@ -295,6 +314,12 @@ class InstanceRegistry:
             # open the terminal.
             self._server = None
             self.error = str(exc)
+        if not self.serving:
+            # Do NOT write presence for a channel we do not own.  The presence
+            # file names the pid that owns the socket; overwriting it with a
+            # non-serving duplicate would point every sibling at this process
+            # and let ``stop()`` unlink the live instance's record.
+            return
         try:
             self._presence.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -307,6 +332,7 @@ class InstanceRegistry:
             tmp = self._presence.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, indent=2))
             os.replace(tmp, self._presence)
+            self._owns_presence = True
         except OSError:
             pass
         record_project(self.path, self.name)
@@ -319,8 +345,19 @@ class InstanceRegistry:
         if self._server is not None:
             self._server.stop()
             self._server = None
+        # Only reap presence we wrote. Tracking it explicitly (rather than
+        # comparing pids) matters because a duplicate instance in the same
+        # project shares our pid but never owned the record.
+        if self._owns_presence:
+            self._owns_presence = False
+            try:
+                if self._presence.exists() and self._presence_owner() == os.getpid():
+                    self._presence.unlink()
+            except OSError:
+                pass
+
+    def _presence_owner(self) -> int:
         try:
-            if self._presence.exists():
-                self._presence.unlink()
-        except OSError:
-            pass
+            return int(json.loads(self._presence.read_text()).get("pid") or 0)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return 0

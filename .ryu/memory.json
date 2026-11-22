@@ -349,8 +349,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-17T13:46:17+00:00",
-      "ts_accessed": "2026-11-21T19:30:23+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-22T01:46:04+00:00",
+      "access_count": 2
     },
     "ryu-harness-effectiveness-v385": {
       "key": "ryu-harness-effectiveness-v385",
@@ -384,6 +384,48 @@
       "pinned": false,
       "ts_created": "2026-11-21T18:59:48+00:00",
       "ts_accessed": "2026-11-21T18:59:48+00:00",
+      "access_count": 0
+    },
+    "ryu-projects-sidebar-v389": {
+      "key": "ryu-projects-sidebar-v389",
+      "summary": "Projects sidebar (v389): one ryu terminal per project, orchestrated over unix sockets. Read before touching tui.py project pane, ipc.py, or projects.py.",
+      "data": "Shipped v389. docs: CHANGELOG [389]. User runs one ryu terminal per project; the instance you sit in is \"main\" and every sibling is addressable.\n\nMODULES\n- ryu_ai/ipc.py \u2014 ControlServer (listen/serve) + request/ping/probe. Length-prefixed JSON (struct !I header), ONE request per connection, no framing state. Unix socket only. chmod 0600 BEFORE listen(). SO_PEERCRED same-uid check in _peer_is_owner (falls through on platforms lacking it). Handler exceptions are caught and returned as {ok:false,error} so a bad handler can't kill the server.\n- ryu_ai/projects.py \u2014 InstanceRegistry (presence file + server lifecycle), discover(), send_prompt(), fetch_transcript(), known_projects(), record_project(). Storage in ~/.ryu/instances/ (user scope, NOT project .ryu \u2014 a per-project registry defeats the purpose).\n\nWHY (each measured, not assumed)\n- Unix socket not TCP: same host by definition, zero NAT. Cross-machine stays an `ssh -L` problem.\n- Length-prefixed not line-delimited: prompts carry newlines; a line protocol truncates them silently (there's a regression test for a 4-line payload).\n- Socket filename HASHED (sha1[:12]) because project paths routinely exceed sun_path's 108 bytes.\n\nPITFALLS THAT COST TIME\n1. `App._registry` is TEXTUAL'S OWN ATTRIBUTE. Shadowing it in RyuTUI.__init__ made every widget unmount raise `TypeError: 'NoneType' object is not iterable` in textual/app.py:3733 \u2014 and it failed ALL tui tests at once, looking like a CSS/import error. Ours is `_instance_registry`.\n2. Two instances in one project REFUSE to share a channel: ControlServer._clear_stale only unlinks a socket when nothing answers ping. Unlinking a live one orphans a running terminal on an unreachable inode. So `registry.error` set + not serving is the expected state for a duplicate instance \u2014 RyuTUI._start_registry notifies and continues rather than failing startup.\n3. Probing sockets MUST run off the UI thread. `@work(thread=True)` on _discover_worker; a wedged sibling blocks for the probe timeout and would stutter typing in a healthy instance on the 2s tick.\n4. A prompt arriving at a busy instance is appended to `_steering_queue`, NOT passed to _process_message \u2014 that is @work(exclusive=True) and a second call would race.\n5. Ambiguous project names (two checkouts with the same dirname) are REFUSED (send_prompt returns ok:false), not resolved to first match.\n6. Constructing RyuTUI mutates global MODEL_ALIASES. Test fixtures MUST snapshot/restore it or a later test asserting on that table fails spuriously \u2014 this bit tests/test_slash_dispatch.py::test_fable_alias_exists_on_every_anthropic_backend. Pattern already existed in tests/test_tui_focus_ring.py.\n\nTUI SURFACE\n- ProjectPanel (right column, id projects-panel, 4th pane) + ProjectView (center, id project-view) in tui.py. alt+p = toggle_projects. Focus ring gained #project-list (tests/test_tui_focus_ring.py assertions updated to 5 items; shift+tab from input now lands on project-list).\n- Adding a 4th pane means touching: _PANE_ORDER, _RING_PANES, _collapsed_panes dict, compose(), CSS in 4 places (rail selectors, collapsed selectors, #project-list rows, Project panel height), _relayout_right_panes.\n\nPRE-EXISTING, UNRELATED: openrouter has no 'fable' alias in MODEL_ALIASES (test_slash_dispatch.py:314). Passes in isolation; only fails when polluted. Left untouched.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tui",
+        "projects",
+        "ipc",
+        "orchestration",
+        "architecture"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-21T19:54:48+00:00",
+      "ts_accessed": "2026-11-22T01:43:31+00:00",
+      "access_count": 1
+    },
+    "ryu-v390-projects-bugfix-rootcauses": {
+      "key": "ryu-v390-projects-bugfix-rootcauses",
+      "summary": "v390 root causes: Textual exclusive=True shares the DEFAULT worker group (discovery cancelled live turns); duplicate-instance presence clobbering; test tmp dir\u2026",
+      "data": "Diagnosed v390, three independent defects (all reproduced, not theorised).\n\n1) CRITICAL \u2014 workers cancel each other. Textual `@work(exclusive=True)` cancels all workers in the SAME GROUP, and `group` defaults to \"default\". `_process_message` and `_process_slash_command` were `@work(exclusive=True)` (default group) and so was `_discover_worker` (`@work(thread=True, exclusive=True)`). `_refresh_panels` runs on a 2s `set_interval` and calls `_refresh_projects` -> `_discover_worker`, which therefore CANCELED the in-flight turn.\n   Proof (real RyuTUI, run_test, stubbed _send_streaming that sleeps 6s): LOG became ['send:start', 'send:CANCELLED'], `_processing` back to False, no error surfaced. This is the user's \"ryu doesn't respond when i open a new instance\" \u2014 typing appears to do nothing mid-turn and the turn dies.\n   FIX: explicit distinct groups \u2014 `group=\"turn\"` on _process_message/_process_slash_command, `group=\"projects-discover\"` on _discover_worker. Never rely on the implicit default group for exclusive workers.\n\n2) Presence clobbering on duplicate instance. `InstanceRegistry.start()` wrote the presence file even when ControlServer failed to bind because a live instance already owned the socket. So instance B (not serving) overwrote A's record with B's pid/socket, and B's `stop()` then UNLINKED A's presence file. A stayed alive and serving but became invisible/undiscoverable for the rest of its life.\n   Proof: /tmp/pres repro \u2014 A pid 37430 serving; start B -> B err \"another instance is already listening\"; B stops -> presence dir empty, discover() -> [('p', False)], A process still alive.\n   FIX: only write presence when `self.serving`; on stop, unlink only if the recorded pid == os.getpid().\n\n3) Test pollution of the real registry. `InstanceRegistry.start()` always calls `record_project()`, and `_root()` is `Path.home()/\".ryu\"`. Most test files constructing RyuTUI did NOT isolate HOME, so every pytest tmp dir got recorded permanently and `discover(include_offline=True)` listed them as offline rows. Real ~/.ryu/projects.json had 9 entries, 8 of them /tmp/pytest-of-rome/pytest-N/test_*.\n   FIX: autouse conftest fixture monkeypatching `ryu_ai.projects._root` to tmp_path (does not touch HOME semantics), plus `known_projects()` prunes entries whose path is no longer a directory.\n\nAlso: bug #2 \"second chat doesn't show steering\" \u2014 `_dispatch_remote_prompt` appended to `_steering_queue` but rendered the bare text via `_add_message(text, \"user\")`, while the local path in `handle_submit` rendered `[steering] {text}`. Unified into a `_steer(text)` helper used by both.\n\nAlso made `_start_registry`'s except branch notify instead of silent return, and reset `_discovering` in a finally inside `_discover_worker`.\n\nVERIFY COMMANDS: cross-process discovery itself already worked (spawned subprocess InstanceRegistry + discover, and two real TUI procs) \u2014 transport/presence were NOT the bug; do not go looking there again.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "tui",
+        "textual",
+        "workers",
+        "ipc",
+        "projects",
+        "v390",
+        "pitfall"
+      ],
+      "confidence": 0.97,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T01:50:49+00:00",
+      "ts_accessed": "2026-11-22T01:50:49+00:00",
       "access_count": 0
     }
   }

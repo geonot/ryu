@@ -1,41 +1,61 @@
 # Changelog
-- **[389]** (2026-11-21 19:54) Projects sidebar: one ryu terminal per project, orchestrated from any instance
+- **[390]** (2026-11-22 02:02) Projects sidebar fixes: discovery cancelled live turns, duplicate instances stole presence, test dirs polluted the project list
 
-The user runs one ryu terminal per project; until now each was an island with
-no way to see what the others were doing or hand one of them work.
+Three bugs in the projects sidebar, reported as "ryu 389 doesn't respond when i
+open a new instance", "second chat doesn't show steering", and test directories
+appearing as projects. All three were real, and the first was serious.
 
-Adds a `projects` pane (alt+p) listing every ryu terminal on the machine, plus
-a center view per project showing live status and transcript, with a prompt box
-that dispatches into that terminal. The instance you sit in is the main one.
+**Discovery was cancelling live turns.** `@work(exclusive=True)` in Textual
+cancels every worker in its *group*, and the group defaults to `"default"`. Both
+`_process_message` and `_process_slash_command` were exclusive, and so was
+`_discover_worker` — which `_refresh_panels` runs on the 2s timer. So every
+discovery pass silently killed the turn in flight: the transcript froze with no
+error, which reads exactly like "doesn't respond". Measured with a stubbed
+6-second send: `['send:start', 'send:CANCELLED']`, `_processing` back to False.
+Each exclusive worker now names its own group (`turn`, `projects-discover`,
+`projects-send`), and `_discover_worker` is no longer exclusive at all — the
+`_discovering` guard already serialises passes, and a cancelled pass used to
+leave that guard set with nothing left to clear it, freezing the pane for the
+rest of the session. The guard is now released in the worker's `finally`, and
+only there.
 
-Two new modules, split so transport is testable without Textual:
+**A duplicate instance clobbered the real one.** `InstanceRegistry.start()`
+wrote its presence file even when it could not bind the socket because a live
+instance already owned it. A second terminal in the same project therefore
+overwrote the owner's record with its own pid, and its `stop()` then unlinked
+that record — leaving the first terminal alive and serving but undiscoverable
+for the rest of its life. Presence is now written only when the channel is
+actually ours, and `stop()` unlinks only presence this registry wrote.
 
-* ryu_ai/ipc.py -- length-prefixed JSON over a unix socket, one request per
-  connection. Unix socket not TCP: same-host by definition, no NAT, and
-  SO_PEERCRED gives a same-uid check free. Length-prefixed not line-delimited
-  because prompts contain newlines. chmod 0600 before listen(): it is an
-  execution channel.
-* ryu_ai/projects.py -- presence files + discovery. Path/name/pid recorded so a
-  project still lists after its terminal exits; dead pids are reaped on sight.
-  Socket names are hashed because project paths exceed the 108-byte sun_path.
+**Test directories were treated as projects.** `start()` always calls
+`record_project()`, and the index lives in `~/.ryu`; most TUI tests did not
+isolate `HOME`, so every pytest tmp dir was recorded permanently and listed as
+an offline row. The real index held 9 entries, 8 of them `/tmp/pytest-of-*`. An
+autouse fixture in `tests/conftest.py` now redirects the registry root (rather
+than `HOME`, so other `Path.home()` users are unaffected), and `known_projects()`
+drops entries whose directory no longer exists — writing the index back purges
+them, which cleaned the live file from 9 entries to 1.
 
-Load-bearing details:
+**Remote prompts now render steering exactly like local ones.** The sibling path
+appended to `_steering_queue` but printed the bare text, while `handle_submit`
+printed `[steering] …`. Both now go through one `_steer()` helper.
 
-* _clear_stale only unlinks a socket when nothing answers ping -- unlinking a
-  live one would orphan a running terminal, so a second instance in one project
-  refuses the channel instead of stealing it.
-* Discovery and transcript fetches run on a @work(thread=True) worker: probes
-  block for their timeout when a peer is wedged, which on the 2s UI tick would
-  stutter typing in a healthy instance because a sibling hung.
-* A prompt arriving at a busy instance is folded in as steering input rather
-  than racing a second @work(exclusive=True) worker.
-* Ambiguous project names are refused, not resolved to the first match.
+Two further fixes found along the way: `_start_registry`'s `except Exception`
+returned silently, so a failure there looked like "projects never work" with no
+diagnostic — it now notifies. And `_on_project_prompt` called `send_prompt(...,
+timeout=3.0)` on the UI thread, so an unreachable peer froze input for three
+seconds; it is a thread worker now.
 
-App._registry is Textual's own attribute -- the instance registry is
-_instance_registry, since shadowing it made every widget unmount raise
-TypeError: 'NoneType' object is not iterable.
+Also removed a duplicated `[389]` CHANGELOG entry left by an earlier save (the
+save tool prepends its own header, so a hand-written header creates a second
+one).
 
-Verified: 20 new tests in tests/test_projects.py, full suite green, ruff clean.
+Verified: `tests/test_projects.py` now collects 26 tests (was 20) — steering
+parity, discovery must not cancel a turn, duplicate-instance ownership, and index
+pruning are new, and two tests that existed but were never wired to a test name
+(so never ran, which is how the steering bug shipped) are now collected. Full
+suite green, `ruff check` clean, and the two-real-terminal scenario re-run end to
+end with a busy first instance.
 
 - **[389]** (2026-11-21 23:10) Projects sidebar: one ryu terminal per project, orchestrated from any instance
 

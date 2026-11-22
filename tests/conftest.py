@@ -49,6 +49,23 @@ class FakeBackend(Backend):
         return "fake"
 
 
+@pytest.fixture(autouse=True)
+def isolated_registry_root(tmp_path_factory, monkeypatch):
+    """Keep the cross-instance registry out of the real ``~/.ryu``.
+
+    ``InstanceRegistry.start()`` always records its project in a user-level
+    index, so any test that constructs a ``RyuTUI`` would otherwise leave a
+    ``/tmp/pytest-of-*`` entry behind — which then shows up as an offline row in
+    the real projects pane.  Patching the root (rather than ``$HOME``) leaves
+    every other ``Path.home()`` consumer untouched.
+    """
+    from ryu_ai import projects
+
+    root = tmp_path_factory.mktemp("ryu-home")
+    monkeypatch.setattr(projects, "_root", lambda: root)
+    return root
+
+
 @pytest.fixture
 def fake_backend() -> FakeBackend:
     return FakeBackend()

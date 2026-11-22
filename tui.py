@@ -5545,8 +5545,7 @@ SummaryCard {{
         input_widget.text = ""
 
         if self._processing:
-            self._steering_queue.append(text)
-            self._add_message(f"[steering] {text}", "user")
+            self._steer(text)
             return
 
         if text.startswith("/"):
@@ -5570,7 +5569,10 @@ SummaryCard {{
 
         self._process_message(text)
 
-    @work(exclusive=True)
+    #: Exclusive workers cancel every peer in their *group*, and the group
+    #: defaults to "default". Each exclusive worker therefore names its own
+    #: group; sharing one would let a background refresh cancel a live turn.
+    @work(exclusive=True, group="turn")
     async def _process_slash_command(self, text: str) -> None:
         """Process a slash command asynchronously to keep TUI responsive."""
         self._set_processing(True)
@@ -5744,7 +5746,7 @@ SummaryCard {{
         self._end_stream()
         return resp
 
-    @work(exclusive=True)
+    @work(exclusive=True, group="turn")
     async def _process_message(self, text: str) -> None:
         self._set_processing(True)
         try:
@@ -5792,8 +5794,15 @@ SummaryCard {{
         try:
             registry = InstanceRegistry(Path.cwd(), name=self._project_name())
             registry.start(self._handle_ipc_request)
-        except Exception:  # noqa: BLE001 - registry is best-effort
+        except Exception as exc:  # noqa: BLE001 - registry is best-effort
+            # Silent failure here reads to the user as "projects never work".
             self._instance_registry = None
+            self.notify(
+                f"Projects: could not start the control channel "
+                f"({type(exc).__name__}: {exc}). This terminal is not dispatchable.",
+                severity="warning",
+                timeout=6.0,
+            )
             return
         self._instance_registry = registry
         if registry.error and not registry.serving:
@@ -5866,18 +5875,29 @@ SummaryCard {{
             return {"ok": True, "queued": True, "busy": bool(self._processing)}
         return {"ok": False, "error": f"unknown op {op!r}"}
 
+    def _steer(self, text: str) -> None:
+        """Fold *text* into the in-flight turn as steering input.
+
+        Local submits and prompts dispatched from a sibling terminal both land
+        here, so a remote prompt renders exactly like one typed in this
+        terminal.  Appending to the queue is what actually delivers it; the
+        ``[steering]`` block is the receipt the user sees.
+        """
+        self._steering_queue.append(text)
+        self._add_message(f"[steering] {text}", "user")
+
     def _dispatch_remote_prompt(self, text: str) -> None:
         """Run a prompt another terminal sent us, as a normal turn."""
         if self.ryu is None:
             return
         self._show_view("conversation")
-        self._add_message(text, "user")
-        self._update_status()
         if self._processing:
             # A turn is in flight: fold it into that turn as steering input
             # rather than dropping it or racing a second exclusive worker.
-            self._steering_queue.append(text)
+            self._steer(text)
             return
+        self._add_message(text, "user")
+        self._update_status()
         self._process_message(text)
 
     def _refresh_projects(self) -> None:
@@ -5887,36 +5907,46 @@ SummaryCard {{
         self._discovering = True
         self._discover_worker()
 
-    @work(thread=True, exclusive=True)
+    @work(thread=True, group="projects-discover")
     def _discover_worker(self) -> None:
         """Discover siblings and the selected transcript off the UI thread.
 
         Socket probes block (up to their timeout) when a peer is wedged; doing
         that on the 2s UI tick would stutter typing in a healthy instance
         because a *sibling* hung.
+
+        Deliberately not ``exclusive``: the ``_discovering`` guard already
+        serialises passes, and a cancelled pass would leave that guard set with
+        nothing left to clear it, freezing the pane for the rest of the session.
         """
-        try:
-            instances = discover()
-        except Exception:
-            instances = []
-        path = self._project_path
+        instances: list = []
         transcript = ""
-        if path:
-            target = next((i for i in instances if i.path == path), None)
-            if target is not None and target.alive:
-                try:
-                    reply = fetch_transcript(path, limit=40, timeout=1.5)
-                    if reply.get("ok"):
-                        transcript = str(reply.get("transcript") or "")
-                except Exception:
-                    transcript = ""
         try:
+            try:
+                instances = discover()
+            except Exception:
+                instances = []
+            path = self._project_path
+            if path:
+                target = next((i for i in instances if i.path == path), None)
+                if target is not None and target.alive:
+                    try:
+                        reply = fetch_transcript(path, limit=40, timeout=1.5)
+                        if reply.get("ok"):
+                            transcript = str(reply.get("transcript") or "")
+                    except Exception:
+                        transcript = ""
             self.call_from_thread(self._apply_projects, instances, transcript)
         except Exception:
+            pass
+        finally:
+            # The guard must always release, even if the app thread went away.
             self._discovering = False
 
     def _apply_projects(self, instances: list, transcript: str = "") -> None:
-        self._discovering = False
+        # ``_discovering`` is deliberately NOT cleared here: this runs on the app
+        # thread while the worker is still unwinding, and clearing it here would
+        # let the worker's ``finally`` release a *newer* pass's guard.
         self._project_instances = instances
         try:
             self.query_one("#projects-panel", ProjectPanel).refresh_projects(instances)
@@ -5962,8 +5992,19 @@ SummaryCard {{
         if not text or not path:
             return
         inst = next((i for i in self._project_instances if i.path == path), None)
-        name = inst.name if inst is not None else path
+        self._send_to_project(path, inst.name if inst is not None else path, text)
+
+    @work(thread=True, group="projects-send")
+    def _send_to_project(self, path: str, name: str, text: str) -> None:
+        """Dispatch off the UI thread: an unreachable peer blocks for the
+        request timeout, which would otherwise freeze this terminal's input."""
         reply = send_prompt(path, text, timeout=3.0)
+        try:
+            self.call_from_thread(self._report_send, name, reply)
+        except Exception:
+            pass
+
+    def _report_send(self, name: str, reply: dict[str, Any]) -> None:
         if reply.get("ok"):
             state = " (queued as steering — it is mid-turn)" if reply.get("busy") else ""
             self.notify(f"Sent to {name}{state}", timeout=2.5)
