@@ -444,7 +444,7 @@ Guarantees worth knowing:
 
 ### Tool sets
 
-Ryu ships 54 tools. All of them ride in the system prompt on every turn —
+Ryu ships 55 tools. All of them ride in the system prompt on every turn —
 **10,565 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
 each is a branch the model can take. That is right for a frontier model driving
 a self-modifying harness and wrong for a small local model that starts
@@ -457,14 +457,14 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 |----------------|------:|-------:|--------------------------------------------------------|
 | `base`         |     7 |  −85% | Shell + file/multifile reads + writes — the minimum     |
 | `min`          |     9 |  −81% | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    18 |  −64% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    31 |  −36% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
-| `standard`     |    37 |  −30% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    39 |  −32% | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    43 |  −15% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    51 |   −5% | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    17 |  −76% | Inspection only; derived from permission capabilities   |
-| `max`          |    54 |     — | The raw registry, including plugins (**the default**)    |
+| `kit`          |    18 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    31 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
+| `standard`     |    37 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    40 |  −31% | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    43 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    52 |   −5% | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    18 |  −74% | Inspection only; derived from permission capabilities   |
+| `max`          |    55 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -536,6 +536,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+media`     |  1 | `image_generate` — paid outbound requests, saved to disk |
 | `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
+| `+projects`  |  1 | Sibling ryu terminals: list the fleet, read one, dispatch work |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
 
 The groups form a **complete, disjoint cover** of the tool space (enforced by

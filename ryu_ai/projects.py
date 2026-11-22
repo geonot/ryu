@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,9 @@ __all__ = [
     "record_project",
     "known_projects",
     "send_prompt",
+    "dispatch",
     "fetch_transcript",
+    "project_report",
 ]
 
 _KNOWN_FILE = "projects.json"
@@ -122,8 +125,35 @@ class ProjectInstance:
         except (TypeError, ValueError):
             return 0
 
+    @property
+    def task(self) -> dict[str, Any]:
+        """The peer's task progress, if its terminal reports any.
+
+        Shape is ``{id, title, done, total}`` and is deliberately defensive:
+        this crosses a process boundary, so a peer running older code (or a
+        half-written status) must degrade to "no task", never raise.
+        """
+        raw = self.status.get("task")
+        return raw if isinstance(raw, dict) else {}
+
+    @property
+    def idle_for(self) -> float:
+        """Seconds since the peer last started or finished a turn (0 if unknown)."""
+        try:
+            last = float(self.status.get("last_activity", 0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return max(0.0, time.time() - last) if last else 0.0
+
+    @property
+    def steering(self) -> int:
+        try:
+            return int(self.status.get("steering", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def summary(self) -> dict[str, Any]:
-        """Flat view for the sidebar and the ``projects`` tool."""
+        """Flat view for the sidebar, the ``projects`` tool and ``/projects``."""
         return {
             "path": self.path,
             "name": self.name,
@@ -133,6 +163,9 @@ class ProjectInstance:
             "model": self.model,
             "session": self.session,
             "tokens": self.tokens,
+            "task": self.task,
+            "steering": self.steering,
+            "idle_for": int(self.idle_for),
             "socket": self.socket,
         }
 
@@ -263,6 +296,52 @@ def send_prompt(project: str, prompt: str, *, timeout: float = 3.0) -> dict[str,
         return {"ok": False, "error": str(exc)}
 
 
+def dispatch(projects: list[str] | str, prompt: str, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Hand *prompt* to each named project; return one result per target.
+
+    Fan-out is the orchestration primitive: one instruction, several
+    terminals, and a per-target receipt so a partial failure is visible
+    instead of being averaged away. Sends run concurrently — a wedged peer
+    costs one timeout, not one per target.
+
+    A target that resolves to *this* process is reported as ``skipped`` rather
+    than sent: the caller is already inside that terminal, and steering itself
+    through its own socket would deliver the prompt twice.
+    """
+    if isinstance(projects, str):
+        targets = [projects]
+    else:
+        targets = [str(p) for p in projects or [] if str(p).strip()]
+    results: list[dict[str, Any]] = []
+    if not targets:
+        return results
+    my_pid = os.getpid()
+
+    def _one(target: str) -> dict[str, Any]:
+        inst = _resolve(target)
+        if inst is None:
+            return {"project": target, "ok": False, "error": f"No running instance for {target!r}"}
+        # Only the terminal we are sitting in is skipped. The pid alone is not
+        # enough to say that: a duplicate instance in the same project shares
+        # our pid, and so does any in-process registry a test constructs — the
+        # path names *which* project this process is actually running.
+        if inst.pid == my_pid and Path(inst.path) == Path.cwd().resolve():
+            return {
+                "project": inst.name,
+                "path": inst.path,
+                "ok": False,
+                "skipped": True,
+                "error": "this is the current terminal — act locally instead of dispatching to self",
+            }
+        reply = send_prompt(target, prompt, timeout=timeout)
+        return {"project": inst.name, "path": inst.path, **reply}
+
+    threads = max(1, min(len(targets), 8))
+    with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="ryu-dispatch") as pool:
+        results.extend(pool.map(_one, targets))
+    return results
+
+
 def fetch_transcript(project: str, limit: int = 40, *, timeout: float = 3.0) -> dict[str, Any]:
     inst = _resolve(project)
     if inst is None:
@@ -271,6 +350,63 @@ def fetch_transcript(project: str, limit: int = 40, *, timeout: float = 3.0) -> 
         return request(inst.socket, {"op": "transcript", "limit": limit}, timeout=timeout)
     except IpcError as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _task_line(task: dict[str, Any]) -> str:
+    """``3/7 fix auth`` from a peer's task progress, or "" when it has none."""
+    if not task:
+        return ""
+    title = str(task.get("title") or task.get("id") or "")
+    try:
+        done, total = int(task.get("done") or 0), int(task.get("total") or 0)
+    except (TypeError, ValueError):
+        done = total = 0
+    progress = f"{done}/{total} " if total else ""
+    return f"{progress}{title}".strip()
+
+
+def project_report(instances: list[ProjectInstance] | None = None, *, timeout: float = 0.3) -> str:
+    """One screen of the fleet: who is live, what they are doing, how far along.
+
+    This is the human/model-facing counterpart to :func:`discover`, and it is
+    deliberately a rendered string rather than structured data: it is read in a
+    tool result and in ``/projects``, both of which are line-oriented.
+    """
+    insts = discover(timeout=timeout) if instances is None else instances
+    if not insts:
+        return "No projects known. Run ryu in another project directory to register one."
+    live = [i for i in insts if i.alive]
+    lines = [f"Projects: {len(live)} live · {len(insts) - len(live)} offline"]
+    for inst in insts:
+        if not inst.alive:
+            lines.append(f"  ○ {inst.name}  (offline)  {inst.path}")
+            continue
+        bits = ["●", inst.name]
+        if inst.busy:
+            bits.append("working")
+        elif inst.idle_for:
+            bits.append(f"idle {_age(inst.idle_for)}")
+        row = "  " + "  ".join(bits)
+        if inst.model:
+            row += f"  [{inst.model}]"
+        lines.append(row)
+        detail = _task_line(inst.task)
+        if detail:
+            lines.append(f"      task {detail}")
+        if inst.steering:
+            lines.append(f"      {inst.steering} steering message(s) queued")
+        if inst.tokens:
+            lines.append(f"      {inst.tokens:,} tok · session {inst.session or '?'} · pid {inst.pid}")
+        lines.append(f"      {inst.path}")
+    return "\n".join(lines)
+
+
+def _age(seconds: float) -> str:
+    if seconds < 90:
+        return f"{int(seconds)}s"
+    if seconds < 5400:
+        return f"{int(seconds // 60)}m"
+    return f"{seconds / 3600:.1f}h"
 
 
 def _resolve(project: str) -> ProjectInstance | None:

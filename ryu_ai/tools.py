@@ -198,6 +198,7 @@ class ToolExecutor:
             "memory_list": self._exec_memory_list,
             "memory_get": self._exec_memory_get,
             "update_metadata": self._exec_update_metadata,
+            "projects": self._exec_projects,
             "checkpoint": self._exec_checkpoint,
             "image_generate": self._exec_image_generate,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
@@ -384,6 +385,14 @@ class ToolExecutor:
             "drive_start": lambda i: f"drive_start: {_trunc(i.get('goal', ''), 48)}",
             "drive_status": lambda i: f"drive_status: {i.get('drive_id', 'all')}",
             "drive_close": lambda i: f"drive_close: {i.get('drive_id', '')}",
+            "projects": lambda i: (
+                f"projects: {i.get('action', 'list')}"
+                + (
+                    " → " + ", ".join(str(p) for p in i.get("projects") or [i.get("project", "?")][:4])
+                    if i.get("action") == "dispatch"
+                    else ""
+                )
+            ),
         }
 
         formatter = _FORMATTERS.get(name)
@@ -3111,6 +3120,74 @@ class ToolExecutor:
         if not keys:
             return "Error: provide 'key' or 'keys'"
         return self.agent.memory.get_many(keys)
+
+    def _exec_projects(self, inp: dict) -> str:
+        """The fleet: list sibling ryu terminals, read one, or hand it work.
+
+        A ryu terminal is one process per project (see :mod:`ryu_ai.projects`).
+        This tool is what makes those siblings addressable from the model
+        rather than only from the TUI sidebar: ``list`` shows what every other
+        terminal is doing, ``status`` renders one, ``transcript`` reads one, and
+        ``dispatch`` hands one prompt to one or many of them.
+
+        Dispatch is a hand-off, not a remote control: the peer runs the prompt
+        as its own turn, with its own context and its own permission gate.
+        Steering input is delivered mid-turn when the peer is busy, so a
+        dispatch never silently drops.
+        """
+        from . import projects as proj
+
+        action = str(inp.get("action") or "list").strip().lower()
+        if action == "list":
+            return proj.project_report()
+
+        target = str(inp.get("project") or "").strip()
+        if action == "dispatch":
+            prompt = str(inp.get("prompt") or "").strip()
+            if not prompt:
+                return "Error: 'prompt' is required for dispatch"
+            targets = inp.get("projects") or ([target] if target else [])
+            if isinstance(targets, str):
+                targets = [targets]
+            if not targets:
+                return "Error: give 'project' or 'projects' to dispatch to"
+            results = proj.dispatch(list(targets), prompt)
+            return self._render_dispatch(results)
+
+        if not target:
+            return "Error: 'project' is required (a path, or a name from action='list')"
+        if action == "status":
+            insts = [i for i in proj.discover() if i.path == target or i.name.lower() == target.lower()]
+            if not insts:
+                return f"No project matching {target!r}. Use action='list' to see the fleet."
+            return proj.project_report(insts)
+        if action == "transcript":
+            try:
+                limit = max(1, int(inp.get("limit") or 40))
+            except (TypeError, ValueError):
+                limit = 40
+            reply = proj.fetch_transcript(target, limit=limit)
+            if not reply.get("ok"):
+                return f"Error: {reply.get('error', 'transcript unavailable')}"
+            return str(reply.get("transcript") or "(empty)")
+        return f"Error: unknown action {action!r}. Use list, status, transcript, or dispatch."
+
+    @staticmethod
+    def _render_dispatch(results: list[dict[str, Any]]) -> str:
+        if not results:
+            return "Nothing dispatched."
+        delivered = sum(1 for r in results if r.get("ok"))
+        lines = [f"Dispatched to {delivered}/{len(results)} project(s):"]
+        for r in results:
+            name = r.get("project") or r.get("path") or "?"
+            if r.get("ok"):
+                state = "queued as steering (mid-turn)" if r.get("busy") else "running"
+                lines.append(f"  ✓ {name} — {state}")
+            elif r.get("skipped"):
+                lines.append(f"  · {name} — skipped (this terminal)")
+            else:
+                lines.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
+        return "\n".join(lines)
 
     def _exec_update_metadata(self, inp: dict) -> str:
         """Write durable project metadata that renders into every prompt.

@@ -338,6 +338,38 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="projects",
+        group="agent",
+        summary="The fleet of sibling ryu terminals: observe, read, dispatch",
+        handler="_cmd_projects",
+        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt>]",
+        aliases=("fleet",),
+        frontier=True,
+        subs=(
+            Sub("list", "Every project terminal: live state, model, task progress", aliases=("ls", "")),
+            Sub("show", "Full status of one project", "show <name>"),
+            Sub("transcript", "Recent turns of one project", "transcript <name> [n]"),
+            Sub("dispatch", "Hand a prompt to one or more projects", "dispatch <name[,name]> <prompt>"),
+        ),
+        detail=(
+            "You run one ryu terminal per project; each is its own process with\n"
+            "its own context, session and permission gate. These commands are\n"
+            "the human half of the ``projects`` tool — the model gets the same\n"
+            "reach.\n\n"
+            "  /projects                          the fleet, one line each\n"
+            "  /projects show api                 full status of one\n"
+            "  /projects transcript api 60        its last 60 messages\n"
+            "  /projects dispatch api,web fix tests\n"
+            "                                     fan one instruction out\n\n"
+            "Dispatch is a hand-off, not a remote control: the peer runs the\n"
+            "prompt as its own turn and keeps its own context. If it is\n"
+            "mid-turn the prompt is folded in as steering, so nothing is\n"
+            "silently dropped. A project name that matches two checkouts is\n"
+            "refused rather than guessed. Dispatch to a stopped terminal is\n"
+            "refused with the reason — start ryu there first."
+        ),
+    ),
+    Command(
         name="templates",
         group="agent",
         summary="List templated agents (built-in + user + project)",
@@ -603,7 +635,7 @@ COMMANDS: list[Command] = [
             "Sets are composed from TOOL GROUPS and individual tools. A\n"
             "group is a named bundle of related tools, written +name:\n"
             "  +shell +edit +inspect +project +vcs +tasks\n"
-            "  +context +knowledge +agents +drives +meta\n"
+            "  +context +knowledge +agents +drives +projects +meta\n"
             "Groups are unpacked into individual tools when the set is\n"
             "resolved, so a set's capabilities are exactly the capabilities\n"
             "of its tools — a group carries no semantics of its own.\n"

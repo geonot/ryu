@@ -469,3 +469,131 @@ def test_projects_pane_lists_the_running_instance(tui_project):
 
 def test_selecting_opens_view(tui_project):
     asyncio.run(_test_selecting_a_project_opens_the_view(tui_project))
+
+
+# ── orchestration: fleet status + fan-out dispatch ───────────────────────
+
+
+def _status_handler(payload):
+    op = payload.get("op")
+    if op == "status":
+        return {
+            "ok": True,
+            "project": "worker",
+            "processing": True,
+            "model": "m",
+            "tokens": 10,
+            "task": {"id": "2", "title": "fix auth", "done": 1, "total": 3},
+            "steering": 2,
+            "last_activity": __import__("time").time() - 30,
+        }
+    if op == "send":
+        return {"ok": True, "queued": True}
+    return {"ok": False, "error": "nope"}
+
+
+def test_project_report_shows_task_progress_and_steering(isolated_home):
+    """A peer row must answer "what is it doing", not just "it exists"."""
+    project = isolated_home / "worker"
+    project.mkdir()
+    reg = projects.InstanceRegistry(project, "worker")
+    reg.start(_status_handler)
+    try:
+        (inst,) = [i for i in projects.discover() if i.alive]
+        assert inst.busy and inst.steering == 2
+        assert (inst.task["done"], inst.task["total"]) == (1, 3)
+        report = projects.project_report([inst])
+        assert "worker" in report and "working" in report
+        assert "1/3 fix auth" in report
+        assert "2 steering" in report
+    finally:
+        reg.stop()
+
+
+def test_dispatch_fans_out_and_skips_self(isolated_home, monkeypatch):
+    """One instruction, N terminals, one receipt each — and never to self."""
+    a, b = isolated_home / "a", isolated_home / "b"
+    a.mkdir()
+    b.mkdir()
+    regs = [projects.InstanceRegistry(a, "alpha"), projects.InstanceRegistry(b, "beta")]
+    for r in regs:
+        r.start(_echo_handler)
+    try:
+        results = projects.dispatch(["alpha", "beta"], "run the tests")
+        assert {r["project"] for r in results} == {"alpha", "beta"}
+        assert all(r["ok"] for r in results)
+        # Dispatching to this very process must be refused, not looped.
+        monkeypatch.chdir(a)
+        monkeypatch.setattr(projects.os, "getpid", lambda: regs[0]._presence_owner())
+        self_dispatch = projects.dispatch(["alpha"], "hi")
+        assert self_dispatch[0]["skipped"] is True and not self_dispatch[0]["ok"]
+    finally:
+        for r in regs:
+            r.stop()
+
+
+def test_dispatch_reports_per_target_failure(isolated_home):
+    """A missing peer must not hide behind a successful sibling."""
+    a = isolated_home / "a"
+    a.mkdir()
+    reg = projects.InstanceRegistry(a, "alpha")
+    reg.start(_echo_handler)
+    try:
+        results = projects.dispatch(["alpha", "ghost"], "go")
+        by_name = {r["project"]: r for r in results}
+        assert by_name["alpha"]["ok"]
+        assert by_name["ghost"]["ok"] is False and "No running instance" in by_name["ghost"]["error"]
+    finally:
+        reg.stop()
+
+
+def test_projects_tool_lists_and_dispatches(isolated_home, monkeypatch, tmp_path):
+    """The model reaches the fleet through the same registry the TUI uses."""
+    from types import SimpleNamespace
+
+    from ryu_ai.tools import ToolExecutor
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    a = isolated_home / "a"
+    a.mkdir()
+    reg = projects.InstanceRegistry(a, "alpha")
+    reg.start(_echo_handler)
+    try:
+        agent = SimpleNamespace(
+            config=SimpleNamespace(tools=[], data_root=tmp_path, plugin_handlers={}),
+            api=None,
+            messages=[],
+            context_mgr=None,
+            _undo_history={},
+        )
+        te = ToolExecutor(agent)
+        assert "alpha" in te._exec_projects({"action": "list"})
+        out = te._exec_projects({"action": "dispatch", "projects": ["alpha"], "prompt": "go"})
+        assert "1/1" in out and "alpha" in out
+        assert te._exec_projects({"action": "dispatch", "prompt": "no target"}).startswith("Error:")
+        unknown = te._exec_projects({"action": "nope", "project": "alpha"})
+        assert unknown.startswith("Error:")
+    finally:
+        reg.stop()
+
+
+def test_projects_capability_is_read_except_dispatch():
+    from ryu_ai.permissions import capability_of
+
+    assert capability_of("projects", {"action": "list"}) == "read"
+    assert capability_of("projects", {}) == "read"
+    assert capability_of("projects", {"action": "dispatch"}) == "spawn"
+
+
+def test_projects_slash_command_shapes(tui_project):
+    """`/projects` is the human half of the same surface."""
+    from ryu_ai.core import Ryu
+
+    ryu = Ryu(allow_user_input=False)
+    out = ryu._cmd_projects("")
+    assert "Projects:" in out or "No projects known" in out
+    assert "Usage:" in ryu._cmd_projects("dispatch")
+    assert "Usage:" in ryu._cmd_projects("show")
+    assert "Usage:" in ryu._cmd_projects("transcript")

@@ -2427,6 +2427,63 @@ class Ryu:
         lines.append("  /agents show <id>   full transcript    /agents drives   background units")
         return "\n".join(lines)
 
+    def _cmd_projects(self, arg: str = "") -> str:
+        """``/projects`` — the human-facing half of the fleet surface.
+
+        The model reaches siblings through the ``projects`` tool; this is the
+        same four operations reachable by hand, so the human and the model see
+        one fleet rather than two.
+        """
+        from . import commands as cmdreg
+        from . import projects as proj
+
+        cmd = cmdreg.get("projects")
+        sub, rest = cmdreg.resolve_sub(cmd, arg)
+
+        if sub == "show":
+            if not rest:
+                return "Usage: /projects show <name>"
+            insts = [i for i in proj.discover() if i.path == rest or i.name.lower() == rest.lower()]
+            if not insts:
+                return f"No project matching {rest!r}. `/projects` lists the fleet."
+            return proj.project_report(insts)
+
+        if sub == "transcript":
+            words = rest.split(None, 1)
+            if not words:
+                return "Usage: /projects transcript <name> [n]"
+            limit = 40
+            if len(words) > 1 and words[1].strip().isdigit():
+                limit = max(1, int(words[1].strip()))
+            reply = proj.fetch_transcript(words[0], limit=limit)
+            if not reply.get("ok"):
+                return f"Error: {reply.get('error', 'transcript unavailable')}"
+            return str(reply.get("transcript") or "(empty)")
+
+        if sub == "dispatch":
+            words = rest.split(None, 1)
+            if len(words) < 2:
+                return "Usage: /projects dispatch <name[,name]> <prompt>"
+            targets = [t.strip() for t in words[0].split(",") if t.strip()]
+            prompt = words[1].strip()
+            if not targets or not prompt:
+                return "Usage: /projects dispatch <name[,name]> <prompt>"
+            results = proj.dispatch(targets, prompt)
+            out = []
+            for r in results:
+                name = r.get("project") or "?"
+                if r.get("ok"):
+                    state = "queued as steering (mid-turn)" if r.get("busy") else "running"
+                    out.append(f"  ✓ {name} — {state}")
+                elif r.get("skipped"):
+                    out.append(f"  · {name} — this terminal; run it locally instead")
+                else:
+                    out.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
+            delivered = sum(1 for r in results if r.get("ok"))
+            return "\n".join([f"Dispatched to {delivered}/{len(results)} project(s):"] + out)
+
+        return proj.project_report()
+
     def _cmd_stats(self, arg: str = "") -> str:
         """``/stats`` — session aggregates, or tool-selection telemetry.
 
@@ -3903,7 +3960,9 @@ def main():
             "Non-interactive examples:\n"
             "  ryu-cli -p 'summarize this' < notes.md\n"
             "  git diff | ryu-cli -p 'review these changes' --format json\n"
-            "  ryu-cli -x 'fix the failing test' --max-turns 20 --quiet\n"
+            "  ryu-cli --max-turns 20 --quiet -x 'fix the failing test'\n"
+            "    (flags must precede -x: it is REMAINDER, so anything after\n"
+            "     it is parsed as part of the prompt)\n"
             "\nExit codes: 0 ok · 3 cap reached (work may be incomplete) · "
             "4 api error · 130 interrupted"
         ),
@@ -4039,10 +4098,16 @@ def main():
         on the command line, so scripted runs get the strong model without
         overriding anyone who asked for something specific.
         """
+        # Mark these explicit: ``Ryu.__init__`` applies ``default_package``
+        # for any field the user did not name, and without this a
+        # ``default_package: venice`` block silently overwrote --backend/-m
+        # *after* this mutator ran, so the request went to Venice anyway.
         if args.backend:
             cfg.backend = args.backend
+            cfg.explicit.add("backend")
         if args.model:
             cfg.model = args.model
+            cfg.explicit.add("model")
             return
         default = NONINTERACTIVE_DEFAULT_MODELS.get(cfg.backend)
         if default:

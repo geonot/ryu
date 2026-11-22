@@ -76,6 +76,9 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "agent_get": "read",
     "drive_status": "read",
     "get_user_input": "read",
+    # Listing siblings is inspection; ``dispatch`` is gated as ``spawn`` by
+    # ``capability_of`` below, because it starts a turn in another process.
+    "projects": "read",
     "job": "state",  # polling is bookkeeping; killing only reaches jobs the agent started
     "task_create": "state",
     "task_update": "state",
@@ -130,6 +133,10 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
     is a read. Plugin tools may declare ``capability`` in their definition;
     unknown tools default to ``exec`` (fail conservative).
     """
+    if name == "projects" and inp is not None:
+        # Reading the fleet is inspection. Handing another terminal an
+        # instruction is spawning work it will run under its own gate.
+        return "spawn" if str(inp.get("action") or "").lower() == "dispatch" else "read"
     if name == "str_replace_based_edit_tool" and inp is not None:
         if inp.get("command") in _EDIT_TOOL_READ_COMMANDS:
             return "read"

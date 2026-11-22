@@ -449,6 +449,26 @@
       "ts_created": "2026-11-22T02:02:31+00:00",
       "ts_accessed": "2026-11-22T02:02:31+00:00",
       "access_count": 0
+    },
+    "ryu-stash-tui-zeroed-corruption": {
+      "key": "ryu-stash-tui-zeroed-corruption",
+      "summary": "A stash recorded tui.py as DELETED because its blob was 0 bytes \u2014 never `git stash pop` blind; verify file sizes in the stash tree first",
+      "data": "Stash@{0} in ryu (2026-11-22) carried ~500 lines of good \"projects fleet\" work but was polluted with two poisoned files:\n\n1. `tui.py` \u2014 a 0-byte blob. Diff showed `tui.py | 6412 --------` i.e. the stash recorded DELETING the 231KB/6412-line file. Its parent was identical to HEAD (f0011...), so no real tui work existed; it was an accidental truncation. Popping would have destroyed tui.py.\n2. `ryu_ai/tools.json` \u2014 23 unrelated descriptions rewritten with literal `\\u2014` JSON escapes instead of the file's actual UTF-8 em dashes. Cosmetic churn, not a real change. HEAD has 0 `\\u2014` occurrences.\n\nAlso present: `.ryu/memory.json` with just access-count/ts churn (drop it).\n\nFix pattern that worked:\n- Inspect sizes inside the stash tree BEFORE applying: `git rev-parse stash@{0}:path` + `git cat-file -s`. A 0-byte blob means \"deleted\", not \"edited\".\n- Filter with pathspecs then apply only the sound subset:\n  `git diff stash@{0}^ stash@{0} -- . ':(exclude)tui.py' ':(exclude).ryu/memory.json' ':(exclude)ryu_ai/tools.json' > /tmp/clean.diff && git apply --check /tmp/clean.diff && git apply /tmp/clean.diff`\n- Re-add the one genuinely new tools.json entry by hand, matching the file's literal-UTF-8 convention.\n- Verify nothing was lost: `git hash-object <file>` vs `git rev-parse stash@{0}:<file>` for every recovered file \u2014 all should match byte-for-byte.\n- `set -o`/never trust: `git stash apply --check` does NOT exist (only `git apply --check`).\n\nResult: 9 files recovered byte-identical; tools.json gained exactly the `projects` tool with zero pre-existing tools modified. Suite green, lint clean.",
+      "kind": "pitfall",
+      "tags": [
+        "git",
+        "stash",
+        "pitfall",
+        "tui.py",
+        "tools.json",
+        "recovery"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T21:45:05+00:00",
+      "ts_accessed": "2026-11-22T21:45:05+00:00",
+      "access_count": 0
     }
   }
 }

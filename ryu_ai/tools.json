@@ -1291,5 +1291,38 @@
         "action"
       ]
     }
+  },
+  {
+    "name": "projects",
+    "description": "Sibling ryu terminals — one process per project, each with its own context and session. 'list' (default) shows every project's live state: busy/idle, model, task progress, queued steering. 'status' renders one, 'transcript' reads one, 'dispatch' hands a prompt to one or many (they run it as their own turn; a busy peer folds it in as steering). Dispatch is a hand-off, not a remote control: each peer keeps its own context and permission gate. Sending to the terminal you are in is refused.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "list (default) | status | transcript | dispatch"
+        },
+        "project": {
+          "type": "string",
+          "description": "Target project: a path, or a name from action='list'. Ambiguous names are refused rather than guessed."
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Targets for action='dispatch'. Fans out; one receipt per project."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Instruction to hand the peer(s). Required for dispatch."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Messages to return for action='transcript'. Default: 40."
+        }
+      },
+      "required": []
+    }
   }
 ]

@@ -1,4 +1,24 @@
 # Changelog
+- **[392]** (2026-11-22 21:49) [392] Recover the stashed projects-fleet work, minus two poisoned files
+
+stash@{0} held a coherent feature (fleet status, fan-out dispatch, /projects
+slash command, the `projects` tool, +projects group) but was unusable as-is:
+
+- tui.py was a 0-byte blob, so the stash recorded DELETING the 231KB file —
+  its parent was byte-identical to HEAD, so no real tui work was in there.
+  `git stash pop` would have wiped tui.py.
+- tools.json had 23 unrelated descriptions rewritten with literal \u2014
+  escapes instead of the file's UTF-8 em dashes. Cosmetic churn, dropped.
+- .ryu/memory.json was only access-count/timestamp churn, dropped.
+
+Recovered the 9 sound files with a pathspec-filtered `git diff | git apply`
+and re-added the single genuinely new tools.json entry by hand in the file's
+existing UTF-8 convention. All 9 files are byte-identical to the stash
+(git hash-object vs git rev-parse stash@{0}:<path>).
+
+Verified: 1453 tests pass, lint clean, all 10 README set sizes match code,
+registry went 54 -> 55 tools with zero pre-existing tools modified.
+stash@{0} is deliberately left in place.
 - **[391]** (2026-11-22 08:47) Venice image generation: safe_mode silently downscaled images, and every request overran the model's pixel ceiling
 
 Two defects, both found by measuring the returned bytes rather than trusting the

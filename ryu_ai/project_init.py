@@ -83,6 +83,13 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         "curl/httpx call through bash.",
     ),
     (
+        ("projects",),
+        "Inspect other ryu terminals and hand them work with `projects` — one process per project. "
+        "`action='list'` shows what each is doing; `action='dispatch'` with `projects=[...]` fans one "
+        "instruction out to several. Use it instead of starting a second agent for work that belongs "
+        "in another project's tree.",
+    ),
+    (
         ("sequence",),
         "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
     ),
