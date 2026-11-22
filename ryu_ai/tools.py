@@ -2106,10 +2106,24 @@ class ToolExecutor:
     _MAX_FILE_BYTES = 500_000
     _MAX_FILE_LINES = 2_000
 
+    #: Prepended to a stub or a diff. A payload carrying it is a *reference* to
+    #: a file's text, never the text itself, so it can never serve as the
+    #: resident copy for a later dedup decision.
+    _READ_DEDUP_MARK = "[ryu: "
+
+    #: Never reuse a read older than this many messages. A stub asks the model
+    #: to trust that something far above is current; past this distance the
+    #: risk of it having been scrolled out of attention is not worth the saving.
+    _READ_MAX_AGE = 12
+
+    #: A diff longer than this is not worth sending; the caller gets the text.
+    _READ_MAX_DIFF_LINES = 400
+
     def _exec_multi_file_read(self, inp: dict) -> str:
         files = inp.get("files") or []
         if not files:
             return "Error: No files provided"
+        resident = self._resident_reads()
         parts: list[str] = []
         for f in files:
             fp = Path(f.get("path", "")).expanduser()
@@ -2126,10 +2140,12 @@ class ToolExecutor:
                 continue
             content = fp.read_text()
             vr = f.get("view_range")
+            window = ""
             if vr and len(vr) == 2:
                 all_lines = content.splitlines()
                 start = max(1, vr[0]) - 1
                 end = min(len(all_lines), vr[1])
+                window = f"{vr[0]}-{vr[1]}"
                 numbered = [f"{i + start + 1:>6}\t{line}" for i, line in enumerate(all_lines[start:end])]
                 content = "\n".join(numbered)
             else:
@@ -2140,8 +2156,179 @@ class ToolExecutor:
                         "\n".join(all_lines[: self._MAX_FILE_LINES])
                         + f"\n\n[truncated: {omitted} lines omitted — use view_range to read specific sections]"
                     )
+            content = self._dedupe_read(fp, content, window, resident, diffable=not window)
             parts.append(f"--- {fp} ---\n{content}")
         return "\n\n".join(parts)
+
+    def _dedupe_read(
+        self,
+        fp: Path,
+        served: str,
+        window: str,
+        resident: dict[tuple[str, str], tuple[str, int]],
+        *,
+        diffable: bool,
+    ) -> str:
+        """Answer a repeat read with a stub or a diff instead of the bytes.
+
+        *served* is the text this read would return. When the identical text is
+        still sitting in the conversation, repeating it buys nothing and costs
+        tokens — the model already has it. When the file has moved on, the
+        useful answer is *what changed*, not the whole file again: that also
+        removes the version ambiguity of holding five copies at five ages.
+
+        A stub is only ever issued for text that is provably still resident (see
+        :meth:`_resident_reads`), and it names the line range plus the first
+        line so the model can confirm the identity without a round trip.
+        """
+        if not getattr(self.config, "read_dedup", True):
+            return served
+        try:
+            key = (str(fp.resolve()), window)
+        except OSError:
+            return served
+        prev = resident.get(key)
+        if prev is None:
+            return served
+        prev_text, age = prev
+        if age > self._READ_MAX_AGE:
+            return served
+        # Compare in canonical form: a body arriving from the conversation has
+        # been through splitlines(), so it has no trailing newline, while the
+        # text a fresh read would serve does. Comparing raw strings would make
+        # every unchanged file look changed.
+        if self._canon(prev_text) == self._canon(served):
+            where = f"lines {window}" if window else f"{len(served.splitlines())} lines"
+            head = served.splitlines()[0][:80] if served else ""
+            # Age 0 is the common case — the previous result is usually still
+            # the last message — so it gets its own wording rather than
+            # reading as a degenerate count.
+            when = "just above" if age == 0 else f"{age} message(s) back"
+            return (
+                f"{self._READ_DEDUP_MARK}unchanged since your read {when} — "
+                f"{where}, first line {head!r}. That text is still in context, so it is "
+                f"not repeated. Pass a view_range for a specific section, or re-read after the "
+                f"file changes to get a diff.]"
+            )
+        if not diffable:
+            return served
+        diff = self._read_diff(fp, prev_text, served)
+        if diff is None:
+            return served
+        when = "just above" if age == 0 else f"{age} message(s) back"
+        return (
+            f"{self._READ_DEDUP_MARK}changed since your read {when} — "
+            f"showing the diff, not the whole file.]\n{diff}"
+        )
+
+    @staticmethod
+    def _canon(text: str) -> str:
+        """Line-normalised form used for every dedup comparison."""
+        return "\n".join(text.splitlines())
+
+    def _read_diff(self, fp: Path, old: str, new: str) -> str | None:
+        """Unified diff of a re-read, or ``None`` when a diff is not cheaper."""
+        import difflib
+
+        lines = list(
+            difflib.unified_diff(
+                old.splitlines(),
+                new.splitlines(),
+                fromfile=f"a/{fp.name}",
+                tofile=f"b/{fp.name}",
+                lineterm="",
+                n=3,
+            )
+        )
+        if not lines or len(lines) > self._READ_MAX_DIFF_LINES:
+            return None
+        return "\n".join(lines)
+
+    @staticmethod
+    def _split_read_sections(text: str) -> list[str]:
+        """Split a bundled ``multi_file_read`` result back into per-file bodies."""
+        sections: list[str] = []
+        current: list[str] = []
+        for line in text.splitlines():
+            if line.startswith("--- ") and line.endswith(" ---"):
+                if current:
+                    sections.append("\n".join(current))
+                    current = []
+            else:
+                current.append(line)
+        if current:
+            sections.append("\n".join(current))
+        return sections
+
+    @staticmethod
+    def _tool_result_text(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(b.get("text", "") for b in content if isinstance(b, dict))
+        return ""
+
+    def _resident_reads(self) -> dict[tuple[str, str], tuple[str, int]]:
+        """File text the model can still *see*, keyed by path and read window.
+
+        Residency is read off the live messages rather than inferred from a
+        counter: eviction replaces a whole turn, which removes the
+        ``tool_result`` with it, so the result's presence *is* the ground truth.
+        That is safer than consulting the turn index, which is rebuilt from the
+        messages on every call and therefore forgets nothing that still exists
+        and remembers nothing that does not.
+
+        Returns ``{(abs_path, window): (text, age_in_messages)}``, where window
+        is ``""`` for a whole-file read or ``"<start>-<end>"`` for a ranged
+        one. Stubs and diffs are skipped: they reference the text, they are not
+        the text.
+        """
+        out: dict[tuple[str, str], tuple[str, int]] = {}
+        try:
+            msgs = self.messages or []
+        except Exception:
+            return out
+        last = len(msgs) - 1
+        uses: dict[str, dict] = {}
+        for i, msg in enumerate(msgs):
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    uses[block.get("id") or ""] = block
+                    continue
+                if block.get("type") != "tool_result":
+                    continue
+                use = uses.get(block.get("tool_use_id") or "")
+                if not use or use.get("name") != "multi_file_read":
+                    continue
+                text = self._tool_result_text(block.get("content"))
+                if not text:
+                    continue
+                specs = [s for s in ((use.get("input") or {}).get("files") or []) if isinstance(s, dict)]
+                sections = self._split_read_sections(text)
+                # A count mismatch means a body contained a ``--- x ---`` line
+                # of its own; we cannot attribute the sections, so skip this
+                # result rather than risk pairing a stub with the wrong file.
+                if len(sections) != len(specs):
+                    continue
+                for spec, section in zip(specs, sections, strict=True):
+                    path = spec.get("path")
+                    if not path or section.startswith("Error:"):
+                        continue
+                    if section.startswith(self._READ_DEDUP_MARK):
+                        continue
+                    vr = spec.get("view_range")
+                    window = f"{vr[0]}-{vr[1]}" if isinstance(vr, (list, tuple)) and len(vr) == 2 else ""
+                    try:
+                        norm = str(Path(path).expanduser().resolve())
+                    except OSError:
+                        continue
+                    out[(norm, window)] = (section, last - i)
+        return out
 
     def _exec_multi_file_edit(self, inp: dict) -> str:
         edits = inp.get("edits") or []

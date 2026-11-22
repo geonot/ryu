@@ -329,6 +329,11 @@ class Config:
     max_context_token_count: int = 180_000
     max_response_token_count: int = 16_000
     max_compaction_token_count: int = 8_000
+    #: Answer a repeat read with "unchanged since …" or a diff instead of
+    #: re-sending bytes that are still in context. Measured waste: ~60% of read
+    #: events, ~20% of all context bytes. Set false to send every read in full —
+    #: the kill-criterion lever if stubs ever cost more turns than they save.
+    read_dedup: bool = True
     prompt_cache: bool = True
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""

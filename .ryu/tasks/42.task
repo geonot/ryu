@@ -1,0 +1,17 @@
+title: 'N9: content-addressed read dedup'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-22T14:51:42'
+updated_at: '2026-11-22T14:51:42'
+result: ''
+description: 'Implement N9 from ideas.md. On a file read: hash content per (path,
+  conversation). If unchanged since a read still resident in context, return a stub
+  with line range instead of bytes. If changed, return unified diff vs resident version.
+  If prior read evicted, return full text. Kill criterion: if A/B shows stubs raise
+  tool-error rate or re-read count, revert to diff-only.
+
+
+  Definition of done: stub/diff logic in place, eviction-safety verified, tests covering
+  unchanged/changed/evicted cases, full suite green, lint clean.'

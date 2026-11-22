@@ -1,4 +1,31 @@
 # Changelog
+- **[393]** (2026-11-22 23:06) [393] N9: content-addressed read dedup — repeat reads return a stub or a diff
+
+Measured motivation (29d audit log, 4,382 calls): re-reads were ~60% of read
+events and read tools are 33.8% of all context bytes; core.py read 80x,
+tools.py 49x. Re-reading a file whose text is still in the conversation buys
+nothing and costs tokens.
+
+Behaviour on multi_file_read:
+- unchanged and still resident -> a stub naming the line range and first line
+  (real check: ryu_ai/config.py 24,350 -> 309 chars, 98.7% saved);
+- changed -> unified diff against the resident copy, which also removes the
+  stale-version ambiguity of holding five copies at five ages;
+- prior read evicted -> full text, because correctness beats savings.
+
+Residency is read off the live messages rather than inferred from the turn
+index: eviction replaces a whole turn and takes the tool_result with it, so a
+result's presence is the ground truth and survives re-indexing. Stubs carry a
+marker and are never themselves treated as resident, sections that cannot be
+attributed to a file (a body containing a '--- x ---' line) are skipped rather
+than mis-paired, and reads older than 12 messages are not used as a reference.
+
+config.read_dedup (default true) is the kill-criterion lever: false restores
+byte-for-byte pre-N9 behaviour.
+
+Verified: 11 new tests, full suite exit 0, lint clean. A/B against the kill
+criterion is still outstanding — this commit adds the instrument, not the
+verdict.
 - **[392]** (2026-11-22 21:49) [392] Recover the stashed projects-fleet work, minus two poisoned files
 
 stash@{0} held a coherent feature (fleet status, fan-out dispatch, /projects
