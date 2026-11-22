@@ -2221,7 +2221,11 @@ class ToolExecutor:
         files = inp.get("files") or []
         if not files:
             return "Error: No files provided"
-        resident = self._resident_reads()
+        # Only pay for the residency scan when dedup can actually use it. The
+        # flag is documented as a kill-criterion lever that "restores
+        # byte-for-byte pre-N9 behaviour" — leaving the O(messages) scan in place
+        # meant turning it off still cost every read the walk.
+        resident = self._resident_reads() if getattr(self.config, "read_dedup", True) else {}
         parts: list[str] = []
         for f in files:
             fp = Path(f.get("path", "")).expanduser()

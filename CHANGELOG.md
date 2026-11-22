@@ -1,4 +1,27 @@
 # Changelog
+- **[398]** (2026-11-22 23:25) N9 A/B verdict: the dedup key never fires; make read_dedup=false actually free
+
+The outstanding kill-criterion A/B is now answered from 29 days of live audit
+data (336 read targets, origin=live only).
+
+VERDICT: the shipped mechanism is structurally inert. Exact `(path, window)`
+repeats within a session: 0. Not rare — none. The model re-reads the same FILE
+constantly (50.9% of targets) but essentially never the same WINDOW: 272 of 336
+targets fetch genuinely new lines, 16 sit fully inside text already read, 48
+partially overlap. Addressable bytes with the shipped key: 0 of 1,414,790.
+Even re-keyed by range coverage the ceiling is 16 targets / ~13,443 bytes =
+0.95%, below noise and not worth the mis-pairing risk.
+
+So the premise "~60% of read events are re-reads" is true at the FILE level and
+irrelevant at the WINDOW level. Decision recorded: keep `read_dedup: true` as
+cheap insurance, do NOT re-key, do NOT delete the machinery.
+
+Bug found while taking the verdict: `read_dedup: false` was documented as
+restoring pre-N9 behaviour, but `_exec_multi_file_read` called `_resident_reads()`
+unconditionally — turning dedup off still paid the O(messages) scan on every
+read. Now gated. Pinned by a test that asserts zero scans, not just output bytes.
+
+Full suite exit 0, ruff clean.
 - **[397]** (2026-11-22 23:18) Fix lint tool reporting: default ruff format parsed as clean, fix command run twice, paths appended to the preset target
 
 _exec_lint matched only ruff's concise `path:line: RULE` shape, but `ruff check .`

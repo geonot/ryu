@@ -155,6 +155,30 @@ def test_read_dedup_false_sends_every_read_in_full(tmp_path):
     assert "unchanged" not in second
 
 
+def test_read_dedup_false_skips_the_residency_scan(tmp_path):
+    """Off must mean *free*, not merely inert.
+
+    `_resident_reads` walks every message in the conversation on each read.
+    The flag is the kill-criterion lever -- if a stub ever costs more turns
+    than it saves, flipping it should restore pre-N9 behaviour including its
+    cost profile, not keep paying for a scan whose result is discarded.
+    """
+    target = tmp_path / "a.py"
+    target.write_text("one\ntwo\n")
+    te = _executor(tmp_path, read_dedup=False)
+
+    scans = {"n": 0}
+    real = te._resident_reads
+
+    def counting():
+        scans["n"] += 1
+        return real()
+
+    te._resident_reads = counting  # type: ignore[method-assign]
+    te._exec_multi_file_read({"files": [{"path": str(target)}]})
+    assert scans["n"] == 0
+
+
 def test_old_reads_are_not_used_as_reference(tmp_path):
     """Beyond the age limit the stub would point at something too far away."""
     target = tmp_path / "a.py"
