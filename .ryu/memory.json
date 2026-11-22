@@ -469,6 +469,26 @@
       "ts_created": "2026-11-22T21:45:05+00:00",
       "ts_accessed": "2026-11-22T21:45:05+00:00",
       "access_count": 0
+    },
+    "ryu-n9-read-dedup": {
+      "key": "ryu-n9-read-dedup",
+      "summary": "N9 read dedup shipped v393: stub/diff/full-text tiers; residency derived from live messages not turn flags (index rebuilds lose them); newline canon gotcha",
+      "data": "Shipped in v393 (ryu_ai/tools.py, `_dedupe_read` / `_resident_reads` / `_read_diff`).\n\nBEHAVIOUR: `multi_file_read` returns\n- unchanged + still resident -> stub with line count/range + first line\n- changed -> unified diff vs the resident copy\n- prior read evicted -> full text (correctness beats savings)\nToggled by `config.read_dedup` (default True).\n\nKEY DESIGN DECISION \u2014 residency is derived by scanning live `self.messages` for tool_use/tool_result pairs, NOT from `context_mgr` turn flags. Two reasons: (1) `index_turns()` rebuilds ConversationTurn objects on every call, so `turn.evicted` is not durable; (2) eviction replaces the whole turn including its tool_result, so a result's mere presence in messages IS the ground truth. Scanning is also local, so it works in ToolExecutor tests where context_mgr is None.\n\nGOTCHAS FOUND:\n- Trailing-newline mismatch: text from a remembered result has been through splitlines() and lost its trailing \\n, while a fresh read_text() has it. Comparing raw strings made EVERY unchanged file look changed and silently fell through to full text. Fix: `_canon()` = \"\\n\".join(text.splitlines()) on both sides. This was the bug that made the first test run fail.\n- `_split_read_sections` splits a bundled result on `--- x ---` lines. If a file body contains such a line the count mismatches the spec list; the code skips that result rather than risk pairing a stub with the wrong file (a wrong stub tells the model it already has content it never saw).\n- `\"changed since\"` is a SUBSTRING of `\"unchanged since\"` \u2014 assertions must match the full marker `\"[ryu: changed since\"`.\n- Age 0 is the COMMON case (previous result is usually the last message), not an edge case; it gets distinct wording (\"just above\") rather than \"0 message(s) back\".\n\nMEASURED: ryu_ai/config.py 24,350 -> 309 chars on repeat read = 98.7%.\nOUTSTANDING: the kill-criterion A/B (does stubbing raise tool-error or re-read rate?) has not been run. The flag exists so it can be reverted without a code change.\n\nNOTE: `_exec_edit_tool` command=\"view\" still returns full text \u2014 dedup is only in `_exec_multi_file_read`. If expanding, apply the same `_dedupe_read` call there, using resident.get((path, \"\")) since view has no window in the same sense.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "n9",
+        "read-dedup",
+        "context",
+        "tools.py",
+        "residency"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T23:06:21+00:00",
+      "ts_accessed": "2026-11-22T23:06:21+00:00",
+      "access_count": 0
     }
   }
 }

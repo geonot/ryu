@@ -1,4 +1,10 @@
 # Changelog
+- **[395]** (2026-11-22 23:06) [395] Record N9 design notes in project memory
+
+Pins the decisions that are not obvious from the diff: residency is derived
+from live messages rather than turn flags (index_turns rebuilds and loses
+them), the splitlines trailing-newline trap, and the fact that dedup currently
+covers multi_file_read only.
 - **[393]** (2026-11-22 23:06) [393] N9: content-addressed read dedup — repeat reads return a stub or a diff
 
 Measured motivation (29d audit log, 4,382 calls): re-reads were ~60% of read
