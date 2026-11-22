@@ -248,8 +248,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-12T01:47:47+00:00",
-      "ts_accessed": "2026-11-20T20:16:10+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-22T23:12:03+00:00",
+      "access_count": 2
     },
     "ryu-claude-stop-reason-swallowing": {
       "key": "ryu-claude-stop-reason-swallowing",
@@ -287,8 +287,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-12T11:30:29+00:00",
-      "ts_accessed": "2026-11-17T13:41:40+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-22T23:12:03+00:00",
+      "access_count": 2
     },
     "ryu-image-generate-tool": {
       "key": "ryu-image-generate-tool",
@@ -508,8 +508,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-22T23:11:32+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-22T23:12:03+00:00",
+      "access_count": 1
     }
   }
 }

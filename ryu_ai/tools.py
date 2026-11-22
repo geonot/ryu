@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re as _re
+import shlex
 import signal
 import subprocess
 import sys
@@ -52,6 +53,40 @@ if TYPE_CHECKING:
     from .core import Ryu
 
 log = logging.getLogger("ryu")
+
+_LINT_TARGET_SUFFIXES = (
+    "/",
+    ".py",
+    ".pyi",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
+)
+
+
+def _is_path_target(token: str) -> bool:
+    """True when *token* is a lint target (``.``, ``./...``, ``src/app.py``).
+
+    Deliberately narrow: subcommand words (``clippy``, ``checkstyle:check``) and
+    flag values (``100`` in ``--max-line-length 100``) must survive, because
+    dropping them would rewrite ``cargo clippy`` into ``cargo src/``.
+    """
+    if token in (".", "..", "*"):
+        return True
+    if token.startswith(("./", "../")):
+        return True
+    if token.startswith("-"):
+        return False
+    return token.endswith(_LINT_TARGET_SUFFIXES)
 
 
 class ToolExecutor:
@@ -1892,8 +1927,12 @@ class ToolExecutor:
                 body += ["", "First failure detail:", traceback]
         return "\n".join(body)
 
-    _LINT_LINE_RE = _re.compile(r"^(?P<path>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<rest>.*)$")
+    _LINT_LINE_RE = _re.compile(
+        r"^(?P<path>[^\s:][^:]*):(?P<line>\d+)(?::(?P<col>\d+))?:?\s*(?P<rest>.*)$"
+    )
     _LINT_RULE_RE = _re.compile(r"\b([A-Z]{1,5}\d{2,4})\b")
+    _LINT_CODE_LINE_RE = _re.compile(r"^(?P<rule>[A-Z]{1,5}\d{2,4})\s*(?:\[\*\])?\s*(?P<msg>.*)$")
+    _LINT_SUMMARY_RE = _re.compile(r"Found (\d+) (?:error|issue|problem|warning|finding)")
 
     _GIT_SUBCOMMANDS: frozenset[str] = frozenset(
         {"status", "diff", "log", "show", "blame", "branch", "stash", "remote", "tag", "describe", "rev-parse", "shortlog"}
@@ -2028,48 +2067,107 @@ class ToolExecutor:
         max_findings = max(1, min(max_findings, 200))
 
         fixed_note = ""
+        before: int | None = None
         if inp.get("fix"):
             fix_cmd = cmds.get("lint_fix", "")
             if not fix_cmd:
                 fixed_note = "[fix requested but no lint_fix_command configured]\n"
             else:
-                before = self._lint_findings(self._run_lint(fix_cmd, ""))
-                after_out = self._run_lint(fix_cmd, paths)
-                after = self._lint_findings(after_out)
-                healed = max(0, len(before) - len(after))
-                fixed_note = f"Auto-fix applied ({healed} finding(s) resolved).\n"
+                # Count with the plain command, fix once, re-count below. Running
+                # the *fix* command across ``paths`` twice both double-applied
+                # and ignored ``paths`` on the "before" pass.
+                before = self._lint_total(self._run_lint(base, paths))
+                self._run_lint(fix_cmd, paths)
 
         out = self._run_lint(base, paths)
+        if out.strip().startswith("Error:"):
+            return fixed_note + out.strip()
         findings = self._lint_findings(out)
+        reported = self._lint_total(out)
+        if before is not None:
+            counted = reported if reported is not None else len(findings)
+            healed = max(0, before - counted)
+            fixed_note = f"Auto-fix applied ({healed} finding(s) resolved).\n"
+        if reported == 0 or (reported is None and not findings):
+            tail = [ln for ln in out.strip().splitlines() if ln.strip()]
+            return f"{fixed_note}Lint clean — no findings.\n{tail[-1] if tail else 'no output'}".strip()
         if not findings:
-            tail = out.strip().splitlines()[-3:]
-            clean = "\n".join(tail) if tail else "no output"
-            return f"{fixed_note}Lint clean — no findings.\n{clean}".strip()
+            # The linter says there are findings but nothing matched the parser.
+            # Never report "clean" on a summary that contradicts it.
+            return (
+                f"{fixed_note}Linter reported {reported} finding(s) but its output "
+                f"could not be parsed; raw tail:\n{out.strip()[-1500:]}"
+            ).strip()
         return fixed_note + self._format_lint(findings, max_findings)
 
     def _run_lint(self, base: str, paths: str) -> str:
-        cmd = f"{base} {paths}".strip() if paths else base
+        cmd = self._scoped_lint_cmd(base, paths)
         try:
             r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
         except subprocess.TimeoutExpired:
             return f"Error: lint timed out after {self.config.shell_timeout}s: {cmd}"
         return (r.stdout or "") + (r.stderr or "")
 
+    @staticmethod
+    def _scoped_lint_cmd(base: str, paths: str) -> str:
+        """Replace the command's built-in target with ``paths``.
+
+        Presets already name their target (``ruff check .``, ``npx eslint .``,
+        ``go vet ./...``), so appending ``paths`` produced ``ruff check . b.py``
+        — which lints everything and reports the given path twice. The caller's
+        paths must *replace* the target, not extend it.
+        """
+        if not paths:
+            return base
+        tokens = shlex.split(base)
+        kept = [t for t in tokens if not _is_path_target(t)]
+        return " ".join([*kept, paths])
+
     def _lint_findings(self, output: str) -> list[tuple[str, str, str]]:
-        """Parse ``path:line[:col]: RULE message`` lines into (path, rule, text)."""
+        """Parse findings from either ruff output shape.
+
+        ``path:line[:col]: RULE message`` (concise format) and the default
+        vertical format, where the location sits on its own ``--> path:line:col``
+        line and the rule code opens the block above it. Matching only the
+        concise shape read a real default-format run as clean, so the tool
+        printed "Lint clean — no findings." and "Found 4 errors." together.
+        """
         found: list[tuple[str, str, str]] = []
+        pending_rule = ""
+        pending_msg = ""
         for raw in output.splitlines():
             line = raw.strip()
-            if not line or line.startswith(("|", "=", "help:", "note:", "-->")):
+            if not line:
                 continue
-            m = self._LINT_LINE_RE.match(line)
+            loc = line[4:] if line.startswith("--> ") else line
+            is_arrow = loc is not line
+            m = self._LINT_LINE_RE.match(loc)
             if not m:
+                code = self._LINT_CODE_LINE_RE.match(line)
+                if code:
+                    pending_rule = code.group("rule")
+                    pending_msg = code.group("msg").strip()
                 continue
             rest = m.group("rest").strip()
+            if is_arrow and (rest or not pending_rule):
+                # A bare `-->` under a rule header carries the finding; anything
+                # else on a `-->` line is ruff's trailing context note.
+                continue
+            if rest.startswith(("|", "=")):
+                continue
             rule_m = self._LINT_RULE_RE.search(rest)
-            rule = rule_m.group(1) if rule_m else "other"
-            found.append((m.group("path"), rule, f"{m.group('path')}:{m.group('line')}: {rest}"))
+            rule = rule_m.group(1) if rule_m else (pending_rule or "other")
+            message = rest or f"{rule} {pending_msg}".strip()
+            where = f"{m.group('path')}:{m.group('line')}"
+            if m.group("col"):
+                where += f":{m.group('col')}"
+            found.append((m.group("path"), rule, f"{where}: {message}"))
         return found
+
+    def _lint_total(self, output: str) -> int | None:
+        """Finding count from the linter's own summary line, if it printed one."""
+        counts = self._LINT_SUMMARY_RE.findall(output)
+        return int(counts[-1]) if counts else None
 
     def _format_lint(self, findings: list[tuple[str, str, str]], max_findings: int) -> str:
         by_rule = _Counter(f[1] for f in findings)

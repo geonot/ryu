@@ -1,4 +1,23 @@
 # Changelog
+- **[397]** (2026-11-22 23:18) Fix lint tool reporting: default ruff format parsed as clean, fix command run twice, paths appended to the preset target
+
+_exec_lint matched only ruff's concise `path:line: RULE` shape, but `ruff check .`
+defaults to the vertical format whose locations live on `--> path:line:col` lines.
+Every real run therefore produced zero parsed findings, and the clean branch
+swallowed it: the tool printed "Lint clean — no findings." alongside
+"Found 4 errors." Findings are now read from both shapes (rule taken from the
+block header, context lines skipped), and the linter's own summary line is
+authoritative: a contradiction reports "could not be parsed" with the raw tail
+instead of claiming clean.
+
+Two neighbours fixed in the same path:
+- `fix` counted "before" by running the *fix* command a second time, over the
+  whole tree (paths ignored) — it double-applied and mis-reported. Count with
+  the plain command, fix once, re-count.
+- `paths` was appended to a command that already names its target, so
+  `ruff check . b.py` linted everything and reported b.py twice. Targets are now
+  replaced (`_scoped_lint_cmd`), with a narrow target test so subcommands
+  (`cargo clippy`) and flag values (`--max-line-length 100`) survive.
 - **[396]** (2026-11-22 23:11) [396] Record handoff note for the next session
 
 Resume point at v395: run N9's outstanding A/B, then N13-lite effect
