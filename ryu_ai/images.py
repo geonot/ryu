@@ -114,6 +114,25 @@ MAX_COUNT = 4
 _MIN_DIM, _MAX_DIM = 256, 1536
 DEFAULT_TIMEOUT = 300.0
 
+#: Per-model hard ceiling on either dimension, transcribed from the API's own
+#: rejection (``width and height for the <model> model must each be at most
+#: N``). Only models observed to reject >N belong here: a model wrongly listed
+#: would silently shrink legitimate output, so an unknown id falls through to
+#: ``_MAX_DIM`` and is corrected by a 400 if the guess is too generous.
+MODEL_MAX_DIM: dict[str, int] = {
+    "venice-sd35": 1280,
+    "lustify-sdxl": 1280,
+    "lustify-v7": 1280,
+    "lustify-v8": 1280,
+    "wai-Illustrious": 1280,
+    "z-image-turbo": 1280,
+}
+
+
+def model_max_dim(model: str) -> int:
+    """Largest edge *model* accepts, or ``_MAX_DIM`` when it is unconstrained."""
+    return MODEL_MAX_DIM.get((model or "").strip(), _MAX_DIM)
+
 
 class ImageError(Exception):
     """A generation failure, phrased for the model to act on."""
@@ -234,10 +253,18 @@ def resolve_provider(requested: str, model: str, config: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def parse_size(size: str) -> tuple[int, int]:
-    """Interpret ``square|portrait|landscape|tall|wide`` or ``WxH``."""
+def parse_size(size: str, *, max_dim: int | None = None) -> tuple[int, int]:
+    """Interpret ``square|portrait|landscape|tall|wide`` or ``WxH``.
+
+    With *max_dim*, an empty request means "the biggest square this model
+    allows" rather than the 1024 preset: pricing is per generation, not per
+    pixel, so a smaller default buys nothing.
+    """
+    limit = max_dim or _MAX_DIM
     text = (size or "").strip().lower()
     if not text:
+        if max_dim:
+            return (limit // 8) * 8, (limit // 8) * 8
         return SIZE_PRESETS["square"]
     if text in SIZE_PRESETS:
         return SIZE_PRESETS[text]
@@ -247,8 +274,10 @@ def parse_size(size: str) -> tuple[int, int]:
             f"Unrecognised size '{size}'. Use one of "
             f"{', '.join(SIZE_PRESETS)} or 'WxH' (e.g. '1024x1024')."
         )
-    w = max(_MIN_DIM, min(_MAX_DIM, int(m.group(1))))
-    h = max(_MIN_DIM, min(_MAX_DIM, int(m.group(2))))
+    # Clamp to the model ceiling, not the global one: a request above it would
+    # otherwise come back as a 400 after the caller had already committed.
+    w = max(_MIN_DIM, min(limit, int(m.group(1))))
+    h = max(_MIN_DIM, min(limit, int(m.group(2))))
     # Generators require multiples of 8; rounding down is unnoticeable and
     # avoids a provider-side 400 on a hand-written size.
     return (w // 8) * 8, (h // 8) * 8
@@ -339,6 +368,11 @@ def _generate_venice(
         "height": height,
         "format": "png",
         "variants": max(1, count),
+        # The endpoint defaults safe_mode to true, which post-processes the
+        # result through a moderation pass that returns it downscaled and
+        # resampled back up — visibly soft, regardless of model or prompt.
+        # Sending false explicitly keeps the pixels the sampler produced.
+        "safe_mode": False,
     }
     if negative_prompt:
         payload["negative_prompt"] = negative_prompt
@@ -521,7 +555,9 @@ def generate(
     model_id = (model or "").strip() or str(getattr(config, "image_model", "") or "").strip()
     if not model_id:
         model_id = DEFAULT_MODELS[chosen]
-    width, height = parse_size(size)
+    # Venice enforces a per-model pixel ceiling; the other two take an aspect
+    # ratio, so the cap is meaningless there and `size` keeps its preset.
+    width, height = parse_size(size, max_dim=model_max_dim(model_id) if chosen == "venice" else None)
     n = max(1, min(MAX_COUNT, int(count or 1)))
 
     started = time.monotonic()

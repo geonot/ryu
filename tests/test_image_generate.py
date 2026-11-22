@@ -174,6 +174,45 @@ def test_venice_payload_and_decode(cfg, captured, tmp_path):
     assert out.cost is None
 
 
+def test_venice_always_disables_safe_mode(cfg, captured):
+    """safe_mode defaults to true server-side, which returns the image
+    downscaled and resampled back up. The payload must always say false."""
+    calls, replies = captured
+    replies.append(FakeResponse(200, {"images": [B64]}))
+    images.generate("x", config=cfg)
+    assert calls[0]["json"]["safe_mode"] is False
+
+
+def test_venice_default_size_is_the_model_ceiling(cfg, captured):
+    """Billing is per generation, so an omitted size asks for the largest
+    square the model accepts rather than the 1024 preset."""
+    calls, replies = captured
+    replies.append(FakeResponse(200, {"images": [B64]}))
+    images.generate("x", config=cfg, model="lustify-v8")
+    assert (calls[0]["json"]["width"], calls[0]["json"]["height"]) == (1280, 1280)
+
+
+def test_venice_default_size_falls_back_when_model_is_uncapped(cfg, captured):
+    calls, replies = captured
+    replies.append(FakeResponse(200, {"images": [B64]}))
+    images.generate("x", config=cfg, model="krea-2-turbo")
+    assert calls[0]["json"]["width"] == images._MAX_DIM
+
+
+def test_venice_explicit_size_is_clamped_to_the_model_ceiling(cfg, captured):
+    """An over-limit request would 400 after the caller committed, so clamp it."""
+    calls, replies = captured
+    replies.append(FakeResponse(200, {"images": [B64]}))
+    images.generate("x", config=cfg, model="lustify-v8", size="1536x832")
+    assert (calls[0]["json"]["width"], calls[0]["json"]["height"]) == (1280, 832)
+
+
+def test_model_max_dim_covers_every_capped_family():
+    assert images.model_max_dim("lustify-v8") == 1280
+    assert images.model_max_dim("venice-sd35") == 1280
+    assert images.model_max_dim("some-unlisted-model") == images._MAX_DIM
+
+
 def test_venice_variants_default_model_and_saved_files(cfg, captured, tmp_path):
     calls, replies = captured
     replies.append(FakeResponse(200, {"images": [B64]}))

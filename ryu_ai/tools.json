@@ -995,7 +995,7 @@
         },
         "size": {
           "type": "string",
-          "description": "square | portrait | landscape | tall | wide, or explicit 'WxH' (e.g. '1216x832'). Default square (1024x1024). Gemini gets the nearest aspect ratio; Venice gets exact pixels."
+          "description": "square | portrait | landscape | tall | wide, or explicit 'WxH' (e.g. '1216x832'). Omit for the largest square the model accepts — Venice bills per generation, not per pixel, so a smaller default buys nothing; models with a ceiling (1280 on the SDXL family) are capped automatically. Gemini gets the nearest aspect ratio; Venice gets exact pixels."
         },
         "count": {
           "type": "integer",

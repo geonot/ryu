@@ -1,4 +1,48 @@
 # Changelog
+- **[391]** (2026-11-22 08:47) Venice image generation: safe_mode silently downscaled images, and every request overran the model's pixel ceiling
+
+Two defects, both found by measuring the returned bytes rather than trusting the
+report. Neither was in the prompt or the sampler.
+
+**`safe_mode` defaults to true server-side, which ruins the image.** A request
+that omits the field gets a moderation pass that returns the frame downscaled
+and resampled back up: hard spectral cutoff at ~0.21-0.27 of Nyquist, implying a
+true source of ~330-410px inside a 1536px canvas. Laplacian variance 0.21-0.41
+against 353 for the same seed with the flag off — same seed, same composition,
+so it was the same image after resampling, not a worse sample. Fitting a
+gaussian blur never converged (residual kept falling with radius), which is what
+rules out a convolution kernel and identifies a resample. The payload now always
+sends `safe_mode: false`.
+
+Note it is not an unconditional blur: benign content came back sharp (~3.7MB,
+lapvar 43.7) with the flag still on. The filter fired on flagged prompts, which
+is why the symptom looked prompt-dependent and briefly got blamed on vague
+prompts.
+
+**Per-model pixel ceiling.** Venice rejects anything over the model's own limit
+with a 400 that names it, and the limit is not uniform — `venice-sd35`,
+`lustify-sdxl`, `lustify-v7`, `lustify-v8`, `wai-Illustrious` and
+`z-image-turbo` all cap at 1280, while `krea-2-turbo` accepted 1281. `_MAX_DIM`
+was a flat 1536, so a request inside the global bound still died after the
+caller had committed. `MODEL_MAX_DIM` now carries the observed ceilings and
+`model_max_dim()` falls back to `_MAX_DIM`, deliberately listing only models
+that were seen to reject — a wrong entry would silently shrink legitimate
+output.
+
+Because billing is per generation and not per pixel, an omitted `size` on Venice
+now means the largest square the model allows (1280x1280 on the SDXL family)
+instead of the 1024 preset, and explicit sizes are clamped to the model ceiling
+rather than 400ing later. Google and OpenRouter still take an aspect ratio, so
+the cap does not apply to them.
+
+Known and unfixed: the endpoint multiplies some models' requested dimensions on
+the way out (1024->1536, 512->768, 1280->1920) while honouring 1280 exactly for
+`venice-sd35`. `ImageResult.width/height` therefore report the request, not the
+delivered pixels. That is server-side and model-specific.
+
+Tests: 37 in `tests/test_image_generate.py`, five new covering the flag, the
+ceiling default, clamping, and the uncapped fallback. Tool payload verified
+end-to-end as `{"width": 1280, "height": 1280, "safe_mode": false}`.
 - **[390]** (2026-11-22 02:02) Projects sidebar fixes: discovery cancelled live turns, duplicate instances stole presence, test dirs polluted the project list
 
 Three bugs in the projects sidebar, reported as "ryu 389 doesn't respond when i

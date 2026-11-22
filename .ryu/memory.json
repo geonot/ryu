@@ -427,6 +427,28 @@
       "ts_created": "2026-11-22T01:50:49+00:00",
       "ts_accessed": "2026-11-22T01:50:49+00:00",
       "access_count": 0
+    },
+    "ryu-projects-sidebar-v390": {
+      "key": "ryu-projects-sidebar-v390",
+      "summary": "v390 shipped (commit 9c7abda): current worker groups, presence-ownership and project-index rules for the projects sidebar. Read before touching tui.py project\u2026",
+      "data": "Shipped as commit [390] (9c7abda). Supersedes the bug list in `ryu-v390-projects-bugfix-rootcauses`; read this one for the *current* code shape.\n\n1) WORKER GROUPS (the serious one). Never use bare `@work(exclusive=True)` in tui.py \u2014 Textual's exclusive cancels every worker in the SAME group and `group` defaults to `\"default\"`. Current assignment:\n   - `_process_message`      -> `group=\"turn\"`\n   - `_process_slash_command`-> `group=\"turn\"`\n   - `_discover_worker`      -> `@work(thread=True, group=\"projects-discover\")`, NOT exclusive\n   - `_send_to_project`      -> `@work(thread=True, group=\"projects-send\")`\n   `_discovering` is released ONLY in `_discover_worker`'s `finally`. Do NOT also clear it in `_apply_projects` \u2014 that runs on the app thread while the worker unwinds, so it would let the old pass release a newer pass's guard.\n\n2) PRESENCE OWNERSHIP. `InstanceRegistry` has `_owns_presence`, set True only after the presence write succeeds, and only if `self.serving`. `start()` returns early (no presence, no record_project) when it could not bind. `stop()` unlinks only when `_owns_presence` AND the on-disk pid == os.getpid(). The explicit flag (not a pid compare alone) is required because a duplicate instance in the same project shares the pid.\n\n3) PROJECT INDEX. `~/.ryu/projects.json` is pruned by `known_projects()` to entries whose directory still exists (`_is_project`), and `record_project()` rewrites the file, so stale entries self-purge. An autouse fixture in `tests/conftest.py` (`isolated_registry_root`) points `ryu_ai.projects._root` at a tmp dir; `tests/test_projects.py::isolated_home` re-points it at `tmp_path/.ryu`. Patch `_root`, not `HOME`.\n\n4) STEERING PARITY. One helper `_steer(text)` (appends to `_steering_queue` + renders `[steering] {text}`). Used by `handle_submit` (local) and `_dispatch_remote_prompt` (sibling). Remote-when-idle still renders bare text then `_process_message`.\n\n5) SEND OFF THE UI THREAD. `_on_project_prompt` -> `_send_to_project` (thread worker) -> `send_prompt(timeout=3.0)` -> `call_from_thread(self._report_send, ...)`.\n\n6) `_start_registry`'s except branch now NOTIFIES instead of silently returning.\n\nTESTING TRAPS CONFIRMED:\n- A test helper named `_test_foo` is never collected; it needs a `def test_foo` wrapper. Two such helpers (remote-prompt-runs, steering-while-busy) had never run, which is how the steering bug shipped.\n- Don't tear down the app mid-turn: `_set_processing` queries `#user-input` on unmounted widgets and raises `NoMatches`, masking the real assertion. Let the turn finish first.\n- CHANGELOG: the `save` tool prepends its own `- **[N]** (ts) msg` header. Hand-write only the BODY after `# Changelog`; adding your own header creates a duplicate entry (that is how [389] got two).\n\nSuite: `tests/test_projects.py` collects 26 (was 20). Full suite green, ruff clean.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tui",
+        "textual",
+        "workers",
+        "projects",
+        "ipc",
+        "v390",
+        "architecture"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T02:02:31+00:00",
+      "ts_accessed": "2026-11-22T02:02:31+00:00",
+      "access_count": 0
     }
   }
 }
