@@ -72,9 +72,18 @@ def fake_backend() -> FakeBackend:
 
 
 @pytest.fixture
-def base_config() -> Config:
-    """A minimal in-memory Config that does not touch the user's home dir."""
+def base_config(tmp_path: Path) -> Config:
+    """A minimal in-memory Config that does not touch the user's home dir.
+
+    ``data_root`` is pinned explicitly. Its default is ``Path.cwd()/".ryu"``,
+    which is only safe if the test has already chdir'd — and fixture setup order
+    does not guarantee that. Any fixture that consumed a bare ``Config()`` could
+    therefore audit into the real repo: ``tui_app`` was appending six
+    ``origin=test`` entries per run to the real ``.ryu/audit.log``, including a
+    512-byte NUL run. Pinning it here fixes every consumer at once.
+    """
     cfg = Config()
+    cfg.data_root = tmp_path / ".ryu"
     cfg.max_context_token_count = 100_000
     cfg.max_response_token_count = 8_000
     cfg.max_compaction_token_count = 4_000

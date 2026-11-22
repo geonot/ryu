@@ -1,4 +1,23 @@
 # Changelog
+- **[399]** (2026-11-22 23:30) Stop the test suite polluting the real audit.log at its root
+
+`base_config` built a bare `Config()`, whose `data_root` defaults to
+`Path.cwd()/".ryu"`. Fixture setup order does not guarantee a chdir has run:
+pytest builds `base_config` BEFORE `chdir_tmp` (confirmed with --setup-plan), so
+`data_root` captured the real repo. `tui_app` calls `make_eval_ryu()` directly,
+bypassing the `eval_ryu` fixture that does rewrite `data_root` — so every run of
+tests/test_tui_process_message.py appended six `origin=test` entries (1288 bytes)
+to the real `.ryu/audit.log`, and one run left a 512-byte NUL run in it.
+
+That is not cosmetic. audit.log is the substrate for every harness decision —
+tool mix, live error rates, and the N9 A/B I just took a verdict from. Fixture
+pollution silently becomes analytics.
+
+Fixed at the root rather than at the one fixture that got caught: `base_config`
+now takes `tmp_path` and pins `data_root` itself, so every consumer is safe.
+Verified by asserting the real log does not grow across a full suite run
+(4669 lines before and after; 0 `origin=test` entries appended), not merely by
+the tests passing. Full suite exit 0, ruff clean.
 - **[398]** (2026-11-22 23:25) N9 A/B verdict: the dedup key never fires; make read_dedup=false actually free
 
 The outstanding kill-criterion A/B is now answered from 29 days of live audit

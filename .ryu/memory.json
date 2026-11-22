@@ -553,6 +553,27 @@
       "ts_created": "2026-11-22T23:25:23+00:00",
       "ts_accessed": "2026-11-22T23:25:23+00:00",
       "access_count": 0
+    },
+    "ryu-test-fixture-audit-pollution": {
+      "key": "ryu-test-fixture-audit-pollution",
+      "summary": "Tests were writing into the real .ryu/audit.log (512-byte NUL run + 6 entries/run) because base_config built a bare Config() before chdir_tmp. Fixed by pinning\u2026",
+      "data": "`tests/conftest.py::base_config` built a bare `Config()`, whose `data_root` defaults to `Path.cwd()/\".ryu\"`. Fixture setup order does NOT guarantee a chdir has happened: pytest builds `base_config` BEFORE `chdir_tmp` (confirmed with `--setup-plan`), so `data_root` captured the real repo root.\n\nCONSEQUENCE: tests wrote into the real `.ryu/audit.log` \u2014 `origin=test` entries, and on 2026-11-22T17:19 a 512-byte NUL run at offset 3910971. Reproduced: `pytest tests/test_tui_process_message.py` appended 6 entries / 1288 bytes per run. This is worse than cosmetic because audit.log is the measurement substrate for every harness decision (tool mix, error rates, the N9 A/B). Fixture pollution silently becomes analytics.\n\nWHY IT SURVIVED: `tests/eval/conftest.py:58` DOES rewrite `base_config.data_root = chdir_tmp / \".ryu\"` \u2014 but only inside the `eval_ryu` fixture. `tests/test_tui_process_message.py::tui_app` calls `make_eval_ryu()` directly and bypassed that fixture entirely. The guard existed and was simply not on the path.\n\nFIX: pin it in `base_config` itself, taking `tmp_path` as a dependency:\n    @pytest.fixture\n    def base_config(tmp_path: Path) -> Config:\n        cfg = Config()\n        cfg.data_root = tmp_path / \".ryu\"\nFixes every consumer at once (including test_slash_dispatch, test_free_backend_guard, eval fixtures) rather than patching the one fixture that happened to be caught.\n\nVERIFICATION METHOD THAT ACTUALLY PROVES IT: assert the real log doesn't grow. Read its line count before/after the pytest subprocess \u2014 not just \"the test passes\". After the fix: `audit.log lines: 4649 -> 4649 (new: 0)`.\n\n`Config.ensure_dirs()` (`config.py:384`) creates `data_root`, so a tmp-based root also means test-created dirs never land in the repo.\n\nRULE: any fixture producing a Config must pin `data_root` explicitly. Never rely on cwd. If an analytics decision is derived from a log, first prove the test suite doesn't write to it.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "tests",
+        "conftest",
+        "audit.log",
+        "data_root",
+        "fixtures",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T23:27:56+00:00",
+      "ts_accessed": "2026-11-22T23:27:56+00:00",
+      "access_count": 0
     }
   }
 }
