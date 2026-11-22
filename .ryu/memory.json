@@ -489,6 +489,27 @@
       "ts_created": "2026-11-22T23:06:21+00:00",
       "ts_accessed": "2026-11-22T23:06:21+00:00",
       "access_count": 0
+    },
+    "ryu-handoff-next-steps": {
+      "key": "ryu-handoff-next-steps",
+      "summary": "Resume point at v395: run N9 A/B, then N13-lite effect assertions, then N4 shapes (name collision with profiles.py); includes the ideas.md verdict",
+      "data": "HANDOFF \u2014 resume here. State at v395, working tree clean, full suite green (exit 0, 10m31s, 1453+ tests).\n\nSHIPPED THIS SESSION\n- v392: recovered stash@{0} (projects-fleet feature) minus two poisoned files. tui.py in that stash was a 0-byte blob recorded as a DELETE; tools.json had 23 bogus \\u2014 escapes. stash@{0} deliberately left in place as a safety net; stashes @{1}-@{9} untouched.\n- v393: N9 read dedup in `multi_file_read`. See memory key `ryu-n9-read-dedup` for the design + gotchas. Do NOT re-derive residency; read that entry first.\n\nNEXT, IN ORDER\n1. **Run N9's kill-criterion A/B** (outstanding \u2014 the instrument shipped, not the verdict). Compare re-read counts and tool-error rate with `read_dedup: true` vs `false` over a few days of real use, using `.ryu/audit.log`. If stubs raise tool-error or re-read rate, set `read_dedup: false` (no code edit) and consider diff-only.\n2. **N13-lite: effect assertions for 5-8 tools.** Substrate exists: `ControlResult` at ryu_ai/core.py:192. Start with `save` (assert HEAD moved), `memory set` (assert a subsequent get returns the value), `lint --fix` (assert finding count fell). Do NOT do all tools \u2014 the doc's own kill criterion says if they never fire in 30d, delete them.\n3. **N4 per-model harness profiles** (biggest strategic idea, unbuilt). NAMING COLLISION: `ryu_ai/profiles.py` already means *backend* profiles (base URLs/credentials). Use a different name, e.g. `.ryu/shapes/` or `model_shapes`.\n4. Then N3 dream mode \u2014 but entry-gated on growing the eval corpus first (currently 7 scenarios in tests/eval/test_loop_evals.py; that is not a safety seatbelt).\n\nIDEAS.MD VERDICT (full review was delivered in-session; re-measure before trusting its numbers)\n- Its provenance is v286/v305; we are at v395. The audit log now holds 29 days (4,382 calls), NOT the \"60-day / 5,412-call\" window the doc cites everywhere.\n- VALIDATED: N10's 68.4% next-tool top-1 reproduces exactly.\n- REFUTED: N10's real addressable surface is 9.3%, because it only speculates `read`-capability successors and the two most predictable transitions are bash->bash (73%, exec) and job->job (68%, state). Effectively dead.\n- MOOT: N11 (coercing tool errors) is largely already implemented \u2014 `tools.py:581` has `coerce: \"csv-array\"`, exactly the memory-tags bug it cites as evidence. Live error rate is only 1.1%.\n- OVERSTATED: N9's \"94% of read bytes\" is ~60% of read *events* today.\n- MISSING FROM THE DOC: bash output is 60.1% of ALL context bytes (reads are 33.8%). 1.6% of bash calls (>8KB) produce 17.5% of bash bytes \u2014 bounded head/tail rendering is a few lines for a disproportionate win. Candidate micro-idea, not yet built.\n- Error corpus is now contaminated: 135 of 181 errors are `no_such_tool` with `origin=test` (fixtures). Compute error rates on `origin=live` only.\n\nKNOWN BUG, NOT YET FILED\nThe `lint` tool prints \"Lint clean \u2014 no findings\" AND \"Found 4 errors\" in the same output. Its summary path is contradictory. Verified directly with `ruff`: 2 real errors existed and were fixed. Worth fixing the tool's reporting.",
+      "kind": "todo",
+      "tags": [
+        "ryu",
+        "handoff",
+        "next-steps",
+        "n9",
+        "n13",
+        "n4",
+        "ideas.md"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T23:11:32+00:00",
+      "ts_accessed": "2026-11-22T23:11:32+00:00",
+      "access_count": 0
     }
   }
 }

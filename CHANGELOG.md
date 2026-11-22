@@ -1,4 +1,10 @@
 # Changelog
+- **[396]** (2026-11-22 23:11) [396] Record handoff note for the next session
+
+Resume point at v395: run N9's outstanding A/B, then N13-lite effect
+assertions, then N4 (with its naming collision against ryu_ai/profiles.py).
+Also records the ideas.md verdict — which claims re-measured true, which were
+refuted, and the fixture contamination rule for error rates.
 - **[395]** (2026-11-22 23:06) [395] Record N9 design notes in project memory
 
 Pins the decisions that are not obvious from the diff: residency is derived
