@@ -3078,7 +3078,7 @@ class StatusBar(Static):
 
     The bar is *responsive*: segments carry a priority and are dropped
     lowest-first until the line fits the live width, so a narrow terminal
-    degrades to ``◆ ryu · model · ctx`` instead of clipping mid-word.  Left
+    degrades to ``RYU@399 · model`` instead of clipping mid-word.  Left
     and right clusters are justified against the two edges.
     """
 
@@ -3091,7 +3091,6 @@ class StatusBar(Static):
         backend: str = "",
         model: str = "",
         cost: float = 0.0,
-        active_package: str = "",
         system_path: str = "",
         max_context: int = 0,
         plan: str = "",
@@ -3105,7 +3104,6 @@ class StatusBar(Static):
         self._backend = backend
         self._model = model
         self._cost = cost
-        self._active_package = active_package
         self._system_path = system_path
         self._max_context = max_context
         self._plan = plan
@@ -3161,9 +3159,8 @@ class StatusBar(Static):
             "l",
             100,
             Content.assemble(
-                ("◆ ", _HDR_ACCENT),
-                ("ryu", f"{_HDR_ACCENT} bold"),
-                (f" {self._version}", _HDR_DIM),
+                ("RYU", f"{_HDR_ACCENT} bold"),
+                (f"@{self._version}", _HDR_DIM),
             ),
         )
 
@@ -3185,17 +3182,6 @@ class StatusBar(Static):
                 Content.assemble(
                     ("§ ", _HDR_DIM),
                     (_ellipsize(self._session, 18), _HDR_INFO),
-                ),
-            )
-
-        if self._active_package:
-            add(
-                0,
-                "l",
-                58,
-                Content.assemble(
-                    ("pkg ", _HDR_LABEL),
-                    (self._active_package, _HDR_VALUE),
                 ),
             )
 
@@ -3228,7 +3214,10 @@ class StatusBar(Static):
             else:
                 add(1, "l", 86, Content.assemble((glyph, tone)))
 
-        add(1, "l", 92, self._ctx_content(wide))
+        # The context gauge belongs on the PRIMARY row: it is the most
+        # decision-relevant number in the app, and row 1 is the first thing a
+        # narrow terminal sheds. Priority 95 keeps it above cwd/session/billing.
+        add(0, "l", 95, self._ctx_content(wide))
 
         if self._sys_mode and self._sys_mode not in ("code", ""):
             add(
@@ -3360,7 +3349,6 @@ class StatusBar(Static):
         backend: str | None = None,
         model: str | None = None,
         cost: float | None = None,
-        active_package: str | None = None,
         system_path: str | None = None,
         max_context: int | None = None,
         plan: str | None = None,
@@ -3375,7 +3363,6 @@ class StatusBar(Static):
             ("_backend", backend),
             ("_model", model),
             ("_cost", cost),
-            ("_active_package", active_package),
             ("_system_path", system_path),
             ("_max_context", max_context),
             ("_plan", plan),
@@ -5198,7 +5185,6 @@ SummaryCard {{
             backend=self.ryu.api.backend_name,
             model=self.ryu.config.model,
             cost=self.ryu.session_cost,
-            active_package=self.ryu.active_package or "",
             system_path=self._system_prompt_path(),
             max_context=self.ryu.config.max_context_token_count,
             plan=self._plan_label(),

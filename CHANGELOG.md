@@ -1,4 +1,20 @@
 # Changelog
+- **[400]** (2026-11-22 23:36) Header: context gauge to the primary row, drop the diamond and the package label
+
+- `RYU@399` replaces `◆ ryu 399`. The diamond was decoration on the
+  highest-priority segment, i.e. the one thing guaranteed to survive every
+  width; a glyph that costs a cell and carries no state is a bad tenant there.
+- The `pkg` segment is gone. It was the third copy of information the
+  `provider:model` segment already states, and its narrowest terminals paid
+  for it in dropped cwd.
+- The context gauge moves from row 1 to row 0 (priority 95). It is the most
+  decision-relevant number in the app and row 1 is the first thing a narrow
+  terminal sheds — at 70 cells the gauge used to vanish entirely, leaving the
+  user with no budget signal precisely when space was scarcest.
+
+Verified by rendering the bar at 140/100/70 cells: the gauge now survives to 70.
+Active-package plumbing removed from StatusBar/update_status and its call site.
+TUI test set green, ruff clean.
 - **[399]** (2026-11-22 23:30) Stop the test suite polluting the real audit.log at its root
 
 `base_config` built a bare `Config()`, whose `data_root` defaults to
