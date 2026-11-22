@@ -1,11 +1,16 @@
 title: 'N9: content-addressed read dedup'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-11-22T14:51:42'
-updated_at: '2026-11-22T14:51:42'
-result: ''
+updated_at: '2026-11-22T15:06:17'
+result: 'Shipped N9 read dedup in v393. multi_file_read now returns a stub for unchanged+resident
+  reads (98.7% saving measured on ryu_ai/config.py), a unified diff when changed,
+  and full text when the prior read was evicted. Residency derived from live messages,
+  not the turn index (which rebuilds and loses flags). config.read_dedup is the kill-criterion
+  lever. 11 new tests, full suite exit 0, lint clean. Outstanding: the A/B against
+  the kill criterion.'
 description: 'Implement N9 from ideas.md. On a file read: hash content per (path,
   conversation). If unchanged since a read still resident in context, return a stub
   with line range instead of bytes. If changed, return unified diff vs resident version.
