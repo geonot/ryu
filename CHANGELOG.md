@@ -1,5 +1,7 @@
 # Changelog
+- **[420]** (2026-11-23 18:57) Match the changelog convention: blank line between the [419] header and its body
 - **[419]** (2026-11-23 18:56) Many projects, one terminal: in-process project switching, an orchestrator pane, and the ../orchestration package retired
+
 One ryu terminal now holds many projects. Until this change "another project"
 meant "another process": the projects pane listed socket siblings, and a project
 open in this process was invisible, so the only way to manage several folders
