@@ -46,6 +46,7 @@ dist/
 /.ryu/context/
 /.ryu/jobs/
 /.ryu/out/
+/.ryu/*.lock
 /lib64
 /props/
 

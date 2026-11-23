@@ -38,7 +38,12 @@ from textual.widgets import (
 
 from ryu_ai import Ryu
 from ryu_ai.agents import format_transcript
-from ryu_ai.core import _MAX_PAUSE_TURN_RESUMES, ToolAction, interpret_tool_result
+from ryu_ai.core import (
+    _MAX_PAUSE_TURN_RESUMES,
+    WATCH_INTERVAL_S,
+    ToolAction,
+    interpret_tool_result,
+)
 from ryu_ai.projects import InstanceRegistry, discover, fetch_transcript, send_prompt
 
 _SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
@@ -114,6 +119,11 @@ global
   alt+t       give the selected project a task (no switch, no new process)
 
 projects
+  /open <name|path>   open a project here, stay on the current one
+  /goto <name|path>   switch to it — open or CREATE it if ryu does not know it
+  /start <name> [goal]  /goto, write the goal as a task, run it, keep tabs on it
+  unknown names are created under the workspace dir (config workspace_dir,
+  else $RYU_WORKSPACE, else ~/projects); a path needs its parent to exist.
   one terminal holds many project folders. alt+o opens another; selection:
     ▸ / ·  open here — enter SWITCHES this terminal to it (conversation,
            config, tasks and .ryu all move with the switch)
@@ -4765,6 +4775,7 @@ class RyuTUI(App):
         self._update_status()
         self._viewing_agent: str | None = None
         self.set_interval(2.0, self._refresh_panels)
+        self.set_interval(WATCH_INTERVAL_S, self._check_watches)
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._start_registry()
@@ -5887,6 +5898,13 @@ SummaryCard {{
                 self._add_message(text, "user")
                 self._handle_orchestrate_command(_res.arg)
                 return
+            if _res.ok and _res.command.name in ("open", "goto", "start"):
+                # These three change which project the terminal is on. The
+                # front-end owns the view swap and the turn machinery, so core
+                # cannot drive them -- same rule as /session and /orchestrate.
+                self._add_message(text, "user")
+                self._handle_project_command(_res.command.name, _res.arg)
+                return
             self._add_message(text, "user")
             self._process_slash_command(text)
             return
@@ -5945,6 +5963,119 @@ SummaryCard {{
             self._restore_conversation(rest)
             return
         self._add_message(self.ryu._cmd_conversation(arg), "assistant")
+
+    def _handle_project_command(self, name: str, arg: str) -> None:
+        """Front-end handler for `/open`, `/goto` and `/start`.
+
+        All three end by moving the *session*, which means the conversation pane,
+        status bar, file tree and project list are looking at the wrong project
+        until :meth:`_after_session_swap` runs. `/start` additionally kicks off a
+        turn -- that is what makes it "start", rather than a goto that leaves a
+        task file behind and nothing running.
+        """
+        if self.ryu is None:
+            return
+        if name == "open":
+            if not arg.strip():
+                self._add_message(
+                    f"Usage: /open <path|name>  ·  unknown names are created under "
+                    f"{self.ryu.workspace_root()}",
+                    "assistant",
+                )
+                return
+            self._add_message(self.ryu._cmd_open(arg), "assistant")
+            self._refresh_projects()
+            return
+
+        if self._processing:
+            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
+            return
+
+        if name == "goto":
+            if not arg.strip():
+                self._add_message(
+                    f"Usage: /goto <path|name>  ·  unknown names are created under "
+                    f"{self.ryu.workspace_root()}",
+                    "assistant",
+                )
+                return
+            ok, detail = self.ryu.goto_project(arg)
+            if not ok:
+                self.notify(detail, severity="error", timeout=4.0)
+                self._add_message(f"Error: {detail}", "assistant")
+                return
+            self._project_path = None
+            self._after_session_swap()
+            self._add_message(detail, "assistant")
+            self._refresh_projects()
+            return
+
+        # /start — go there, record the goal, then actually run it.
+        words = arg.strip().split(None, 1)
+        if not words:
+            self._add_message(
+                f"Usage: /start <path|name> [goal]  ·  unknown names are created under "
+                f"{self.ryu.workspace_root()}",
+                "assistant",
+            )
+            return
+        target = words[0]
+        goal = words[1].strip() if len(words) > 1 else ""
+        ok, detail = self.ryu.start_project(target, goal)
+        if not ok:
+            self.notify(detail, severity="error", timeout=4.0)
+            self._add_message(f"Error: {detail}", "assistant")
+            return
+        self._project_path = None
+        self._after_session_swap()
+        self._add_message(detail, "assistant")
+        self._refresh_projects()
+
+        kickoff = goal or self._next_task_prompt()
+        if not kickoff:
+            self.notify(detail.splitlines()[-1], timeout=3.0)
+            return
+        self._add_message(kickoff, "user")
+        self._update_status()
+        self._process_message(kickoff)
+
+    def _next_task_prompt(self) -> str:
+        """The first unblocked atomic task in the active project, as a prompt.
+
+        `/start` with no goal is "get going on whatever is next here": the task
+        store is the only thing that knows what next means, and a project the
+        user just created has none — hence the empty string rather than an
+        invented instruction.
+        """
+        try:
+            from ryu_ai.tasks import TaskManager
+
+            task = TaskManager(self._project_root()).find_next_atomic_task()
+        except Exception:
+            return ""
+        if not task:
+            return ""
+        body = (task.get("description") or "").strip()
+        head = f"Work on task {task['id']}: {task.get('title', '')}".strip()
+        return f"{head}\n\n{body}" if body else head
+
+    def _check_watches(self) -> None:
+        """Timer tick: report transitions for projects a `/start` set working.
+
+        Deliberately silent when nothing changed. A check-in that repeats "still
+        idle" every few seconds trains people to ignore it, which is worse than
+        having none.
+        """
+        if self.ryu is None:
+            return
+        try:
+            notes = self.ryu.poll_watch()
+        except Exception:
+            return
+        for _root, text in notes:
+            self._add_message(f"[check-in] {text}", "assistant")
+        if notes:
+            self._update_status()
 
     def _handle_orchestrate_command(self, arg: str) -> None:
         """Front-end `/orchestrate` handler: render the fleet in the center pane.

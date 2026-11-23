@@ -370,6 +370,10 @@ class Config:
     # other built-in package (fable, opus, kimi, ...).
     default_package: str = "venice"
     project_name: str = ""
+    #: Where `/open`, `/goto` and `/start` create a project they do not know.
+    #: Empty means ``$RYU_WORKSPACE``, else ``~/projects``. Setting it in
+    #: ``~/.ryu/config.yml`` makes every terminal agree on one projects root.
+    workspace_dir: str = ""
     project_type: str = ""
     build_command: str = ""
     run_command: str = ""

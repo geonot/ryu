@@ -700,8 +700,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T07:20:54+00:00",
-      "ts_accessed": "2026-11-23T18:06:07+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-23T19:50:28+00:00",
+      "access_count": 2
     },
     "ryu-meta-orchestrator-v413": {
       "key": "ryu-meta-orchestrator-v413",
@@ -743,7 +743,28 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T18:37:50+00:00",
-      "ts_accessed": "2026-11-23T18:37:50+00:00",
+      "ts_accessed": "2026-11-23T19:50:28+00:00",
+      "access_count": 1
+    },
+    "ryu-open-goto-start-v421": {
+      "key": "ryu-open-goto-start-v421",
+      "summary": "v421: /open /goto /start verbs \u2014 one-step navigation that creates unknown projects under a workspace dir, plus transition-only check-ins (poll_watch). Ambiguit\u2026",
+      "data": "Shipped v421 (follows v420). Adds top-level `/open`, `/goto`, `/start` \u2014 the one-step project navigation the v419 in-process switching lacked.\n\nWHAT THE USER ASKED FOR\n\"make it /open and /goto, if /goto and project isn't open, open it then goto, if unknown project, create folder, open it, then goto. have a workspace directory to create new proj in. /start project will get the session going automatically, keep tabs and check in making sure it is going good still, same applies for create and open if unknown etc.\"\n\nTHE THREE VERBS\n- `/open <name|path>` \u2014 resolve, create if unknown, open here, DO NOT switch. (Alias `o`.)\n- `/goto <name|path>` \u2014 same resolution, then SWITCH the terminal there. Aliases: `go`, `cd`, `switch`.\n- `/start <name> [goal]` \u2014 goto + write goal as a task + arm a watch + run the turn.\nRegistry entries are in ryu_ai/commands.py (group=\"project\"); handlers `_cmd_open`/`_cmd_goto`/`_cmd_start` on Ryu. `/projects open|go` still exist and are untouched.\n\nWORKSPACE ROOT (core.workspace_root): config `workspace_dir` (new field in Config) -> `$RYU_WORKSPACE` -> `~/projects`. One root for every creation path.\n\nCREATION RULE (the subtle part, core.ensure_project)\n- Bare NAME -> created under workspace_root.\n- Explicit PATH -> created only if its PARENT exists; otherwise refuse (\"does not exist to create it in\"). `/goto ~/nowhere` is a typo in a path the user believes is real; building it hides the mistake. A bare name has no such ambiguity.\n- Scaffold = `.ryu/config.yml` with ONLY `project_name`. Do NOT guess project_type: the preset writes a python test command into a rust repo. `/init` fills it in.\n- Also calls projects.record_project so it joins the known index.\n\nAMBIGUITY BUG THE TESTS CAUGHT (worth remembering)\n`resolve_project_path` returns None for BOTH \"not found\" and \"ambiguous\". Creation must never treat \"matches two checkouts\" as \"does not exist\" \u2014 that builds a third folder beside the two the user was choosing between, and reports success. Fixed by factoring `_name_candidates(raw) -> (path, ambiguous)` and having ensure_project refuse on ambiguous. Each tier (local, then known) is matched COLLECTIVELY: an exact name shared by two open projects is ambiguous, not \"first wins\"; exact beats prefix across the whole tier. Test: test_ambiguous_name_is_refused_not_created.\n\nTHE CHECK-IN (core.poll_watch + ProjectWatch dataclass)\nTransitions, not status lines \u2014 a \"still idle\" message every tick trains people to ignore check-ins. Speaks only on: a task ticking over, completion, or a stall (WATCH_QUIET_TICKS=6 x WATCH_INTERVAL_S=5.0 => ~30s of no movement) reported ONCE (reported_quiet latches, cleared by movement).\n- ORDER MATTERS: check completion BEFORE the task-increment branch, or the last task announces \"1/1 complete\" AND \"all complete\" on every poll. That bug was real in my first cut.\n- A finished watch reports once and pops itself; a closed session retires its watch.\n- `/start` with no goal and no tasks arms NO watch (a stall notice about nothing is noise) and says \"Nothing to run yet\".\n- `/start` with no goal but EXISTING tasks does arm a watch (resume case).\n- WATCH_INTERVAL_S is a module constant in core, imported by tui.py, so the \"no movement for ~30s\" text cannot drift from the timer.\n\nFRONT-END vs CORE SPLIT (same rule as /session, /conversations, /orchestrate)\nCore does resolve->create->open->switch->task->watch. The TUI owns the turn and the view swap. `handle_submit` intercepts open/goto/start by command NAME and calls `_handle_project_command(name, arg)`; after a goto/start it runs `_after_session_swap()` (one implementation, shared with _switch_session) and `_refresh_projects()`. `/start` then calls `_process_message(kickoff)` where kickoff = goal, else `_next_task_prompt()` (find_next_atomic_task), else nothing. Timer: `self.set_interval(WATCH_INTERVAL_S, self._check_watches)` added in on_mount next to _refresh_panels.\n\nEDITING TRAPS HIT THIS SESSION\n1. multi_file_edit inserted a bogus `import ryu_ai.core as _core` + `# ...` INSIDE on_mount because my new_str had placeholder lines. Always re-read the region after an edit that includes comments/imports.\n2. A str_replace new_str came out garbled (`root.mkdir(parents=True.parent if False else None) if False else ...`) \u2014 repaired immediately. Re-read after every edit.\n3. Escaped backtick `\\`` in a normal string raises SyntaxWarning in commands.py detail text \u2014 use a plain backtick.\n\nVERIFICATION\n- tests/test_project_nav.py (30 tests) \u2014 pins: create only under workspace, refuse missing path parent, /open doesn't switch, ambiguity refused not created, unique prefix still works, stall once + reset by movement, completion once + retired, aliases route, usage text mentions workspace.\n- Full suite green (exit 0, 3m33s \u2014 machine was loaded; baseline is ~2m11s). ruff clean on all touched files.\n- IMPORTANT: the 3 initial failures (test_model_limits::test_construction_clamps_to_the_active_model, test_toolsets::test_default_package_applies_on_construction, test_toolsets::test_applying_a_compat_package_actually_switches_the_upstream) were NOT mine \u2014 the tracked .ryu/config.yml had `backend: venice` + `model: deepseek-v4-1-flash-1017` appended by this live terminal persisting /model into the project config. `git checkout -- .ryu/config.yml` fixed all three. Confirms the known trap in ryu-per-project-bundles-v411.\n- Do NOT run two pytest processes concurrently against this repo (.ryu state is shared).\n\nFILES: ryu_ai/core.py, ryu_ai/commands.py, ryu_ai/config.py, tui.py, tests/test_project_nav.py (new), README.md, CHANGELOG.md.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "projects",
+        "commands",
+        "tui",
+        "v421",
+        "architecture",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T20:52:11+00:00",
+      "ts_accessed": "2026-11-23T20:52:11+00:00",
       "access_count": 0
     }
   }

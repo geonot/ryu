@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -63,6 +64,38 @@ class ToolSignal:
     @property
     def is_normal(self) -> bool:
         return self.action is ToolAction.NORMAL
+
+
+@dataclass
+class ProjectWatch:
+    """A project a `/start` put to work, which this terminal keeps tabs on.
+
+    The check-in is deliberately a *transition* report, not a status line: a
+    message every tick that repeats "still idle" is exactly the noise that
+    makes people switch check-ins off. So the watch records the last seen
+    message and task counts and only speaks when one of them moves, when the
+    project goes quiet with work outstanding, or when the work is finished.
+    """
+
+    path: str
+    name: str
+    note: str = ""
+    started: float = 0.0
+    last_messages: int = 0
+    last_tasks_done: int = 0
+    quiet: int = 0
+    reported_quiet: bool = False
+    reported_done: bool = False
+
+
+#: Poll interval for check-ins, in seconds. The TUI's timer uses this, and the
+#: stall message derives its "no movement for ~Ns" from it — a second copy of
+#: the number would drift the report away from the thing it describes.
+WATCH_INTERVAL_S = 5.0
+
+#: Consecutive quiet polls before a started project is reported as stalled.
+#: At :data:`WATCH_INTERVAL_S` this is ~30s of no movement.
+_WATCH_QUIET_TICKS = 6
 
 
 class StopReason(str, Enum):
@@ -353,6 +386,9 @@ class Ryu:
             ContextManager(self._context.config, self._context.api), project_root=self._boot_root
         )
         self._active_conversation_id: str | None = None
+        #: Projects a `/start` (or a create) is keeping tabs on, keyed by root.
+        #: Polled by the TUI on a timer — see :meth:`poll_watch`.
+        self._watches: dict[str, ProjectWatch] = {}
         # Cumulative spend for this instance, incremented on every API call and
         # read by the status bar. Process-level, not per project: the operator
         # wants one running total for the session they are in.
@@ -704,15 +740,39 @@ class Ryu:
                 return str(candidate.resolve())
         except OSError:
             pass
+        loose, ambiguous = self._name_candidates(raw)
+        return None if ambiguous else loose
 
+    def _name_candidates(self, raw: str) -> tuple[str | None, bool]:
+        """Resolve *raw* as a name: ``(path, ambiguous)``.
+
+        Ambiguity has to be reported separately from absence, because the two
+        deserve different answers. ``resolve_project_path`` refuses both, but
+        creation must only fill in a genuinely unknown name — treating "matches
+        two checkouts" as "does not exist" would silently build a third folder
+        called ``web`` beside the two the user meant.
+
+        Each tier is matched *collectively*: an exact name shared by two open
+        projects is ambiguous, not "the first one wins". Exact beats prefix
+        across the whole tier for the same reason.
+        """
         wanted = raw.lower()
-        local = self.local_projects()
-        for entry in local:
-            if entry["path"] == raw or entry["name"].lower() == wanted:
-                return str(entry["path"])
-        matches = [e for e in local if e["name"].lower().startswith(wanted)]
-        if len(matches) == 1:
-            return str(matches[0]["path"])
+
+        def _collect(entries: list[tuple[str, str]]) -> tuple[str | None, bool]:
+            exact = [path for path, name in entries if path == raw or name.lower() == wanted]
+            if len(exact) == 1:
+                return exact[0], False
+            if len(exact) > 1:
+                return None, True
+            prefixed = [path for path, name in entries if name.lower().startswith(wanted)]
+            if len(prefixed) == 1:
+                return prefixed[0], False
+            return None, len(prefixed) > 1
+
+        local = [(str(e["path"]), e["name"]) for e in self.local_projects()]
+        path, ambiguous = _collect(local)
+        if path is not None or ambiguous:
+            return path, ambiguous
 
         from . import projects as proj
 
@@ -720,13 +780,11 @@ class Ryu:
             known = proj.known_projects()
         except Exception:
             known = []
-        for entry in known:
-            path = str(entry.get("path") or "")
-            if path and (path == raw or Path(path).name.lower() == wanted):
-                return path
-        loose = [str(e.get("path") or "") for e in known]
-        loose = [p for p in loose if p and Path(p).name.lower().startswith(wanted)]
-        return loose[0] if len(loose) == 1 else None
+        entries = [
+            (str(e.get("path") or ""), str(e.get("name") or Path(str(e.get("path") or "")).name))
+            for e in known
+        ]
+        return _collect([(p, n) for p, n in entries if p])
 
     def switch_project(self, target: str) -> tuple[bool, str]:
         """Make *target* the project this terminal is on, opening it if needed.
@@ -751,6 +809,253 @@ class Ryu:
                     return False, f"Could not switch to session {sess.id}."
                 return True, f"Switched to {Path(path).name or path} (session {sess.id})."
         return False, f"Opened {path} but could not find its session."
+
+    # -- open / goto / start ----------------------------------------------
+
+    def workspace_root(self) -> Path:
+        """The directory a new project is created in.
+
+        Resolution order is deliberate: the project's own ``workspace_dir``,
+        then ``$RYU_WORKSPACE`` (so a shell or a test can steer it), then
+        ``~/projects``. One root for every creation path means ``/goto typo``
+        and ``/start newthing`` cannot scatter folders in two places.
+        """
+        raw = (getattr(self.config, "workspace_dir", "") or "").strip()
+        if not raw:
+            raw = os.environ.get("RYU_WORKSPACE", "").strip()
+        if not raw:
+            raw = str(Path.home() / "projects")
+        return Path(raw).expanduser().resolve()
+
+    def ensure_project(self, target: str) -> tuple[str | None, str, bool]:
+        """Resolve *target* to a project directory, creating it if unknown.
+
+        Returns ``(path, message, created)``; ``path`` is ``None`` on failure
+        and *message* is then the reason.  A bare name gets a home under
+        :meth:`workspace_root`; an explicit path is created only where its
+        parent already exists, because ``/goto ~/nowhere`` is a typo in a path
+        the user believes is real — silently building ``nowhere`` there would
+        hide the mistake rather than fix it.
+        """
+        raw = (target or "").strip()
+        if not raw:
+            return None, "A project needs a name.", False
+
+        resolved = self.resolve_project_path(raw)
+        if resolved is not None:
+            return resolved, "", False
+
+        # An ambiguous name is refused, never created: "matches two checkouts"
+        # must not read as "does not exist" and build a third folder beside the
+        # two the user was actually choosing between.
+        if not (Path(raw).expanduser().is_absolute() or raw.startswith(".") or os.sep in raw):
+            _loose, ambiguous = self._name_candidates(raw)
+            if ambiguous:
+                return (
+                    None,
+                    f"{raw!r} matches more than one project — name the full path, "
+                    "or type more of the name.",
+                    False,
+                )
+
+        candidate = Path(raw).expanduser()
+        path_like = candidate.is_absolute() or raw.startswith(".") or os.sep in raw
+        if path_like:
+            path = candidate.resolve()
+            if not path.parent.is_dir():
+                return (
+                    None,
+                    f"No project matching {raw!r}, and {path.parent} does not exist to create it in.",
+                    False,
+                )
+        else:
+            path = (self.workspace_root() / raw).resolve()
+
+        if path.exists() and not path.is_dir():
+            return None, f"{path} exists and is not a directory.", False
+        existed = path.exists()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return None, f"Could not create {path}: {exc}", False
+        self._scaffold_project(path)
+        if existed:
+            return str(path), f"Adopted existing folder {path} as a project.", True
+        return str(path), f"Created new project at {path}.", True
+
+    @staticmethod
+    def _scaffold_project(path: Path) -> None:
+        """Give a brand-new project directory the minimum ryu understands.
+
+        Only a name: project *type* is a guess, and a wrong guess writes a
+        ``python`` preset's test command into a rust repo.  ``/init`` fills the
+        rest in from what is actually on disk.
+        """
+        from . import projects as proj
+
+        cfg = path / ".ryu" / "config.yml"
+        if not cfg.exists():
+            try:
+                cfg.parent.mkdir(parents=True, exist_ok=True)
+                cfg.write_text(f"# Project-level config for {path.name}.\nproject_name: {path.name}\n")
+            except OSError:
+                pass
+        try:
+            proj.record_project(path, path.name)
+        except Exception:  # noqa: BLE001 - the index is a convenience, not state
+            pass
+
+    def open_project_any(self, target: str) -> tuple[bool, str]:
+        """Open *target* here without switching, creating it if unknown."""
+        path, message, created = self.ensure_project(target)
+        if path is None:
+            return False, message
+        ok, detail = self.open_project(path)
+        if not ok:
+            return False, detail
+        return True, f"{message}\n{detail}" if created else detail
+
+    def goto_project(self, target: str) -> tuple[bool, str]:
+        """Switch this terminal to *target*, creating and opening as needed.
+
+        The promise is single-step: whatever was typed — a known name, an
+        unregistered sibling folder, a name that does not exist yet — this ends
+        with the terminal *on* that project, or an explanation of why not.
+        """
+        path, message, created = self.ensure_project(target)
+        if path is None:
+            return False, message
+        ok, detail = self.switch_project(path)
+        if not ok:
+            return False, detail
+        return True, f"{message}\n{detail}" if created else detail
+
+    def _session_for_root(self, root: str | Path) -> Any | None:
+        """The session working in *root*, if one is open here."""
+        want = Path(root)
+        for sess in self.sessions.ordered():
+            if self._session_root(sess) == want:
+                return sess
+        return None
+
+    @staticmethod
+    def _task_progress(root: str | Path) -> tuple[int, int]:
+        """``(complete, total)`` task counts for a project, read from its store."""
+        from .tasks import TaskManager
+
+        try:
+            tasks = TaskManager(Path(root)).get_all_tasks()
+        except Exception:  # noqa: BLE001 - a broken task file must not stop a check-in
+            return 0, 0
+        return sum(1 for t in tasks if t.get("status") == "complete"), len(tasks)
+
+    def _seed_watch_baseline(self, watch: ProjectWatch) -> None:
+        """Record current counts so the first poll reports movement, not state."""
+        sess = self._session_for_root(watch.path)
+        watch.last_messages = len(sess.messages) if sess is not None else 0
+        watch.last_tasks_done = self._task_progress(watch.path)[0]
+
+    def start_project(self, target: str, goal: str = "") -> tuple[bool, str]:
+        """Put *target* to work and keep tabs on it.
+
+        This is ``/goto`` plus a job: switch there, write the goal down as a
+        task (so progress is countable and survives a restart), and register a
+        watch that reports movement, stalls and completion via
+        :meth:`poll_watch`.  The caller runs the actual turn — the TUI owns the
+        in-flight-turn machinery and core has no business driving it.
+        """
+        path, message, created = self.ensure_project(target)
+        if path is None:
+            return False, message
+        ok, detail = self.switch_project(path)
+        if not ok:
+            return False, detail
+
+        head = (goal or "").strip()
+        task_note = ""
+        if head:
+            title = head if len(head) <= 80 else head[:77].rstrip() + "…"
+            written, task_detail = self.give_task(path, title, head)
+            task_note = f"\n{task_detail}" if written else f"\n(could not write a task: {task_detail})"
+
+        lead = f"{message}\n" if created else ""
+        # Arm a watch only when there is something to track. A fresh project with
+        # no goal and no tasks has not been *started*, and a stall notice 30s
+        # later would report that nothing happened — which is true, unhelpful,
+        # and exactly the kind of check-in people learn to ignore.
+        done, total = self._task_progress(path)
+        if not head and not total:
+            return True, (
+                f"{lead}{detail}{task_note}\n"
+                "Nothing to run yet — send the goal as your next message."
+            )
+
+        watches = getattr(self, "_watches", None)
+        if watches is None:
+            watches = self._watches = {}
+        root = str(path)
+        watch = ProjectWatch(path=root, name=Path(path).name, note=head, started=time.time())
+        watches[root] = watch
+        self._seed_watch_baseline(watch)
+
+        lines = [f"{lead}{detail}{task_note}"]
+        lines.append("Watching it now — I will speak up when tasks tick over, stall, or finish.")
+        return True, "\n".join(lines)
+
+    def poll_watch(self) -> list[tuple[str, str]]:
+        """One check-in pass over started projects.
+
+        Returns ``(project_root, message)`` pairs and nothing else: silence is
+        the default. A watch speaks when a task ticks over, when the work
+        finishes, and when it stalls with work outstanding — never to repeat
+        "still idle", which is how a check-in becomes noise people switch off
+        within a minute. Callers decide where each note belongs, since a watch
+        can report on a project the user is no longer looking at.
+        """
+        notes: list[tuple[str, str]] = []
+        for root, watch in list(getattr(self, "_watches", {}).items()):
+            sess = self._session_for_root(root)
+            if sess is None:
+                # The session was closed: nothing left to keep tabs on.
+                self._watches.pop(root, None)
+                continue
+
+            moved = len(sess.messages) != watch.last_messages
+            done, total = self._task_progress(root)
+            watch.last_messages = len(sess.messages)
+
+            # Finished first, and only once: checking the increment first made
+            # the last task tick produce "1/1 complete" *and* "all complete"
+            # in the same breath.
+            if total and done >= total:
+                if not watch.reported_done:
+                    watch.reported_done = True
+                    notes.append((root, f"{watch.name}: all {total} task(s) complete — looks finished."))
+                self._watches.pop(root, None)
+                continue
+
+            if done != watch.last_tasks_done:
+                watch.last_tasks_done = done
+                watch.quiet = 0
+                watch.reported_quiet = False
+                notes.append((root, f"{watch.name}: {done}/{total} task(s) complete."))
+            elif moved:
+                watch.quiet = 0
+                watch.reported_quiet = False
+            else:
+                watch.quiet += 1
+
+            if watch.quiet >= _WATCH_QUIET_TICKS and not watch.reported_quiet:
+                watch.reported_quiet = True
+                outstanding = f"{total - done} task(s) left" if total else "no task recorded"
+                notes.append(
+                    (
+                        root,
+                        f"{watch.name}: no movement for ~{int(_WATCH_QUIET_TICKS * WATCH_INTERVAL_S)}s "
+                        f"({outstanding}) — worth a look.",
+                    )
+                )
+        return notes
 
     def give_task(self, target: str, title: str, description: str = "") -> tuple[bool, str]:
         """Write a task into *target*'s task store without switching to it.
@@ -2870,6 +3175,50 @@ class Ryu:
         lines.append("")
         lines.append("  /agents show <id>   full transcript    /agents drives   background units")
         return "\n".join(lines)
+
+    def _cmd_open(self, arg: str = "") -> str:
+        """``/open <path|name>`` — open a project here, stay on the current one."""
+        target = (arg or "").strip()
+        if not target:
+            return (
+                f"Usage: /open <path|name>\n"
+                f"Unknown names are created under {self.workspace_root()}."
+            )
+        ok, detail = self.open_project_any(target)
+        return detail if ok else f"Error: {detail}"
+
+    def _cmd_goto(self, arg: str = "") -> str:
+        """``/goto <path|name>`` — switch this terminal there, creating if needed."""
+        target = (arg or "").strip()
+        if not target:
+            return (
+                f"Usage: /goto <path|name>\n"
+                f"Unknown names are created under {self.workspace_root()}."
+            )
+        ok, detail = self.goto_project(target)
+        return detail if ok else f"Error: {detail}"
+
+    def _cmd_start(self, arg: str = "") -> str:
+        """``/start <path|name> [goal]`` — go there, put it to work, keep tabs.
+
+        Core performs the navigation, the task and the watch. Running the turn
+        itself belongs to the caller: the TUI owns the in-flight-turn machinery
+        and intercepts this verb to drive it (see ``_handle_start_command``).
+        """
+        words = (arg or "").strip().split(None, 1)
+        if not words:
+            return (
+                f"Usage: /start <path|name> [goal]\n"
+                f"Unknown names are created under {self.workspace_root()}."
+            )
+        target = words[0]
+        goal = words[1].strip() if len(words) > 1 else ""
+        ok, detail = self.start_project(target, goal)
+        if not ok:
+            return f"Error: {detail}"
+        if goal:
+            return detail + "\nSend the goal as your next message to set it going."
+        return detail
 
     def _cmd_projects(self, arg: str = "") -> str:
         """``/projects`` — the human-facing half of the fleet surface.

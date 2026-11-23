@@ -499,6 +499,68 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="open",
+        group="project",
+        summary="Open a project in this terminal, without leaving the current one",
+        handler="_cmd_open",
+        usage="<path|name>",
+        aliases=("o",),
+        detail=(
+            "Opens a project alongside the one you are on: it gets its own\n"
+            "session, config, task store and .ryu, and the terminal stays put.\n"
+            "Re-opening a folder that is already open reuses its session.\n\n"
+            "A name ryu does not know is created under the workspace directory\n"
+            "(config `workspace_dir`, else $RYU_WORKSPACE, else ~/projects).\n"
+            "A path is only created where its parent already exists — a typo in\n"
+            "a path you believe is real should say so, not quietly build it.\n\n"
+            "  /open api                 open ./api here, stay on this project\n"
+            "  /open ~/src/web           open an absolute path\n"
+            "  /open brand-new           create it in the workspace, then open\n\n"
+            "To actually move the terminal there, use /goto."
+        ),
+    ),
+    Command(
+        name="goto",
+        group="project",
+        summary="Switch this terminal to a project, opening or creating it as needed",
+        handler="_cmd_goto",
+        usage="<path|name>",
+        aliases=("go", "cd", "switch"),
+        detail=(
+            "The one-step version of \"work on that project instead\": if it is\n"
+            "not open here it is opened, and if it does not exist it is created\n"
+            "under the workspace directory — then the terminal is switched to\n"
+            "it. Name resolution is exact, then unique prefix; a name matching\n"
+            "two checkouts is refused rather than guessed.\n\n"
+            "A path is created only where its parent exists. A bare name is\n"
+            "created as a directory under the workspace root.\n\n"
+            "  /goto api                 switch to the project called api\n"
+            "  /goto ~/src/web           switch to a folder, opening it here\n"
+            "  /goto brand-new           create, open, and switch in one step\n\n"
+            "Everything moves with the switch: config, backend, .ryu, memory,\n"
+            "tasks and the tool roots. /open is the same thing without leaving."
+        ),
+    ),
+    Command(
+        name="start",
+        group="project",
+        summary="Go to a project, put it to work on a goal, and keep checking in on it",
+        handler="_cmd_start",
+        usage="<path|name> [goal]",
+        detail=(
+            "Moves the terminal to the project (creating it if it is unknown),\n"
+            "records the goal as a task so progress is countable, then runs the\n"
+            "turn. While it works, this terminal keeps tabs: it reports when\n"
+            "tasks tick over, when the work finishes, and when a started\n"
+            "project goes quiet with work still outstanding.\n\n"
+            "  /start api                 go to api and begin on its next task\n"
+            "  /start web add a /health route\n"
+            "  /start brand-new build the scaffold\n\n"
+            "Check-ins are transitions, not a status line — silence means it is\n"
+            "working, not that it was forgotten."
+        ),
+    ),
+    Command(
         name="project",
         group="project",
         summary="Project identity and effective build/run/test commands",

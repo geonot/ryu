@@ -720,11 +720,37 @@ terminal can hold several at once, so managing ten project folders does not mean
 ten terminals.
 
 ```
+/open api                         # open a folder here; stay where you are
+/goto api                         # switch this terminal to it, opening if needed
+/start api add a /health route    # go there, write the goal as a task, run it
+
 /projects local                   # what is open here, and which is active
-/projects open ~/src/api          # open a folder here; stay where you are
-/projects go api                  # switch this terminal to it
 /projects task api add retries    # queue a task for it without switching
 ```
+
+`/goto` is the one-step verb: it resolves a known name, opens a folder ryu has
+never seen, and *creates* a name that does not exist yet, then switches there.
+`/open` is the same resolution without leaving the current project. `go`, `cd`
+and `switch` are aliases of `/goto`.
+
+New projects are created under one workspace directory — `workspace_dir` in
+`.ryu/config.yml`, else `$RYU_WORKSPACE`, else `~/projects`:
+
+```
+/goto brand-new                   # creates $RYU_WORKSPACE/brand-new, opens it, switches
+/goto ~/src/thing                 # creates it only if ~/src exists — a typo in a path
+                                  # you believe is real says so rather than building it
+```
+
+A new project is scaffolded with a `.ryu/config.yml` carrying only its name;
+project *type* is a guess, and a wrong guess writes a Python test command into a
+Rust repo. Run `/init` there to fill the rest in from what is on disk.
+
+`/start` keeps tabs on what it started. It reports when tasks tick over, when
+the work finishes, and when a started project goes quiet with work still
+outstanding. Check-ins are **transitions, not status lines** — silence means it
+is working, not that it was forgotten. A project with no tasks and no goal arms
+no watch at all, because a stall notice about nothing is noise.
 
 Switching moves the whole bundle — conversation, config, model, task store,
 sandbox roots and the `{{ cwd }}` substitution all follow. Sessions that share a

@@ -1,4 +1,60 @@
 # Changelog
+- **[421]** (2026-11-23 20:52) /open, /goto, /start: one-step project navegation that creates what it cannot find, and check-ins that speak only on change
+- **[421]** (2026-11-23 19:12) `/open`, `/goto`, `/start`: one-step project navigation that creates what it cannot find, and check-ins that speak only on change
+
+Until now "work on that other folder" was three verbs and a failure mode. You
+needed `/projects open` to register a folder, then `/projects go` to switch to
+it, and a name ryu had never seen was refused outright — so starting a new
+project meant leaving the terminal to `mkdir` first, which is exactly the
+process-per-project habit v419 set out to remove.
+
+**`/goto <name|path>`** is now the single step: it resolves a known name, opens
+a folder ryu has never seen, and *creates* a name that does not exist yet, then
+switches the terminal there. `go`, `cd` and `switch` are aliases. **`/open`** is
+the same resolution without leaving the current project, which is what the
+old `/projects open` actually did. `/projects open` and `/projects go` still
+work — they were the subcommands of one namespace; these are the top-level
+verbs for the same two acts.
+
+**The workspace directory.** New projects are created under one root:
+`workspace_dir` in config, else `$RYU_WORKSPACE`, else `~/projects`. One root for
+every creation path means `/goto typo` and `/start newthing` cannot scatter
+folders in two places. An explicit *path* is created only where its parent
+already exists: `/goto ~/nowhere` is a typo in a path the user believes is
+real, and silently building it would turn "I got the path wrong" into a
+plausible-looking empty project. A bare *name* has no such ambiguity, so it is
+created under the workspace.
+
+A new project is scaffolded with a `.ryu/config.yml` carrying only its name.
+Project *type* is deliberately not guessed — the preset would write a Python
+test command into a Rust repo; `/init` fills it in from what is on disk.
+
+**`/start <name> [goal]`** is `/goto` plus a job: switch there, write the goal
+as a task so progress is countable and survives the restart, and then run the
+turn. While it works the terminal keeps tabs, reporting three things and
+nothing else: a task ticking over, the work finishing, and a started project
+going quiet with work still outstanding. Check-ins are **transitions, not status
+lines** — a message every few seconds repeating "still idle" trains the user to
+ignore check-ins entirely, so silence is the default. A project with no goal and
+no tasks arms no watch at all, because a stall notice about nothing is noise.
+
+A finished watch reports once and retires itself. The order matters: checking
+"did a task tick over" before "is it finished" made the last task announce
+`1/1 complete` and `all complete` in the same breath on every poll.
+
+**Front-end vs core.** Core owns resolve → create → open → switch → task →
+watch; the TUI owns the turn. `/goto` and `/start` are intercepted in
+`handle_submit` the way `/session` and `/orchestrate` are, because they end by
+moving the session and the conversation pane, status bar, file tree and project
+list are looking at the wrong project until `_after_session_swap` runs. `/start`
+then kicks a turn so it is genuinely a start rather than a goto that leaves a
+task file behind with nothing running.
+
+**Tests.** `tests/test_project_nav.py` (28) pins the promises that look like
+success when broken: creating only under the workspace, refusing to invent a
+missing path parent, `/open` not switching, a stall reported exactly once and
+reset by movement, a completion reported once and retired.
+
 - **[420]** (2026-11-23 18:57) Match the changelog convention: blank line between the [419] header and its body
 - **[419]** (2026-11-23 18:56) Many projects, one terminal: in-process project switching, an orchestrator pane, and the ../orchestration package retired
 
