@@ -766,6 +766,19 @@
       "ts_created": "2026-11-23T20:52:11+00:00",
       "ts_accessed": "2026-11-23T20:52:11+00:00",
       "access_count": 0
+    },
+    "testing-run-scoped-not-full-suite": {
+      "key": "testing-run-scoped-not-full-suite",
+      "summary": "Run tests scoped to the changed file/test; full suite only once at the end, never repeatedly.",
+      "data": "User does NOT want the full test suite run repeatedly. Scope tests to the specific file/test under change (`pytest tests/test_x.py::test_name`), and run the full suite only once at the very end (or not at all unless asked). Multiple full-suite runs across a session are wasteful and annoy the user.",
+      "kind": "preference",
+      "tags": [],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T21:50:24+00:00",
+      "ts_accessed": "2026-11-23T21:50:24+00:00",
+      "access_count": 0
     }
   }
 }

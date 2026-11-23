@@ -152,8 +152,12 @@ class ToolExecutor:
         self._job_seq: int = 0
         #: tool_use_id -> stub text for a result the model has already seen.
         #: Filled when the result is appended, drained by ``apply_stubs`` one
-        #: assistant turn later (see ``_apply_result_policy``).
+        #: assistant turn later (see ``_apply_result_policy``). Guarded because
+        #: concurrently dispatched subagents share this executor: a drain must
+        #: remove only the ids it actually applied, or one agent's turn would
+        #: discard stubs queued for a peer that has not read its result yet.
         self._stub_queue: dict[str, str] = {}
+        self._stub_lock = threading.Lock()
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
@@ -1904,11 +1908,12 @@ class ToolExecutor:
                 + f"\n… [result is {len(text):,} bytes; showing the first "
                 f"{self._MAX_INLINE_RESULT_BYTES:,}. Full text: {path}]"
             )
-        self._stub_queue[tool_use_id] = (
-            f"{self._STUB_MARK}{rid}] {tool_name} result, {len(text):,} bytes — "
-            f"elided from history after this turn (full text: {path}). "
-            f"Call fetch_result with id='{rid}' to read it again.]"
-        )
+        with self._stub_lock:
+            self._stub_queue[tool_use_id] = (
+                f"{self._STUB_MARK}{rid}] {tool_name} result, {len(text):,} bytes — "
+                f"elided from history after this turn (full text: {path}). "
+                f"Call fetch_result with id='{rid}' to read it again.]"
+            )
         return inline
 
     def apply_stubs(self, messages: list[dict[str, Any]]) -> int:
@@ -1922,21 +1927,26 @@ class ToolExecutor:
         """
         if not self._stub_queue:
             return 0
-        pending = dict(self._stub_queue)
         applied = 0
-        for msg in messages:
-            content = msg.get("content")
-            if not isinstance(content, list):
-                continue
-            for block in content:
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
+        with self._stub_lock:
+            # Pop only the ids present in THIS message list. A blanket
+            # ``clear()`` was safe while only the leader wrote here; now that
+            # parallel subagents share the executor it would discard stubs a
+            # peer has not applied yet, leaving its oversized result resident.
+            for msg in messages:
+                content = msg.get("content")
+                if not isinstance(content, list):
                     continue
-                stub = pending.pop(block.get("tool_use_id"), None)
-                if stub is None:
-                    continue
-                block["content"] = stub
-                applied += 1
-        self._stub_queue.clear()
+                for block in content:
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    tid = block.get("tool_use_id")
+                    stub = self._stub_queue.get(tid)
+                    if stub is None:
+                        continue
+                    block["content"] = stub
+                    del self._stub_queue[tid]
+                    applied += 1
         return applied
 
     def _exec_fetch_result(self, inp: dict) -> str:

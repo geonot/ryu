@@ -507,3 +507,69 @@ def test_repoint_file_tree_is_a_noop_when_the_root_is_unchanged(tui_app):
             assert tree.path == before
 
     _run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Render cost: wrap measurements are cached, stream repaints back off.
+#
+# Textual asks every visible block for its height on every relayout, and
+# ``_wrapped_height`` re-wrapped the whole document each time — so a keystroke
+# in the input re-wrapped the entire conversation. The cache below is the fix;
+# it must never return a stale height for changed text.
+# ---------------------------------------------------------------------------
+
+
+def test_wrapped_height_cache_skips_rewrap_for_unchanged_text(tui_app, monkeypatch):
+    app = tui_app([])
+    calls = []
+    real = tui._force_wrap
+    monkeypatch.setattr(tui, "_force_wrap", lambda area, w: (calls.append(w), real(area, w))[1])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            block = tui.MessageBlock("alpha beta gamma " * 40, "assistant")
+            app.query_one("#conversation", tui.ConversationPane).mount(block)
+            await pilot.pause()
+            first = block.get_content_height(None, None, 80)
+            n_after_first = len(calls)
+            second = block.get_content_height(None, None, 80)
+            assert second == first, "cached height must match the computed one"
+            assert len(calls) == n_after_first, "a repeat query must not re-wrap"
+
+    _run(scenario())
+
+
+def test_wrapped_height_cache_invalidates_on_new_text(tui_app, monkeypatch):
+    """A streaming block grows every flush — a stale height would clip it."""
+    app = tui_app([])
+    calls = []
+    real = tui._force_wrap
+    monkeypatch.setattr(tui, "_force_wrap", lambda area, w: (calls.append(w), real(area, w))[1])
+    longer = "a much longer line that will certainly wrap differently\n" * 20
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            block = tui.MessageBlock("short", "assistant")
+            app.query_one("#conversation", tui.ConversationPane).mount(block)
+            await pilot.pause()
+            first = block.get_content_height(None, None, 80)
+            before = len(calls)
+            block.load_text(longer)
+            grown = block.get_content_height(None, None, 80)
+            assert len(calls) > before, "changed text must re-measure"
+            assert grown > first, "the taller text must report a taller block"
+
+    _run(scenario())
+
+
+def test_stream_interval_backs_off_as_text_grows():
+    """Repaint cost is O(buffered text); the interval must grow with it."""
+    # Both values live on the class, so an uninitialised instance is enough —
+    # and avoids booting a full app just to read two constants.
+    obj = object.__new__(tui.RyuTUI)
+    ivals = [obj._stream_interval_for(n) for n in (0, 1_500, 5_000, 20_000, 500_000)]
+    assert ivals == sorted(ivals), f"intervals must be non-decreasing, got {ivals}"
+    assert ivals[0] < ivals[-1], "a huge reply must repaint less often than a small one"
+    assert ivals[-1] <= obj._STREAM_FLUSH_SLOWEST

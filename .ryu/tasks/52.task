@@ -1,0 +1,15 @@
+title: Allow project navigation mid-turn by pinning the turn's session
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-23T13:51:56'
+updated_at: '2026-11-23T13:51:56'
+result: ''
+description: '`_go_to_project`/`_switch_session`/`_restore_conversation` refuse while
+  `_processing` because the turn writes through `self.ryu.messages` (the LIVE active
+  session) and paints into `self._scrollback()` (also live). Pin the session at turn
+  start, route all turn state writes through it, and make painting no-op when the
+  pinned session is no longer the visible one. Then lift the navigation guards. DoD:
+  switching projects mid-turn does not misroute output; the finished turn appears
+  when you return to its project.'

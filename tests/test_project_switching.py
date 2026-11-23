@@ -227,3 +227,78 @@ def test_new_subcommands_are_declared_and_routable():
         assert any(s.name == name for s in cmd.subs), f"{name} is handled but not declared"
         sub, _rest = cmdreg.resolve_sub(cmd, f"{name} arg")
         assert sub == name, (name, sub)
+
+
+# ---------------------------------------------------------------------------
+# Mid-turn navigation: the turn's session is PINNED.
+#
+# Navigating to another project while a turn runs used to be refused outright
+# ("wait for the current turn to finish"). Lifting that guard is only safe if
+# the in-flight turn keeps writing — and keeps running its tools — in the
+# conversation and project it started in. These pin that contract.
+# ---------------------------------------------------------------------------
+
+
+def test_pinned_session_holds_messages_across_a_switch(ryu, tmp_path):
+    """A mid-turn project switch must not redirect the reply into the new chat."""
+    ryu.open_project(str(tmp_path / "alpha"))
+    origin = ryu.sessions.active
+    ryu._pinned_session = origin
+    try:
+        ryu.messages.append({"role": "user", "content": "work for boot"})
+        ok, detail = ryu.switch_project(str(tmp_path / "alpha"))
+        assert ok, detail
+        assert ryu.sessions.active is not origin, "the view should have moved"
+        # ... but the turn still appends to the conversation it started in.
+        ryu.messages.append({"role": "assistant", "content": "reply for boot"})
+        assert [m["content"] for m in origin.messages] == ["work for boot", "reply for boot"]
+        assert ryu.sessions.active.messages == [], "nothing leaks into the new project"
+    finally:
+        ryu._pinned_session = None
+
+
+def test_pinned_session_holds_project_root(ryu, tmp_path):
+    """Tool calls mid-turn must act in the project the turn began in.
+
+    ``project_root`` is what every filesystem tool resolves against, so if it
+    followed the live active session a mid-turn switch would silently run bash
+    and edits in the wrong tree.
+    """
+    alpha = tmp_path / "alpha"
+    ryu.open_project(str(alpha))
+    boot_root = ryu.project_root
+    origin = ryu.sessions.active
+    ryu._pinned_session = origin
+    try:
+        ok, _ = ryu.switch_project(str(alpha))
+        assert ok
+        assert ryu.sessions.active.project_root == str(alpha.resolve())
+        assert ryu.project_root == boot_root, "the turn's tools must stay in its own project"
+    finally:
+        ryu._pinned_session = None
+
+
+def test_pin_release_restores_live_session(ryu, tmp_path):
+    """Clearing the pin is what makes the UI follow navigation again."""
+    alpha = tmp_path / "alpha"
+    ryu.open_project(str(alpha))
+    ryu._pinned_session = ryu.sessions.active
+    ok, _ = ryu.switch_project(str(alpha))
+    assert ok
+    ryu._pinned_session = None
+    assert ryu.messages is ryu.sessions.active.messages
+    assert ryu.project_root == alpha.resolve()
+    assert ryu.context_mgr is ryu.sessions.active.context_mgr
+
+
+def test_context_mgr_is_pinned_too(ryu, tmp_path):
+    """Context eviction mid-turn must prune the turn's conversation, not the view's."""
+    ryu.open_project(str(tmp_path / "alpha"))
+    origin = ryu.sessions.active
+    ryu._pinned_session = origin
+    try:
+        ryu.switch_project(str(tmp_path / "alpha"))
+        assert ryu.context_mgr is origin.context_mgr
+        assert ryu.context_mgr is not ryu.sessions.active.context_mgr
+    finally:
+        ryu._pinned_session = None

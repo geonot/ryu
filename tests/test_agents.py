@@ -793,3 +793,133 @@ def test_background_is_declared_in_the_schemas():
     assert "agent_collect" in disp["description"]
     collect = next(t for t in tools if t["name"] == "agent_collect")
     assert collect["input_schema"]["required"] == []
+
+
+# ---------------------------------------------------------------------------
+# Subagent tool results must be bounded, exactly like the leader's.
+#
+# Regression: `_loop` appended `exec_tool` output verbatim, so one `grep -rn`
+# over MB-scale JSON put ~6.8MB — ~2.9M tokens — into a worker's permanent
+# history. Every later request was rejected at the API (1M-token limit) before
+# the worker could run, which stalled a whole auto-drive run.
+# ---------------------------------------------------------------------------
+
+
+def _make_leader_with_real_executor(tmp_path, responses, body: str):
+    """A leader whose executor is real, so ``prepare_result``/``apply_stubs`` exist."""
+    from ryu_ai.tools import ToolExecutor
+
+    tools = json.loads(TOOLS_JSON.read_text())
+    leader = SimpleNamespace(
+        api=FakeBackend(responses),
+        config=SimpleNamespace(
+            tools=tools,
+            data_root=tmp_path,
+            dangerous_commands="yolo",
+            shell_timeout=30,
+            permission_mode="yolo",
+            sandbox="none",
+            get_effective_commands=lambda: {
+                "build": "",
+                "run": "",
+                "test": "",
+                "lint": "",
+                "lint_fix": "",
+            },
+        ),
+        messages=[],
+        context_mgr=None,
+        _undo_history={},
+    )
+    te = ToolExecutor(leader)
+    te.exec_tool = lambda tu: body  # stand-in for a huge shell result
+    leader.tool_executor = te
+    return leader, te
+
+
+def _huge(n: int = 500_000) -> str:
+    return "\n".join(f"{i:06d} " + "x" * 40 for i in range(n // 45))
+
+
+def test_subagent_result_is_bounded_before_entering_history(chdir_tmp):
+    body = _huge()
+    leader, te = _make_leader_with_real_executor(
+        chdir_tmp,
+        [_tool_response("bash", {"command": "grep -rn x ."}), _text_response("done")],
+        body,
+    )
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+
+    # What the model was shown is capped; the body never ships whole.
+    seen = leader.api.calls[-1]["messages"]
+    results = [
+        b
+        for m in seen
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_result"
+    ]
+    assert results, "the tool result should still reach the model"
+    # The backend holds the message list by reference, so by inspection time
+    # the stub has already been swapped in for the turn after. Either shape is
+    # correct; what must never happen is the full body shipping.
+    inline = results[0]["content"]
+    assert len(inline) <= te._MAX_INLINE_RESULT_BYTES + 400
+    assert te._STUB_MARK in inline
+    assert "full text:" in inline.lower()
+
+
+def test_subagent_oversized_result_is_stubbed_on_the_next_turn(chdir_tmp):
+    body = _huge()
+    leader, te = _make_leader_with_real_executor(
+        chdir_tmp,
+        [_tool_response("bash", {"command": "grep -rn x ."}), _text_response("done")],
+        body,
+    )
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+
+    sub = orch.agents["a1"]
+    contents = [
+        b["content"]
+        for m in sub.messages
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_result"
+    ]
+    assert contents, "the tool result should be in the worker's history"
+    assert contents[0].startswith(te._STUB_MARK), "the body must become a stub, not stay resident"
+    assert "000000" not in contents[0]
+
+    # The stub still points at the full text, so nothing is lost.
+    rid = contents[0].split(te._STUB_MARK, 1)[1].split("]", 1)[0]
+    revived = te._exec_fetch_result({"id": rid})
+    assert body in revived
+
+
+def test_agent_hook_applies_the_policy_after_each_turn(chdir_tmp):
+    """The stub is queued by the turn that produced it and drained by the next."""
+    body = _huge()
+    leader, te = _make_leader_with_real_executor(
+        chdir_tmp,
+        [_tool_response("bash", {"command": "ls"}), _text_response("done")],
+        body,
+    )
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert te._stub_queue == {}, "the queue must be drained, not left pending"
+
+
+def test_duck_typed_executor_without_prepare_result_still_runs(chdir_tmp):
+    """An executor exposing only ``exec_tool`` (tests, custom leaders) must work."""
+    leader = _make_leader(
+        [_tool_response("bash", {"command": "ls"}), _text_response("plain done")]
+    )
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert "plain done" in out

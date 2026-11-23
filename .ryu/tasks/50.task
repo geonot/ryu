@@ -1,0 +1,15 @@
+title: 'Fix TUI render lag: cache wrap measurements'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-23T13:51:56'
+updated_at: '2026-11-23T14:01:37'
+result: '_wrapped_height now caches per (width, per-line lengths) so repeat layout
+  queries skip _force_wrap. Tests: cached height == computed, repeat query does not
+  re-wrap, changed text re-measures and reports a taller block.'
+description: '`_wrapped_height` unconditionally calls `_force_wrap`, re-wrapping the
+  whole document on every layout query. Every relayout (focus change, pane toggle,
+  resize) therefore costs O(total conversation text). Add a per-widget cache keyed
+  on (width, line_count, len(text)) so unchanged blocks return immediately. DoD: cache
+  hit skips _force_wrap; streaming still rewraps when text grows; scoped tests pass.'

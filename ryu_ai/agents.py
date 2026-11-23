@@ -1002,6 +1002,9 @@ class AgentOrchestrator:
             self._record_cost(resp)
             content = resp.get("content", [])
             sub.messages.append({"role": "assistant", "content": content})
+            # Same contract as the leader loop: the turn that produced a big
+            # result keeps it inline, then the next turn swaps in an id stub.
+            self._apply_result_policy(sub)
             sub.iterations += 1
             sub.updated_at = _now()
             self._notify("turn", sub)
@@ -1042,11 +1045,13 @@ class AgentOrchestrator:
             for tu in tool_uses:
                 name = tu.get("name", "")
                 tinp = tu.get("input", {}) or {}
+                conflicts: list[str] = []
                 if name in AGENT_TOOL_NAMES:
                     out = self.handle_tool(name, tinp, caller_id=sub.id)
                 else:
                     write_paths = _write_paths_of(name, tinp)
-                    conflicts = self.file_claims.claim(f"{sub.id}:{sub.name[:16]}", write_paths) if write_paths else []
+                    if write_paths:
+                        conflicts = self.file_claims.claim(f"{sub.id}:{sub.name[:16]}", write_paths)
                     out = self.agent.tool_executor.exec_tool(tu)
                     if conflicts:
                         out = (
@@ -1058,6 +1063,18 @@ class AgentOrchestrator:
                         )
                 if isinstance(out, _control_result_cls()):
                     out = "(control signal suppressed — not available to subagents)"
+                elif name not in AGENT_TOOL_NAMES and not conflicts:
+                    # Bound the result before it enters history. exec_tool returns
+                    # bash output whole by design (see _format_bash_output); the
+                    # elision policy lives in prepare_result, and subagents used
+                    # to skip it — one `grep -rn` over MB-scale JSON grew a
+                    # worker's context to 2.9M tokens against a 1M limit, so
+                    # every later request was rejected at the API layer.
+                    #
+                    # A result carrying a write-conflict warning is exempt: it is
+                    # a safety notice the agent must still see next turn, and the
+                    # stub would erase it along with the output.
+                    out = self._bound_result(name, tinp, tu.get("id") or "", out)
                 tool_results.append(
                     {
                         "type": "tool_result",
@@ -1068,6 +1085,39 @@ class AgentOrchestrator:
             sub.messages.append({"role": "user", "content": tool_results})
 
         return (last_text + "\n[agent halted: iteration cap reached]").strip()
+
+    def _bound_result(self, tool_name: str, inp: dict[str, Any], tool_use_id: str, out: str) -> str:
+        """Route a subagent tool result through the executor's elision policy.
+
+        Duck-typed leaders (and tests) may supply an executor with only
+        ``exec_tool``; those keep the old pass-through behaviour rather than
+        crashing the subagent loop.
+        """
+        te = getattr(self.agent, "tool_executor", None)
+        prepare = getattr(te, "prepare_result", None)
+        if prepare is None:
+            return out
+        try:
+            return prepare(tool_name, inp, tool_use_id, out)
+        except Exception:
+            log.debug("prepare_result failed for %s in agent loop", tool_name, exc_info=True)
+            return out
+
+    def _apply_result_policy(self, sub: SubAgent) -> None:
+        """Swap results this agent has already read for id stubs.
+
+        Mirrors the leader loop: called after the assistant turn is appended,
+        so the result was billed once at full size and the next turn carries
+        only the stub. Without this a subagent's history is append-only and a
+        single oversized tool result rides along in every subsequent request.
+        """
+        te = getattr(self.agent, "tool_executor", None)
+        if te is None:
+            return
+        try:
+            te.apply_stubs(sub.messages)
+        except Exception:
+            log.debug("stub application failed for agent %s", sub.id, exc_info=True)
 
     def _tools_for(self, sub: SubAgent) -> list[dict[str, Any]]:
         allowed = set(SUBAGENT_BASE_TOOLS)

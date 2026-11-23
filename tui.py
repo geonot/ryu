@@ -216,26 +216,49 @@ def _force_wrap(area: TextArea, width: int) -> None:
 def _wrapped_height(area: TextArea, width: int) -> int:
     """Robust wrapped line count for height:auto layouts.
 
+    Cached per document shape. ``WrappedDocument.wrap`` rebuilds every line's
+    wrap offsets from scratch (character-level work) and ``height`` then sums
+    them, so an uncached call is O(document text). Textual asks every visible
+    block for its height on every relayout — a focus change, a pane toggle, a
+    scroll — so without this cache one keystroke in the input re-wraps the
+    entire conversation. The key is the document's shape plus the width, which
+    is exactly what the wrap result depends on: a completed block never
+    changes, and a streaming block always does, so it recomputes correctly.
+
     Always re-wraps to the current width first so the height reflects the
     *actual* soft-wrapped line count rather than a stale measurement taken
     before layout (which would clip long, unbroken paragraphs).
     """
+    lines = area.document.lines
+    # Height depends on the per-line lengths (a 4-char line and a 6-char line
+    # wrap differently than 5 and 5), so key on exactly that — not just the
+    # totals, which would collide on reshuffled text. O(lines), not O(chars).
+    key = (width, tuple(map(len, lines)))
+    if getattr(area, "_wrap_cache_key", None) == key:
+        return area._wrap_cache_height
     _force_wrap(area, width)
     wh = area.wrapped_document.height
     if wh and wh > 0:
         if width and width > 1:
-            return wh
-        if wh > 1:
-            return wh
-    raw_lines = area.document.line_count
-    if width and width > 1:
-        usable = max(1, width - 5)
-        estimated = 0
-        for i in range(raw_lines):
-            line_len = len(area.document.get_line(i))
-            estimated += max(1, -(-line_len // usable))
-        return max(estimated, raw_lines)
-    return max(raw_lines, 1)
+            height = wh
+        elif wh > 1:
+            height = wh
+        else:
+            height = max(area.document.line_count, 1)
+    else:
+        raw_lines = area.document.line_count
+        if width and width > 1:
+            usable = max(1, width - 5)
+            estimated = 0
+            for i in range(raw_lines):
+                line_len = len(area.document.get_line(i))
+                estimated += max(1, -(-line_len // usable))
+            height = max(estimated, raw_lines)
+        else:
+            height = max(raw_lines, 1)
+    area._wrap_cache_key = key
+    area._wrap_cache_height = height
+    return height
 
 
 class _CopyableMixin(TextArea):
@@ -4625,6 +4648,11 @@ class RyuTUI(App):
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
         self._processing = False
+        #: Session this turn's records and state belong to. Pinned when a turn
+        #: starts so navigating to another project mid-turn cannot misroute the
+        #: reply, the tool output or the streamed text into the wrong
+        #: conversation. ``None`` outside a turn.
+        self._pinned_turn_session: Any | None = None
         self._stream_block: MessageBlock | None = None
         self._stream_text: str = ""
         self._last_stream_had_text: bool = False
@@ -5526,19 +5554,48 @@ SummaryCard {{
         )
 
     def _scrollback(self) -> list:
-        """Render-record list for the *active* session (lazily created)."""
+        """Render-record list for the session the pane is *showing*."""
         sess = self.ryu.sessions.active
         if not isinstance(sess.scrollback, list):
             sess.scrollback = []
         return sess.scrollback
 
-    def _add_message(self, content: str, role: str) -> None:
-        pane = self.query_one("#conversation", ConversationPane)
-        block = MessageBlock(content, role)
-        block.add_class(role)
-        block.border_title = "user" if role == "user" else "assistant"
-        pane.mount(block)
-        self._scrollback().append({"kind": "message", "content": content, "role": role})
+    def _record_session(self, session: Any | None = None) -> Any:
+        """Session a new scrollback record belongs to.
+
+        Explicit *session* wins; otherwise the turn's pinned session during a
+        turn, else whatever is active. This is what keeps a mid-turn navigation
+        from filing the reply under the wrong project.
+        """
+        if session is not None:
+            return session
+        return getattr(self, "_pinned_turn_session", None) or self.ryu.sessions.active
+
+    def _records_for(self, session: Any | None = None) -> list:
+        """Scrollback record list for *session* (lazily created)."""
+        sess = self._record_session(session)
+        if not isinstance(sess.scrollback, list):
+            sess.scrollback = []
+        return sess.scrollback
+
+    def _paint_target(self, session: Any | None = None):
+        """The pane to mount into, or None when it is showing another session."""
+        sess = self._record_session(session)
+        if sess is not self.ryu.sessions.active:
+            return None
+        try:
+            return self.query_one("#conversation", ConversationPane)
+        except Exception:
+            return None
+
+    def _add_message(self, content: str, role: str, *, session: Any | None = None) -> None:
+        pane = self._paint_target(session)
+        if pane is not None:
+            block = MessageBlock(content, role)
+            block.add_class(role)
+            block.border_title = "user" if role == "user" else "assistant"
+            pane.mount(block)
+        self._records_for(session).append({"kind": "message", "content": content, "role": role})
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
 
@@ -5549,11 +5606,15 @@ SummaryCard {{
         records the final text once. Appending per token would write
         hundreds of partial duplicates into the persisted transcript.
         """
-        pane = self.query_one("#conversation", ConversationPane)
         block = MessageBlock("", "assistant")
         block.add_class("assistant")
         block.border_title = "assistant"
-        pane.mount(block)
+        # Only mount when the pane is showing this turn's conversation. The
+        # block is still created so buffering and the final scrollback record
+        # work unchanged; it simply has no widget to paint into.
+        pane = self._paint_target()
+        if pane is not None:
+            pane.mount(block)
         self._stream_block = block
         self._stream_text = ""
         self._stream_dirty = False
@@ -5566,10 +5627,30 @@ SummaryCard {{
     #: re-wrap + pane relayout per token.
     _STREAM_FLUSH_INTERVAL = 0.06
 
+    #: Repaint interval tiers, keyed on how much text is buffered. A flush is
+    #: O(buffered text): ``load_text`` rebuilds the document and
+    #: ``refresh(layout=True)`` re-wraps + relayouts the whole height:auto pane.
+    #: At 60ms that is fine for a paragraph and ruinous for a 40KB reply, where
+    #: each repaint blanks the pane long enough to read as a flicker. Backing
+    #: off as the text grows keeps long replies smooth instead of progressively
+    #: worse; the final paint in ``_end_stream`` is unaffected.
+    _STREAM_FLUSH_TIERS = ((2_000, 0.06), (8_000, 0.10), (32_000, 0.18))
+    _STREAM_FLUSH_SLOWEST = 0.30
+
+    def _stream_interval_for(self, buffered: int) -> float:
+        """Repaint interval appropriate to *buffered* characters of text."""
+        for limit, interval in self._STREAM_FLUSH_TIERS:
+            if buffered < limit:
+                return interval
+        return self._STREAM_FLUSH_SLOWEST
+
     def _start_stream_timer(self) -> None:
         self._stop_stream_timer()
         try:
-            self._stream_timer = self.set_interval(self._STREAM_FLUSH_INTERVAL, self._flush_stream)
+            self._stream_timer_interval = self._STREAM_FLUSH_INTERVAL
+            self._stream_timer = self.set_interval(
+                self._stream_timer_interval, self._flush_stream
+            )
         except Exception:
             self._stream_timer = None
 
@@ -5581,6 +5662,30 @@ SummaryCard {{
             except Exception:
                 pass
         self._stream_timer = None
+        self._stream_timer_interval = self._STREAM_FLUSH_INTERVAL
+
+    def _retune_stream_timer(self, buffered: int) -> None:
+        """Re-arm the flush timer if the buffered size calls for another tier.
+
+        Only re-arms on a tier *change*, so the common case costs one comparison
+        rather than a timer restart every tick. Restarting is safe: any text
+        still buffered is picked up by the next flush and by the final paint in
+        :meth:`_end_stream`.
+        """
+        want = self._stream_interval_for(buffered)
+        if want == getattr(self, "_stream_timer_interval", None):
+            return
+        old = getattr(self, "_stream_timer", None)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                pass
+        try:
+            self._stream_timer_interval = want
+            self._stream_timer = self.set_interval(want, self._flush_stream)
+        except Exception:
+            pass
 
     def _append_stream(self, chunk: str) -> None:
         """Buffer a token chunk for the active streaming block.
@@ -5630,6 +5735,9 @@ SummaryCard {{
         self._stream_dirty = False
         block.load_text(text)
         block.refresh(layout=True)
+        # Back off before the NEXT repaint is due: this one just proved how
+        # expensive the work is at the current size.
+        self._retune_stream_timer(len(text))
 
     def _end_stream(self) -> str:
         """Finalise the streaming block and record it in scrollback once.
@@ -5654,24 +5762,26 @@ SummaryCard {{
             if block.is_mounted:
                 block.remove()
             return text
-        self._scrollback().append({"kind": "message", "content": text, "role": "assistant"})
+        self._records_for().append({"kind": "message", "content": text, "role": "assistant"})
         return text
 
-    def _add_summary_card(self, content: str, title: str = "complete") -> None:
+    def _add_summary_card(self, content: str, title: str = "complete", *, session: Any | None = None) -> None:
         """Mount a green summary card — used for task_complete and finish."""
-        pane = self.query_one("#conversation", ConversationPane)
-        card = SummaryCard(content)
-        card.border_title = title
-        pane.mount(card)
-        self._scrollback().append({"kind": "summary", "content": content, "title": title})
+        pane = self._paint_target(session)
+        if pane is not None:
+            card = SummaryCard(content)
+            card.border_title = title
+            pane.mount(card)
+        self._records_for(session).append({"kind": "summary", "content": content, "title": title})
 
-    def _add_context_divider(self, label: str) -> None:
+    def _add_context_divider(self, label: str, *, session: Any | None = None) -> None:
         """Mark a context boundary in the scrollback instead of wiping it."""
-        pane = self.query_one("#conversation", ConversationPane)
-        divider = Static(f"──────── {label} ────────", markup=False)
-        divider.add_class("context-divider")
-        pane.mount(divider)
-        self._scrollback().append({"kind": "divider", "label": label})
+        pane = self._paint_target(session)
+        if pane is not None:
+            divider = Static(f"──────── {label} ────────", markup=False)
+            divider.add_class("context-divider")
+            pane.mount(divider)
+        self._records_for(session).append({"kind": "divider", "label": label})
 
     def _tool_desc(self, tool_name: str, tool_input: dict) -> tuple[str, str]:
         """Return (preview, full) descriptions for a tool invocation.
@@ -5690,21 +5800,26 @@ SummaryCard {{
         output: str | None = None,
         full_command: str | None = None,
     ) -> ToolBlock:
-        pane = self.query_one("#conversation", ConversationPane)
         block = ToolBlock(tool_name, output, full_command=full_command)
-        pane.mount(block)
+        pane = self._paint_target()
+        if pane is not None:
+            pane.mount(block)
         rec = {
             "kind": "tool",
             "tool_name": tool_name,
             "output": output,
             "full_command": full_command,
         }
-        self._scrollback().append(rec)
+        self._records_for().append(rec)
         block._record = rec
         return block
 
     def _update_tool(self, block: ToolBlock, output: str) -> None:
-        block.update_output(output)
+        # The block may be unmounted when the user navigated away mid-turn; the
+        # scrollback record below still gets the output, so returning to the
+        # project replays the finished block.
+        if block.is_mounted:
+            block.update_output(output)
         rec = getattr(block, "_record", None)
         if rec is not None:
             rec["output"] = output
@@ -5804,9 +5919,8 @@ SummaryCard {{
         if session_id == self.ryu.sessions.active_id:
             self._show_view("conversation")
             return
-        if self._processing:
-            self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
-            return
+        # Allowed mid-turn: the in-flight turn is pinned to its own session, so
+        # switching the *view* cannot misroute its output.
         if not self.ryu.sessions.switch(session_id):
             self.notify(f"No such session '{session_id}'", timeout=2.0)
             return
@@ -5824,7 +5938,14 @@ SummaryCard {{
         self._rebuild_conversation()
         sess = self.ryu.sessions.active
         if not self._scrollback():
-            self._add_message(f"[session '{sess.name}' — fresh context. Type to begin.]", "assistant")
+            # Explicit session: a swap can happen mid-turn now, and the pinned
+            # turn owns the record list. Without this the placeholder would be
+            # filed under the project we are leaving.
+            self._add_message(
+                f"[session '{sess.name}' — fresh context. Type to begin.]",
+                "assistant",
+                session=sess,
+            )
         self._update_status()
         self._refresh_panels()
         self._repoint_file_tree()
@@ -5832,9 +5953,8 @@ SummaryCard {{
 
     def _spawn_session(self, name: str | None = None, project_root: str | None = None) -> None:
         """Create a new interactive session and switch focus to it."""
-        if self._processing:
-            self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
-            return
+        # Allowed mid-turn: the running turn stays pinned to the session it
+        # began in, so spawning and moving to a new one leaves it intact.
         sess = self.ryu.new_session(name=name, project_root=project_root)
         self._switch_session(sess.id)
         where = f" in {sess.project_root}" if sess.project_root else ""
@@ -5987,10 +6107,6 @@ SummaryCard {{
             self._refresh_projects()
             return
 
-        if self._processing:
-            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
-            return
-
         if name == "goto":
             if not arg.strip():
                 self._add_message(
@@ -6010,7 +6126,14 @@ SummaryCard {{
             self._refresh_projects()
             return
 
-        # /start — go there, record the goal, then actually run it.
+        # /start — go there, record the goal, then actually run it. This one
+        # DOES need the guard: it begins a second turn, and the worker group is
+        # exclusive, so it would cancel or race the turn already in flight.
+        # A plain goto above is safe because the running turn is pinned.
+        if self._processing:
+            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
+            return
+
         words = arg.strip().split(None, 1)
         if not words:
             self._add_message(
@@ -6285,6 +6408,17 @@ SummaryCard {{
 
     @work(exclusive=True, group="turn")
     async def _process_message(self, text: str) -> None:
+        # Pin the conversation this turn belongs to BEFORE anything reads it.
+        # Everything downstream (messages, context eviction, project_root, the
+        # streamed block, tool output) resolves through the pin, so the user
+        # may switch projects mid-turn without the reply landing in — or the
+        # tools running in — a different project.
+        self._pinned_turn_session = self.ryu.sessions.active
+        # Mirror the pin into core, where the messages/context_mgr/project_root
+        # accessors live. Without this a mid-turn switch would make every one of
+        # them follow the *new* project: tool calls would run in the wrong tree
+        # and context eviction would prune the wrong conversation.
+        self.ryu._pinned_session = self._pinned_turn_session
         self._set_processing(True)
         try:
             self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
@@ -6311,6 +6445,12 @@ SummaryCard {{
         except Exception as e:
             self._add_message(f"Internal error: {str(e)}", "assistant")
         finally:
+            # Release the pin in the same breath as the processing flag, so the
+            # UI starts following the live active session again. If the user
+            # navigated away, the finished turn is already recorded in the
+            # pinned session's scrollback and replays when they return.
+            self._pinned_turn_session = None
+            self.ryu._pinned_session = None
             self._set_processing(False)
 
     # ── projects: sibling instances, one per project ──────────────────
@@ -6570,15 +6710,13 @@ SummaryCard {{
     def _go_to_project(self, path: str) -> None:
         """Switch this terminal to *path*, or explain why it cannot.
 
-        Guarded on ``_processing`` for the same reason session switching is: the
-        in-flight turn's worker is bound to the *old* session's context manager
-        and messages list, so swapping them mid-turn would deliver the reply
-        into the wrong conversation.
+        Allowed while a turn is running. The turn pins its session, so the
+        reply, its tool output and the project its tools act in all stay with
+        the conversation that started them; this only moves what you are
+        *looking at*. The finished turn is recorded in its own scrollback and
+        replays the moment you navigate back to it.
         """
         if self.ryu is None:
-            return
-        if self._processing:
-            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
             return
         ok, detail = self.ryu.switch_project(path)
         if not ok:

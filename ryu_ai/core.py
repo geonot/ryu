@@ -585,37 +585,57 @@ class Ryu:
             return ""
         return "\n" + "\n".join(f"  budget: {n}" for n in notes)
 
+    #: When a turn is in flight its session is pinned here, so navigating to
+    #: another project mid-turn cannot misroute the reply, the tool calls or
+    #: the context eviction into a different conversation. ``None`` outside a
+    #: turn, where every accessor follows the live active session as before.
+    _pinned_session: Any | None = None
+
+    @property
+    def _state_session(self) -> Any:
+        """The session this process's *state* belongs to right now.
+
+        Normally the active session. During a turn it is the pinned one: the
+        turn started on that conversation, so its messages, context manager,
+        project root and undo history must keep pointing there even if the
+        user has since switched to another project.
+        """
+        pinned = getattr(self, "_pinned_session", None)
+        if pinned is not None:
+            return pinned
+        return self.sessions.active
+
     @property
     def messages(self) -> list[dict[str, Any]]:
-        return self.sessions.active.messages
+        return self._state_session.messages
 
     @messages.setter
     def messages(self, value: list[dict[str, Any]]) -> None:
-        self.sessions.active.messages = value
+        self._state_session.messages = value
 
     @property
     def context_mgr(self) -> ContextManager:
-        return self.sessions.active.context_mgr
+        return self._state_session.context_mgr
 
     @context_mgr.setter
     def context_mgr(self, value: ContextManager) -> None:
-        self.sessions.active.context_mgr = value
+        self._state_session.context_mgr = value
 
     @property
     def system_mode(self) -> str:
-        return self.sessions.active.system_mode
+        return self._state_session.system_mode
 
     @system_mode.setter
     def system_mode(self, value: str) -> None:
-        self.sessions.active.system_mode = value
+        self._state_session.system_mode = value
 
     @property
     def _undo_history(self) -> dict[str, list[str]]:
-        return self.sessions.active.undo_history
+        return self._state_session.undo_history
 
     @_undo_history.setter
     def _undo_history(self, value: dict[str, list[str]]) -> None:
-        self.sessions.active.undo_history = value
+        self._state_session.undo_history = value
 
     @property
     def project_root(self) -> Path:
@@ -639,7 +659,11 @@ class Ryu:
         sessions = getattr(self, "sessions", None)
         root = None
         if sessions is not None:
-            root = sessions.active.project_root or sessions.default_root
+            # The pinned session during a turn: an in-flight turn's tool calls
+            # must act in the project that turn started in, not whichever
+            # project the user has since navigated to.
+            sess = self._state_session
+            root = sess.project_root or sessions.default_root
         return Path(root) if root else Path.cwd()
 
     def new_session(self, name: str | None = None, project_root: str | None = None):
