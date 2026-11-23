@@ -862,6 +862,25 @@
       "ts_created": "2026-11-23T22:20:21+00:00",
       "ts_accessed": "2026-11-23T22:20:21+00:00",
       "access_count": 0
+    },
+    "prompt-concision-contract": {
+      "key": "prompt-concision-contract",
+      "summary": "Concision + reporting contract for all agent personas, and where each copy lives (templates, autodrive fallbacks, subagent preamble, generator prompts)",
+      "data": "All agent personas carry a concision + reporting contract, and `tests/test_prompt_concision.py` pins it.\n\nContract (keep in every persona prompt):\n- Act, don't narrate: call the tool, don't announce it; batch independent calls; never re-read/re-run what you already have.\n- Report: outcome in one sentence, then only the evidence that proves it (`path:line`, command, key output line). No preamble, no step narration, no restating the request, no closing offer of more work. Length matches the ask.\n- Never claim success unverified.\n\nWhere it lives:\n- `ryu_ai/templates/system_prompt.txt` \u2014 `## Working style` + `## Reporting` sections.\n- `ryu_ai/templates/planner_prompt.txt`, `worker_prompt.txt`, `driver_prompt.txt`, `orchestrator_prompt.txt`.\n- `ryu_ai/autodrive.py` DRIVER_SYSTEM / WORKER_SYSTEM \u2014 *fallback* strings used when config supplies no template; they must be kept in sync with the templates or auto-drive loses the contract.\n- `ryu_ai/agents.py::_system_for` \u2014 subagent preamble (report is returned verbatim to the leader).\n- `ryu_ai/agent_templates.py::_COMMON_FOOTER` \u2014 appended to all 11 builtin agent templates.\n- Generators that shape future prompts: `ryu_ai/project_init.py::INIT_META_PROMPT` + `build_init_prompt` word hint, `ryu_ai/templates/custom_prompt_meta.txt`.\n\nWord budgets enforced by the test: system 650, planner 220, worker 170, driver 320, orchestrator 430, crashover 175, task_expand 210. Bumping a budget must be deliberate.\n\nGotcha: bullets in the stock/planner templates are filtered at build time by `project_init.filter_prompt_for_tools` against the active toolset \u2014 a bullet naming only absent tools is dropped (max set = untouched, coding drops 3, kit/minimal drop 5). So new tool-naming bullets must reference tools present in the common sets.",
+      "kind": "convention",
+      "tags": [
+        "prompts",
+        "templates",
+        "conciseness",
+        "reporting",
+        "agents"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T22:42:26+00:00",
+      "ts_accessed": "2026-11-23T22:42:26+00:00",
+      "access_count": 0
     }
   }
 }

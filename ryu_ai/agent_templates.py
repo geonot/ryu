@@ -50,8 +50,8 @@ Operating rules:
 - Work autonomously; do not ask questions you can answer by reading the code.
 - Ground every claim in files you actually read. Cite paths and line numbers.
 - Prefer minimal, surgical changes over rewrites. Preserve existing style.
-- End with a compact final report: what you did/found, evidence, and any
-  follow-ups the caller should consider. The final message IS your deliverable.
+- The final message IS your deliverable: outcome first, then only the evidence
+  that proves it, then real follow-ups. No narration of steps, no preamble.
 """
 
 BUILTIN_TEMPLATES: dict[str, AgentTemplate] = {

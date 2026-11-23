@@ -1,4 +1,26 @@
 # Changelog
+- **[429]** (2026-11-23 22:42) Prompts: make every persona terse — work quietly, report outcome plus evidence
+
+The stock prompt ran 915 words of prose and never once said how a reply should
+look, so turns ended in narration of steps the tool log already showed. Rewrote
+every persona around two rules — act instead of announcing, and report outcome
+first with only the evidence that proves it — and moved tool/context/memory
+guidance into tight bullets.
+
+- system_prompt.txt 915 -> 563 words: new `## Working style` and `## Reporting`
+  sections; tool, context-budget and memory rules compressed.
+- planner, worker, driver, orchestrator templates trimmed; each now states that
+  the final message is the deliverable and that steps are not narrated.
+- autodrive DRIVER_SYSTEM/WORKER_SYSTEM kept in sync with their templates (they
+  are the fallback when config supplies none).
+- agents._system_for: subagent preamble now says the report is outcome-first,
+  since that text is returned verbatim to the leader.
+- agent_templates._COMMON_FOOTER: all 11 builtins ask for outcome first.
+- Generators tightened so future prompts are short: /init word hint 350-600 ->
+  220-350 (250-450 -> 150-250 unanalysed), custom_prompt_meta 200-400 -> 150-250,
+  and both now forbid asking the assistant to narrate its process.
+- tests/test_prompt_concision.py pins a word ceiling per template and asserts the
+  reporting contract is present in every persona, including the Python fallbacks.
 - **[428]** (2026-11-23 22:21) Background-job digest stops telling the model to poll — a finished job now says its result is on its way, since completion is pushed; only a running job needs an action hint
 - **[427]** (2026-11-23 22:20) Push background-job completion instead of making the agent poll — a monitor thread queues a notice the moment a job exits, owner-scoped by agent id so subagents get their own results; delivered with the next prompt or that round's tool results
 - **[426]** (2026-11-23 22:06) Revert stray backend/model keys accidentally swept into .ryu/config.yml by git add --all — the file's own header says those are inherited from user config, and pinning venice here broke backend-resolution tests

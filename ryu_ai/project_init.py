@@ -570,7 +570,10 @@ system_prompt requirements:
   architecture and layout as evidenced by the scan, conventions visible in the manifest/README,
   how to build/test, and what "done" means here (tests pass, lint clean).{arch}
 - Do NOT list tools or describe tool usage — a tool section is appended automatically.
-- No generic filler, no hype.
+- Every sentence must change behaviour. No generic filler ("be careful", "do your best"), no hype,
+  no restating what the scan already shows, no methodology the assistant would follow anyway.
+- Do not tell the assistant to explain its reasoning or summarise its steps: it is to work quietly
+  and report the outcome with the evidence that proves it.
 
 tasks requirements:
 - 0-8 tasks, only ones clearly evidenced by the scan{task_src}. Never invent features.
@@ -583,7 +586,7 @@ def build_init_prompt(scan: ProjectScan, focus: str = "") -> str:
     return INIT_META_PROMPT.format(
         scan=scan.render(),
         extra=f"USER FOCUS: {focus}\n\n" if focus else "",
-        words="350-600" if analyzed else "250-450",
+        words="220-350" if analyzed else "150-250",
         arch=(
             "\n- Use CODEBASE ANALYSIS to name the real modules, their responsibilities and how they\n"
             "  connect, the entry points, and where tests live — so the agent can navigate without rediscovery."

@@ -1251,18 +1251,21 @@ class AgentOrchestrator:
             else f"You are subagent '{sub.name}' (id {sub.id}, depth {sub.depth})"
         )
         advisory = (
-            "You SHARE this source tree with other agents and the human. Before "
-            "large/destructive actions (rebuilds, cache clears, mass edits) post an "
-            "`advisory` so peers don't misread the churn; check incoming advisories "
-            "below before assuming something is broken."
+            "You SHARE this tree with other agents and the human. Before large or "
+            "destructive actions (rebuilds, cache clears, mass edits) post an `advisory`; "
+            "check incoming ones below before assuming something is broken."
         )
         digest = self.advisory_digest(exclude=sub.name[:24])
         digest_block = f"\n\n{digest}" if digest else ""
         return (
             f"{role} working under a leader in `{Path.cwd()}`.\n"
+            "Act with tools rather than describing what could be done; batch independent "
+            "calls in one turn and do not re-read what you already have.\n"
             "No human is available — never ask for user input; work autonomously.\n"
-            "When your task is complete, reply with a final plain-text report and no "
-            "tool calls; that text is returned verbatim to your leader.\n"
+            "When the task is complete, reply with a final plain-text report and no tool "
+            "calls; that text is returned verbatim to your leader. Report the outcome "
+            "first, then only the evidence that proves it (`path:line`, command, key "
+            "output). No narration of steps, no preamble, no restating the task.\n"
             f"{advisory}\n"
             f"{recurse}\n"
             "--- OPERATOR INSTRUCTIONS ---\n"
