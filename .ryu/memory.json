@@ -349,8 +349,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-17T13:46:17+00:00",
-      "ts_accessed": "2026-11-22T01:46:04+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-23T04:01:47+00:00",
+      "access_count": 3
     },
     "ryu-harness-effectiveness-v385": {
       "key": "ryu-harness-effectiveness-v385",
@@ -403,8 +403,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-21T19:54:48+00:00",
-      "ts_accessed": "2026-11-22T01:43:31+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-23T03:54:04+00:00",
+      "access_count": 2
     },
     "ryu-v390-projects-bugfix-rootcauses": {
       "key": "ryu-v390-projects-bugfix-rootcauses",
@@ -447,8 +447,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T02:02:31+00:00",
-      "ts_accessed": "2026-11-22T02:02:31+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-23T03:54:04+00:00",
+      "access_count": 1
     },
     "ryu-stash-tui-zeroed-corruption": {
       "key": "ryu-stash-tui-zeroed-corruption",

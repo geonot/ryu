@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .ipc import ControlServer, IpcError, probe, request
+from .locking import LockTimeout, atomic_write_text, file_lock
 
 __all__ = [
     "ProjectInstance",
@@ -178,23 +179,25 @@ def record_project(project_path: str | Path, name: str = "") -> None:
     :func:`known_projects` treats a decode error as "empty" rather than raising.
     """
     path = str(Path(project_path).resolve())
-    # ``known_projects`` already drops entries whose directory is gone, so
-    # rewriting the file below purges them for good.
-    data = known_projects()
-    if _is_project(path):
-        entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
-        data = [d for d in data if d.get("path") != path]
-        data.append(entry)
-        data.sort(key=lambda d: str(d.get("name", "")).lower())
-        # Bound the list: this is a shortcut, not an archive.
-        data = data[-50:]
+    target = _root() / _KNOWN_FILE
     try:
-        target = _root() / _KNOWN_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"projects": data}, indent=2))
-        os.replace(tmp, target)
-    except OSError:
+        # Two terminals starting at once both read the index, both add
+        # themselves, and the second write drops the first. Acquiring the lock
+        # *before* reading is what makes this a merge rather than a clobber.
+        with file_lock(target):
+            # ``known_projects`` already drops entries whose directory is gone,
+            # so rewriting the file below purges them for good.
+            data = known_projects()
+            if _is_project(path):
+                entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
+                data = [d for d in data if d.get("path") != path]
+                data.append(entry)
+                data.sort(key=lambda d: str(d.get("name", "")).lower())
+                # Bound the list: this is a shortcut, not an archive.
+                data = data[-50:]
+            atomic_write_text(target, json.dumps({"projects": data}, indent=2))
+    except (OSError, LockTimeout):
         pass
 
 

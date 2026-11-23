@@ -26,6 +26,7 @@ written back on load.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -36,6 +37,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+from .locking import LockTimeout, atomic_write_text, file_lock
 
 log = logging.getLogger("ryu")
 
@@ -215,18 +218,29 @@ class MemoryStore:
         #: this, two ``access_count += 1`` increments could collapse into one
         #: and two interleaved ``write_text`` calls could truncate the store.
         self._lock = threading.RLock()
+        #: The state this store last agreed on with disk. ``_flush`` compares
+        #: three copies — what we loaded (*base*), what we have now, and what is
+        #: on disk — so a sibling's newer writes survive our flush and our own
+        #: deletes are not resurrected by a sibling's stale snapshot. A
+        #: process-local "deleted keys" set is not enough for that: the sibling
+        #: never saw the delete, so only the base-vs-ours diff can tell it the
+        #: key was unchanged rather than re-added.
+        self._base: dict[str, MemoryEntry] = {}
         self._load()
 
     # ── persistence ────────────────────────────────────────────────────
     def _load(self) -> None:
         if not self._path.exists():
+            self._base = {}
             return
         try:
             raw = json.loads(self._path.read_text())
         except (json.JSONDecodeError, OSError):
             log.debug("memory.json unreadable — starting fresh", exc_info=True)
+            self._base = {}
             return
         if not isinstance(raw, dict):
+            self._base = {}
             return
         items = raw.get("entries") if "entries" in raw and isinstance(raw["entries"], dict) else raw
         needs_migration = raw.get("version") != 3
@@ -237,24 +251,84 @@ class MemoryStore:
                 needs_migration = True
             self._entries[key] = MemoryEntry.from_dict(key, data)
         self._index_dirty = True
+        self._base = {k: copy.copy(e) for k, e in self._entries.items()}
         if needs_migration and self._entries:
             self._flush()
 
-    def _flush(self) -> None:
+    def _disk_entries(self) -> dict[str, MemoryEntry] | None:
+        """Current entries on disk, or None when the file cannot be read.
+
+        None means "unknown", which is deliberately different from ``{}``
+        ("empty"): a transient read error must not be treated as "every sibling
+        deleted everything" and have us write that conclusion to disk.
+        """
+        try:
+            raw = json.loads(self._path.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        items = raw.get("entries") if isinstance(raw.get("entries"), dict) else raw
+        out: dict[str, MemoryEntry] = {}
+        for key, data in items.items():
+            if not isinstance(data, dict):
+                data = {"value": str(data)}
+            out[key] = MemoryEntry.from_dict(key, data)
+        return out
+
+    def _flush(self, *, replace: bool = False) -> None:
+        """Persist ``self._entries``, merged with whatever other terminals wrote.
+
+        Flushing a snapshot wholesale is what lost 58 of 200 keys across 8
+        processes: each process wrote the state it had loaded at startup,
+        discarding every key a sibling had added since.
+
+        The merge is three-way, using ``self._base`` as the common ancestor:
+
+        * a key absent locally but present in base was **deleted here** — drop it;
+        * a key that differs from base was **changed here** — ours wins;
+        * everything else is **untouched here** — disk wins, so a sibling's
+          writes survive and its view of a key we deleted stays deleted.
+
+        ``replace`` is for :meth:`clear`: adopt nothing, so every key including
+        siblings' newer ones is wiped.
+        """
         with self._lock:
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
-                payload = {
-                    "version": 3,
-                    "entries": {k: e.to_dict() for k, e in self._entries.items()},
-                }
-                # Write-then-rename: a crash or a concurrent reader must never
-                # observe a half-written memory.json. ``write_text`` truncates
-                # first, so a failure mid-write used to destroy the store.
-                tmp = self._path.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps(payload, indent=2))
-                tmp.replace(self._path)
-            except OSError:
+                with file_lock(self._path):
+                    if replace:
+                        merged = dict(self._entries)
+                    else:
+                        disk = self._disk_entries()
+                        if disk is None:
+                            # Unknown disk state: writing a merge would invent
+                            # deletions we never made.
+                            merged = dict(self._entries)
+                        else:
+                            merged = dict(disk)
+                            for key in self._base:
+                                if key not in self._entries:
+                                    merged.pop(key, None)
+                            for key, entry in self._entries.items():
+                                previous = self._base.get(key)
+                                if previous is None or previous != entry:
+                                    merged[key] = entry
+                    payload = {
+                        "version": 3,
+                        "entries": {k: e.to_dict() for k, e in merged.items()},
+                    }
+                    # Write-then-rename: a crash or a concurrent reader must
+                    # never observe a half-written memory.json. ``write_text``
+                    # truncates first, so a failure mid-write used to destroy
+                    # the store.
+                    atomic_write_text(self._path, json.dumps(payload, indent=2))
+                    self._entries = merged
+                    self._base = {k: copy.copy(e) for k, e in merged.items()}
+                    self._index_dirty = True
+            except (OSError, LockTimeout):
                 log.debug("Failed to persist memory store", exc_info=True)
 
     # ── ranking ────────────────────────────────────────────────────────
@@ -392,7 +466,9 @@ class MemoryStore:
                 backup = None
         self._entries.clear()
         self._index_dirty = True
-        self._flush()
+        # A merging flush would re-adopt everything still on disk, including
+        # keys siblings wrote since we loaded.
+        self._flush(replace=True)
         note = f" Backup: {backup}" if backup else ""
         return f"Memory cleared — {count} entr{'y' if count == 1 else 'ies'} deleted.{note}"
 

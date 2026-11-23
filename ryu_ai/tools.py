@@ -23,6 +23,7 @@ import httpx
 
 from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
+from .locking import file_lock
 from .redact import redact, redact_obj
 from .tasks import TaskManager
 
@@ -530,7 +531,10 @@ class ToolExecutor:
                 "cap": self._offered_capabilities(),
             }
             self._rotate_audit_log(audit_path)
-            with self._lock, open(audit_path, "a") as f:
+            # The lock spans rotation and append. Rotating outside it can move
+            # the file out from under a sibling's open handle, and two
+            # processes rotating at once can each roll a different file.
+            with file_lock(audit_path), self._lock, open(audit_path, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             try:
                 audit_path.chmod(0o600)

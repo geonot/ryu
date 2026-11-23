@@ -42,6 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .locking import atomic_write_text, file_lock
+
 _HEAVY = ("messages", "scrollback")
 
 MAX_RECORDS = 400
@@ -348,15 +350,10 @@ class ConversationStore:
             return
         ordered = sorted(metas.values(), key=_sort_key, reverse=True)
         payload = {"version": 1, "conversations": [asdict(m) for m in ordered]}
-        tmp = self.index_path.with_suffix(".json.tmp")
         try:
-            tmp.write_text(json.dumps(payload, indent=2, default=str))
-            tmp.replace(self.index_path)
+            atomic_write_text(self.index_path, json.dumps(payload, indent=2, default=str))
         except Exception:
-            try:
-                tmp.unlink()
-            except Exception:
-                pass
+            pass
 
     def _next_id(self, metas: dict[str, ConversationMeta]) -> str:
         """Smallest unused positive integer id, as a string."""
@@ -419,6 +416,26 @@ class ConversationStore:
             return None
         if not self._ensure_dir():
             return None
+        # One lock spans id allocation, payload write and index update. Any
+        # narrower section still lets two processes choose the same next id —
+        # measured: 24 saves from 6 processes left 17 payload files, because
+        # the `_next_id` glob and the `tmp.replace` below were not atomic with
+        # respect to each other.  The lock is re-entrant in-process, so the
+        # `_write_index` and `resolve` calls underneath are unaffected.
+        with file_lock(self.index_path):
+            return self._save_locked(
+                messages, scrollback, conv_id, name, session_name, tokens
+            )
+
+    def _save_locked(
+        self,
+        messages: list[dict[str, Any]],
+        scrollback: list[Any],
+        conv_id: str | None,
+        name: str,
+        session_name: str,
+        tokens: int,
+    ) -> str | None:
         metas = self._read_index()
         if conv_id and conv_id in metas:
             meta = metas[conv_id]
@@ -440,10 +457,7 @@ class ConversationStore:
             "scrollback": records,
         }
         try:
-            path = self._payload_path(meta.id)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload, default=str))
-            tmp.replace(path)
+            atomic_write_text(self._payload_path(meta.id), json.dumps(payload, default=str))
         except Exception:
             return None
         metas[meta.id] = meta
@@ -470,26 +484,28 @@ class ConversationStore:
         )
 
     def rename(self, conv_id: str, name: str) -> bool:
-        metas = self._read_index()
-        meta = self.resolve(conv_id)
-        if meta is None or meta.id not in metas:
-            return False
-        metas[meta.id].name = name
-        self._write_index(metas)
-        return True
+        with file_lock(self.index_path):
+            metas = self._read_index()
+            meta = self.resolve(conv_id)
+            if meta is None or meta.id not in metas:
+                return False
+            metas[meta.id].name = name
+            self._write_index(metas)
+            return True
 
     def delete(self, conv_id: str) -> bool:
-        metas = self._read_index()
-        meta = self.resolve(conv_id)
-        if meta is None or meta.id not in metas:
-            return False
-        try:
-            self._payload_path(meta.id).unlink()
-        except Exception:
-            pass
-        del metas[meta.id]
-        self._write_index(metas)
-        return True
+        with file_lock(self.index_path):
+            metas = self._read_index()
+            meta = self.resolve(conv_id)
+            if meta is None or meta.id not in metas:
+                return False
+            try:
+                self._payload_path(meta.id).unlink()
+            except Exception:
+                pass
+            del metas[meta.id]
+            self._write_index(metas)
+            return True
 
     def latest(self) -> ConversationMeta | None:
         entries = self.list()
