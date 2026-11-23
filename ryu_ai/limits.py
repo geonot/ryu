@@ -13,16 +13,24 @@ whatever the operator typed once:
   of 64k against a model that advertises 16k (``openai-gpt-oss-120b``) or 8k
   (``venice-uncensored-1-2``) is rejected outright -- the whole request, not
   just the truncated tail.
-* Too small is merely wasteful, which is why it is *reported* rather than
-  silently corrected. See :func:`clamp_budget`.
+* Too small is the *common* case, and it is the one this module was first
+  written wrong about. See THE RULE below.
 
-THE RULE: a model's advertised ceiling is an upper bound, never a target.
-Budget numbers are clamped **down** to it and never raised. Auto-raising a
-cost-bearing budget because a model got bigger is the same class of surprise
-as auto-lowering it: the harness's job is to stop lying about headroom, not to
-spend more of the operator's money on the operator's behalf. When the model
-offers more than the configured window, that is surfaced (`/status`,
-`/context budget`) so the operator can raise it deliberately with one edit.
+THE RULE: the model's window **is** the budget. ``max_context_token_count`` is
+set *from* the active model, raising it as readily as lowering it. A 1M model
+gets a 1M budget; the number typed into config.yml is a leftover from whatever
+model was active the day it was typed, not a preference. The first version of
+this module clamped *down to* that number, which left a 1M window running at
+200k -- 20% of capacity, evicting at 78% of that fifth. That is the bug, not
+the fix.
+
+The config value survives for one purpose: a model whose limit is *unknown* is
+the only case where it is the sole evidence available.
+
+Output is asymmetric, deliberately. ``max_tokens`` is a request parameter and
+is clamped DOWN to the model's output ceiling (asking a 16k model for 64k
+rejects the whole request, not just the tail). A model able to emit more than
+we ask for is spare capacity, not waste -- so it is never raised.
 
 WHERE LIMITS COME FROM
   1. A live catalogue, when the active backend serves one (OpenRouter). Exact
@@ -188,42 +196,52 @@ def resolve_limit(backend: str, model: str, registry: object = None) -> ModelLim
     return lookup(model)
 
 
-def clamp_budget(config: object, limit: ModelLimit | None) -> list[str]:
-    """Clamp *config*'s token budget down to *limit*. Returns change notes.
+def apply_limits(config: object, limit: ModelLimit | None) -> list[str]:
+    """Make the model's advertised window THE budget. Returns change notes.
 
-    Only ever lowers. Raises are the operator's decision (see module docstring);
-    :func:`budget_report` names the headroom that was left on the table.
+    THE MISTAKE THIS REPLACES: clamping *down to* the configured number left a
+    1M model running at whatever was typed once -- 200k, i.e. 20% of capacity,
+    evicting at 78% of that fifth. The window is not a preference to negotiate
+    against; it is a property of the model. A 1M model gets a 1M budget.
 
-    ``limit=None`` (unknown model) still runs the window-sanity guard, because
-    an unknown model can carry an impossible reservation just as easily as a
-    known one -- that was the bug when this check lived inside the branch.
+    ``max_context_token_count`` is therefore SET from the model, raising or
+    lowering it. The config value survives only as the fallback for a model
+    whose limit is unknown -- the one case where it is the only evidence there
+    is.
+
+    Output is asymmetric on purpose: ``max_tokens`` is a *request* parameter and
+    is clamped DOWN to the model's output ceiling (asking a 16k model for 64k
+    rejects the whole request). A model able to emit more than we ask for is
+    fine; that is spare capacity, not waste. The reservation follows the same
+    logic -- reserving room the model could never fill is pure loss.
     """
     notes: list[str] = []
     ctx = int(getattr(config, "max_context_token_count", 0) or 0)
     reserved = int(getattr(config, "max_response_token_count", 0) or 0)
     max_tokens = int(getattr(config, "max_tokens", 0) or 0)
 
-    if limit is not None:
-        if limit.context and ctx > limit.context:
+    if limit is not None and limit.context:
+        if ctx != limit.context:
+            verb = "raised" if limit.context > ctx else "lowered"
             notes.append(
                 f"max_context_token_count {ctx:,} → {limit.context:,} "
-                f"(model ceiling, {limit.source})"
+                f"({verb} to the model's window, {limit.source})"
             )
             config.max_context_token_count = ctx = limit.context
 
         if limit.max_output:
+            if max_tokens > limit.max_output:
+                notes.append(
+                    f"max_tokens {max_tokens:,} → {limit.max_output:,} "
+                    f"(model output ceiling, {limit.source})"
+                )
+                config.max_tokens = max_tokens = limit.max_output
             if reserved > limit.max_output:
                 notes.append(
                     f"max_response_token_count {reserved:,} → {limit.max_output:,} "
                     f"(model output ceiling, {limit.source})"
                 )
                 config.max_response_token_count = reserved = limit.max_output
-            if max_tokens > limit.max_output:
-                notes.append(
-                    f"max_tokens {max_tokens:,} → {limit.max_output:,} "
-                    f"(model output ceiling, {limit.source})"
-                )
-                config.max_tokens = limit.max_output
 
     # A reservation bigger than the window leaves a negative usable budget, and
     # eviction divides by it -- an unknown model reaches this case just as
@@ -248,14 +266,7 @@ def clamp_budget(config: object, limit: ModelLimit | None) -> list[str]:
 
 
 def budget_report(config: object, limit: ModelLimit | None) -> list[str]:
-    """Rows describing the model's ceiling next to the configured budget."""
-    ctx = int(getattr(config, "max_context_token_count", 0) or 0)
+    """Rows describing where the budget came from."""
     if limit is None:
         return ["  model limit       unknown — using the configured budget"]
-    rows = [f"  model limit       {limit.describe()}"]
-    if limit.context and ctx and ctx < limit.context:
-        rows.append(
-            f"  unused headroom   {limit.context - ctx:,} tokens — raise "
-            "max_context_token_count to use them"
-        )
-    return rows
+    return [f"  model limit       {limit.describe()}"]

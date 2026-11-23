@@ -21,8 +21,8 @@ from ryu_ai.limits import (
     KNOWN_LIMITS,
     MIN_USABLE_WINDOW,
     ModelLimit,
+    apply_limits,
     budget_report,
-    clamp_budget,
     lookup,
     resolve_limit,
 )
@@ -86,21 +86,34 @@ def test_resolve_prefers_live_catalogue_over_the_table():
 # --------------------------------------------------------------------------
 
 
-def test_bigger_model_is_not_clamped_and_headroom_is_reported():
-    """The live ryu config: a 1M model under a 200k budget stays at 200k. A
-    clamp must never *raise* a cost-bearing budget."""
+def test_the_model_window_BECOMES_the_budget():
+    """The point of the whole module: a 1M model is budgeted at 1M, not at
+    whatever number was typed into config.yml once. Clamping *down to* the
+    config value left 1M models evicting at 78% of a fifth of their capacity."""
     cfg = _cfg()
-    notes = clamp_budget(cfg, lookup("deepseek-v4-1-flash-1017"))
-    assert notes == []
-    assert cfg.max_context_token_count == 200_000
+    notes = apply_limits(cfg, lookup("deepseek-v4-1-flash-1017"))
+    assert cfg.max_context_token_count == 1_000_000
+    assert any("raised" in n for n in notes)
+    # Output is not raised: 64k < the 262k the model can emit, so we keep asking
+    # for 64k. Spare output capacity is not a reason to request more.
     assert cfg.max_tokens == 64_000
-    report = " ".join(budget_report(cfg, lookup("deepseek-v4-1-flash-1017")))
-    assert "unused headroom" in report and "800,000" in report
+    assert cfg.max_response_token_count == 64_000
+
+
+def test_the_window_lowers_to_a_smaller_model_and_back():
+    """No one-way ratchet: 1M -> 128k -> 1M."""
+    cfg = _cfg()
+    apply_limits(cfg, lookup("deepseek-v4-1-flash-1017"))
+    assert cfg.max_context_token_count == 1_000_000
+    apply_limits(cfg, lookup("venice-uncensored-1-2"))
+    assert cfg.max_context_token_count == 128_000
+    apply_limits(cfg, lookup("deepseek-v4-1-flash-1017"))
+    assert cfg.max_context_token_count == 1_000_000
 
 
 def test_small_context_model_lowers_the_window():
     cfg = _cfg()
-    clamp_budget(cfg, lookup("venice-uncensored-1-2"))
+    apply_limits(cfg, lookup("venice-uncensored-1-2"))
     assert cfg.max_context_token_count == 128_000
     # 8k output ceiling on that model: both the reservation and the request cap.
     assert cfg.max_response_token_count == 8_192
@@ -110,14 +123,14 @@ def test_small_context_model_lowers_the_window():
 def test_output_cap_is_clamped_independently_of_context():
     """A model can share a large window but advertise a small output cap."""
     cfg = _cfg()
-    clamp_budget(cfg, ModelLimit(1_000_000, 16_384, "test"))
-    assert cfg.max_context_token_count == 200_000  # window fits, untouched
+    apply_limits(cfg, ModelLimit(1_000_000, 16_384, "test"))
+    assert cfg.max_context_token_count == 1_000_000  # window raised to the model
     assert cfg.max_tokens == 16_384
 
 
 def test_unknown_model_is_left_alone():
     cfg = _cfg()
-    assert clamp_budget(cfg, None) == []
+    assert apply_limits(cfg, None) == []
     assert (cfg.max_context_token_count, cfg.max_tokens) == (200_000, 64_000)
     assert "unknown" in " ".join(budget_report(cfg, None))
 
@@ -128,7 +141,7 @@ def test_reservation_cannot_swallow_the_window_even_when_the_model_is_unknown():
     on a 10k window, leaving a negative usable budget for eviction to divide by.
     """
     cfg = _cfg(ctx=10_000, reserved=64_000, max_tokens=64_000)
-    notes = clamp_budget(cfg, None)
+    notes = apply_limits(cfg, None)
     assert notes and cfg.max_response_token_count < cfg.max_context_token_count
     usable = cfg.max_context_token_count - cfg.max_response_token_count
     assert usable > 0
@@ -139,7 +152,7 @@ def test_usable_window_floor_is_respected_for_a_normal_model():
     """A reservation huge relative to a known window shrinks, and the result
     clears the minimum usable window whenever the model is big enough for it."""
     cfg = _cfg(ctx=200_000, reserved=199_000, max_tokens=64_000)
-    clamp_budget(cfg, ModelLimit(200_000, 64_000, "test"))
+    apply_limits(cfg, ModelLimit(200_000, 64_000, "test"))
     assert cfg.max_context_token_count - cfg.max_response_token_count >= MIN_USABLE_WINDOW
 
 
@@ -180,12 +193,13 @@ def test_construction_clamps_to_the_active_model(tmp_path, monkeypatch):
     assert ryu.config.max_tokens == 8_192
 
 
-def test_switching_model_clamps_and_restores(tmp_path, monkeypatch):
-    """Down to the 8k model, then back up to the 1M one: the second switch must
-    restore the operator's 200k budget. Clamping an already-clamped value would
-    ratchet the window down permanently."""
+def test_switching_model_derives_the_window_each_time(tmp_path, monkeypatch):
+    """The window is re-derived from the model on every switch: 1M -> 128k -> 1M.
+    Deriving from the previous value rather than the base would ratchet it down.
+    """
     ryu = _ryu_with_limits(tmp_path, monkeypatch)
-    assert ryu.config.max_context_token_count == 200_000  # 1M model, no clamp
+    # The 1M model's window IS the budget, whatever config.yml said.
+    assert ryu.config.max_context_token_count == 1_000_000
 
     out = ryu._cmd_model("uncensored")  # -> venice-uncensored-1-2 (128k / 8k out)
     assert ryu.config.max_context_token_count == 128_000
@@ -193,7 +207,7 @@ def test_switching_model_clamps_and_restores(tmp_path, monkeypatch):
     assert "budget:" in out
 
     ryu._cmd_model("deepseek-v4-1-flash-1017")
-    assert ryu.config.max_context_token_count == 200_000, "headroom was not restored"
+    assert ryu.config.max_context_token_count == 1_000_000, "window was not restored"
     assert ryu.config.max_tokens == 64_000
 
 

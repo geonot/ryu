@@ -288,7 +288,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `model`                   | `claude-fable-5`| Model name/alias (overridden by `default_package`)       |
 | `default_package`         | `venice`        | Package applied on load — backend+provider+model+tool_set; `""` disables |
 | `max_tokens`              | `16000`         | Max output tokens per request; clamped down to the model's own output ceiling |
-| `max_context_token_count` | `180000`        | Context-window budget before compaction/eviction kicks in; clamped down to the model's context ceiling |
+| `max_context_token_count` | `180000`        | Fallback context window, used only when the active model's limit is unknown — otherwise the model's advertised window is the budget |
 | `max_response_token_count`| `16000`         | Output tokens reserved out of the context window; clamped down to the model's output ceiling |
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
@@ -456,16 +456,16 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     7 |  −85% | Shell + file/multifile reads + writes — the minimum     |
-| `min`          |     9 |  −81% | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    18 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    31 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
-| `standard`     |    37 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    40 |  −31% | Read, plan, delegate, verify — no direct editing        |
-| `meta`         |    43 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    52 |   −5% | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    18 |  −74% | Inspection only; derived from permission capabilities   |
-| `max`          |    55 |     — | The raw registry, including plugins (**the default**)    |
+| `base`         |     8 |  −85% | Shell + file/multifile reads + writes — the minimum     |
+| `min`          |    10 |  −81% | Small/local/free models; edit, read, search, shell, save |
+| `kit`          |    19 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    32 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
+| `standard`     |    38 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
+| `orchestrator` |    41 |  −31% | Read, plan, delegate, verify — no direct editing        |
+| `meta`         |    44 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
+| `complete`     |    53 |   −5% | Everything genuinely usable — curated, unlike `max`     |
+| `readonly`     |    19 |  −74% | Inspection only; derived from permission capabilities   |
+| `max`          |    56 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -528,7 +528,7 @@ bundle of related tool functions, referenced as `+name`:
 |-------|------:|----------|
 | `+shell`     |  2 | `bash`, `job` |
 | `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
-| `+inspect`   |  4 | `multi_file_read`, `file_overview`, `search_files`, `git` |
+| `+inspect`   |  5 | `multi_file_read`, `file_overview`, `search_files`, `git`, `fetch_result` |
 | `+project`   |  4 | `build`, `run`, `test`, `lint` |
 | `+vcs`       |  3 | `save`, `upgrade`, `finish` |
 | `+tasks`     | 10 | Task tracking and planning |

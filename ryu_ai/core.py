@@ -31,7 +31,7 @@ from .context import ContextManager, ContextUsage
 from .conversations import ConversationStore
 from .ir import SystemPrompt
 from .limits import ModelLimit, resolve_limit
-from .limits import clamp_budget as _clamp_budget
+from .limits import apply_limits as _apply_limits
 from .limits import budget_report as _budget_report
 from .memory import MemoryStore
 from .metadata import MetadataStore
@@ -438,7 +438,7 @@ class Ryu:
 
         limit = self._model_limit()
         self._limit = limit
-        notes = _clamp_budget(cfg, limit)
+        notes = _apply_limits(cfg, limit)
         for note in notes:
             log.info("token budget clamped: %s", note)
         return notes
@@ -3536,6 +3536,27 @@ class Ryu:
 
         return "\n".join(lines)
 
+    def _result_content(
+        self,
+        te: Any,
+        tool_name: str,
+        tool_input: dict[str, Any],
+        tool_id: str | None,
+        body: str,
+        normal: bool,
+    ) -> str:
+        """The text that enters the conversation for one tool result.
+
+        A loop-control result (finish, task_done, …) is never stubbed: its body
+        *is* the signal the caller is waiting for. For ordinary results the
+        executor's persist policy decides — full inline now, id stub next turn.
+        """
+        if not body:
+            return f"{tool_name} completed successfully."
+        if not normal:
+            return body
+        return te.prepare_result(tool_name, tool_input or {}, tool_id or "", body)
+
     def send_user_message(
         self,
         text: str,
@@ -3632,6 +3653,11 @@ class Ryu:
         while True:
             assistant_content = resp.get("content", [])
             self.messages.append({"role": "assistant", "content": assistant_content})
+            # The model has now READ whatever it asked for last turn, so this is
+            # the earliest (and cheapest) moment to replace those bodies with
+            # ids: only this brand-new assistant turn sits behind the edit, and
+            # it has not been billed as cached input yet.
+            te.apply_stubs(self.messages)
 
             tool_uses = []
             for block in assistant_content:
@@ -3858,7 +3884,9 @@ class Ryu:
                     {
                         "type": "tool_result",
                         "tool_use_id": tool_id,
-                        "content": body if body else f"{tool_name} completed successfully.",
+                        "content": self._result_content(
+                            te, tool_name, tool_input, tool_id, body, sig.action is ToolAction.NORMAL
+                        ),
                     }
                 )
 

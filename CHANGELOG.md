@@ -1,4 +1,33 @@
 # Changelog
+- **[403]** (2026-11-23) The model's window IS the budget — v402 had it backwards
+
+v402 added per-model limits but applied them as a clamp: the budget was
+`min(config, model)`. That is the wrong direction for the window. A 1M model
+under a 200k config kept running at 200k — 20% of capacity, evicting at 78% of
+that fifth. The symptom was visible in the live status tail the whole time:
+"200,000 hard limit" on a model whose catalogue entry says 1,000,000.
+
+`max_context_token_count` is now **set from the active model**, raising it as
+readily as lowering it. The number in config.yml is not a preference; it is a
+leftover from whatever model happened to be active the day it was typed. It
+survives for exactly one case: a model whose limit is unknown, where it is the
+only evidence available.
+
+Output stays asymmetric and always will. `max_tokens` is a request parameter, so
+it is clamped DOWN to the model's output ceiling — asking a 16k model for 64k
+rejects the whole request, not just the tail. It is never raised: a model able
+to emit more than we ask for is spare capacity, not waste.
+
+`clamp_budget` → `apply_limits`; the old name is gone rather than aliased, so no
+caller can keep the old semantics by accident. Re-derivation still restarts from
+`_base_budget` on every switch, so 1M → 128k → 1M lands back on 1M.
+
+14 tests in `tests/test_model_limits.py`, including the no-ratchet round trip and
+the guard that a reservation can never swallow the window (that check used to
+sit inside `if limit is not None`, leaving unknown models — the common case —
+able to keep a 64k reservation on a 10k window).
+
+Restart required: a running session keeps the budget it loaded at startup.
 - **[402]** (2026-11-23 02:16) Per-model context/output ceilings: clamp the token budget to what the active model advertises
 - **[401]** (2026-11-22 23:53) Bound bash output at write time (head+tail + spill), add persist opt-out
 
