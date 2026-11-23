@@ -4605,7 +4605,15 @@ class Ryu:
                 self.messages.pop()
             return kept
 
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+        opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        # A job that finished while this session was idle is waiting. Deliver it
+        # with the user's first message, or it would sit unread until the model
+        # happened to make a tool call (which might never happen on a turn that
+        # just answers a question).
+        pending_job = self._drain_job_notice()
+        if pending_job:
+            opening.append({"type": "text", "text": pending_job})
+        self.messages.append({"role": "user", "content": opening})
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:
             _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
@@ -4863,6 +4871,15 @@ class Ryu:
                 self._execute_compaction(compaction_summary)
                 return _done(StopReason.COMPACT)
 
+            # A background job that finished while this round was running is a
+            # result, not something to poll for. Hand it over in the same user
+            # message as the tool results so it is in the very next request —
+            # and so a job that lands between rounds is never stranded until
+            # the model happens to call `job`.
+            job_notice = self._drain_job_notice()
+            if job_notice:
+                tool_results.append({"type": "text", "text": job_notice})
+
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})
 
@@ -4877,6 +4894,22 @@ class Ryu:
             resp = _send_next(after_tools=True)
             if resp is None:
                 return _done(StopReason.API_ERROR)
+
+    def _drain_job_notice(self) -> str:
+        """Formatted background-job completions queued since the last drain.
+
+        Kept tiny and defensive: the notice is a convenience, and a failure in
+        it must never break a turn that is otherwise fine.
+        """
+        executor = getattr(self, "tool_executor", None)
+        drain = getattr(executor, "job_completion_notice", None)
+        if drain is None:
+            return ""
+        try:
+            return drain()
+        except Exception:
+            log.debug("job completion notice unavailable", exc_info=True)
+            return ""
 
     def _execute_compaction(self, summary: str) -> None:
         if getattr(self, "_compaction_active", False):

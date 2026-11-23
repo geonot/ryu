@@ -1,4 +1,5 @@
 # Changelog
+- **[427]** (2026-11-23 22:20) Push background-job completion instead of making the agent poll — a monitor thread queues a notice the moment a job exits, owner-scoped by agent id so subagents get their own results; delivered with the next prompt or that round's tool results
 - **[426]** (2026-11-23 22:06) Revert stray backend/model keys accidentally swept into .ryu/config.yml by git add --all — the file's own header says those are inherited from user config, and pinning venice here broke backend-resolution tests
 - **[425]** (2026-11-23 22:05) Status bar/file tree follow the visible session, not the pinned turn — _project_root, _get_token_count and _system_prompt_path read the live active session so mid-turn navigation does not leave the UI describing the project it left
 - **[421]** (2026-11-23 20:52) /open, /goto, /start: one-step project navegation that creates what it cannot find, and check-ins that speak only on change

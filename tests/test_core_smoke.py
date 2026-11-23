@@ -161,3 +161,93 @@ def test_smoke_clear_context_signal(base_config, monkeypatch, chdir_tmp):
     ryu = _make_ryu(base_config, responses)
     ryu.send_user_message("clear it")
     assert ryu.messages == []
+
+
+# ---------------------------------------------------------------------------
+# Background-job completions are DELIVERED, not polled for.
+#
+# The spawner promises "you do not need to poll", so the result has to arrive
+# on its own. Two windows matter: a job that finished while the session was
+# idle (delivered with the next prompt) and one that finishes mid-round
+# (delivered with that round's tool results).
+# ---------------------------------------------------------------------------
+
+
+def _job_entry(text: str = "[BACKGROUND JOB COMPLETE] job-1 — exit 0, 3s elapsed") -> dict:
+    return {
+        "id": "job-1",
+        "cmd": "pytest -q",
+        "rc": 0,
+        "elapsed": "3s",
+        "log": "/tmp/job-1.log",
+        "owner": None,
+        "text": text + "\n  $ pytest -q\n--- last output ---\n12 passed",
+    }
+
+
+def test_pending_job_notice_rides_with_the_users_message(base_config, monkeypatch, chdir_tmp):
+    """A result that finished while idle must arrive with the next prompt.
+
+    A turn that only answers a question makes no tool calls, so the
+    end-of-round drain never fires — without this the result would sit queued
+    and unread forever.
+    """
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _make_ryu(
+        base_config,
+        [{"content": [{"type": "text", "text": "yes"}], "stop_reason": "end_turn"}],
+    )
+    ryu.tool_executor._job_completions.append(_job_entry())
+
+    ryu.send_user_message("did it pass?")
+
+    opening = ryu.api.calls[0]["messages"][0]["content"]
+    texts = [b.get("text", "") for b in opening if b.get("type") == "text"]
+    assert any("did it pass?" in t for t in texts), "the user's prompt must still be there"
+    assert any("BACKGROUND JOB COMPLETE" in t for t in texts), "the result must ride along"
+    assert ryu.tool_executor.peek_job_completions() == [], "and must not be queued again"
+
+
+def test_job_notice_joins_the_tool_results_of_a_running_round(base_config, monkeypatch, chdir_tmp):
+    """A job finishing mid-round is handed over with that round's results."""
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    responses = [
+        {
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "pytest -q"}},
+            ],
+            "stop_reason": "tool_use",
+        },
+        {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"},
+    ]
+    ryu = _make_ryu(base_config, responses)
+    te = ryu.tool_executor
+
+    def fake_exec(_tool_use):
+        # The job finished while this round was executing.
+        te._job_completions.append(_job_entry())
+        return "tool ran"
+
+    te.exec_tool = fake_exec
+    ryu.send_user_message("run the suite")
+
+    # Search the whole request: `messages_with_status` appends a volatile tail,
+    # so the tool-results message is not necessarily last.
+    sent = ryu.api.calls[1]["messages"]
+    joined = "\n".join(
+        b.get("text", "")
+        for m in sent
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "text"
+    )
+    assert "BACKGROUND JOB COMPLETE" in joined, "the notice must be in the next request"
+    # The tool result itself must still be intact and paired.
+    results = [
+        b
+        for m in sent
+        if isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_result"
+    ]
+    assert results and results[0]["tool_use_id"] == "t1"

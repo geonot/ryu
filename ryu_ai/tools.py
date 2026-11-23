@@ -150,6 +150,18 @@ class ToolExecutor:
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_seq: int = 0
+        #: Finished background jobs whose result has not yet been handed to the
+        #: model. Drained by the turn loops (core + agents) at the point where
+        #: tool results are appended, and by the TUI when it is idle, so a job's
+        #: completion arrives as a conversation event instead of waiting for the
+        #: model to remember to poll ``job(action='status')``.
+        self._job_completions: list[dict[str, Any]] = []
+        self._job_monitor_thread: threading.Thread | None = None
+        #: The agent that owns the tool calls executing on THIS thread. Background
+        #: jobs record it so their completion notice can be delivered to the
+        #: agent that spawned them instead of always to the leader. Thread-local
+        #: because dispatch runs each subagent in its own worker thread.
+        self._owner_local = threading.local()
         #: tool_use_id -> stub text for a result the model has already seen.
         #: Filled when the result is appended, drained by ``apply_stubs`` one
         #: assistant turn later (see ``_apply_result_policy``). Guarded because
@@ -1475,7 +1487,8 @@ class ToolExecutor:
         head = (
             f"Error: timed out after {timeout}s (killed). "
             f"Output below is PARTIAL — narrow the work, or pass timeout=N. "
-            "If the work must outlive this turn, re-run with background=true and poll with `job`."
+            "If the work must outlive this turn, re-run with background=true; its"
+            " completion is delivered to you automatically."
             f"\n{detail}"
         ).rstrip()
         if not partial:
@@ -1511,8 +1524,8 @@ class ToolExecutor:
         The child is started in its own session (``start_new_session``) so a
         later ``kill`` reaches the whole process group rather than orphaning
         grandchildren, and its output goes to a log file the model can read
-        incrementally with ``job``. Nothing polls on the model's behalf: this
-        returns in milliseconds.
+        incrementally with ``job``. The call itself returns in milliseconds;
+        completion is pushed later by the monitor thread rather than polled.
         """
         if danger_mode != "allow":
             for pattern in DANGEROUS_COMMAND_PATTERNS:
@@ -1559,10 +1572,13 @@ class ToolExecutor:
             "timeout": timeout,
             "killed": False,
             "inspected": False,
+            #: Agent id that spawned this job, or None for the leader.
+            "owner": self.current_job_owner(),
         }
         with self._lock:
             self._jobs[jid] = record
             self._prune_jobs()
+        self._ensure_job_monitor()
         if timeout:
             threading.Thread(
                 target=self._job_watchdog,
@@ -1579,9 +1595,10 @@ class ToolExecutor:
         return (
             f"{notice}Started background {jid}{limit}: {cmd[:120]}\n"
             f"  pid {proc.pid}, cwd {record['cwd']}\n"
-            f"  Poll with job(action='status', id='{jid}') — returns running/finished, "
-            f"exit code, and the log tail. Use action='logs' for more, 'kill' to stop it.\n"
-            f"  Do not sleep to wait for it; keep working and check back."
+            f"  Its completion is pushed to you automatically when it exits — you do\n"
+            f"  NOT need to poll. job(action='status', id='{jid}') reads it early if\n"
+            f"  you want; action='logs' for more, 'kill' to stop it.\n"
+            f"  Do not sleep to wait for it; keep working."
         )
 
     def _prune_jobs(self) -> None:
@@ -1593,6 +1610,158 @@ class ToolExecutor:
                     break
             else:
                 return
+
+    #: How often the completion monitor re-checks running jobs. Small enough
+    #: that a result lands in the round that is waiting on it, large enough
+    #: that an idle monitor costs nothing measurable. It exits as soon as no
+    #: job is running, so a session with no background work spawns no thread.
+    _JOB_POLL_INTERVAL = 0.25
+
+    #: Trailing log lines attached to a completion notice. The point is to hand
+    #: back a RESULT, not to page in the whole log — the full text stays on disk
+    #: and ``job(action='logs')`` reads more.
+    _JOB_NOTIFY_TAIL_LINES = 12
+
+    def current_job_owner(self) -> str | None:
+        """Agent id owning tool calls on this thread, or None for the leader."""
+        return getattr(self._owner_local, "agent_id", None)
+
+    def set_job_owner(self, agent_id: str | None) -> None:
+        """Declare the agent executing tool calls on the current thread.
+
+        Called by the orchestrator around a subagent's loop so background jobs
+        it spawns are tagged and their completion notices are delivered back to
+        *it* rather than always to the leader.
+        """
+        self._owner_local.agent_id = agent_id
+
+    def _ensure_job_monitor(self) -> None:
+        """Start the completion monitor if it is not already running."""
+        with self._lock:
+            t = self._job_monitor_thread
+            if t is not None and t.is_alive():
+                return
+            t = threading.Thread(target=self._job_monitor, daemon=True, name="ryu-job-monitor")
+            self._job_monitor_thread = t
+            t.start()
+
+    def _job_monitor(self) -> None:
+        """Queue a notice the moment a background job exits.
+
+        This is what replaces polling. The spawner tells the model "you do not
+        need to poll", so something must actively push; without this that
+        promise is false and the model either polls in a loop or forgets the
+        job entirely. Notices are queued here and drained into the conversation
+        by the turn loops (see :meth:`job_completion_notice`).
+        """
+        while True:
+            with self._lock:
+                recs = list(self._jobs.values())
+            finished: list[dict[str, Any]] = []
+            busy = False
+            for rec in recs:
+                try:
+                    rc = rec["proc"].poll()
+                except Exception:
+                    continue
+                if rc is None:
+                    busy = True
+                    continue
+                if rec.get("notified"):
+                    continue
+                rec["notified"] = True
+                rec["rc"] = rc
+                finished.append(rec)
+            if finished:
+                entries = [
+                    {
+                        "id": rec["id"],
+                        "cmd": rec["cmd"],
+                        "rc": rec["rc"],
+                        "elapsed": self._elapsed(rec),
+                        "log": str(rec["log"]),
+                        "owner": rec.get("owner"),
+                        "text": self._job_completion_text(rec),
+                    }
+                    for rec in finished
+                ]
+                with self._lock:
+                    self._job_completions.extend(entries)
+            if not busy:
+                with self._lock:
+                    # Re-check under the lock: a job can be spawned between the
+                    # snapshot above and here, and exiting would leave it
+                    # unwatched forever.
+                    if any(r["proc"].poll() is None for r in self._jobs.values()):
+                        busy = True
+                    else:
+                        self._job_monitor_thread = None
+                        return
+            time.sleep(self._JOB_POLL_INTERVAL)
+
+    def _job_completion_text(self, rec: dict[str, Any]) -> str:
+        """One finished job rendered as a result the model can act on."""
+        state = f"exit {rec.get('rc')}"
+        if rec.get("killed"):
+            state += f" (killed by watchdog after {rec.get('timeout')}s)"
+        owner = rec.get("owner")
+        by = f", started by agent {owner}" if owner else ""
+        head = (
+            f"[BACKGROUND JOB COMPLETE] {rec['id']} — {state}, {self._elapsed(rec)} elapsed{by}\n"
+            f"  $ {rec['cmd'][:160]}\n"
+            f"  log {rec['log']}"
+        )
+        return head + "\n--- last output ---\n" + self._tail_text(rec["log"], self._JOB_NOTIFY_TAIL_LINES)
+
+    def drain_job_completions(self, owner: str | None = None) -> list[dict[str, Any]]:
+        """Take the finished-job notices queued for *owner* since the last drain.
+
+        ``owner`` is the agent id returned by :meth:`current_job_owner`; ``None``
+        means the leader, so a subagent cannot consume the leader's results (or
+        a peer's). A notice is only removed for the caller that owns it, which
+        is why this filters instead of swapping the whole list.
+
+        Draining is what marks them the model's to read, so ``inspected`` is set
+        here rather than at push time: a notice that is queued but not yet
+        delivered must still show up in the per-turn "finished, output unread"
+        digest, or a turn that ended before the next tool round would drop it
+        silently.
+        """
+        with self._lock:
+            out = [item for item in self._job_completions if item.get("owner") == owner]
+            if out:
+                self._job_completions = [
+                    item for item in self._job_completions if item.get("owner") != owner
+                ]
+            for item in out:
+                rec = self._jobs.get(item["id"])
+                if rec is not None:
+                    rec["inspected"] = True
+        return out
+
+    def peek_job_completions(self, owner: str | None = None) -> list[dict[str, Any]]:
+        """Queued notices WITHOUT consuming them.
+
+        Defaults to ALL owners because the human-facing UI shows every job;
+        pass *owner* to scope it.
+        """
+        with self._lock:
+            if owner is None:
+                return list(self._job_completions)
+            return [item for item in self._job_completions if item.get("owner") == owner]
+
+    def job_completion_notice(self, owner: str | None = None) -> str:
+        """Formatted notices for *owner*'s jobs that finished, or "".
+
+        Defaults to the calling thread's owner, so a subagent loop and the
+        leader loop can both call it with no arguments and each gets its own.
+        """
+        if owner is None:
+            owner = self.current_job_owner()
+        done = self.drain_job_completions(owner)
+        if not done:
+            return ""
+        return "\n\n".join(item["text"] for item in done)
 
     def _job_watchdog(self, record: dict[str, Any], timeout: int) -> None:
         """Kill a background job that outlives its stated budget.

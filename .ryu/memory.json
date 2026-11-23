@@ -820,6 +820,27 @@
       "ts_created": "2026-11-23T22:01:56+00:00",
       "ts_accessed": "2026-11-23T22:01:56+00:00",
       "access_count": 0
+    },
+    "save-git-add-all-sweeps-live-session-config": {
+      "key": "save-git-add-all-sweeps-live-session-config",
+      "summary": "`save`'s git add --all swept backend/model into .ryu/config.yml, breaking 3 backend-resolution tests that looked unrelated. Verify with a pre-change git worktr\u2026",
+      "data": "PITFALL: `save` runs `git add --all`, which sweeps the live session's own state into commits \u2014 including `.ryu/config.yml` gaining `backend:` / `model:` keys from the running session. That file's header explicitly says backend/model/credentials are INHERITED from `~/.ryu/config.yml`, and only the listed keys override.\n\nSymptom: three tests failed that looked unrelated to my diff \u2014 `test_model_limits.py::test_construction_clamps_to_the_active_model`, `test_toolsets.py::test_default_package_applies_on_construction` (`assert ryu.active_package == \"venice\"` \u2192 `None`), and `test_toolsets.py::test_applying_a_compat_package_actually_switches_the_upstream` (`assert backend_name == 'moonshot'` \u2192 `'venice'`). All three assert DEFAULT backend resolution, which the pollution had pinned to venice.\n\nIt IS possible to see whether a failure is pre-existing: `git worktree add /tmp/ryu-pre <commit-before-change>` and run the same node IDs there. That is how I proved these were mine, not flaky and not pre-existing. Do that before dismissing any failure as \"unrelated\" \u2014 but note the worktree shares nothing but the repo, so a config change in HEAD still affects it (use the pre-change commit, not HEAD).\n\nFix: revert the two lines in `.ryu/config.yml`. Check `git show <commit> -- .ryu/config.yml` when a commit stat looks unexpectedly broad \u2014 a5b06f4 swept 11 files because it batched all my edits plus live state.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "git",
+        "save",
+        "config",
+        "testing",
+        "pitfall",
+        "workflow"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T22:06:50+00:00",
+      "ts_accessed": "2026-11-23T22:06:50+00:00",
+      "access_count": 0
     }
   }
 }

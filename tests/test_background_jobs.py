@@ -354,3 +354,112 @@ class TestSandboxNotice:
             assert "JAIL-DEGRADED" in out
         finally:
             te._exec_job({"id": "job-1", "action": "kill"})
+
+
+class TestCompletionIsPushed:
+    """A job's result must ARRIVE, not be polled for.
+
+    The spawner tells the model "you do not need to poll", so something has to
+    actively deliver the result. Before this the only mechanisms were the
+    per-turn digest (which needs the model to look) and the ``job`` tool (which
+    needs the model to remember). A job that finished mid-turn was invisible
+    until the next status build.
+    """
+
+    def test_finished_job_is_queued_for_the_model(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo done-here", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        queued = te.peek_job_completions()
+        assert queued, "the monitor must queue a notice when the job exits"
+        assert queued[0]["id"] == "job-1"
+        assert "done-here" in queued[0]["text"]
+
+    def test_notice_carries_exit_code_command_and_output(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo boom; exit 3", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        text = te.peek_job_completions()[0]["text"]
+        assert "BACKGROUND JOB COMPLETE" in text
+        assert "exit 3" in text
+        assert "boom" in text
+
+    def test_drain_returns_the_notice_once(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo once", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        notice = te.job_completion_notice()
+        assert "once" in notice
+        assert te.job_completion_notice() == "", "a delivered notice must not repeat"
+
+    def test_notice_is_owner_scoped(self, tmp_path):
+        """A subagent must not consume the leader's result, or a peer's."""
+        te = _executor(tmp_path)
+        te.set_job_owner("a1")
+        te._exec_bash({"command": "echo mine", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+
+        # A different agent drains: it must get nothing, and must not steal it.
+        assert te.drain_job_completions("a2") == []
+        assert te.peek_job_completions(), "a2's drain must not consume a1's notice"
+        mine = te.drain_job_completions("a1")
+        assert len(mine) == 1 and mine[0]["owner"] == "a1"
+        assert te.peek_job_completions() == []
+
+    def test_owner_defaults_to_the_spawning_thread(self, tmp_path):
+        te = _executor(tmp_path)
+        te.set_job_owner("a7")
+        te._exec_bash({"command": "echo thread-owned", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        assert te.current_job_owner() == "a7"
+        # No explicit owner: resolves to this thread's, so a subagent loop can
+        # call job_completion_notice() bare and still get its own.
+        assert "thread-owned" in te.job_completion_notice()
+
+    def test_peek_does_not_consume(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo peek", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        assert te.peek_job_completions()[0]["id"] == "job-1"
+        assert te.peek_job_completions()[0]["id"] == "job-1", "peek must be idempotent"
+
+    def test_spawn_message_no_longer_tells_the_model_to_poll(self, tmp_path):
+        te = _executor(tmp_path)
+        out = te._exec_bash({"command": "sleep 10", "background": True})
+        try:
+            assert "NOT need to poll" in out
+            assert "Poll with job" not in out
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})
+
+    def test_monitor_thread_exits_when_nothing_is_running(self, tmp_path):
+        """An idle session must not keep a polling thread alive."""
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo quick", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            t = te._job_monitor_thread
+            if t is None or not t.is_alive():
+                break
+            time.sleep(0.05)
+        t = te._job_monitor_thread
+        assert t is None or not t.is_alive(), "the monitor must stop once no job is running"

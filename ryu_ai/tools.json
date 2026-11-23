@@ -330,7 +330,7 @@
         },
         "background": {
           "type": "boolean",
-          "description": "Run detached and return a job id IMMEDIATELY instead of waiting. Use for anything long: full test suites, builds, migrations, servers, downloads. Poll with the `job` tool (action='status'); never `sleep` to wait. Output is captured to a log you can read incrementally."
+          "description": "Run detached and return a job id IMMEDIATELY instead of waiting. Use for anything long: full test suites, builds, migrations, servers, downloads. Its result is PUSHED to you automatically when it exits — do not poll, and never `sleep` to wait. Call the `job` tool only to read it early, see all jobs, or stop one. Output is captured to a log you can read incrementally."
         },
         "timeout": {
           "type": "integer",
@@ -348,7 +348,7 @@
   },
   {
     "name": "job",
-    "description": "Inspect or stop background jobs started by bash(background=true). action='list' shows every job and whether it is still running; 'status'/'logs' return the state, exit code and log tail for one job; 'kill' terminates its whole process group. Use this instead of sleeping or re-running a command to see whether it finished.",
+    "description": "Inspect or stop background jobs started by bash(background=true). A job's completion is delivered to you automatically, so you never need to poll for it — use this to read one early, list everything, or kill a runaway. action='list' shows every job and whether it is still running; 'status'/'logs' return the state, exit code and log tail for one job; 'kill' terminates its whole process group.",
     "input_schema": {
       "type": "object",
       "properties": {

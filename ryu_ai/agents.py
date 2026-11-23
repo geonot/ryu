@@ -977,6 +977,22 @@ class AgentOrchestrator:
 
     def _loop(self, sub: SubAgent) -> str:
         tools = self._tools_for(sub)
+        executor = getattr(self.agent, "tool_executor", None)
+        # Claim this thread as the agent's, so background jobs it spawns are
+        # tagged and their completion notices come back to it. Workers run on a
+        # ThreadPoolExecutor, so the previous owner must be restored — the same
+        # thread serves another agent next.
+        prev_owner = None
+        if executor is not None and hasattr(executor, "set_job_owner"):
+            prev_owner = executor.current_job_owner()
+            executor.set_job_owner(sub.id)
+        try:
+            return self._loop_inner(sub, tools)
+        finally:
+            if executor is not None and hasattr(executor, "set_job_owner"):
+                executor.set_job_owner(prev_owner)
+
+    def _loop_inner(self, sub: SubAgent, tools: list[dict[str, Any]]) -> str:
         last_text = ""
         if sub.model or sub.backend:
             try:
@@ -1082,9 +1098,34 @@ class AgentOrchestrator:
                         "content": out if out else f"{name} completed successfully.",
                     }
                 )
+            # A background job this agent started is its result, not a poll
+            # target — hand it back in the same message as the tool results.
+            notice = self._job_notice_for(sub)
+            if notice:
+                tool_results.append({"type": "text", "text": notice})
             sub.messages.append({"role": "user", "content": tool_results})
 
         return (last_text + "\n[agent halted: iteration cap reached]").strip()
+
+    def _job_notice_for(self, sub: SubAgent) -> str:
+        """This agent's background-job completions, or "".
+
+        Scoped by agent id so a subagent receives only the jobs it started —
+        the queue is on the shared executor, and an unscoped drain would let
+        whichever loop ran first steal another's result.
+        """
+        executor = getattr(self.agent, "tool_executor", None)
+        drain = getattr(executor, "drain_job_completions", None)
+        if drain is None:
+            return ""
+        try:
+            done = drain(sub.id)
+        except Exception:
+            log.debug("job notice drain failed for agent %s", sub.id, exc_info=True)
+            return ""
+        if not done:
+            return ""
+        return "\n\n".join(item["text"] for item in done)
 
     def _bound_result(self, tool_name: str, inp: dict[str, Any], tool_use_id: str, out: str) -> str:
         """Route a subagent tool result through the executor's elision policy.

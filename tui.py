@@ -4657,6 +4657,9 @@ class RyuTUI(App):
         self._stream_text: str = ""
         self._last_stream_had_text: bool = False
         self._steering_queue: collections.deque[str] = collections.deque()
+        #: Job ids whose completion notice has already been painted into the
+        #: conversation by the idle tick, so it is shown once, not every tick.
+        self._shown_job_notices: set[str] = set()
         self._collapsed_panes: dict[str, bool] = {
             "files-panel": False,
             "task-panel": False,
@@ -4814,6 +4817,10 @@ class RyuTUI(App):
         self._viewing_agent: str | None = None
         self.set_interval(2.0, self._refresh_panels)
         self.set_interval(WATCH_INTERVAL_S, self._check_watches)
+        # Check faster than the project watches: a job's result is usually the
+        # thing blocking the next step, so it should appear within a second or
+        # so of the process exiting.
+        self.set_interval(1.0, self._check_jobs)
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._start_registry()
@@ -6210,6 +6217,58 @@ SummaryCard {{
         if notes:
             self._update_status()
 
+    def _drain_job_notice(self) -> str:
+        """Take the background-job completions queued for the leader, or ''.
+
+        Called from the turn loop so a job that finished during the round is
+        delivered in the next request. Scoped to the leader's owner (None):
+        a subagent's jobs belong to that subagent's own loop, and draining
+        them here would silently steal its results.
+        """
+        executor = getattr(self.ryu, "tool_executor", None) if self.ryu else None
+        drain = getattr(executor, "drain_job_completions", None)
+        if drain is None:
+            return ""
+        try:
+            done = drain(None)
+        except Exception:
+            return ""
+        if not done:
+            return ""
+        # The idle tick may already have painted these for the human; keep the
+        # set in step so a delivered notice is not shown twice.
+        for item in done:
+            self._shown_job_notices.add(item.get("id"))
+        return "\n\n".join(item["text"] for item in done)
+
+    def _check_jobs(self) -> None:
+        """Timer tick: show a background job's result once it finishes.
+
+        PEEKS rather than drains. Draining here would consume the notice before
+        the model ever sees it — the turn loop (:meth:`_drain_job_notice`) is
+        what hands it to the model, and it must still be queued when the next
+        turn starts. This only makes it visible to the human in the meantime,
+        which is why a running turn is skipped: it is about to deliver it
+        itself.
+        """
+        if self.ryu is None or self._processing:
+            return
+        executor = getattr(self.ryu, "tool_executor", None)
+        peek = getattr(executor, "peek_job_completions", None)
+        if peek is None:
+            return
+        try:
+            queued = peek()
+        except Exception:
+            return
+        fresh = [item for item in queued if item.get("id") not in self._shown_job_notices]
+        if not fresh:
+            return
+        for item in fresh:
+            self._shown_job_notices.add(item.get("id"))
+            self._add_message(item["text"], "assistant")
+        self._update_status()
+
     def _handle_orchestrate_command(self, arg: str) -> None:
         """Front-end `/orchestrate` handler: render the fleet in the center pane.
 
@@ -6431,7 +6490,15 @@ SummaryCard {{
         self.ryu._pinned_session = self._pinned_turn_session
         self._set_processing(True)
         try:
-            self.ryu.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+            opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
+            # A job that finished while this session was idle is waiting.
+            # Deliver it with the user's own message: a turn that just answers
+            # a question makes no tool calls, so the end-of-round drain would
+            # never fire and the result would sit unread.
+            pending_job = self._drain_job_notice()
+            if pending_job:
+                opening.append({"type": "text", "text": pending_job})
+            self.ryu.messages.append({"role": "user", "content": opening})
 
             self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
             if freed:
@@ -7079,6 +7146,14 @@ SummaryCard {{
                     steered.append(self._steering_queue.popleft())
                 steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(f"  • {m}" for m in steered)
                 tool_results.append({"type": "text", "text": steering_note})
+
+            # A background job that finished during this round is a result the
+            # model asked to be told about, not something to poll for. Deliver
+            # it in the same user message as the tool results so it is in the
+            # very next request.
+            job_notice = self._drain_job_notice()
+            if job_notice:
+                tool_results.append({"type": "text", "text": job_notice})
 
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})
