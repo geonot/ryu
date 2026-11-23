@@ -286,3 +286,32 @@ def test_reset_default_removes_config_and_logs(base_config, chdir_tmp):
     ryu.handle_slash_command("/reset confirm")
     assert not (root / "config.yml").exists() and not (root / "audit.log").exists()
     assert list((root / "backups").glob("reset-*.tar.gz"))
+
+
+# ── entry-point detection across supported interpreters ─────────────────────
+def test_entry_points_detected_from_pyproject(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\n\n[project.scripts]\nx = "pkg.cli:main"\n'
+    )
+    assert pi._declared_entry_points(tmp_path) == ["script x = pkg.cli:main"]
+
+
+def test_entry_points_use_tomli_fallback_before_311(tmp_path, monkeypatch):
+    """requires-python is >=3.10, where `tomllib` does not exist.
+
+    The old code did a bare `import tomllib` inside a `try` with a bare
+    `except: pass`, so on 3.10 entry-point detection silently returned nothing
+    and no test could distinguish it from "this project declares no scripts".
+
+    Simulate the interpreter rather than needing a 3.10 runner. Putting None in
+    sys.modules makes `import tomllib` raise ImportError, which is precisely
+    what 3.10 does -- merely monkeypatching version_info would not, because
+    tomllib still imports on the interpreter running the suite.
+    """
+    import tomllib
+
+    monkeypatch.setitem(pi.sys.modules, "tomllib", None)
+    monkeypatch.setitem(pi.sys.modules, "tomli", tomllib)
+    monkeypatch.setattr(pi.sys, "version_info", (3, 10, 0))
+    (tmp_path / "pyproject.toml").write_text('[project.scripts]\nx = "pkg.cli:main"\n')
+    assert pi._declared_entry_points(tmp_path) == ["script x = pkg.cli:main"]

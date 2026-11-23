@@ -702,6 +702,28 @@
       "ts_created": "2026-11-23T07:20:54+00:00",
       "ts_accessed": "2026-11-23T07:20:54+00:00",
       "access_count": 0
+    },
+    "ryu-meta-orchestrator-v413": {
+      "key": "ryu-meta-orchestrator-v413",
+      "summary": "v413: meta project = orchestrator persona + FleetLedger (durable dispatch history + queue). On-demand deliver, explicit mark. Two bugs: undeclared Sub = dead c\u2026",
+      "data": "Shipped v413. A meta project = orchestrator persona + durable dispatch ledger.\n\nMODULES\n- ryu_ai/fleet.py: FleetLedger, scaffold(), is_meta_project(), meta_status(), META_MARKER.\n- ryu_ai/templates/orchestrator_prompt.txt: the persona.\n- Wired: tools.py `projects` tool (new actions), tools.json schema, core.py `_cmd_projects` (new subs), commands.py Sub declarations, tui.py `--meta` / `--meta-status`.\n\nTHE DESIGN SPLIT (why both halves are needed)\n- `projects` tool list/status/transcript = \"what is happening NOW\", via live socket probes. Dies with the peer's terminal.\n- FleetLedger = durable: ledger (append-only delivery history: target/prompt/ok/busy/error) + queue (work parked for an unreachable project).\n- Record EVERY attempt incl. failures: \"I tried and it was offline\" is the one fact live probing can never recover.\n- deliver() is ON DEMAND, never a timer/daemon \u2014 a background deliverer would outlive the session and make \"which terminal sent this\" unanswerable.\n- Completion is EXPLICIT (`mark`), never inferred from a peer going idle: peers go idle after every turn, including ones that did not do the work.\n- Ledger lives at <project>/.ryu/fleet.json \u2014 only correct since v411 per-project bundles; before that all projects shared one .ryu and the ledger would collide with the projects it describes.\n- ToolExecutor.fleet is a PROPERTY derived from config.data_root on read, so it follows the session across project switches (same derive-on-read rule as sandbox/sticky-cwd).\n\nSCAFFOLD SEMANTICS\n- Writes system_prompt.txt, orchestrator.json marker, and config.yml with ONLY project_name/project_type.\n- Backend/model DELIBERATELY absent: a meta project inherits your model choice; pinning one would freeze it.\n- REFUSES to overwrite an existing system_prompt.txt without force=True \u2014 pointing it at a real project must not replace a prompt that project depends on.\n\nTWO BUGS FOUND BY EXERCISING SURFACES (not by reading code):\n1. `/projects drop` printed the project list. Handler branch existed but NO `Sub` entry was declared, so `resolve_sub` returned \"\" and fell through to the default branch \u2014 the subcommand was unreachable. RULE: in ryu, a slash-handler branch without a `Command.subs` entry is dead code. Test added: every handled subcommand must be declared AND resolve.\n2. `test_fleet.py` exposed a PRE-EXISTING order dependency: constructing a real Ryu on openrouter does `MODEL_ALIASES[\"openrouter\"] = dict(registry.aliases)` (backends.py:294) \u2014 a whole-dict REPLACEMENT that drops the static `fable` alias. So test_fable_alias_exists_on_every_anthropic_backend fails only when a real Ryu was built earlier in the run. ROOT CAUSE LEFT ALONE (whether fetched registry aliases should be authoritative for openrouter is a product question; merging would change real behaviour to fix a test symptom). Fixed by lifting the existing snapshot/restore convention into an autouse `restore_model_aliases` fixture in tests/conftest.py.\n\nMAINTENANCE TRAPS in fleet.py itself:\n- `summary()` must use `self.pending()` (dataclasses), NOT raw dicts from `_read()`. My first version mixed them and crashed with AttributeError on item.attempts.\n- All mutations go through `_mutate()` = read-modify-write under `file_lock` on fleet.json.\n- Bounded: _MAX_LEDGER=300, _MAX_QUEUE=100.\n\n28 tests in tests/test_fleet.py + 1 subcommand-declaration test in tests/test_projects.py. Full suite green (2m30s), ruff clean.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "fleet",
+        "orchestrator",
+        "meta",
+        "projects",
+        "v413",
+        "architecture",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T10:58:31+00:00",
+      "ts_accessed": "2026-11-23T10:58:31+00:00",
+      "access_count": 0
     }
   }
 }

@@ -18,6 +18,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -419,7 +420,16 @@ def _declared_entry_points(root: Path) -> list[str]:
     pyproject = root / "pyproject.toml"
     if pyproject.exists():
         try:
-            import tomllib
+            # tomllib arrived in 3.11. requires-python is >=3.10 and CI tests
+            # 3.10, where the old bare `import tomllib` raised ImportError and
+            # was swallowed by the except below -- entry-point detection
+            # silently did nothing on that interpreter. Guarding on
+            # sys.version_info (rather than try/except) is also what lets mypy
+            # check the branch that actually applies to its configured target.
+            if sys.version_info >= (3, 11):
+                import tomllib
+            else:
+                import tomli as tomllib
 
             data = tomllib.loads(pyproject.read_text())
             for k, v in data.get("project", {}).get("scripts", {}).items():

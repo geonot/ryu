@@ -33,6 +33,11 @@ dependencies = [
     #   `httpx` package, but this SDK uses `httpx2`.
     # 0.120.x is the last line that consumes `httpx` directly.
     "anthropic>=0.40.0,<1.0",
+    # tomllib landed in 3.11. requires-python is >=3.10 and CI tests 3.10, where
+    # the bare `import tomllib` in project_init raised and was swallowed by a
+    # bare except -- entry-point detection silently did nothing. tomli is the
+    # same API backported, and the marker keeps 3.11+ installs dependency-free.
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.scripts]
@@ -85,6 +90,14 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.11",
     "mypy>=1.8",
+    # mypy runs over ryu_ai, which imports yaml in eight modules. Without the
+    # stubs it reports import-untyped for every one of them, so the CI mypy
+    # step cannot pass on a clean install.
+    "types-PyYAML>=6.0",
+    # Unconditional here (unlike the runtime dep, which is 3.10-only) so mypy
+    # can resolve the backported tomllib branch it checks for python_version
+    # 3.10.
+    "tomli>=2.0",
 ]
 
 [tool.ruff]

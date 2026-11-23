@@ -1,4 +1,19 @@
 # Changelog
+- **[414]** (2026-11-23 13:38) Fix test collection, and make the CI lint/type steps installable
+
+Three independent defects made the test suite and the CI gate red. All three were reproduced before being fixed.
+
+1. A stray root `__init__.py` made the whole suite uncollectable. pytest walks upward from the test directory to find the first directory without an `__init__.py` and uses it as the package root; that file made the root the *parent* of the checkout, so `from tests.conftest import FakeBackend` resolved `tests` to something that was not this repo's `tests` package. Three modules (agents, autodrive, harness_effectiveness) died at import. Nothing imported `import ryu`, and no packaging script referenced the file, so deleting it was safe — collection went from three errors to clean.
+
+2. `project_init._declared_entry_points` did a bare `import tomllib`, but requires-python is `>=3.10` and CI tests 3.10, where tomllib does not exist. The ImportError was swallowed by a bare `except: pass`, so entry-point detection silently returned nothing on that interpreter and no test could tell the difference from "this project declares no scripts". Now guarded on `sys.version_info` with `tomli` as the backport, and `tomli` is declared as a 3.10-only runtime dependency.
+
+3. The CI mypy step could not pass on a clean install: `ryu_ai` imports `yaml` in eight modules and `types-PyYAML` was not a declared dev dependency, so mypy reported import-untyped for every one. Added to `[dev]` alongside `tomli`.
+
+Two new tests in test_project_init.py cover entry-point detection and the 3.10 fallback. The fallback test puts `None` in `sys.modules` for `tomllib` so the import genuinely raises, which is what 3.10 does — monkeypatching `version_info` alone would not, because tomllib still imports on the interpreter running the suite. Verified by reverting the fix: the test fails with `[] == ['script x = pkg.cli:main']`.
+
+Measured, not assumed: in a clean venv, `mypy ryu_ai` reports 77 errors at the previous commit and 76 now — the yaml and tomllib errors are gone and none were added. The remaining 76 (core.py 24, backends.py 24, and spread across 15 other files) are pre-existing type debt, so the CI mypy step is still red and will stay red until that is worked through separately. Reporting it here rather than leaving the next person to rediscover it.
+
+Full suite: 1619 passed. ruff clean.
 - **[413]** (2026-11-23 10:58) Add a meta project: an orchestrator persona plus a durable fleet ledger
 
 The `projects` tool could inspect siblings and hand out work, but it answered only "what is happening now" — its knowledge died with the peer's terminal, and there was no way to leave work for a project that was not running yet. A meta project needs the other half.
