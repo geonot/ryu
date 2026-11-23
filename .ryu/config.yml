@@ -4,5 +4,3 @@
 project_name: ryu
 project_type: python
 test_command: python -m pytest tests/ -q
-backend: venice
-model: deepseek-v4-1-flash-1017
