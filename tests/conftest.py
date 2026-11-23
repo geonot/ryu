@@ -66,6 +66,35 @@ def isolated_registry_root(tmp_path_factory, monkeypatch):
     return root
 
 
+@pytest.fixture(autouse=True)
+def no_real_project_config_writes(monkeypatch):
+    """Never let a test write into the real repo's ``.ryu/config.yml``.
+
+    Settings are per project now, so ``/model`` and ``/backend`` persist into
+    the *project's* config. Tests that construct a ``Ryu`` rooted at the repo
+    and then call those commands were appending ``backend:`` / ``model:`` to
+    ryu's own tracked config file — measured, not hypothesised: running
+    ``tests/test_toolsets.py`` and ``tests/test_model_limits.py`` each dirtied
+    it.
+
+    That is not merely untidy. The injected ``backend:`` lands in ``explicit``,
+    and ``__init__`` refuses to apply ``default_package`` when ``backend`` was
+    explicitly configured — so one test's write broke
+    ``test_default_package_applies_on_construction`` in a later file. Silent,
+    order-dependent, and invisible unless you happened to check ``git status``.
+
+    Tests that want the real writer keep it: ``tests/test_workspace.py`` imports
+    ``persist_project_settings`` directly, so it holds its own reference and is
+    unaffected by patching the module attribute.
+    """
+    from ryu_ai import workspace
+
+    def _noop(root, changes):
+        return True, "(suppressed in tests)"
+
+    monkeypatch.setattr(workspace, "persist_project_settings", _noop)
+
+
 @pytest.fixture
 def fake_backend() -> FakeBackend:
     return FakeBackend()

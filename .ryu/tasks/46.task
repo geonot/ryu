@@ -1,0 +1,12 @@
+title: Per-project object bundles wired into Ryu
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-22T22:57:39'
+updated_at: '2026-11-22T22:57:39'
+result: ''
+description: 'Ryu delegates config/api/memory/conversations/tracer/metadata to the
+  active session''s ProjectContext from WorkspaceRegistry. Switching sessions re-points
+  the bundle. Definition of done: two sessions in different projects get distinct
+  Config objects, distinct data_root, distinct backend instances; suite green.'

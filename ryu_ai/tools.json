@@ -921,6 +921,11 @@
         "confidence": {
           "type": "number",
           "description": "For 'set': confidence in [0,1]. Default 0.9."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "global"],
+          "description": "Which memory store. 'project' (default) is this repo's .ryu/memory.json — true only here. 'global' is ~/.ryu/memory.json — cross-cutting facts worth carrying between projects (machine quirks, user preferences). Reads search both; project entries shadow global ones with the same key."
         }
       },
       "required": [

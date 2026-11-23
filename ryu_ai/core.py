@@ -19,7 +19,7 @@ import httpx
 import yaml
 
 from .agents import AgentOrchestrator
-from .backends import Backend, create_backend
+from .backends import create_backend
 from .config import (
     BACKEND_NAMES,
     MODEL_ALIASES,
@@ -28,16 +28,15 @@ from .config import (
     Package,
 )
 from .context import ContextManager, ContextUsage
-from .conversations import ConversationStore
 from .ir import SystemPrompt
 from .limits import ModelLimit, resolve_limit
 from .limits import apply_limits as _apply_limits
 from .limits import budget_report as _budget_report
-from .memory import MemoryStore
+from .memory import MemoryHub, MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
 from .tools import ToolExecutor
-from .trace import SessionTracer
+from .workspace import ProjectContext, WorkspaceRegistry, global_root
 
 log = logging.getLogger("ryu")
 
@@ -331,53 +330,51 @@ class Ryu:
         allow_user_input: bool = True,
         config_mutator: Callable[[Config], None] | None = None,
     ):
-        self.config = Config.load(config_path)
-        if config_mutator is not None:
-            config_mutator(self.config)
         self.allow_user_input = allow_user_input
-        if not allow_user_input:
-            self.config.tools = [t for t in self.config.tools if t.get("name") != "get_user_input"]
-            self.config.all_tools = [t for t in self.config.all_tools if t.get("name") != "get_user_input"]
-        self.api: Backend = create_backend(self.config)
-        _aliases = MODEL_ALIASES.get(self.api.backend_name, {})
-        if self.config.model in _aliases:
-            self.config.model = _aliases[self.config.model]
-        elif not self.config.model and _aliases:
-            _default_alias = (
-                "sonnet"
-                if self.api.backend_name in ("bedrock", "aws")
-                else "elephant"
-                if self.api.backend_name == "openrouter"
-                else "sonnet"
-            )
-            self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
-        self.session_cost: float = 0.0
-        self.sessions = SessionManager(
-            ContextManager(self.config, self.api), project_root=str(Path.cwd())
+        #: Suppresses project-config writes until construction finishes — see
+        #: ``_persist_settings``. Cleared at the end of __init__.
+        self._initializing = True
+        #: One :class:`ProjectContext` per project root, built on demand.  A
+        #: project is a *set of objects* (its own config, backend, .ryu, memory,
+        #: conversations, trace) rather than just a directory, so switching to it
+        #: means swapping those objects, not repointing one.
+        self._workspaces = WorkspaceRegistry(
+            mutator=config_mutator, allow_user_input=allow_user_input
         )
-        self.conversations = ConversationStore(self.config.data_root / "conversations")
+        self._boot_root = str(Path.cwd())
+        #: The global memory tier, created once and reused across project
+        #: switches.  Building a fresh MemoryStore per switch would discard its
+        #: in-memory entries and access counts, and would make every switch pay
+        #: for a re-read of ~/.ryu/memory.json.
+        self._global_memory: MemoryStore | None = None
+        self._context = self._workspaces.open(self._boot_root, config_path=config_path)
+        self._activate_context(self._context)
+        self.sessions = SessionManager(
+            ContextManager(self._context.config, self._context.api), project_root=self._boot_root
+        )
         self._active_conversation_id: str | None = None
+        # Cumulative spend for this instance, incremented on every API call and
+        # read by the status bar. Process-level, not per project: the operator
+        # wants one running total for the session they are in.
+        self.session_cost: float = 0.0
         self.tool_executor = ToolExecutor(self)
         if allow_user_input:
             self.tool_executor.permissions.approver = self._terminal_approver
         self.orchestrator = AgentOrchestrator(self)
         self.tool_executor.validate_tool_registry()
         self.config.ensure_dirs()
-        self.tracer = SessionTracer(self.config.data_root / "trace")
         self.tracer.emit(
             "session_start",
             backend=self.api.backend_name,
             model=self.config.model,
             max_context=self.config.max_context_token_count,
         )
-        self.memory = MemoryStore(self.config.data_root)
-        self.metadata = MetadataStore(self.project_root)
         self._system_prompt_cache: str | None = None
         self._system_prompt_mtime: float = 0.0
         # Every active-session change goes through SessionManager, so hooking it
-        # there is the only way to guarantee the project-keyed caches are
-        # re-pointed — see ``_on_session_switched`` for what would otherwise go
-        # stale.
+        # there is the only way to guarantee the project bundle is swapped — a
+        # wrapper in Ryu would be missable, and ``close()`` falling back is the
+        # case it would forget.
         self.sessions.on_switch = self._on_session_switched
         self._build_system_prompt()
 
@@ -401,6 +398,101 @@ class Ryu:
                     "default_package '%s' not found in packages config",
                     self.config.default_package,
                 )
+        self._apply_model_limits()
+        self._initializing = False
+
+    # -- per-project objects ----------------------------------------------
+
+    def _activate_context(self, ctx: ProjectContext) -> None:
+        """Bind this instance to *ctx*: config, backend and every store.
+
+        Plain attribute assignment rather than properties.  ~160 call sites —
+        including tests — already read ``ryu.config`` / ``ryu.api`` directly, so
+        swapping the attributes *is* the switch and nothing downstream needs to
+        know a project can change.
+
+        Memory is the one exception: it becomes a two-tier hub, because a shared
+        global store and a project store have to be readable through one
+        interface.
+        """
+        self._context = ctx
+        self.config = ctx.config
+        self.api = ctx.api
+        self.conversations = ctx.conversations
+        self.tracer = ctx.tracer
+        self.metadata = ctx.metadata
+        # When a project root *is* the home directory, its .ryu and the global
+        # .ryu are the same file. Registering it twice would give two stores
+        # writing one path, so the hub gets a single tier in that case.
+        shares_global = Path(ctx.data_root).resolve() == global_root().resolve()
+        if not shares_global and self._global_memory is None:
+            self._global_memory = MemoryStore(global_root())
+        self.memory = MemoryHub(ctx.memory, None if shares_global else self._global_memory)
+
+    def _persist_settings(self, **changes: Any) -> str:
+        """Write changed settings into this project's ``.ryu/config.yml``.
+
+        Those settings are per project now, so a ``/model`` that only mutated
+        the in-memory Config would quietly revert on the next launch — the user
+        would believe they had set a project's model and find it back on the
+        global default. Returns a short suffix for the command's reply, and is
+        silent on success: the command already said what changed.
+
+        Disabled during ``__init__``. Construction calls ``_apply_package``,
+        which routes through ``_cmd_backend``; persisting there meant that
+        merely *starting ryu* in a directory rewrote that project's
+        ``.ryu/config.yml`` with the resolved backend and model. Caught by a
+        tracked config file being modified by a test run — startup must not
+        write settings the user never chose.
+        """
+        if getattr(self, "_initializing", False):
+            return ""
+        from .workspace import persist_project_settings
+
+        ok, detail = persist_project_settings(self.project_root, changes)
+        if ok:
+            return ""
+        log.debug("could not persist project settings: %s", detail)
+        return f"\n  (not saved to the project config: {detail})"
+
+    def _on_session_switched(self, session: Any = None) -> None:
+        """Swap the whole project bundle for the newly active session's project.
+
+        This is no longer a cache reset — config, backend and ``.ryu`` are all
+        per project now, so switching must rebind them.  What still needs
+        explicit clearing is state derived from the *old* config: the built
+        system prompt embeds ``{{ cwd }}`` and project identity, and the token
+        budget is re-derived from the new config's limits.
+        """
+        self._system_prompt_cache = None
+        self._system_prompt_mtime = 0.0
+        self._ir_cache = None
+        try:
+            ctx = self._workspaces.open(self.project_root)
+        except Exception:
+            log.debug("could not open the session's project", exc_info=True)
+            return
+        if ctx is not self._context:
+            self._activate_context(ctx)
+        # The session's own context manager was built against the previous
+        # project's config/backend; point it at this one so token counting and
+        # budget logic agree with the model actually being called.
+        try:
+            cm = getattr(self.sessions.active, "context_mgr", None)
+            if cm is not None:
+                cm.config = ctx.config
+                cm.backend = ctx.api
+        except Exception:
+            pass
+        executor = getattr(self, "tool_executor", None)
+        if executor is not None:
+            try:
+                from .tasks import TaskManager
+
+                executor.task_mgr = TaskManager(self.project_root)
+            except Exception:
+                log.debug("could not re-point task manager", exc_info=True)
+        self._base_budget = None
         self._apply_model_limits()
 
     # -- per-model budget -------------------------------------------------
@@ -513,46 +605,6 @@ class Ryu:
         if sessions is not None:
             root = sessions.active.project_root or sessions.default_root
         return Path(root) if root else Path.cwd()
-
-    def _on_session_switched(self, session: Any = None) -> None:
-        """Reset the caches that were built against the previous project.
-
-        Only the things that are *copied* rather than derived need this.  The
-        sandbox and the bash sticky cwd are now bound on read (see
-        ``ToolExecutor.sandbox`` and ``ToolExecutor._sticky_cwd``), precisely so
-        that a missed switch cannot leave them on the old project — so they are
-        deliberately absent here.
-
-        What remains is cache state that is only rebuilt on demand:
-
-        * ``_ir_cache`` / ``_system_prompt_cache`` hold the *built* prompt,
-          which embeds ``{{ cwd }}``, project identity and project metadata;
-        * ``self.metadata`` is a store bound to one ``.ryu/metadata.json``.
-
-        ``_system_prompt_cache`` is keyed on mtime alone, which is not enough on
-        its own: two projects can both have a ``.ryu/system_prompt.txt`` whose
-        mtime lands in the same second, and the stale body would then be sent
-        for the wrong project.
-        """
-        self._system_prompt_cache = None
-        self._system_prompt_mtime = 0.0
-        self._ir_cache = None
-        try:
-            from .metadata import MetadataStore
-
-            self.metadata = MetadataStore(self.project_root)
-        except Exception:
-            log.debug("could not re-point metadata store", exc_info=True)
-        executor = getattr(self, "tool_executor", None)
-        if executor is not None:
-            # Tasks live in the project's own .ryu/tasks/, so the manager's
-            # root has to move with the session too.
-            try:
-                from .tasks import TaskManager
-
-                executor.task_mgr = TaskManager(self.project_root)
-            except Exception:
-                log.debug("could not re-point task manager", exc_info=True)
 
     def new_session(self, name: str | None = None, project_root: str | None = None):
         """Spawn a new interactive top-level session with its own context.
@@ -1253,12 +1305,15 @@ class Ryu:
         if arg in aliases:
             resolved = aliases[arg]
             self.config.model = resolved
+            note = self._persist_settings(model=resolved)
             return (
                 f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
+                + note
                 + self._limit_notes()
             )
         self.config.model = arg
-        return f"Model set to {arg} (raw, backend: {backend_key})" + self._limit_notes()
+        note = self._persist_settings(model=arg)
+        return f"Model set to {arg} (raw, backend: {backend_key})" + note + self._limit_notes()
 
     def _cmd_models(self, arg: str = "") -> str:
         backend_key = self.api.backend_name
@@ -1564,8 +1619,10 @@ class Ryu:
                 else "sonnet"
             )
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
+        note = self._persist_settings(backend=self.config.backend, model=self.config.model)
         return (
             f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
+            + note
             + self._limit_notes()
         )
 
@@ -2996,7 +3053,10 @@ class Ryu:
         # Drop in-memory state so nothing stale gets written back.
         self.messages = []
         self._active_conversation_id = None
-        self.memory = MemoryStore(data_root)
+        # Rebuild the *project* tier only. The global store is untouched by
+        # /reset — wiping cross-project knowledge because one project was reset
+        # would be a surprise with no undo elsewhere.
+        self.memory = MemoryHub(MemoryStore(data_root), getattr(self, "_global_memory", None))
         self.metadata = MetadataStore(self.project_root)
         self._system_prompt_cache = None
         self._system_prompt_mtime = 0.0

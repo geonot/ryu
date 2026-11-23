@@ -1,4 +1,22 @@
 # Changelog
+- **[411]** (2026-11-23 07:20) Per-project object bundles, a two-tier memory, and per-project settings
+
+A project is now a set of objects rather than a directory. This reverses v408, which gave sessions a project_root but kept data_root process-global — so every project shared one memory file, one conversation list, one audit log and one permission grant set.
+
+New ryu_ai/workspace.py: WorkspaceRegistry builds and caches one ProjectContext per resolved root, holding that project's Config, backend client, .ryu (memory, conversations, trace), and metadata. Ryu binds to a bundle via _activate_context and swaps the whole bundle in _on_session_switched — plain attribute assignment, since ~160 call sites already read ryu.config / ryu.api directly. Bundles are cached so switching back reuses the same objects instead of re-reading memory.json.
+
+Memory is deliberately the one thing with two tiers. MemoryHub wraps a project store and a global store at ~/.ryu/memory.json; writes take scope (project default, global opt-in), reads search both with project entries shadowing global ones, and clear defaults to project scope only — wiping cross-project knowledge from one project would have no undo.
+
+Settings are per project, so /model and /backend now persist through persist_project_settings. That writer is an allowlist, not a "everything but secrets" filter: a name-based check on "token" catches max_context_token_count (safe to override) and misses nothing useful, while the allowlist cannot leak an API key into what is usually a git repo.
+
+Two bugs the suite caught, both silent:
+
+1. Ryu.__init__ wrote to disk. Construction runs _apply_package -> _cmd_backend -> _persist_settings, so merely starting ryu rewrote the project's .ryu/config.yml with the resolved backend and model. It modified ryu's own tracked config file. Fixed with an _initializing guard.
+2. persist_project_settings round-tripped the file through yaml.safe_dump, deleting hand-written comments and reordering keys — same tracked file. Now line-surgical: untouched lines survive byte for byte, and the result is re-parsed and verified before writing (requested values must read back; no unrelated key may change), aborting rather than committing a mangled file.
+
+Third, in the tests: /model and /backend persisting per project meant tests rooted at the repo dirtied that tracked config. Measured by running each file in isolation — test_toolsets.py and test_model_limits.py both did it. Worse than untidy: the injected `backend:` lands in `explicit`, and __init__ refuses default_package when backend was explicit, so one file's write broke test_default_package_applies_on_construction in another. An autouse fixture now suppresses the real writer during tests.
+
+25 new tests in tests/test_workspace.py covering bundle isolation, tier routing and shadowing, and the comment-preserving writer. Full suite green, ruff clean.
 - **[410]** (2026-11-23 06:18) Point the visible panes at the session's project, not the process cwd
 
 The project dimension landed in v408 for tool execution, but three visible surfaces still read Path.cwd(), so a session rooted elsewhere showed the boot directory's files and an empty task list while its tools wrote somewhere else.

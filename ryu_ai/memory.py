@@ -634,3 +634,202 @@ class MemoryStore:
 
     def entry(self, key: str) -> MemoryEntry | None:
         return self._entries.get(key)
+
+
+class MemoryHub:
+    """Two memory tiers behind the interface tools and ``/memory`` already use.
+
+    Knowledge splits into two kinds, and conflating them is why a shared store
+    is wrong: "this repo's auth uses signed cookies" is only true inside one
+    project, while "the user prefers terse answers" or "docker on this machine
+    needs --platform=linux/amd64" is true everywhere.  A single store puts the
+    second kind in whichever project happened to be open, and a project's
+    private notes into every other project.
+
+    So writes carry a scope:
+
+    ``project`` (default)
+        ``<project>/.ryu/memory.json`` — the bulk of what an agent learns.
+    ``global``
+        ``~/.ryu/memory.json`` — cross-cutting facts worth carrying between
+        projects.
+
+    Reads search *both*, project first.  Without that, a global preference is
+    invisible from every project except the one that created it, which defeats
+    the point of having a global tier at all.
+
+    The interface deliberately mirrors :class:`MemoryStore` (``set``, ``get``,
+    ``index``, ``delete``, ``pin`` …) so ``ToolExecutor`` and ``/memory`` call
+    it unchanged.  Only ``set``/``capture`` gain a ``scope`` argument.
+
+    Keys are not namespaced: a global entry and a project entry may share a
+    key, and the project one shadows the global on read so a project can
+    override a general preference without editing the global store.
+    """
+
+    #: Scope names accepted on writes. ``None`` means the default.
+    SCOPES = ("project", "global")
+
+    def __init__(self, project: MemoryStore, global_store: MemoryStore | None = None) -> None:
+        self.project = project
+        self.global_store = global_store
+
+    # ── routing ────────────────────────────────────────────────────────
+    def _store_for(self, scope: str | None) -> MemoryStore:
+        """Pick the store for a write, refusing a global write with no global tier."""
+        name = (scope or "project").strip().lower()
+        if name not in self.SCOPES:
+            raise ValueError(f"unknown memory scope {scope!r}; use 'project' or 'global'")
+        if name == "global":
+            if self.global_store is None:
+                raise ValueError("no global memory store is configured")
+            return self.global_store
+        return self.project
+
+    def _all(self) -> list[MemoryStore]:
+        stores = [self.project]
+        if self.global_store is not None:
+            stores.append(self.global_store)
+        return stores
+
+    def where(self, key: str) -> str:
+        """Which tier holds *key* (``project``, ``global``, or ``""``)."""
+        if self.project.entry(key) is not None:
+            return "project"
+        if self.global_store is not None and self.global_store.entry(key) is not None:
+            return "global"
+        return ""
+
+    # ── writes ─────────────────────────────────────────────────────────
+    def set(self, key: str, data: str, *, scope: str | None = None, **kwargs: Any) -> str:
+        store = self._store_for(scope)
+        message = store.set(key, data, **kwargs)
+        if store is self.global_store:
+            return message + "  [global — visible from every project]"
+        return message
+
+    def capture(self, data: str, *, scope: str | None = None, **kwargs: Any) -> str:
+        return self._store_for(scope).capture(data, **kwargs)
+
+    def delete(self, key: str, *, scope: str | None = None) -> str:
+        """Delete from the tier that holds *key*, or from *scope* when given."""
+        if scope is not None:
+            return self._store_for(scope).delete(key)
+        tier = self.where(key)
+        if not tier:
+            return f"Memory key {key!r} not found."
+        store = self.global_store if tier == "global" else self.project
+        assert store is not None
+        return store.delete(key)
+
+    def pin(self, key: str, pinned: bool = True, *, scope: str | None = None) -> str:
+        if scope is not None:
+            return self._store_for(scope).pin(key, pinned=pinned)
+        tier = self.where(key)
+        if not tier:
+            return f"Memory key {key!r} not found."
+        store = self.global_store if tier == "global" else self.project
+        assert store is not None
+        return store.pin(key, pinned=pinned)
+
+    def clear(self, *, scope: str | None = None) -> str:
+        """Clear one tier. Defaults to the project tier only.
+
+        Never clears both silently: wiping cross-project knowledge because
+        somebody typed ``/memory clear`` in one project would be a surprise
+        with no undo across projects.
+        """
+        if scope is None:
+            return self.project.clear() + "  [project scope only — /memory clear global]"
+        return self._store_for(scope).clear()
+
+    def consolidate(self, *, scope: str | None = None, similarity: float = 0.85) -> int:
+        if scope is not None:
+            return self._store_for(scope).consolidate(similarity=similarity)
+        removed = self.project.consolidate(similarity=similarity)
+        if self.global_store is not None:
+            removed += self.global_store.consolidate(similarity=similarity)
+        return removed
+
+    # ── reads (project first, then global) ─────────────────────────────
+    def entry(self, key: str) -> MemoryEntry | None:
+        local = self.project.entry(key)
+        if local is not None:
+            return local
+        return self.global_store.entry(key) if self.global_store is not None else None
+
+    def get(self, key: str, *, record_access: bool = True) -> str:
+        local = self.project.entry(key)
+        if local is not None:
+            return self.project.get(key, record_access=record_access)
+        if self.global_store is not None and self.global_store.entry(key) is not None:
+            return self.global_store.get(key, record_access=record_access) + "\n\n(global memory — from ~/.ryu)"
+        if self.global_store is not None:
+            return self.project.get(key, record_access=record_access)
+        return self.project.get(key, record_access=record_access)
+
+    def get_many(self, keys: Iterable[str]) -> str:
+        return "\n\n---\n\n".join(self.get(k) for k in keys)
+
+    def rank(self, query: str | None = None, *, kind: str | None = None, tag: str | None = None,
+             limit: int | None = None) -> list[MemoryEntry]:
+        """Merged ranking, project entries shadowing same-key global ones.
+
+        Ranking each store separately and concatenating would compare scores
+        that mean different things (salience is relative to each store's size
+        and history), so the shadowing is resolved first and the merged set is
+        then scored by the project store's ranker.
+        """
+        local = {e.key: e for e in self.project.rank(query, kind=kind, tag=tag, limit=None)}
+        if self.global_store is not None:
+            for e in self.global_store.rank(query, kind=kind, tag=tag, limit=None):
+                local.setdefault(e.key, e)
+        if not query:
+            now = datetime.now(timezone.utc)
+            ordered = sorted(
+                local.values(),
+                key=lambda e: ((1 if e.pinned else 0), self.project._salience(e, now)),
+                reverse=True,
+            )
+        else:
+            ordered = sorted(local.values(), key=lambda e: e.key)
+        return ordered[:limit] if limit else ordered
+
+    def index(self, query: str | None = None, *, kind: str | None = None, tag: str | None = None,
+              limit: int | None = None) -> str:
+        hits = self.rank(query, kind=kind, tag=tag, limit=limit)
+        local_total = len(self.project)
+        global_total = len(self.global_store) if self.global_store is not None else 0
+        if not hits:
+            if not local_total and not global_total:
+                return "Memory is empty."
+            return f"No memories matching that ({local_total} project, {global_total} global)."
+        scope = []
+        if query:
+            scope.append(f"query {query!r}")
+        if kind:
+            scope.append(f"kind={kind}")
+        if tag:
+            scope.append(f"tag={tag}")
+        scope_s = f" matching {', '.join(scope)}" if scope else ""
+        lines = [
+            f"Memory index — {len(hits)}{scope_s} "
+            f"({local_total} project, {global_total} global). Fetch full data with memory_get."
+        ]
+        for e in hits:
+            pin = "📌 " if e.pinned else ""
+            tag_s = f"  #{','.join(e.tags)}" if e.tags else ""
+            tier = ""
+            if self.global_store is not None and self.project.entry(e.key) is None:
+                tier = "  ⟨global⟩"
+            lines.append(f"- {pin}[{e.kind}] {e.key} — {e.summary}{tag_s}{tier}")
+        return "\n".join(lines)
+
+    def list_all(self, *, kind: str | None = None, tag: str | None = None) -> str:
+        return self.index(kind=kind, tag=tag)
+
+    def search(self, query: str, *, limit: int = 8) -> str:
+        return self.index(query, limit=limit)
+
+    def __len__(self) -> int:
+        return len(self.project) + (len(self.global_store) if self.global_store is not None else 0)

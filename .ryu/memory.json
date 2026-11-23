@@ -680,6 +680,28 @@
       "ts_created": "2026-11-23T06:11:46+00:00",
       "ts_accessed": "2026-11-23T06:11:46+00:00",
       "access_count": 0
+    },
+    "ryu-session-project-root-v408": {
+      "key": "ryu-session-project-root-v408",
+      "summary": "v408/v410: Session.project_root is the only per-session root; data_root stays global. Sandbox/sticky-cwd DERIVE on read because a missed on_switch wiring is si\u2026",
+      "data": "Shipped v408 (+ v410 for the TUI surfaces). Read before touching sessions.py, ProjectRoot, sandbox, TaskManager, or anything about \"one instance, all projects\".\n\nWHY: `Path.cwd()` was read ambiently at 44 sites across 14 modules and `Session` had NO root field, so there was nothing to thread. The blocker for multi-project was a missing DATA MODEL dimension, not transport.\n\nTHE DESIGN (deliberate, do not \"fix\" it):\n- `Session.project_root: str | None` is the ONLY per-session root. None inherits `SessionManager.default_root` (the cwd recorded at CONSTRUCTION \u2014 recorded, not read live, so an ambient chdir cannot move every session).\n- `config.data_root` (.ryu/: memory, conversations, trace, audit) stays PROCESS-GLOBAL on purpose. Memory is meant to be shared across projects; conversations are already a global list. Do not split data_root per session.\n\nFOLLOWS THE ROOT (acting state): bash default cwd, relative cwd, sticky `cd`, sandbox write roots, tasks, project metadata, {{ cwd }} + project system prompt/mode files, /init scan, save/finish git target, and in the TUI: StatusBar cwd, TaskPanel, NavTree, FileFinder.\nDOES NOT FOLLOW: memory, conversations, trace, audit, terminal identity (presence file, socket, project name) \u2014 one process is still one instance.\n\nTHE KEY LESSON \u2014 DERIVE ON READ, DON'T RE-POINT VIA CALLBACK. First implementation reset sandbox + sticky cwd from an `on_switch` hook; a test caught it. A hook must be WIRED, and a missed wiring is SILENT: the sandbox kept project A's write roots while the UI showed B, so the session wrote outside its own project. Now:\n- `ToolExecutor.sandbox` is a PROPERTY that rebinds `policy.project_root` to `self.project_root` on every read (`_sandbox` holds the instance).\n- `ToolExecutor._sticky_cwd()` tracks `_shell_cwd_root`; a cd captured under a different root is dropped, but an honest out-of-tree cd within one project still resumes.\nThe hook only resets genuinely COPIED state: `_ir_cache` (holds the built prompt, which embeds {{ cwd }}), the mtime-keyed custom-prompt cache, and `self.metadata`. Its home is `SessionManager.switch()` / `close()` because every active-session change goes through those \u2014 `close()` falling back is the case a wrapper in Ryu would forget.\n\n`Ryu.project_root` must tolerate `getattr(self, \"sessions\", None) is None`: tests and eval fixtures build partial Ryu doubles with `object.__new__` and call prompt helpers directly.\n\nSURFACE: `/session new <name> [path]`, `/session root [id] <path>`, `/session root -`. The TUI INTERCEPTS /session before core sees it (tui.py `_handle_session_command`) \u2014 any new subcommand must be added THERE or it falls through to help text and is unreachable.\n\nSCOPE NOTE: per-session roots mean a session in A could write in B unless sandbox roots are capped to the active project. `SandboxPolicy._write_roots()` derives from one project_root, so this is a policy decision to make explicit, not a bug to fix silently.\n\nSanity-checked live: this repo's own .ryu/memory.json diff after adding entries was +20 lines / 35 entries, only the new key \u2014 the v405 three-way merge preserved everything.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "sessions",
+        "projects",
+        "sandbox",
+        "tasks",
+        "v408",
+        "v410",
+        "architecture"
+      ],
+      "confidence": 0.95,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T06:19:07+00:00",
+      "ts_accessed": "2026-11-23T06:19:07+00:00",
+      "access_count": 0
     }
   }
 }

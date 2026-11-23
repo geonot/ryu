@@ -3593,10 +3593,20 @@ class ToolExecutor:
         return f"Error: Unknown action {action!r}. Use 'add', 'list', or 'clear'."
 
     def _exec_memory(self, inp: dict) -> str:
-        """Write/manage memories. Reads go through memory_list / memory_get."""
+        """Write/manage memories. Reads go through memory_list / memory_get.
+
+        ``scope`` selects the tier: ``project`` (default, this repo's
+        ``.ryu/memory.json``) or ``global`` (``~/.ryu/memory.json``, shared by
+        every project).  It is only passed through when set, so a plain
+        :class:`MemoryStore` — which has no tiers — still works unchanged.
+        """
         mem = self.agent.memory
         action = inp.get("action", "")
         key = inp.get("key", "")
+        scope = (inp.get("scope") or "").strip().lower() or None
+        if scope is not None and scope not in ("project", "global"):
+            return "Error: scope must be 'project' or 'global'"
+        scoped = {"scope": scope} if scope else {}
         if action == "set":
             if not key:
                 return "Error: key is required for 'set'"
@@ -3613,18 +3623,29 @@ class ToolExecutor:
                 conf = float(confidence) if confidence is not None else None
             except (TypeError, ValueError):
                 conf = None
-            return mem.set(key, str(data), summary=inp.get("summary"), kind=inp.get("kind"), tags=tags, confidence=conf)
+            try:
+                return mem.set(
+                    key,
+                    str(data),
+                    summary=inp.get("summary"),
+                    kind=inp.get("kind"),
+                    tags=tags,
+                    confidence=conf,
+                    **scoped,
+                )
+            except ValueError as exc:
+                return f"Error: {exc}"
         if action in ("delete", "pin", "unpin"):
             if not key:
                 return f"Error: key is required for '{action}'"
             if action == "delete":
-                return mem.delete(key)
-            return mem.pin(key, pinned=(action == "pin"))
+                return mem.delete(key, **scoped)
+            return mem.pin(key, pinned=(action == "pin"), **scoped)
         if action == "consolidate":
-            removed = mem.consolidate()
+            removed = mem.consolidate(**scoped)
             return f"Consolidated memory: merged {removed} near-duplicate entr{'y' if removed == 1 else 'ies'}."
         if action == "clear":
-            return mem.clear()
+            return mem.clear(**scoped)
         if action in ("get", "list", "search"):
             return f"Error: '{action}' moved — use memory_list (key + summary) or memory_get (full data)."
         return f"Error: Unknown action {action!r}. Use 'set', 'delete', 'pin', 'unpin', 'consolidate', or 'clear'."
