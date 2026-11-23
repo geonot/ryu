@@ -779,6 +779,47 @@
       "ts_created": "2026-11-23T21:50:24+00:00",
       "ts_accessed": "2026-11-23T21:50:24+00:00",
       "access_count": 0
+    },
+    "subagent-tool-results-unbounded-context-blowup": {
+      "key": "subagent-tool-results-unbounded-context-blowup",
+      "summary": "Subagent loop skipped prepare_result/apply_stubs, so one 6.8MB grep became ~2.9M permanent tokens and killed every later request. Fixed + stub queue made concu\u2026",
+      "data": "Bug: subagent tool results were unbounded. `AgentOrchestrator._loop` (ryu_ai/agents.py) appended `exec_tool` output verbatim into `sub.messages`; it never called `ToolExecutor.prepare_result` / `apply_stubs` the way the leader loop does (core.py ~4500/4602). `_format_bash_output` in tools.py deliberately does NOT truncate (docstring says so explicitly), so bounding is entirely the executor's job.\n\nReal incident: cicada auto-drive worker ran `grep -rn -i alpha . --include=*.json` over MB-scale single-line JSON and got 6,832,094 bytes back. At ~2.33 chars/token (JSON/hex tokenizes badly) that is ~2.9M tokens against a 1M limit, so EVERY later request died at the API layer before the worker could act \u2014 the Driver's \"goal unreachable\" verdict was correct but blamed a phantom seeded payload.\n\nFix: `_bound_result()` helper calls `prepare_result`, and `_apply_result_policy()` calls `apply_stubs` after each assistant turn. Both duck-typed tolerant (leaders with only `exec_tool` still work). Write-conflict results are exempt from bounding so the safety warning is not erased.\n\nAlso: `ToolExecutor._stub_queue` is now shared by parallel subagents, so `apply_stubs` pops only ids found in ITS message list (not `clear()`) and both sides take `_stub_lock`. A blanket clear would discard a peer's pending stub.\n\nLesson: `grep -rn` over `*.json` is a footgun in any repo with multi-MB single-line data; prefer `-l` or `--max-count`.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "agents",
+        "tools",
+        "context",
+        "autodrive",
+        "stubs",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T22:01:56+00:00",
+      "ts_accessed": "2026-11-23T22:01:56+00:00",
+      "access_count": 0
+    },
+    "ryu-turn-session-pinning-mid-turn-navigation": {
+      "key": "ryu-turn-session-pinning-mid-turn-navigation",
+      "summary": "Turns pin their session (tui._pinned_turn_session + core._pinned_session via _state_session) so project navigation works mid-turn without misrouting output or\u2026",
+      "data": "Design: a turn PINS its session so the user can navigate to other projects mid-turn (previously all guards refused with \"Busy \u2014 wait for the current turn to finish\").\n\nWhy it was not just a UI guard: `Ryu.project_root` (which every filesystem tool resolves against) and `Ryu.messages`/`context_mgr`/`system_mode`/`_undo_history` are all properties over `self.sessions.active`. Switching projects mid-turn would therefore run tools in the WRONG tree and prune the WRONG conversation.\n\nImplementation:\n- core.py: `Ryu._pinned_session` (class attr, None) + `_state_session` property. All five accessors go through `_state_session` instead of `sessions.active`.\n- tui.py: `RyuTUI._pinned_turn_session`, set at the top of `_process_message` BEFORE anything reads state, mirrored into `ryu._pinned_session`; both cleared in `finally` alongside `_set_processing(False)`.\n- Record/paint helpers take an explicit `session=` kwarg: `_record_session`, `_records_for`, `_paint_target`, `_add_message(..., session=)`, `_add_summary_card/_add_context_divider(..., session=)`. `_paint_target` returns None when the pane is showing another session, so records still land in the right scrollback but nothing mounts. `_update_tool` guards on `block.is_mounted`.\n\nGuards LIFTED: `_switch_session`, `_spawn_session`, `_go_to_project`, `/project goto`.\nGuards KEPT deliberately: `handle_submit`, `/project start`, `_restore_conversation` \u2014 these start a second turn (the `turn` worker group is `exclusive=True`, so it would cancel/race) or write session state directly.\n\nReturning to a project replays its scrollback, so the finished turn appears then.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tui",
+        "sessions",
+        "projects",
+        "concurrency",
+        "design"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T22:01:56+00:00",
+      "ts_accessed": "2026-11-23T22:01:56+00:00",
+      "access_count": 0
     }
   }
 }

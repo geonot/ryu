@@ -4721,7 +4721,17 @@ class RyuTUI(App):
             return "?"
 
     def _get_token_count(self) -> int:
-        return self.ryu.api.count_tokens_estimate(self.ryu.messages)
+        # The visible session's messages, not ``ryu.messages``: during a turn that
+        # accessor follows the pinned turn, and the bar must describe the chat
+        # on screen.
+        if self.ryu is None:
+            return 0
+        sessions = getattr(self.ryu, "sessions", None)
+        sess = getattr(sessions, "active", None) if sessions is not None else None
+        msgs = getattr(sess, "messages", None)
+        if msgs is None:
+            msgs = self.ryu.messages
+        return self.ryu.api.count_tokens_estimate(msgs)
 
     def _system_prompt_path(self) -> str:
         """Path of the system prompt actually in force (project override wins).
@@ -4729,7 +4739,7 @@ class RyuTUI(App):
         Resolved against the *active session's* project, since that is the
         project whose ``.ryu/system_prompt.txt`` the prompt builder reads.
         """
-        root = self.ryu.project_root if self.ryu else Path.cwd()
+        root = self._project_root()
         custom = root / ".ryu" / "system_prompt.txt"
         if custom.exists():
             return str(custom)
@@ -6456,13 +6466,24 @@ SummaryCard {{
     # ── projects: sibling instances, one per project ──────────────────
 
     def _project_root(self) -> Path:
-        """The active session's project directory, or the process cwd.
+        """Project directory of the session the UI is *showing*, or the cwd.
 
         This terminal's *identity* stays the process cwd (``_project_name``,
         the registry, the presence file) — one process is one instance. What
         can vary per session is where its tools act, which is this.
+
+        Read from the live active session, NOT ``ryu.project_root``: that
+        follows the pinned turn while one is running, and the status bar, file
+        tree and finder must describe the project you navigated to, not the one
+        the turn is still working in.
         """
-        root = getattr(self.ryu, "project_root", None) if self.ryu else None
+        if self.ryu is None:
+            return Path.cwd()
+        sessions = getattr(self.ryu, "sessions", None)
+        sess = getattr(sessions, "active", None) if sessions is not None else None
+        root = getattr(sess, "project_root", None) or getattr(sessions, "default_root", None)
+        if not root:
+            root = getattr(self.ryu, "project_root", None)
         return Path(root) if root is not None else Path.cwd()
 
     def _project_name(self) -> str:

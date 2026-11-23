@@ -573,3 +573,35 @@ def test_stream_interval_backs_off_as_text_grows():
     assert ivals == sorted(ivals), f"intervals must be non-decreasing, got {ivals}"
     assert ivals[0] < ivals[-1], "a huge reply must repaint less often than a small one"
     assert ivals[-1] <= obj._STREAM_FLUSH_SLOWEST
+
+
+def test_status_bar_follows_the_view_not_the_pinned_turn(tui_app, tmp_path):
+    """Navigating mid-turn must repoint the read-only views, not just the pane.
+
+    The turn pins its session so its output and tools stay put. Everything the
+    user *looks at* — status bar path, token count, file tree — must still
+    describe the project they navigated to, or the UI silently lies about which
+    project it is showing.
+    """
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+
+    async def scenario():
+        app = tui_app([{"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"}])
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            origin_root = app._project_root()
+            origin_session = app.ryu.sessions.active
+
+            # Simulate the state a running turn leaves behind.
+            app._pinned_turn_session = origin_session
+            app.ryu._pinned_session = origin_session
+            try:
+                app.ryu.sessions.active.project_root = str(other)
+                assert app._project_root() == other.resolve(), "the view must follow navigation"
+                assert app._project_root() != origin_root
+            finally:
+                app._pinned_turn_session = None
+                app.ryu._pinned_session = None
+
+    _run(scenario())
