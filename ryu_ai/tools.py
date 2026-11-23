@@ -1834,13 +1834,13 @@ class ToolExecutor:
     def _jobs_status_line(self, max_shown: int = 3) -> str:
         """One-line background digest for the per-turn status tail.
 
-        The ``job`` tool only helps a model that remembers to call it. A job
-        that finished two turns ago and was never read is otherwise invisible:
-        its output sits in a log nobody opens, and the turn that started it
-        looks like it did nothing. This surfaces exactly the two states that
-        need action — still running, and finished-but-unread — and returns an
-        empty string when there is nothing to act on, so it costs no tokens in
-        the common case.
+        The ``job`` tool only helps a model that remembers to call it, and a
+        RUNNING job is the only thing left that needs a decision — whether to
+        keep waiting or do something else. Finished jobs need no prompting now
+        that their results are pushed (see ``_job_monitor``); they appear here
+        only while a notice is still queued for delivery, which is a brief
+        window. Returns ``""`` when there is nothing to act on, so it costs no
+        tokens in the common case.
         """
         with self._lock:
             recs = list(self._jobs.values())
@@ -1866,23 +1866,22 @@ class ToolExecutor:
             return shown + (f", +{extra} more" if extra > 0 else "")
 
         bits: list[str] = []
+        hint = ""
         if running:
             bits.append(
                 f"{len(running)} running ("
                 + _group(running, lambda r: f"{r['id']} {self._elapsed(r)}")
                 + ")"
             )
+            hint = " — job(action='status') reports one early; do not re-run them."
         if unread:
             bits.append(
-                f"{len(unread)} finished, output unread ("
+                f"{len(unread)} finished, result on its way ("
                 + _group(unread, lambda r: f"{r['id']} exit {r['proc'].poll()}")
                 + ")"
             )
-        return (
-            "Background jobs: "
-            + "; ".join(bits)
-            + " — read with job(action='status', id='…'); do not re-run them."
-        )
+            hint = hint or " — no need to poll; the result is delivered to you."
+        return "Background jobs: " + "; ".join(bits) + hint
 
     def _exec_job(self, inp: dict) -> str:
         """Inspect or stop a background job started by ``bash(background=true)``."""

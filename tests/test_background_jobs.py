@@ -254,12 +254,12 @@ class TestStatusDigest:
         finally:
             te._exec_job({"id": "job-1", "action": "kill"})
 
-    def test_names_a_finished_job_whose_output_was_never_read(self, tmp_path):
+    def test_names_a_finished_job_whose_result_is_undelivered(self, tmp_path):
         te = _executor(tmp_path)
         te._exec_bash({"command": "echo hi; exit 4", "background": True})
         _wait_done(te, "job-1")
         line = te._jobs_status_line()
-        assert "1 finished, output unread" in line
+        assert "1 finished, result on its way" in line
         assert "job-1 exit 4" in line
 
     def test_reading_the_job_clears_the_nag(self, tmp_path):
@@ -282,7 +282,7 @@ class TestStatusDigest:
         out = te._exec_job({"id": "job-1", "action": "status"})
         assert "running" in out
         _wait_done(te, "job-1")
-        assert "1 finished, output unread" in te._jobs_status_line()
+        assert "1 finished, result on its way" in te._jobs_status_line()
 
     def test_killing_a_job_clears_the_nag(self, tmp_path):
         te = _executor(tmp_path)

@@ -841,6 +841,27 @@
       "ts_created": "2026-11-23T22:06:50+00:00",
       "ts_accessed": "2026-11-23T22:06:50+00:00",
       "access_count": 0
+    },
+    "ryu-background-job-push-notification": {
+      "key": "ryu-background-job-push-notification",
+      "summary": "Job completion is pushed by a monitor thread, owner-scoped per agent via thread-local, delivered at 3 points (opening msg, round tool_results, idle peek). Poll\u2026",
+      "data": "Background jobs (`bash(background=true)`) now PUSH their completion into the conversation; polling is no longer needed.\n\nMECHANISM (ryu_ai/tools.py):\n- `_spawn_background` records `owner` from `current_job_owner()` and calls `_ensure_job_monitor()`.\n- `_job_monitor` daemon thread polls `proc.poll()` every `_JOB_POLL_INTERVAL=0.25s`, and on exit sets `notified`/`rc` and appends an entry to `_job_completions`. It EXITS when no job is running (re-checks under the lock so a job spawned during shutdown isn't stranded) \u2014 an idle session has no thread.\n- `_job_completion_text` renders `[BACKGROUND JOB COMPLETE] job-N \u2014 exit X, Ns elapsed[, started by agent aN]` + last `_JOB_NOTIFY_TAIL_LINES=12` log lines. The full log stays on disk (`job(action='logs')`).\n\nOWNER SCOPING (per user's steer): `set_job_owner`/`current_job_owner` are THREAD-LOCAL (`_owner_local`), because dispatch runs subagents on a ThreadPoolExecutor. `AgentOrchestrator._loop` sets the owner to `sub.id` and restores the previous value in `finally` (the same thread serves another agent next). Drain API: `drain_job_completions(owner)` filters and removes ONLY that owner's entries \u2014 never swap the whole list, or one agent steals another's results. `peek_job_completions(owner=None)` defaults to ALL (UI shows every job). `job_completion_notice(owner=None)` defaults to the calling thread's owner.\n\nDELIVERY POINTS (three, because each covers a window the others miss):\n1. `core.send_user_message` \u2014 appends the notice to the OPENING user message (a job that finished while idle, on a turn that makes no tool calls).\n2. `core` turn loop + `tui._handle_response` \u2014 appends to `tool_results` at end of round (job finishing mid-turn). TUI has its OWN loop, so it needed its own call.\n3. `tui._check_jobs` (1s interval) \u2014 PEEKS only, to paint it for the human when idle; draining there would consume it before the model sees it. Tracks `_shown_job_notices` so it paints once.\n\n`inspected` is set at DRAIN time, not push time, so a queued-but-undelivered notice still shows in the `_jobs_status_line` digest.\n\nTool descriptions in tools.json updated: bash `background` and `job` no longer say \"poll with the job tool\"; they say completion is pushed.\n\nTests: 8 in tests/test_background_jobs.py (`TestCompletionIsPushed`) + 2 in tests/test_core_smoke.py (opening-message ride-along, mid-round join). Gotcha when asserting on requests: `messages_with_status()` appends a volatile status block, so the tool-results message is NOT necessarily `messages[-1]`.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tools",
+        "jobs",
+        "background",
+        "agents",
+        "notify",
+        "design"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T22:20:21+00:00",
+      "ts_accessed": "2026-11-23T22:20:21+00:00",
+      "access_count": 0
     }
   }
 }
