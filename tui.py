@@ -1593,7 +1593,16 @@ class FileTreePanel(Vertical):
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("files", "files-panel", glyph="≡", classes="pane-header")
-        yield NavTree(Path.cwd(), id="nav-tree")
+        root = Path.cwd()
+        try:
+            # Follow the active session's project when one is rooted elsewhere;
+            # fall back to the process cwd during construction, before Ryu
+            # exists. A later session switch re-points this via
+            # ``_repoint_file_tree``.
+            root = self.app._project_root()
+        except Exception:
+            pass
+        yield NavTree(root, id="nav-tree")
 
 
 class TaskPanel(Vertical):
@@ -1628,6 +1637,19 @@ class TaskPanel(Vertical):
         yield PaneHeader("tasks", "task-panel", glyph="✓", classes="pane-header")
         yield SafeListView(id="task-list")
 
+    def _task_root(self):
+        """The project the active session works in, or None for the process cwd.
+
+        Tasks are written by the executor into the *session's* project
+        (``.ryu/tasks/``), so the panel must read from the same place. Reading
+        the process cwd instead shows an empty list when a session is rooted
+        elsewhere — the tasks exist, just somewhere this panel is not looking.
+        """
+        try:
+            return self.app.ryu.project_root
+        except Exception:
+            return None
+
     def refresh_tasks(self) -> None:
         """Rebuild the list only when the on-disk task set actually changed.
 
@@ -1640,7 +1662,7 @@ class TaskPanel(Vertical):
         try:
             from ryu_ai.tasks import TaskManager
 
-            tm = TaskManager()
+            tm = TaskManager(self._task_root())
             fingerprint = tm.tasks_fingerprint()
         except Exception:
             tm, fingerprint = None, ()
@@ -4534,6 +4556,26 @@ class RyuTUI(App):
         except Exception:
             pass
 
+    def _repoint_file_tree(self) -> None:
+        """Re-root the nav tree at the active session's project.
+
+        Assigning ``path`` fires Textual's ``watch_path``, which repopulates the
+        tree from the new root — so this is the whole operation.  Only done when
+        the root actually changed: re-pointing on every switch would collapse
+        the user's expanded folders and cursor for no reason.
+        """
+        try:
+            tree = self.query_one("#nav-tree", NavTree)
+        except Exception:
+            return
+        target = self._project_root()
+        try:
+            if Path(tree.path).resolve() == Path(target).resolve():
+                return
+            tree.path = target
+        except Exception:
+            pass
+
     def _on_agent_event(self, event: dict[str, Any]) -> None:
         """Orchestrator callback — fires on subagent worker threads."""
         try:
@@ -4907,7 +4949,7 @@ class RyuTUI(App):
             if path is not None:
                 self._open_file_path(path)
 
-        self.push_screen(FileFinderScreen(Path.cwd()), _opened)
+        self.push_screen(FileFinderScreen(self._project_root()), _opened)
 
     def _open_file_path(self, path: Path) -> None:
         """Open a file in the (multi-document) editor and reveal it.
@@ -5489,6 +5531,7 @@ SummaryCard {{
             self._add_message(f"[session '{sess.name}' — fresh context. Type to begin.]", "assistant")
         self._update_status()
         self._refresh_panels()
+        self._repoint_file_tree()
         self.query_one("#user-input", ChatInput).focus()
 
     def _spawn_session(self, name: str | None = None, project_root: str | None = None) -> None:
@@ -5659,6 +5702,7 @@ SummaryCard {{
             self._rebuild_conversation()
             self._update_status()
             self._refresh_panels()
+            self._repoint_file_tree()
             return
         from ryu_ai import commands as _cmdreg
 

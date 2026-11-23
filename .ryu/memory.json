@@ -660,6 +660,26 @@
       "ts_created": "2026-11-23T05:02:06+00:00",
       "ts_accessed": "2026-11-23T05:02:06+00:00",
       "access_count": 0
+    },
+    "ryu-save-changelog-duplication": {
+      "key": "ryu-save-changelog-duplication",
+      "summary": "save uses its message AS the changelog body \u2014 pre-writing a body then saving duplicates it. Hit [389] and [408]. Detect with grep -c on a distinctive phrase.",
+      "data": "The `save` tool takes its commit message AND uses it as the changelog entry body. It writes `- **[N]** (ts) <message>` at the top of CHANGELOG.md itself.\n\nTRAP (hit twice now \u2014 [389] per an older memory, and [408] this session): if you pre-write a changelog body by hand and THEN call save with a message, you get TWO copies of the same text \u2014 one with a header from save, one orphaned underneath with no header. `[408]` had a ~55-line orphaned duplicate at lines 15-70.\n\nRULE: call save with the message and let it write the entry. If you must hand-write prose, write it AFTER the save, appending under the header save created \u2014 or amend in a follow-up commit. Never pre-write the body and then pass the same text as the save message.\n\nDETECT:\n  grep -c \"SOME DISTINCTIVE PHRASE\" CHANGELOG.md   # >1 means duplicated\n  grep -n \"^- \\*\\*\\[\" CHANGELOG.md | head -6       # headers must descend monotonically\n\nALSO: entries must be separated. A header on the line immediately after body text (no blank line) is malformed. And header order must descend (newest first) \u2014 `save` prepends, so this holds automatically unless you hand-edit.\n\nChangelog is checked by tests/test_save_changelog.py; a malformed edit shows up as tests/test_lint_config.py::test_repo_is_ruff_clean only if it affects code, so the changelog itself is NOT covered by the suite \u2014 verify it by eye or with the greps above.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "changelog",
+        "save",
+        "pitfall",
+        "conventions",
+        "git"
+      ],
+      "confidence": 0.95,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T06:11:46+00:00",
+      "ts_accessed": "2026-11-23T06:11:46+00:00",
+      "access_count": 0
     }
   }
 }

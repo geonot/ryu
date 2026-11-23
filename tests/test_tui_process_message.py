@@ -20,6 +20,7 @@ Covered (definition of done for task 30-4-3):
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -438,5 +439,71 @@ def test_session_new_accepts_a_project_root(tui_app, tmp_path):
             assert sess.project_root == str(other)
             # The active session moved, so tool state must follow it.
             assert app.ryu.project_root == other
+
+    _run(scenario())
+
+
+def test_task_panel_reads_from_the_session_project(tui_app, tmp_path):
+    """Task tools write into the session's project, so the panel must read there.
+
+    Before this, the panel used ``TaskManager()`` — which reads ``Path.cwd()`` —
+    so a session rooted at another project showed an empty task list while the
+    task tools happily wrote files somewhere the panel never looked.
+    """
+    other = tmp_path / "other"
+    tasks_dir = other / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (tasks_dir / "7.task").write_text(
+        "title: 'Elsewhere task'\nstatus: pending\npriority: medium\natomic: false\n"
+        "blocked_by: []\ndescription: 'from another project'\n"
+    )
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.ryu.sessions.active.project_root = str(other)
+            panel = app.query_one("#task-panel", tui.TaskPanel)
+            panel._signature = None
+            panel.refresh_tasks()
+            await pilot.pause()
+            assert "7" in panel._tasks
+            assert panel._tasks["7"]["title"] == "Elsewhere task"
+
+    _run(scenario())
+
+
+def test_nav_tree_repoints_on_session_switch(tui_app, tmp_path):
+    """The file browser must follow the session, not stay on the boot directory."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "marker.txt").write_text("x")
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            tree = app.query_one("#nav-tree", tui.NavTree)
+            assert Path(tree.path).resolve() != other.resolve()
+            app.ryu.sessions.active.project_root = str(other)
+            app._repoint_file_tree()
+            await pilot.pause()
+            assert Path(tree.path).resolve() == other.resolve()
+
+    _run(scenario())
+
+
+def test_repoint_file_tree_is_a_noop_when_the_root_is_unchanged(tui_app):
+    """Re-pointing on every switch would collapse expanded folders for nothing."""
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            tree = app.query_one("#nav-tree", tui.NavTree)
+            before = tree.path
+            app._repoint_file_tree()
+            await pilot.pause()
+            assert tree.path == before
 
     _run(scenario())

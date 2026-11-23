@@ -1,4 +1,13 @@
 # Changelog
+- **[410]** (2026-11-23 06:18) Point the visible panes at the session's project, not the process cwd
+
+The project dimension landed in v408 for tool execution, but three visible surfaces still read Path.cwd(), so a session rooted elsewhere showed the boot directory's files and an empty task list while its tools wrote somewhere else.
+
+- TaskPanel: TaskManager(self.app.ryu.project_root). This was a real inconsistency, not cosmetic — the task tools already wrote into the session's .ryu/tasks/, so the panel was reading a different directory than the one being written.
+- FileFinderPanel (ctrl+p): rooted at _project_root().
+- NavTree: rooted at the session project at compose time, plus _repoint_file_tree() on session switch and on /session root. Assigning tree.path fires Textual's watch_path, so that is the whole operation; it early-returns when the root is unchanged, since re-pointing would collapse expanded folders and the cursor for nothing.
+
+Three tests: task panel reads the session project, nav tree re-points on switch, and re-point is a no-op when unchanged. Full suite green, ruff clean.
 - **[409]** (2026-11-23 06:11) Remove the duplicated body from the [408] changelog entry — save prepends the message as the entry body, so the hand-written copy underneath it was orphaned.
 
 The trap: `save` treats its message as the changelog body. Pre-writing a body and then passing a multi-line message produces two copies of the same text, one with a header and one without — the same class of duplication that gave [389] two entries.
