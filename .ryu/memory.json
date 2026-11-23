@@ -403,8 +403,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-21T19:54:48+00:00",
-      "ts_accessed": "2026-11-23T03:54:04+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-23T18:06:07+00:00",
+      "access_count": 3
     },
     "ryu-v390-projects-bugfix-rootcauses": {
       "key": "ryu-v390-projects-bugfix-rootcauses",
@@ -425,8 +425,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T01:50:49+00:00",
-      "ts_accessed": "2026-11-22T01:50:49+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-23T18:06:07+00:00",
+      "access_count": 1
     },
     "ryu-projects-sidebar-v390": {
       "key": "ryu-projects-sidebar-v390",
@@ -447,8 +447,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T02:02:31+00:00",
-      "ts_accessed": "2026-11-23T03:54:04+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-23T18:06:07+00:00",
+      "access_count": 2
     },
     "ryu-stash-tui-zeroed-corruption": {
       "key": "ryu-stash-tui-zeroed-corruption",
@@ -700,8 +700,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T07:20:54+00:00",
-      "ts_accessed": "2026-11-23T07:20:54+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-23T18:06:07+00:00",
+      "access_count": 1
     },
     "ryu-meta-orchestrator-v413": {
       "key": "ryu-meta-orchestrator-v413",
@@ -722,7 +722,28 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T10:58:31+00:00",
-      "ts_accessed": "2026-11-23T10:58:31+00:00",
+      "ts_accessed": "2026-11-23T18:06:07+00:00",
+      "access_count": 1
+    },
+    "ryu-many-projects-one-terminal-v416": {
+      "key": "ryu-many-projects-one-terminal-v416",
+      "summary": "v416: one ryu process holds many project folders (local projects, switch, give_task); ../orchestration deleted. Read before touching ProjectPanel, core.local_p\u2026",
+      "data": "Shipped v416 (follows v415). One ryu PROCESS now holds many project folders; the sibling package ~/Mosaic/orchestration was deleted.\n\nWHAT THE USER ASKED FOR\n\"get rid of ../orchestration and roll it into ryu \u2014 we want the orchestrator pane, orchestrate projects (send prompts, give tasks), open projects, switch projects in the same ryu terminal. we don't want multiple ryu instances to manage multiple project folders.\"\n\nWHAT WAS ALREADY DONE BEFORE THIS CHANGE (do not redo)\n- v415 had already absorbed the package's genuinely useful halves NATIVELY: ryu_ai/workflow.py (Step/Plan/run_plan/record_dispatches/render_overview), ryu_ai/fleet.py (FleetLedger), plus /orchestrate, the `orchestrate` tool, OrchestrationView center pane. v389 gave ryu_ai/projects.py + ipc.py.\n- So the ONLY things unique to ../orchestration were launch.py (spawn a tmux session per project) and cli.py \u2014 both exist solely to run ONE TERMINAL PER PROJECT, i.e. exactly what the user wanted gone. Nothing in ryu imported it, it was not installed, not on PATH.\n- Verified format compatibility before deleting: its workflow.example.yaml parses in ryu's native engine to the same order with same dispatch/command split.\n\nTHE ACTUAL GAP (what v416 fixed)\nPer-session project roots existed since v411 but were invisible: ProjectPanel only listed SOCKET SIBLINGS, so a project open in-process had no row.\n\nryu_ai/core.py (new)\n- local_projects(): one row per DISTINCT root; sessions sharing a root collapse (switching is a project act, not a session act). Active session owns the row identity.\n- open_project(target): reuses an existing session for that root; creates one otherwise. CRITICAL: builds the new session's ContextManager against `self._workspaces.open(root)` \u2014 a session that is never switched never runs `_on_session_switched`, so it must be BORN with the target's config/backend or it runs the boot project's bundle forever.\n- resolve_project_path(target): path \u2192 open-here names \u2192 known_projects index; exact name then unique prefix; AMBIGUOUS = None (refuse, never guess \u2014 same rule as /projects dispatch).\n- switch_project(target): \"go there\", opens on demand, no-op if already on it.\n- give_task(target,title,desc): writes <project>/.ryu/tasks via TaskManager.get_next_task_id + write_task_file. Validates TITLE BEFORE resolving the project \u2014 a blank title must not be reported as \"no such project\" (different places to look).\n\nSLASH SURFACE (commands.py + core._cmd_projects)\n/projects local|open|go|task, aliases here / switch,use / give. ALL declared as Sub entries \u2014 a handler branch with no Sub is UNREACHABLE (that exact bug shipped /projects drop dead in v413). Test: test_new_subcommands_are_declared_and_routable.\n\nPANE (tui.py ProjectPanel)\nOne roster, three kinds, glyph decides behaviour:\n  \u25b8 / \u00b7  local (open here)      \u2192 enter SWITCHES the terminal (conversation view)\n  \u25cf      live socket sibling     \u2192 enter opens ProjectView (transcript + dispatch)\n  \u25cb      known, not running       \u2192 enter opens it in-process\nLocal row WINS over a same-path sibling. alt+o = OpenProjectScreen (prefills PARENT of current root, since \"open another project\" usually means a sibling). alt+t = GiveTaskScreen (task into selected project, no switch). Both are ModalScreens in the ConfirmScreen visual language.\n\nTHREE BUGS THE TESTS FORCED OUT (all real, not test artifacts)\n1. Row click races a discovery tick: a stale `remote` row used to fall into the open-locally branch. Now a stale remote says \"that terminal is no longer running\" and returns to conversation. Test: test_vanished_remote_row_is_not_opened_locally.\n2. give_task resolved the project before validating the title (misleading error).\n3. _go_to_project duplicated the post-switch UI refresh. Factored into `_after_session_swap()` shared with `_switch_session` \u2014 one implementation, no second place to forget a surface.\n\nOLD TEST HAD TO CHANGE CONTRACT\ntests/test_projects.py::test_selecting_opens_view asserted every row opens project-view. That was the PRE-v416 contract. Split into: local row switches (test must open a SECOND project first or the assertion passes vacuously), remote row opens view, stale remote does not open locally. tui_project fixture + monkeypatch on `tui.discover` is needed to keep a synthetic peer discoverable between ticks.\n\nTESTING TRAPS HIT\n- Synthetic ProjectInstance is not discoverable; the next discovery tick replaces _project_instances and bounces the view. Stub `tui.discover`.\n- A `_test_*` helper needs a `def test_*` wrapper or it is never collected (known trap in this repo; I hit it again with the monkeypatch arg \u2014 the wrapper must forward monkeypatch).\n- Running TWO pytest processes at once against this repo caused a spurious failure in test_tui_process_message.py::test_tool_error_does_not_wedge_input and left a stale .ryu/memory.json.lock. It passes in isolation and in pairs. DO NOT run suites concurrently here; .ryu state is shared.\n\nRETIREMENT\ngit bundle verify'd -> /home/rome/Mosaic/orchestration-final.bundle (14 commits, \"records a complete history\"), then rm -rf. The sibling repo had NO REMOTE, so this bundle is the only copy of its history.\n\nFILES: ryu_ai/core.py, ryu_ai/commands.py, tui.py, tests/test_project_switching.py (new, 20 tests), tests/test_projects.py (35), README.md, CHANGELOG.md.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "projects",
+        "tui",
+        "orchestration",
+        "v416",
+        "architecture",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T18:37:50+00:00",
+      "ts_accessed": "2026-11-23T18:37:50+00:00",
       "access_count": 0
     }
   }

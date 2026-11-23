@@ -1,4 +1,64 @@
 # Changelog
+One ryu terminal now holds many projects. Until this change "another project"
+meant "another process": the projects pane listed socket siblings, and a project
+open in this process was invisible, so the only way to manage several folders
+was to spawn several terminals. Per-session project roots (v411) had already made
+that unnecessary at the data layer — a session owns its root, and switching it
+rebinds config, backend, tasks, sandbox roots and `.ryu` — but nothing surfaced
+the capability, so it went unused.
+
+**Core (`ryu_ai/core.py`).** `local_projects()` lists every project open in this
+process, one row per distinct root (sessions sharing a folder collapse — switching
+is a project act, not a session act). `open_project(target)` reuses an existing
+session for that root rather than duplicating it, and builds a *new* session
+against the target's bundle: an unswitched session never passes through
+`_on_session_switched`, so it would otherwise run on the boot project's config
+for as long as it sat in the background. `switch_project(target)` is the one verb
+for "go there", opening on demand. `resolve_project_path` accepts a path, an
+exact name, or a unique prefix, searching what is open here first and ryu's
+known-projects index second — and refuses ambiguous names rather than guessing,
+the rule `dispatch` already follows. `give_task` writes a task into another
+project's store without switching to it, which works for a project that is
+closed, offline, or simply not the one you are on.
+
+**Slash surface.** `/projects local`, `open`, `go` and `task` (aliases `here`,
+`switch`/`use`, `give`). Every branch is declared as a `Sub` — a handler branch
+without a declaration is unreachable through the resolver, which is how
+`/projects drop` shipped dead in v413.
+
+**Pane.** `ProjectPanel` is now one roster of three kinds of row, distinguished
+by glyph: `▸`/`·` open here (enter *switches* the terminal), `●` a sibling
+terminal that answered its socket (enter reads the transcript and dispatches),
+`○` known but not running (enter opens it here instead of asking for a process).
+Local rows win over a same-path sibling, because switching is what the user is
+reaching for. `alt+o` opens a folder, `alt+t` writes a task into the selected
+project without switching.
+
+Two behaviours the tests forced out. Selecting a row kicks a discovery pass, so a
+click can land on a row whose peer has since exited: a stale *remote* row now
+reports "that terminal is no longer running" instead of falling into the
+open-locally branch, which would have opened a path that may not exist. And
+`give_task` validates its title before resolving the project, so a blank title is
+reported as a blank title rather than as "no such project" — the two send the
+user looking in completely different places.
+
+**The sibling package is retired.** `~/Mosaic/orchestration` (v0.3.0) was a
+standalone console that spoke ryu's socket protocol from outside. Its genuinely
+useful parts had already been absorbed natively in v415 (`ryu_ai/workflow.py`,
+`ryu_ai/fleet.py`) and v389 (`ryu_ai/projects.py`), and what remained —
+`launch.py`, which spawned a tmux session per project, and a CLI wrapper — existed
+only to run one terminal per project, which is the thing this change removes. No
+module in this tree imported it and it was never a dependency, so nothing was
+left pointing at it.
+
+Verified: `tests/test_project_switching.py` (20 tests) covers open/reuse/switch
+moving the *bundle* not just the root, ambiguity refusal, task isolation between
+projects (writing to the named project and leaving the boot one untouched), and
+that every new subcommand is declared and routable. `tests/test_projects.py`
+grew to 35: the old "selecting a row opens the view" test asserted the previous
+contract where every row was a sibling, and is now split into local-switches,
+remote-opens-view, and stale-remote-does-not-open-locally.
+
 - **[415]** (2026-11-23 14:05) Orchestration in core: workflows, `/orchestrate`, a `orchestrate` tool, and a center-pane view
 
 Orchestration existed only as a sibling package (`~/Mosaic/orchestration`)

@@ -109,12 +109,19 @@ global
   alt+r       minimise / restore right column (alias f9)
               (collapsing the last pane minimises it automatically;
                click a vertical rail label to pop that pane back out)
-  alt+p       projects pane — every ryu terminal, one per project
+  alt+p       projects pane — every project you can reach
+  alt+o       open another project folder in THIS terminal
+  alt+t       give the selected project a task (no switch, no new process)
 
 projects
-  select a project to read its live status and transcript in the main pane;
-  the prompt box there dispatches that prompt to THAT terminal, which runs
-  it as its own turn. Offline projects stay listed until their pid dies.
+  one terminal holds many project folders. alt+o opens another; selection:
+    ▸ / ·  open here — enter SWITCHES this terminal to it (conversation,
+           config, tasks and .ryu all move with the switch)
+    ●      a sibling ryu terminal — enter reads its transcript and dispatches
+    ○      known but not running — enter opens it here, no new process
+  alt+t writes a task into the selected project without switching to it.
+  The prompt box in the transcript view dispatches THAT terminal, which runs
+  it as its own turn under its own permission gate.
 
 editor
   ctrl+s      save             ctrl+w    close tab (prompts if unsaved)
@@ -790,6 +797,121 @@ class ConfirmScreen(ModalScreen):
 
     def action_cancel(self) -> None:
         self.dismiss("cancel")
+
+
+class OpenProjectScreen(ModalScreen):
+    """Ask for a project directory to open in this terminal.
+
+    Prefilled with the active project's *parent* rather than the project itself:
+    "open another project" almost always means a sibling folder, and typing a
+    path from scratch when the answer is one directory up is the common case.
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", priority=True),
+    ]
+
+    def __init__(self, start: str = "", **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._start = start
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="open-project-box"):
+            yield Static("Open a project in this terminal", id="open-project-title", markup=False)
+            yield Static(
+                "A directory path, or a name ryu already knows. "
+                "Switching later needs no new process.",
+                id="open-project-hint",
+                markup=False,
+            )
+            yield Input(placeholder="/path/to/project", id="open-project-input")
+            with Horizontal(id="open-project-btns"):
+                yield Button("Open", id="open-project-ok")
+                yield Button("Cancel", id="open-project-cancel")
+
+    def on_mount(self) -> None:
+        field = self.query_one("#open-project-input", Input)
+        try:
+            parent = str(Path(self._start).expanduser().resolve().parent) if self._start else ""
+        except (OSError, ValueError):
+            parent = ""
+        field.value = parent
+        field.focus()
+        # Put the cursor at the end so typing continues the prefilled path.
+        try:
+            field.cursor_position = len(field.value)
+        except Exception:
+            pass
+
+    @on(Input.Submitted, "#open-project-input")
+    def _submitted(self, event: Input.Submitted) -> None:
+        self._finish()
+
+    @on(Button.Pressed, "#open-project-ok")
+    def _ok(self, event: Button.Pressed) -> None:
+        self._finish()
+
+    @on(Button.Pressed, "#open-project-cancel")
+    def _cancel(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def _finish(self) -> None:
+        value = (self.query_one("#open-project-input", Input).value or "").strip()
+        if not value:
+            return
+        self.dismiss(value)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class GiveTaskScreen(ModalScreen):
+    """Ask for a task title to write into another project's task store."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", priority=True),
+    ]
+
+    def __init__(self, project_path: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._path = project_path
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="give-task-box"):
+            yield Static(
+                f"Give a task to {Path(self._path).name or self._path}",
+                id="give-task-title",
+                markup=False,
+            )
+            yield Static(self._path, id="give-task-hint", markup=False)
+            yield Input(placeholder="what should it do?", id="give-task-input")
+            with Horizontal(id="give-task-btns"):
+                yield Button("Add task", id="give-task-ok")
+                yield Button("Cancel", id="give-task-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#give-task-input", Input).focus()
+
+    @on(Input.Submitted, "#give-task-input")
+    def _submitted(self, event: Input.Submitted) -> None:
+        self._finish()
+
+    @on(Button.Pressed, "#give-task-ok")
+    def _ok(self, event: Button.Pressed) -> None:
+        self._finish()
+
+    @on(Button.Pressed, "#give-task-cancel")
+    def _cancel(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def _finish(self) -> None:
+        value = (self.query_one("#give-task-input", Input).value or "").strip()
+        if not value:
+            return
+        self.dismiss((self._path, value))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class EditorTab(Static):
@@ -1902,22 +2024,30 @@ class AgentPanel(Vertical):
 
 
 class ProjectPanel(Vertical):
-    """Every ryu terminal on this machine, one row per project.
+    """Every project this terminal can reach, in one roster.
 
-    You run one terminal per project; this pane is the roster of them.  A live
-    row is a terminal that answered on its control socket, so `●` means "there
-    is a process I can actually talk to", not "a directory exists".  Offline
-    rows are remembered projects whose terminal has exited — they stay visible
-    until their pid dies so the list does not flicker as instances restart.
+    Three kinds of row, and the glyph says which:
 
-    Selecting a row opens :class:`ProjectView` in the center, which is where
-    the transcript is read and prompts are dispatched.
+    ``▸`` / ``·``
+        Open in *this* process, active or not. Enter switches the whole
+        terminal to it — its conversation, config, task store and ``.ryu``.
+    ``●``
+        A sibling ryu terminal that answered on its control socket. Enter
+        reads its transcript and dispatches prompts to it.
+    ``○``
+        A project ryu has seen whose terminal has exited. Enter opens it here
+        rather than asking for another process.
+
+    The point is that "many projects" no longer implies "many terminals": the
+    first group is what makes one ryu enough, and the other two keep projects
+    you started separately (or on another machine) in the same list.
     """
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._signature: tuple | None = None
         self._last: list = []
+        self._last_local: list = []
 
     def compose(self) -> ComposeResult:
         yield PaneHeader("projects", "projects-panel", glyph="⬢", classes="pane-header")
@@ -1925,29 +2055,40 @@ class ProjectPanel(Vertical):
 
     def on_resize(self, event) -> None:  # type: ignore[override]
         self._signature = None
-        self.refresh_projects(self._last)
+        self.refresh_projects(self._last, self._last_local)
 
     def relayout_content(self) -> None:
         self._signature = None
-        self.refresh_projects(self._last)
+        self.refresh_projects(self._last, self._last_local)
 
-    def refresh_projects(self, instances: list | None = None) -> None:
-        """Rebuild rows from *instances* (a list of ProjectInstance)."""
+    def refresh_projects(self, instances: list | None = None, local: list | None = None) -> None:
+        """Rebuild rows from local (in-process) projects and remote instances."""
         if instances is not None:
             self._last = instances
+        if local is not None:
+            self._last_local = local
         instances = self._last
+        local = self._last_local
+
+        # A project open here has no socket of its own, but a duplicate terminal
+        # for the same folder can exist; the local row wins, because switching
+        # to it is what the user is actually reaching for.
+        local_paths = {e["path"] for e in local}
+        remote = [i for i in instances if i.path not in local_paths]
+
         avail = _pane_content_width(self)
         sig = (
             avail,
-            tuple((i.path, i.alive, i.busy, i.model, i.name) for i in instances),
+            tuple((e["path"], e["active"], e["name"]) for e in local),
+            tuple((i.path, i.alive, i.busy, i.model, i.name) for i in remote),
         )
         if sig == self._signature:
             return
         self._signature = sig
         try:
-            live = sum(1 for i in instances if i.alive)
-            busy = sum(1 for i in instances if i.busy)
-            badge = f"{busy}▸" if busy else (str(live) if instances else "")
+            live = sum(1 for i in remote if i.alive)
+            busy = sum(1 for i in remote if i.busy)
+            badge = f"{busy}▸" if busy else str(len(local) + live)
             self.query_one(PaneHeader).set_badge(badge)
         except Exception:
             pass
@@ -1955,7 +2096,22 @@ class ProjectPanel(Vertical):
         lv = self.query_one("#project-list", ListView)
         prev_index = lv.index
         lv.clear()
-        for inst in instances:
+
+        for entry in local:
+            mark = "▸" if entry["active"] else "·"
+            suffix = "  active" if entry["active"] else ""
+            prefix = f"{mark} "
+            name = _ellipsize(entry["name"], max(4, avail - len(prefix) - len(suffix)))
+            item = ListItem(
+                Label(f"{prefix}{name}{suffix}", markup=False),
+                classes="row-local row-active" if entry["active"] else "row-local",
+            )
+            item.project_path = entry["path"]
+            item.project_kind = "local"
+            item.project_session = entry["session"]
+            lv.append(item)
+
+        for inst in remote:
             dot = "●" if inst.alive else "○"
             suffix = ""
             if inst.alive:
@@ -1966,10 +2122,15 @@ class ProjectPanel(Vertical):
             name = _ellipsize(inst.name, max(4, avail - len(prefix) - len(suffix)))
             item = ListItem(Label(f"{prefix}{name}{suffix}", markup=False), classes="row-live" if inst.alive else "row-idle")
             item.project_path = inst.path
+            item.project_kind = "remote" if inst.alive else "offline"
+            item.project_session = None
             lv.append(item)
-        if not instances:
-            empty = ListItem(Label("no other projects yet", markup=False), classes="row-empty")
+
+        if not local and not remote:
+            empty = ListItem(Label("no projects yet — alt+o opens one", markup=False), classes="row-empty")
             empty.project_path = None
+            empty.project_kind = None
+            empty.project_session = None
             empty.disabled = True
             lv.append(empty)
         if prev_index is not None and 0 <= prev_index < len(lv):
@@ -3732,6 +3893,63 @@ class RyuTUI(App):
         color: #c8c8d4;
     }
 
+    /* Open-a-project and give-a-task share one shape: a prompt, a field, and
+       two buttons. Kept in the same visual language as the confirm modal so a
+       modal always looks like a modal in this app. */
+    #open-project-box, #give-task-box {
+        width: 66;
+        height: auto;
+        border: solid #00ff88;
+        background: #0e0e18;
+        padding: 1 2;
+    }
+
+    #open-project-title, #give-task-title {
+        width: 100%;
+        height: 1;
+        color: #00ff88;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #open-project-hint, #give-task-hint {
+        width: 100%;
+        height: auto;
+        color: #888899;
+        margin-bottom: 1;
+    }
+
+    #open-project-input, #give-task-input {
+        width: 100%;
+        background: #16162a;
+        color: #c8c8d4;
+        border: solid #333355;
+    }
+
+    #open-project-input:focus, #give-task-input:focus {
+        border: solid #00ff88;
+    }
+
+    #open-project-btns, #give-task-btns {
+        height: 3;
+        align-horizontal: right;
+        margin-top: 1;
+    }
+
+    #open-project-btns Button, #give-task-btns Button {
+        min-width: 12;
+        margin-left: 1;
+        background: #1a1a2e;
+        color: #888899;
+        border: solid #333355;
+    }
+
+    #open-project-btns Button:focus, #give-task-btns Button:focus {
+        background: #1a3328;
+        color: #00ff88;
+        border: solid #00ff88;
+    }
+
     AgentTranscript {
         height: 1fr;
         border: solid #336655;
@@ -3954,6 +4172,11 @@ class RyuTUI(App):
 
     #project-list > ListItem.row-live { color: #66ccaa; }
     #project-list > ListItem.row-idle { color: #44506a; }
+    #project-list > ListItem.row-local { color: #88aaff; }
+    #project-list > ListItem.row-local.row-active {
+        color: #00ff88;
+        text-style: bold;
+    }
     #project-list > ListItem.row-empty {
         color: #44506a;
         text-style: italic;
@@ -5037,6 +5260,8 @@ class RyuTUI(App):
 
     _PANEL_PAGE_ACTIONS: dict[str, str] = {
         "alt+p": "toggle_projects",
+        "alt+o": "open_project",
+        "alt+t": "give_task",
         "alt+h": "narrow_right",
         "alt+l": "widen_right",
         "f5": "narrow_right",
@@ -5058,6 +5283,8 @@ class RyuTUI(App):
 
     _ALT_CHAR_ACTIONS: dict[str, str] = {
         "p": "toggle_projects",
+        "o": "open_project",
+        "t": "give_task",
         "h": "narrow_right",
         "l": "widen_right",
         "j": "page_editor_prev",
@@ -5572,6 +5799,16 @@ SummaryCard {{
         if not self.ryu.sessions.switch(session_id):
             self.notify(f"No such session '{session_id}'", timeout=2.0)
             return
+        self._after_session_swap()
+
+    def _after_session_swap(self) -> None:
+        """Bring the whole UI in line with the newly active session.
+
+        One implementation for both ways the active session changes (picking a
+        session, and switching project): every surface that reads the session's
+        project has to be re-pointed, and a second copy of this sequence is a
+        second place to forget one.
+        """
         self._show_view("conversation")
         self._rebuild_conversation()
         sess = self.ryu.sessions.active
@@ -6122,13 +6359,29 @@ SummaryCard {{
             # The guard must always release, even if the app thread went away.
             self._discovering = False
 
+    def _local_projects(self) -> list:
+        """Projects open in this process, defensively.
+
+        ``local_projects`` reads the session table, which is cheap and local —
+        no socket, no subprocess — so it is safe to call on the UI thread on
+        every tick, unlike :func:`discover`.
+        """
+        if self.ryu is None:
+            return []
+        try:
+            return self.ryu.local_projects()
+        except Exception:
+            return []
+
     def _apply_projects(self, instances: list, transcript: str = "") -> None:
         # ``_discovering`` is deliberately NOT cleared here: this runs on the app
         # thread while the worker is still unwinding, and clearing it here would
         # let the worker's ``finally`` release a *newer* pass's guard.
         self._project_instances = instances
         try:
-            self.query_one("#projects-panel", ProjectPanel).refresh_projects(instances)
+            self.query_one("#projects-panel", ProjectPanel).refresh_projects(
+                instances, self._local_projects()
+            )
         except Exception:
             pass
         path = self._project_path
@@ -6146,13 +6399,34 @@ SummaryCard {{
 
     @on(ListView.Selected, "#project-list")
     def _on_project_selected(self, event: ListView.Selected) -> None:
+        """One roster, three behaviours — decided by what the row *is*.
+
+        A local row switches this terminal to the project. Anything else keeps
+        the dispatch view, because those are other processes and the only way to
+        act on them is a hand-off.
+        """
         path = getattr(event.item, "project_path", None)
+        kind = getattr(event.item, "project_kind", None)
         if not path:
             self._show_view("conversation")
             return
+        if kind == "local":
+            self._go_to_project(path)
+            return
         inst = next((i for i in self._project_instances if i.path == path), None)
         if inst is None:
-            self.notify("That project is no longer listed.", timeout=2.0)
+            if kind == "remote":
+                # The row came from an earlier discovery pass and the peer has
+                # since exited. Saying "no project matching" would be wrong —
+                # the project is known, it is the *terminal* that is gone.
+                self.notify("That terminal is no longer running.", timeout=2.5)
+                self._project_path = None
+                self._show_view("conversation")
+                self._refresh_projects()
+                return
+            # Offline (known, not running): opening it here is always more
+            # useful than refusing, since this terminal can host it.
+            self._go_to_project(path)
             return
         self._project_path = path
         try:
@@ -6160,6 +6434,81 @@ SummaryCard {{
         except Exception:
             pass
         self._show_view("project-view")
+        self._refresh_projects()
+
+    def _go_to_project(self, path: str) -> None:
+        """Switch this terminal to *path*, or explain why it cannot.
+
+        Guarded on ``_processing`` for the same reason session switching is: the
+        in-flight turn's worker is bound to the *old* session's context manager
+        and messages list, so swapping them mid-turn would deliver the reply
+        into the wrong conversation.
+        """
+        if self.ryu is None:
+            return
+        if self._processing:
+            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
+            return
+        ok, detail = self.ryu.switch_project(path)
+        if not ok:
+            self.notify(detail, severity="error", timeout=4.0)
+            return
+        self._project_path = None
+        # A project switch *is* a session switch (each project gets its own
+        # session), so the swap is the same one picking a session does.
+        self._after_session_swap()
+        self.notify(detail, timeout=2.5)
+        self._refresh_projects()
+
+    def action_open_project(self) -> None:
+        """alt+o — open another project folder in this terminal."""
+        if self.ryu is None:
+            return
+        self.push_screen(
+            OpenProjectScreen(str(self._project_root())),
+            self._opened_project,
+        )
+
+    def _opened_project(self, target: str | None) -> None:
+        if not target or self.ryu is None:
+            return
+        ok, detail = self.ryu.open_project(target)
+        if not ok:
+            self.notify(detail, severity="error", timeout=4.0)
+            return
+        self.notify(detail, timeout=2.5)
+        self._refresh_projects()
+        # An opened project is also *reachable* now, so go there: "open" means
+        # the user wants to work on it, and a row they then have to hunt for
+        # would be a worse answer than the switch itself.
+        self._go_to_project(target)
+
+    def action_give_task(self) -> None:
+        """alt+t — write a task into the selected project without leaving here."""
+        if self.ryu is None:
+            return
+        try:
+            lv = self.query_one("#project-list", ListView)
+            item = lv.highlighted_child
+        except Exception:
+            item = None
+        path = getattr(item, "project_path", None) if item is not None else None
+        if not path:
+            self.notify("Select a project first.", timeout=2.5)
+            return
+        self.push_screen(GiveTaskScreen(path), self._task_given)
+
+    def _task_given(self, result: tuple[str, str] | None) -> None:
+        if not result or self.ryu is None:
+            return
+        path, title = result
+        if not title.strip():
+            return
+        ok, detail = self.ryu.give_task(path, title)
+        if ok:
+            self.notify(detail, timeout=3.0)
+        else:
+            self.notify(detail, severity="error", timeout=4.0)
         self._refresh_projects()
 
     @on(Input.Submitted, "#project-prompt")

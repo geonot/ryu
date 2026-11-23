@@ -537,7 +537,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+media`     |  1 | `image_generate` — paid outbound requests, saved to disk |
 | `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
-| `+projects`  |  1 | Sibling ryu terminals: list the fleet, read one, dispatch work |
+| `+projects`  |  1 | Projects reachable from here: open, switch, read, dispatch, hand out tasks |
 | `+workflows` |  1 | `orchestrate` — dependency-ordered workflows across commands and peers |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
 
@@ -712,12 +712,43 @@ Four entry points:
 - `agent_run_template` — instantiate + dispatch in one tool call; the agent
   persists afterwards for follow-ups via `agent_send`
 
+## Many projects, one terminal
+
+A project is a folder plus a bundle: its own `.ryu` (config, tasks, memory,
+workflows, trace), its own backend and model, and its own conversation. One ryu
+terminal can hold several at once, so managing ten project folders does not mean
+ten terminals.
+
+```
+/projects local                   # what is open here, and which is active
+/projects open ~/src/api          # open a folder here; stay where you are
+/projects go api                  # switch this terminal to it
+/projects task api add retries    # queue a task for it without switching
+```
+
+Switching moves the whole bundle — conversation, config, model, task store,
+sandbox roots and the `{{ cwd }}` substitution all follow. Sessions that share a
+folder collapse into one row: switching is a project act, not a session act.
+
+In the TUI, **alt+p** opens the projects pane, which is one roster of everything
+reachable:
+
+| Glyph | What it is | Enter |
+| --- | --- | --- |
+| `▸` / `·` | Open in this process, active or not | Switch this terminal to it |
+| `●` | A sibling ryu terminal that answered on its control socket | Read its transcript; the prompt box dispatches to it |
+| `○` | A project ryu knows whose terminal has exited | Open it here — no new process |
+
+**alt+o** opens another project folder; **alt+t** writes a task into the selected
+project without switching to it. A sibling terminal is still fully addressable,
+and is still the right answer when you want work happening concurrently or on
+another machine — see `dispatch` and `forward` below.
+
 ## Orchestration: workflows across projects
 
-One ryu terminal per project means work that spans projects needs a way to say
-"do this, then that, and only if the first actually landed". That is what a
-workflow is: a dependency graph whose steps are **either** a local command **or**
-a prompt handed to another terminal.
+Work that spans projects needs a way to say "do this, then that, and only if the
+first actually landed". That is what a workflow is: a dependency graph whose steps
+are **either** a local command **or** a prompt handed to another project.
 
 ```yaml
 # .ryu/workflows/release.yaml

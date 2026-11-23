@@ -1,0 +1,229 @@
+"""Many projects, one ryu process.
+
+The premise this file pins down: a project is a *bundle* (config, backend,
+``.ryu``, task store), and a session is a bundle plus a conversation. So "work
+on another folder" is a session switch, not a second process — and that means
+opening, switching and handing out work must all move the bundle, not just a
+``cwd``.
+
+The failure modes worth locking down are the quiet ones:
+
+* ``open_project`` returning the existing session but rebuilding its context
+  against the *wrong* project;
+* ``switch_project`` moving ``project_root`` while ``data_root`` stays behind, so
+  the terminal reads one project's tasks and writes another's memory;
+* ``give_task`` writing into the project the terminal is on rather than the one
+  named, which looks like success and silently loses the work.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ryu_ai import projects
+from ryu_ai.core import Ryu
+
+
+@pytest.fixture()
+def ryu(tmp_path, monkeypatch):
+    """A real Ryu in a hermetic home, booted in ``boot/`` with siblings ready."""
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        "backend: openrouter\nmodel: test-model\nopenrouter_api_key: test-key\n"
+        "project_name: boot\n"
+    )
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    for name in ("alpha", "beta"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(boot)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(projects, "_root", lambda: home / ".ryu")
+    return Ryu(allow_user_input=False)
+
+
+def test_boot_project_is_the_only_local_project(ryu):
+    local = ryu.local_projects()
+    assert len(local) == 1
+    assert local[0]["active"] is True
+    assert local[0]["path"] == str(ryu.project_root)
+
+
+def test_open_project_adds_a_session_without_switching(ryu, tmp_path):
+    alpha = tmp_path / "alpha"
+    ok, detail = ryu.open_project(str(alpha))
+    assert ok, detail
+    assert ryu.project_root != alpha.resolve(), "opening must not switch"
+    assert {e["name"] for e in ryu.local_projects()} == {"boot", "alpha"}
+    assert next(e for e in ryu.local_projects() if e["active"])["name"] == "boot"
+
+
+def test_open_project_reuses_an_existing_session(ryu, tmp_path):
+    alpha = tmp_path / "alpha"
+    ryu.open_project(str(alpha))
+    before = len(ryu.sessions)
+    ok, detail = ryu.open_project(str(alpha))
+    assert ok
+    assert "already open" in detail
+    assert len(ryu.sessions) == before, "re-opening must not duplicate the session"
+
+
+def test_open_project_rejects_a_non_directory(ryu, tmp_path):
+    ok, detail = ryu.open_project(str(tmp_path / "nope"))
+    assert not ok
+    assert "not a directory" in detail
+
+
+def test_opened_session_carries_the_targets_bundle(ryu, tmp_path):
+    """An unswitched session is never run through ``_on_session_switched``.
+
+    It therefore has to be *built* against the target's config/backend, or it
+    would run on the boot project's bundle for as long as it sat in the
+    background — reading one project's config while working in another.
+    """
+    alpha = tmp_path / "alpha"
+    ryu.open_project(str(alpha))
+    sess = next(s for s in ryu.sessions.ordered() if s.project_root == str(alpha.resolve()))
+    assert Path(sess.context_mgr.config.data_root) == alpha.resolve() / ".ryu"
+
+
+def test_switch_project_moves_root_and_bundle(ryu, tmp_path):
+    alpha = tmp_path / "alpha"
+    ok, detail = ryu.switch_project(str(alpha))
+    assert ok, detail
+    assert ryu.project_root == alpha.resolve()
+    # The bundle is the half that is easy to miss: tasks and memory live under
+    # data_root, so a switch that leaves it behind writes to the wrong project.
+    assert Path(ryu.config.data_root) == alpha.resolve() / ".ryu"
+    assert next(e for e in ryu.local_projects() if e["active"])["path"] == str(alpha.resolve())
+
+
+def test_switch_project_opens_it_when_needed(ryu, tmp_path):
+    beta = tmp_path / "beta"
+    assert not any(e["name"] == "beta" for e in ryu.local_projects())
+    ok, detail = ryu.switch_project(str(beta))
+    assert ok, detail
+    assert ryu.project_root == beta.resolve()
+
+
+def test_switch_by_name_resolves_a_sibling_path(ryu, tmp_path):
+    ryu.open_project(str(tmp_path / "alpha"))
+    ok, detail = ryu.switch_project("alpha")
+    assert ok, detail
+    assert ryu.project_root == (tmp_path / "alpha").resolve()
+
+
+def test_switch_by_name_resolves_a_known_project(ryu, tmp_path):
+    """A folder ryu has run in before is switchable without opening it first."""
+    projects.record_project(tmp_path / "beta", "beta")
+    ok, detail = ryu.switch_project("beta")
+    assert ok, detail
+    assert ryu.project_root == (tmp_path / "beta").resolve()
+
+
+def test_switch_to_unknown_project_fails_loudly(ryu):
+    ok, detail = ryu.switch_project("definitely-not-a-project")
+    assert not ok
+    assert "No project matching" in detail
+
+
+def test_switch_to_current_project_is_a_noop(ryu):
+    before = len(ryu.sessions)
+    ok, detail = ryu.switch_project(str(ryu.project_root))
+    assert ok
+    assert "Already on" in detail
+    assert len(ryu.sessions) == before
+
+
+def test_give_task_writes_into_the_named_project_only(ryu, tmp_path):
+    alpha = tmp_path / "alpha"
+    # A project is addressable by name once ryu knows it: either because a
+    # terminal has run there (which is what this records) or because it is open
+    # here. Guessing at unregistered sibling folders is exactly what the name
+    # resolver refuses to do.
+    projects.record_project(alpha, "alpha")
+    ok, detail = ryu.give_task("alpha", "add retries", "retry on 500")
+    assert ok, detail
+    task_files = sorted((alpha / ".ryu" / "tasks").glob("*.task"))
+    assert len(task_files) == 1
+    body = task_files[0].read_text()
+    assert "add retries" in body
+    assert "retry on 500" in body
+    # The boot project must be untouched: writing there would look identical in
+    # the reply while silently putting the work in the wrong folder.
+    assert not (ryu.project_root / ".ryu" / "tasks").exists()
+
+
+def test_give_task_rejects_an_unknown_project(ryu):
+    ok, detail = ryu.give_task("never-heard-of-it", "do something")
+    assert not ok
+    assert "No project matching" in detail
+
+
+def test_give_task_requires_a_title(ryu, tmp_path):
+    projects.record_project(tmp_path / "alpha", "alpha")
+    ok, detail = ryu.give_task("alpha", "   ")
+    assert not ok
+    assert "title" in detail.lower()
+    # A blank title must be reported as such, not as a project-resolution
+    # failure — the two send the user looking in completely different places.
+    assert "No project" not in detail
+
+
+def test_give_task_numbering_continues_per_project(ryu, tmp_path):
+    projects.record_project(tmp_path / "alpha", "alpha")
+    projects.record_project(tmp_path / "beta", "beta")
+    ryu.give_task("alpha", "first")
+    ryu.give_task("alpha", "second")
+    ok, detail = ryu.give_task("beta", "unrelated")
+    assert ok, detail
+    assert "Task 1" in detail, "task ids are per project, not global"
+
+
+# ── the slash surface ───────────────────────────────────────────────────
+
+
+def test_projects_local_lists_what_is_open(ryu, tmp_path):
+    ryu.open_project(str(tmp_path / "alpha"))
+    out = ryu._cmd_projects("local")
+    assert "Projects open here (2)" in out
+    assert "alpha" in out
+    assert "▸" in out, "the active project must be marked"
+
+
+def test_projects_go_switches(ryu, tmp_path):
+    out = ryu._cmd_projects(f"go {tmp_path / 'beta'}")
+    assert "Switched to beta" in out, out
+    assert ryu.project_root == (tmp_path / "beta").resolve()
+
+
+def test_projects_open_does_not_switch(ryu, tmp_path):
+    out = ryu._cmd_projects(f"open {tmp_path / 'alpha'}")
+    assert "Opened alpha" in out, out
+    assert ryu.project_root == Path.cwd().resolve()
+
+
+def test_projects_task_writes_the_task(ryu, tmp_path):
+    projects.record_project(tmp_path / "alpha", "alpha")
+    out = ryu._cmd_projects("task alpha fix the thing")
+    assert "Task 1 added to alpha" in out, out
+    assert (tmp_path / "alpha" / ".ryu" / "tasks" / "1.task").exists()
+
+
+def test_new_subcommands_are_declared_and_routable():
+    """A handler branch with no ``Sub`` entry is unreachable — a real bug here.
+
+    ``resolve_sub`` only recognises declared names; anything else falls through
+    to the default branch and silently prints the fleet instead of doing the
+    job. So every branch added to ``_cmd_projects`` must also be declared.
+    """
+    from ryu_ai import commands as cmdreg
+
+    cmd = cmdreg.get("projects")
+    for name in ("local", "open", "go", "task"):
+        assert any(s.name == name for s in cmd.subs), f"{name} is handled but not declared"
+        sub, _rest = cmdreg.resolve_sub(cmd, f"{name} arg")
+        assert sub == name, (name, sub)

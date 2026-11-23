@@ -1,0 +1,11 @@
+title: Retire the ../orchestration package
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-23T10:17:25'
+updated_at: '2026-11-23T10:17:25'
+result: ''
+description: Verify nothing unique is lost (planner/runner/fleet/dispatch already
+  native in ryu_ai/workflow.py, fleet.py, projects.py), record the decision, remove
+  the sibling checkout, and make sure no ryu code or docs point at it.

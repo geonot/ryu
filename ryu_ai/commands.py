@@ -351,13 +351,17 @@ COMMANDS: list[Command] = [
     Command(
         name="projects",
         group="agent",
-        summary="The fleet of sibling ryu terminals: observe, read, dispatch",
+        summary="Every project you can reach: open here, running elsewhere, or known",
         handler="_cmd_projects",
-        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt> | forward <name> <host> | queue <name> <prompt> | pending | deliver | history | mark [index]]",
+        usage="[list | local | open <path> | go <name> | task <name> <title> | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt> | forward <name> <host> | queue <name> <prompt> | pending | deliver | history | mark [index]]",
         aliases=("fleet",),
         frontier=True,
         subs=(
             Sub("list", "Every project terminal: live state, model, task progress", aliases=("ls", "")),
+            Sub("local", "Projects open in this process, and which one is active", aliases=("here",)),
+            Sub("open", "Open another project here, without leaving this terminal", "open <path|name>"),
+            Sub("go", "Switch this terminal to another project", "go <name|path>", ("switch", "use")),
+            Sub("task", "Add a task to another project without switching to it", "task <name> <title>", ("give",)),
             Sub("show", "Full status of one project", "show <name>"),
             Sub("transcript", "Recent turns of one project", "transcript <name> [n]"),
             Sub("dispatch", "Hand a prompt to one or more projects", "dispatch <name[,name]> <prompt>"),
@@ -370,11 +374,16 @@ COMMANDS: list[Command] = [
             Sub("drop", "Forget queued work for one project", "drop <name>", aliases=("unqueue",)),
         ),
         detail=(
-            "You run one ryu terminal per project; each is its own process with\n"
-            "its own context, session and permission gate. These commands are\n"
-            "the human half of the ``projects`` tool — the model gets the same\n"
-            "reach.\n\n"
-            "  /projects                          the fleet, one line each\n"
+            "A project is a folder you work in. One ryu terminal can hold\n"
+            "several at once: each gets a session with its own conversation,\n"
+            "config, task store and .ryu directory, and switching moves the\n"
+            "whole bundle. Sibling terminals started elsewhere are still\n"
+            "visible and addressable too — see ``dispatch`` and ``forward``.\n\n"
+            "  /projects local                    what is open here, and which is active\n"
+            "  /projects open ~/src/api           open a folder here, stay where you are\n"
+            "  /projects go api                   switch this terminal to it\n"
+            "  /projects task api add retries     queue a task for another project\n\n"
+            "  /projects                          the whole fleet, one line each\n"
             "  /projects show api                 full status of one\n"
             "  /projects transcript api 60        its last 60 messages\n"
             "  /projects dispatch api,web fix tests\n"

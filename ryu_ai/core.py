@@ -616,6 +616,170 @@ class Ryu:
             ContextManager(self.config, self.api), name=name, project_root=project_root
         )
 
+    # -- many projects, one process ---------------------------------------
+
+    def _session_root(self, sess: Any) -> Path:
+        """The directory *sess* works in, with ``None`` resolved to the boot root."""
+        root = getattr(sess, "project_root", None) or self.sessions.default_root
+        return Path(root).expanduser().resolve() if root else Path.cwd().resolve()
+
+    def local_projects(self) -> list[dict[str, Any]]:
+        """Every project open in *this* process, one entry per distinct root.
+
+        The in-process half of the fleet. Per-session project roots (v411) let
+        one ryu hold several projects at once, but nothing surfaced them: the
+        projects pane listed sibling *terminals*, so a second project open here
+        was invisible and the user kept spawning whole processes per folder.
+
+        Sessions sharing a root collapse into one row — switching is a project
+        act, not a session act; the active session's id is the one reported.
+        """
+        by_root: dict[str, dict[str, Any]] = {}
+        for sess in self.sessions.ordered():
+            root = str(self._session_root(sess))
+            entry = by_root.get(root)
+            if entry is None:
+                by_root[root] = {
+                    "path": root,
+                    "name": Path(root).name or root,
+                    "session": sess.id,
+                    "active": sess.id == self.sessions.active_id,
+                    "sessions": 1,
+                    "messages": len(sess.messages),
+                }
+                continue
+            entry["sessions"] += 1
+            # The active session owns the row's identity: switching to an
+            # already-active project must be a no-op, not a second session.
+            if sess.id == self.sessions.active_id:
+                entry["active"] = True
+                entry["session"] = sess.id
+                entry["messages"] = len(sess.messages)
+        return list(by_root.values())
+
+    def open_project(self, target: str) -> tuple[bool, str]:
+        """Open *target* here, reusing a session already rooted at it.
+
+        Opening is not switching: a session created but not switched stays
+        reachable through ``/session`` and its conversation keeps its own
+        scrollback. Callers that want the terminal to *be* that project use
+        :meth:`switch_project`.
+        """
+        ok, value = self._validate_project_root(target)
+        if not ok:
+            return False, value
+        root = Path(value)
+        for sess in self.sessions.ordered():
+            if self._session_root(sess) == root:
+                return True, f"{root.name or root} is already open (session {sess.id})."
+        # Build the session's context manager against the *target's* bundle, not
+        # the active one: an unswitched session is never run through
+        # _on_session_switched, so it would otherwise keep the wrong config and
+        # backend for as long as it stayed in the background.
+        try:
+            ctx = self._workspaces.open(root)
+        except Exception as exc:  # noqa: BLE001 - a bad project must not kill the process
+            return False, f"Could not open {root}: {exc}"
+        sess = self.sessions.create(
+            ContextManager(ctx.config, ctx.api),
+            name=root.name or str(root),
+            project_root=str(root),
+        )
+        return True, f"Opened {root.name or root} as session {sess.id}."
+
+    def resolve_project_path(self, target: str) -> str | None:
+        """Turn a project name, path or unique prefix into an absolute path.
+
+        Searches what is open here first, then ryu's known-projects index, so
+        switching works for a folder you have used before without re-typing its
+        path. A name matching two checkouts resolves to nothing rather than
+        guessing — the same rule ``/projects dispatch`` uses.
+        """
+        raw = (target or "").strip()
+        if not raw:
+            return None
+        try:
+            candidate = Path(raw).expanduser()
+            if candidate.is_dir():
+                return str(candidate.resolve())
+        except OSError:
+            pass
+
+        wanted = raw.lower()
+        local = self.local_projects()
+        for entry in local:
+            if entry["path"] == raw or entry["name"].lower() == wanted:
+                return str(entry["path"])
+        matches = [e for e in local if e["name"].lower().startswith(wanted)]
+        if len(matches) == 1:
+            return str(matches[0]["path"])
+
+        from . import projects as proj
+
+        try:
+            known = proj.known_projects()
+        except Exception:
+            known = []
+        for entry in known:
+            path = str(entry.get("path") or "")
+            if path and (path == raw or Path(path).name.lower() == wanted):
+                return path
+        loose = [str(e.get("path") or "") for e in known]
+        loose = [p for p in loose if p and Path(p).name.lower().startswith(wanted)]
+        return loose[0] if len(loose) == 1 else None
+
+    def switch_project(self, target: str) -> tuple[bool, str]:
+        """Make *target* the project this terminal is on, opening it if needed.
+
+        One verb for "go to this project": the alternative — open, then find
+        the session id, then switch — is three steps for the thing users do
+        most. The active session's bundle, task store and tool roots all move
+        with the switch (see :meth:`_on_session_switched`).
+        """
+        path = self.resolve_project_path(target)
+        if path is None:
+            return False, f"No project matching {target!r}. `/projects local` lists what is open."
+        current = self._session_root(self.sessions.active)
+        if str(current) == str(Path(path)):
+            return True, f"Already on {Path(path).name or path}."
+        opened, detail = self.open_project(path)
+        if not opened:
+            return False, detail
+        for sess in self.sessions.ordered():
+            if self._session_root(sess) == Path(path):
+                if not self.sessions.switch(sess.id):
+                    return False, f"Could not switch to session {sess.id}."
+                return True, f"Switched to {Path(path).name or path} (session {sess.id})."
+        return False, f"Opened {path} but could not find its session."
+
+    def give_task(self, target: str, title: str, description: str = "") -> tuple[bool, str]:
+        """Write a task into *target*'s task store without switching to it.
+
+        A task is a file under ``<project>/.ryu/tasks``, so this needs no live
+        turn in the peer and works for a project that is closed, offline, or on
+        the other side of a switch. That is what makes "hand this project a
+        piece of work" a single step instead of open-then-write.
+        """
+        # Validate the cheap, caller-supplied input first. Resolving the project
+        # is the expensive, ambiguous step, and a blank title should be reported
+        # as a blank title rather than as "no such project".
+        head = (title or "").strip()
+        if not head:
+            return False, "A task needs a title."
+        path = self.resolve_project_path(target)
+        if path is None:
+            return False, f"No project matching {target!r}."
+        try:
+            from .tasks import TaskManager
+
+            tm = TaskManager(Path(path))
+            task_id = tm.get_next_task_id()
+            tm.write_task_file(task_id, head, (description or "").strip())
+        except Exception as exc:  # noqa: BLE001 - report, never raise into a turn
+            return False, f"Could not write task: {exc}"
+        name = Path(path).name or path
+        return True, f"Task {task_id} added to {name}: {head}"
+
     @staticmethod
     def _validate_project_root(raw: str) -> tuple[bool, str]:
         """Check that *raw* names a directory a session could work in."""
@@ -2720,9 +2884,57 @@ class Ryu:
         cmd = cmdreg.get("projects")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
 
+        # ── projects open in THIS process ───────────────────────────────
+        # These four verbs are what make one terminal enough: a project can be
+        # opened, switched to, and handed work without spawning a peer process.
+        if sub in ("local", "here", "open"):
+            if sub == "open":
+                if not rest:
+                    return "Usage: /projects open <path|name>"
+                ok, detail = self.open_project(rest)
+                return detail if ok else f"Error: {detail}"
+            entries = self.local_projects()
+            if not entries:
+                return "No projects open in this process."
+            lines = [f"Projects open here ({len(entries)}):"]
+            for entry in entries:
+                mark = "▸" if entry["active"] else " "
+                extra = f"  [{entry['sessions']} session(s)]" if entry["sessions"] > 1 else ""
+                lines.append(f" {mark} {entry['name']}{extra}  session {entry['session']}  {entry['path']}")
+            lines.append("")
+            lines.append("Switch with `/projects go <name>`, or enter a row in the pane.")
+            return "\n".join(lines)
+
+        if sub in ("go", "switch", "use"):
+            if not rest:
+                return "Usage: /projects go <name|path>"
+            ok, detail = self.switch_project(rest)
+            return detail if ok else f"Error: {detail}"
+
+        if sub in ("task", "give"):
+            words = rest.split(None, 1)
+            if len(words) < 2:
+                return "Usage: /projects task <project> <title>"
+            ok, detail = self.give_task(words[0], words[1].strip())
+            return detail if ok else f"Error: {detail}"
+
         if sub == "show":
             if not rest:
                 return "Usage: /projects show <name>"
+            path = self.resolve_project_path(rest)
+            if path is not None and any(e["path"] == path for e in self.local_projects()):
+                sess = next(
+                    (s for s in self.sessions.ordered() if str(self._session_root(s)) == path), None
+                )
+                if sess is not None:
+                    return "\n".join(
+                        [
+                            f"Project: {Path(path).name}  (open here, session {sess.id})",
+                            f"  path:     {path}",
+                            f"  messages: {len(sess.messages)}",
+                            f"  active:   {'yes' if sess.id == self.sessions.active_id else 'no'}",
+                        ]
+                    )
             insts = [i for i in proj.discover() if i.path == rest or i.name.lower() == rest.lower()]
             if not insts:
                 return f"No project matching {rest!r}. `/projects` lists the fleet."

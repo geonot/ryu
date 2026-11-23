@@ -319,20 +319,93 @@ async def _test_projects_pane_is_present_and_live(tui_project):
         assert rows, "the running instance did not list itself"
 
 
-async def _test_selecting_a_project_opens_the_view(tui_project):
+async def _test_selecting_a_local_project_switches_the_terminal(tui_project):
+    """A local row is a project open *in this process*, so selecting it switches.
+
+    The row for the terminal's own project used to open the remote transcript
+    view because every row was a socket sibling. Now that this process can host
+    several projects, its own rows are a different kind: they switch.
+
+    A *second* project is opened first so the assertion cannot pass vacuously —
+    if the handler never ran, the active session would still be the boot one.
+    """
     app = tui.RyuTUI()
     async with app.run_test(size=(160, 45)) as pilot:
         await pilot.pause()
-        target = next(i for i in app._project_instances if i.alive)
+        second = tui_project.parent / "second"
+        second.mkdir()
+        ok, detail = app.ryu.open_project(str(second))
+        assert ok, detail
+        app._refresh_projects()
+        await pilot.pause()
+
         panel = app.query_one("#projects-panel", tui.ProjectPanel)
-        item = next(it for it in panel.query_one("#project-list").children if it.project_path == target.path)
-        panel.query_one("#project-list", tui.SafeListView).index = list(
-            panel.query_one("#project-list").children
-        ).index(item)
-        app.post_message(tui.ListView.Selected(panel.query_one("#project-list"), item, 0))
+        listview = panel.query_one("#project-list", tui.SafeListView)
+        item = next(
+            it
+            for it in listview.children
+            if getattr(it, "project_kind", None) == "local"
+            and getattr(it, "project_path", None) == str(second.resolve())
+        )
+        listview.index = list(listview.children).index(item)
+        app.post_message(tui.ListView.Selected(listview, item, 0))
+        await pilot.pause()
+
+        assert app.query_one("#center", tui.ContentSwitcher).current == "conversation"
+        assert app.ryu.sessions.active.project_root == str(second.resolve())
+        assert app.ryu.project_root == second.resolve()
+
+
+async def _test_selecting_a_remote_project_opens_the_view(tui_project, monkeypatch):
+    """A socket sibling keeps the dispatch view: it is another process.
+
+    ``discover`` is stubbed to return the peer: selecting a row kicks a fresh
+    discovery pass, and a synthetic instance with no real socket would be
+    reported gone on the next tick — which is correct behaviour (see the
+    vanished-row test) but not what this test is about.
+    """
+    from types import SimpleNamespace
+
+    from ryu_ai.projects import ProjectInstance
+
+    remote = ProjectInstance(
+        path=str(tui_project.parent / "elsewhere"),
+        name="elsewhere",
+        pid=12345,
+        socket="/tmp/nope.sock",
+        alive=True,
+        status={"model": "m"},
+    )
+    monkeypatch.setattr(tui, "discover", lambda *a, **k: [remote])
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        app._project_instances = [remote]
+        item = SimpleNamespace(project_path=remote.path, project_kind="remote")
+        app._on_project_selected(SimpleNamespace(item=item))
         await pilot.pause()
         assert app.query_one("#center", tui.ContentSwitcher).current == "project-view"
-        assert app.query_one("#project-view", tui.ProjectView).project_path == target.path
+        assert app.query_one("#project-view", tui.ProjectView).project_path == remote.path
+
+
+async def _test_clicking_a_vanished_remote_row_does_not_open_it_locally(tui_project):
+    """A stale ``remote`` row must not be treated as an offline project.
+
+    Discovery replaces the row set on a tick, so a click can land on a row whose
+    peer has since exited. Opening it locally would be wrong twice over: the
+    path may not exist, and the user asked for a terminal they no longer have.
+    """
+    from types import SimpleNamespace
+
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        app._project_instances = []
+        stale = SimpleNamespace(project_path=str(tui_project.parent / "gone"), project_kind="remote")
+        app._on_project_selected(SimpleNamespace(item=stale))
+        await pilot.pause()
+        assert app.query_one("#center", tui.ContentSwitcher).current == "conversation"
+        assert app._project_path is None
 
 
 async def _test_remote_prompt_runs_as_a_turn(tui_project, monkeypatch):
@@ -468,7 +541,15 @@ def test_projects_pane_lists_the_running_instance(tui_project):
 
 
 def test_selecting_opens_view(tui_project):
-    asyncio.run(_test_selecting_a_project_opens_the_view(tui_project))
+    asyncio.run(_test_selecting_a_local_project_switches_the_terminal(tui_project))
+
+
+def test_selecting_remote_opens_view(tui_project, monkeypatch):
+    asyncio.run(_test_selecting_a_remote_project_opens_the_view(tui_project, monkeypatch))
+
+
+def test_vanished_remote_row_is_not_opened_locally(tui_project):
+    asyncio.run(_test_clicking_a_vanished_remote_row_does_not_open_it_locally(tui_project))
 
 
 # ── orchestration: fleet status + fan-out dispatch ───────────────────────
@@ -612,7 +693,23 @@ def test_every_fleet_subcommand_is_declared(tui_project):
 
     cmd = cmdreg.get("projects")
     declared = {s.name for s in cmd.subs}
-    for name in ("list", "show", "transcript", "dispatch", "forward", "queue", "pending", "deliver", "history", "mark", "drop"):
+    for name in (
+        "list",
+        "local",
+        "open",
+        "go",
+        "task",
+        "show",
+        "transcript",
+        "dispatch",
+        "forward",
+        "queue",
+        "pending",
+        "deliver",
+        "history",
+        "mark",
+        "drop",
+    ):
         assert name in declared, f"{name} is handled but not declared"
         # And the resolver must actually route it.
         sub, _rest = cmdreg.resolve_sub(cmd, f"{name} arg")
