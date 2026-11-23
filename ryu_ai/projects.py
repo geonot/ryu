@@ -60,6 +60,18 @@ def instances_dir() -> Path:
     return d
 
 
+def _forwarders_allowed() -> bool:
+    """Whether a byte-pump bridge may speak to this instance's socket.
+
+    Off by default.  ``socat TCP-LISTEN:... UNIX-CONNECT:...`` is the obvious
+    way to reach another machine, and it silently voids the same-uid check
+    because the bridge runs as you (see :func:`ryu_ai.ipc.provenance`).  The
+    supported cross-machine path is SSH streamlocal forwarding, which is a
+    real tunnel rather than a byte pump and is always allowed.
+    """
+    return os.environ.get("RYU_ALLOW_FORWARDERS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def instance_key(project_path: str | Path) -> str:
     """Stable short key for a project path.
 
@@ -77,8 +89,6 @@ def socket_path_for(project_path: str | Path) -> Path:
 
 def _presence_path(project_path: str | Path) -> Path:
     return instances_dir() / f"{instance_key(project_path)}.json"
-
-
 def _pid_alive(pid: int) -> bool:
     """True if *pid* is a running process we are allowed to signal."""
     if pid <= 0:
@@ -413,12 +423,31 @@ def _age(seconds: float) -> str:
 
 
 def _resolve(project: str) -> ProjectInstance | None:
-    """Look *project* up by exact path, then by name (case-insensitive)."""
+    """Look *project* up by exact path, then by name (case-insensitive).
+
+    An absolute path to a live control socket is accepted directly, even with
+    no presence file behind it.  That is how a forwarded socket is addressed:
+    ``ssh -L ~/.ryu/instances/remote-<key>.sock:<remote socket> host`` creates a
+    socket here whose instance is on another machine, where this machine's
+    presence files say nothing.  The socket *is* the address in that case.
+    """
+    target = str(project).strip()
+    if target and Path(target).is_absolute():
+        try:
+            if Path(target).is_socket():
+                # A forwarded socket is named for a path hash, which is not
+                # readable; the peer's own name arrives with the first reply,
+                # so fall back to a legible stand-in rather than a hex digest.
+                stem = Path(target).stem
+                name = "remote" if stem.startswith("remote-") else stem
+                return ProjectInstance(path=target, name=name, socket=target, alive=True)
+        except OSError:
+            pass
     insts = discover(include_offline=False)
     for inst in insts:
-        if inst.path == project:
+        if inst.path == target:
             return inst
-    wanted = project.strip().lower()
+    wanted = target.lower()
     matches = [i for i in insts if i.name.lower() == wanted]
     if len(matches) > 1:
         # Ambiguous names are a real hazard when two checkouts share a dirname;
@@ -445,7 +474,15 @@ class InstanceRegistry:
     def start(self, handler) -> None:
         """Publish presence and begin serving. Never raises."""
         try:
-            self._server = ControlServer(self.socket, handler)
+            self._server = ControlServer(
+                self.socket,
+                handler,
+                # A byte-pump bridge (socat/ncat) makes the same-uid check
+                # vacuous, and this socket grants prompt execution. Default is
+                # to refuse; ``RYU_ALLOW_FORWARDERS=1`` opts in for people who
+                # front the socket with their own authenticated proxy.
+                allow_forwarders=_forwarders_allowed(),
+            )
             self._server.start()
         except (IpcError, OSError) as exc:
             # A second instance in the same project is a legitimate mistake, not

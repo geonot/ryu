@@ -342,7 +342,7 @@ COMMANDS: list[Command] = [
         group="agent",
         summary="The fleet of sibling ryu terminals: observe, read, dispatch",
         handler="_cmd_projects",
-        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt>]",
+        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt> | forward <name> <host>]",
         aliases=("fleet",),
         frontier=True,
         subs=(
@@ -350,6 +350,7 @@ COMMANDS: list[Command] = [
             Sub("show", "Full status of one project", "show <name>"),
             Sub("transcript", "Recent turns of one project", "transcript <name> [n]"),
             Sub("dispatch", "Hand a prompt to one or more projects", "dispatch <name[,name]> <prompt>"),
+            Sub("forward", "Print the ssh tunnel that lets another machine reach this project", "forward <name> <host> [user]", aliases=("tunnel", "remote")),
         ),
         detail=(
             "You run one ryu terminal per project; each is its own process with\n"
@@ -360,13 +361,18 @@ COMMANDS: list[Command] = [
             "  /projects show api                 full status of one\n"
             "  /projects transcript api 60        its last 60 messages\n"
             "  /projects dispatch api,web fix tests\n"
-            "                                     fan one instruction out\n\n"
+            "                                     fan one instruction out\n"
+            "  /projects forward api laptop.lan   ssh tunnel for another machine\n\n"
             "Dispatch is a hand-off, not a remote control: the peer runs the\n"
             "prompt as its own turn and keeps its own context. If it is\n"
             "mid-turn the prompt is folded in as steering, so nothing is\n"
             "silently dropped. A project name that matches two checkouts is\n"
             "refused rather than guessed. Dispatch to a stopped terminal is\n"
-            "refused with the reason — start ryu there first."
+            "refused with the reason — start ryu there first.\n\n"
+            "Across machines, use ``forward``: it prints the ssh command that\n"
+            "exposes this terminal's socket on the other host, so SSH does the\n"
+            "authenticating and no port is opened here. Do not bridge the socket\n"
+            "with socat — that forwards as *your* user and voids the owner check."
         ),
     ),
     Command(

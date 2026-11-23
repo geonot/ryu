@@ -2566,6 +2566,23 @@ class Ryu:
             delivered = sum(1 for r in results if r.get("ok"))
             return "\n".join([f"Dispatched to {delivered}/{len(results)} project(s):"] + out)
 
+        if sub == "forward":
+            words = rest.split()
+            if len(words) < 2:
+                return "Usage: /projects forward <name|path> <host> [user]"
+            from . import remote as rem
+
+            name, host = words[0], words[1]
+            user = words[2] if len(words) > 2 else ""
+            insts = [i for i in proj.discover() if i.path == name or i.name.lower() == name.lower()]
+            path = insts[0].path if insts else name
+            if not Path(path).is_absolute():
+                return (
+                    f"No project matching {name!r}. Run `/projects` for the fleet, or pass "
+                    "the absolute project path."
+                )
+            return rem.forward_hint(path, peer_host=host, peer_user=user)
+
         return proj.project_report()
 
     def _cmd_stats(self, arg: str = "") -> str:
