@@ -617,6 +617,49 @@
       "ts_created": "2026-11-23T02:23:47+00:00",
       "ts_accessed": "2026-11-23T02:42:01+00:00",
       "access_count": 1
+    },
+    "ryu-cross-process-locking-v405": {
+      "key": "ryu-cross-process-locking-v405",
+      "summary": "v405: ryu_ai/locking.py (file_lock + atomic write), three-way merge for memory.json, locked conversation id allocation. Numbers + the two merge traps that fail\u2026",
+      "data": "Shipped v405. Fixes the live data-loss bug where two ryu terminals in one project directory destroyed each other's state.\n\nMEASURED BEFORE (real processes, barrier-released):\n- 8 procs x 25 memory keys -> 142 of 200 survived.\n- 6 procs x 4 conversation saves -> 17 payload files + 14 index entries for 24 saves. Two procs picked the same \"next free id\" and one payload OVERWROTE the other.\n\nMODULE: ryu_ai/locking.py\n- `file_lock(target, timeout=10.0)` -> locks `<target>.lock`, NOT target itself. Target is written via os.replace, which swaps the inode and would leave the lock on an orphaned file.\n- RE-ENTRANT IN-PROCESS by design: flock is per open file description, so a second fd on the same file blocks forever. Real code nests (ConversationStore.import_archive -> save). `_held` dict + depth counter turns nesting into a no-op.\n- Unlocked fallback if the lock file cannot be created (read-only dir) \u2014 degrade rather than refuse to write.\n- `atomic_write_text/bytes`: scratch name is `<name>.<pid>.<threadident>.tmp`. A SHARED `.json.tmp` name was itself a race (two writers truncate each other's scratch before either renames).\n\nmemory.json IS A THREE-WAY MERGE, not a simple overlay. My first attempt (adopt disk entries with setdefault + a process-local `_deleted` set) FAILED two tests, correctly:\n- sibling holding a stale snapshot resurrects a key we deleted (it never saw the delete);\n- sibling still holding cleared keys writes them back after `clear()`.\nMerge is base (`self._base`, state last agreed with disk) vs ours vs disk:\n- in base but absent locally => DELETED HERE, drop it;\n- differs from base => CHANGED HERE, ours wins;\n- otherwise => untouched here, DISK WINS.\n`_disk_entries()` returns None (not {}) on unreadable, because {} would mean \"siblings deleted everything\" and get written to disk. `clear()` uses `_flush(replace=True)`.\n\nconversations: one locked section spans id allocation + payload write + index update. Any narrower span still lets two procs pick the same id.\n\nAlso locked: projects.json record_project (lock BEFORE reading, else it is a clobber not a merge) and audit.log append+rotation (rotation outside the lock can move the file out from under a sibling's open handle).\n\nTESTS: tests/test_locking.py, 14 tests, all spawning real subprocesses with a barrier file. Thread-based tests PASS AGAINST THE BROKEN CODE (same in-process RLock), so they are worthless here.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "locking",
+        "concurrency",
+        "memory.json",
+        "conversations",
+        "v405",
+        "architecture"
+      ],
+      "confidence": 0.95,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T05:01:56+00:00",
+      "ts_accessed": "2026-11-23T05:01:56+00:00",
+      "access_count": 0
+    },
+    "ryu-remote-forward-v406": {
+      "key": "ryu-remote-forward-v406",
+      "summary": "v406: socat bridge voids SO_PEERCRED silently (measured); detect by peer argv, refuse byte pumps, use ssh -L streamlocal. Includes my wrong uid>-1 claim, corre\u2026",
+      "data": "Shipped v406. Read before touching ryu_ai/remote.py, ipc.provenance, or anything about reaching a ryu instance from another machine.\n\nCORRECTION TO MY OWN EARLIER CLAIM (important, was wrong in chat): I said a TCP-bridged connection would betray itself because SO_PEERCRED would return uid -1. FALSE. uid -1 only appears if ryu itself accepts an AF_INET socket. With `socat TCP-LISTEN:n UNIX-CONNECT:<sock>`, the unix server sees SOCAT's credentials \u2014 real pid, your real uid, fully valid. MEASURED:\n    peer pid=146966 argv0=python3   (direct)\n    peer pid=146973 argv0=socat     (via TCP bridge)\n\nSo the same-uid check PASSES on a bridge, while real authority is \"anyone who can reach the port\". That is a silent capability leak, and worse than no check because it looks like one. `send` executes turns and `transcript` returns tool output (200-char tool output snippets = file contents, env, etc).\n\nDETECTION is by PEER IDENTITY, not credentials: read /proc/<pid>/cmdline and classify the argv.\n- `_BYTE_PUMPS` (socat/ncat/netcat/nc) -> kind \"forwarded\" -> REFUSED by default.\n- exe starts with \"sshd\" -> kind \"tunnel\" -> ALLOWED (legit: sshd connects as the owner for an authenticated key holder).\n- ryu argv -> \"local\".\n- else \"unknown\"; no SO_PEERCRED at all -> \"unavailable\" (never guess \"local\"; a wrong local is a security claim).\n\nARGV MATCHING MUST BE TOKEN-BASED. My first version did `\"ryu\" in \" \".join(argv)` and a test caught it: it missed `python -m tui` (no tui.py token) and matched `/opt/intuitive/bin/x`. `_is_ryu_argv` now checks basenames (ryu, ryu-ai, tui.py, ryu-*) and `-m tui|ryu|ryu_ai|ryu_ai.*`.\n\nSUPPORTED PATH = SSH STREAMLOCAL FORWARDING (not TCP, not socat):\n  ssh -N -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes -L <local_sock>:<remote_sock> host\n- StreamLocalBindUnlink=yes is REQUIRED: sshd defaults to NOT unlinking, so the 2nd connect fails \"Address already in use\".\n- -N required, else it also opens a shell and closing the terminal kills the tunnel.\n- Local socket named `remote-<sha1[:12]>.sock` in ~/.ryu/instances/ so it is never mistaken for the instance's own channel.\n- projects._resolve accepts ANY absolute path that is_socket(), with no presence file \u2014 that is how a tunneled socket is addressable.\n\nESCAPE HATCH: ControlServer(allow_forwarders=False) default; env RYU_ALLOW_FORWARDERS=1 opts in. Error text names the ssh alternative.\n\nNOTE: SSH streamlocal forward syntax is from the man page (OpenSSH 10.5p1); there is no sshd on this host (pgrep -c sshd = 0), so that half is UNTESTED end-to-end. The socat-refusal half IS tested live in tests/test_remote.py.\n\nAlso relevant from the earlier COLLAB investigation: splicing transport does NOT deliver \"join a session\" \u2014 the IPC surface is only status/transcript/send (poll a 40-message text dump, blind dispatch). Real collab is docs/COLLAB.md's owner+guests attach model. And \"one instance, all projects\" is blocked by a single Path.cwd() (sandbox.py project_root, core.py MetadataStore/.ryu/system_mode.txt), not by transport.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "ipc",
+        "networking",
+        "ssh",
+        "security",
+        "remote",
+        "v406",
+        "architecture"
+      ],
+      "confidence": 0.95,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T05:02:06+00:00",
+      "ts_accessed": "2026-11-23T05:02:06+00:00",
+      "access_count": 0
     }
   }
 }

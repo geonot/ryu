@@ -1,4 +1,47 @@
 # Changelog
+- **[407]** (2026-11-23 05:03) Backfill CHANGELOG entries for [405] and [406] — both were committed by task completion without a changelog entry. Documents the measured pre-fix numbers (memory 142/200 keys, conversations 17/24 payloads) and the socat-bridge finding, including the correction that uid -1 does NOT betray a bridge.
+- **[406]** (2026-11-23) Cross-machine reach without voiding the owner check
+
+The control socket's only access control is SO_PEERCRED same-uid, which is
+sound only while the credentials describe the client. Bridging TCP onto it with
+socat makes them describe the bridge: measured, a bridged connection arrives as
+socat's pid with your uid, so same_user passes while the real authority is
+anyone who can reach the port — and send executes work. This corrects an
+earlier claim of mine that uid -1 would betray a bridge; that value only appears
+if ryu itself accepts an AF_INET socket.
+
+Adds ipc.provenance/describe_peer (local | tunnel | forwarded | unknown, by peer
+argv with token matching — substring matching both missed `python -m tui` and
+matched `intuitive`), ControlServer refusing byte-pump forwarders by default
+(RYU_ALLOW_FORWARDERS=1 to opt in), ryu_ai/remote.py for `ssh -N
+StreamLocalBindUnlink=yes -L <sock>:<sock> host`, absolute-socket resolution in
+projects._resolve so a tunneled socket is addressable with no presence file, and
+/projects forward <name> <host> [user]. sshd forwarding stays allowed: it
+connects as the owner for an authenticated key holder.
+
+16 tests in tests/test_remote.py, including a live socat-bridged send refused.
+
+- **[405]** (2026-11-23) Two terminals in one project no longer eat each other's state
+
+Every write under .ryu was a read-modify-write with no interprocess lock, so the
+second terminal silently destroyed the first's data. Measured with real
+processes before the fix: 8 processes x 25 memory keys left 142 of 200 on disk;
+6 processes x 4 conversation saves left 17 payload files and 14 index entries
+for 24 saves — two processes picked the same "next free id" and one payload
+overwrote the other.
+
+New ryu_ai/locking.py: file_lock (exclusive advisory lock on <target>.lock,
+re-entrant in-process because flock is per open file description and the real
+code nests — import_archive calls save) and atomic_write_text (per-pid,
+per-thread scratch name, then os.replace; a shared .json.tmp name was itself a
+race). memory.json flushes three-way — base vs ours vs disk — so a sibling's
+new writes survive and our deletes are not resurrected by a sibling's stale
+snapshot; a plain merge-on-write got both directions wrong. Conversation id
+allocation, payload write and index update are now one locked section. After:
+200/200 keys, 24/24 payloads and index entries.
+
+14 tests in tests/test_locking.py, all spawning real processes.
+
 - **[404]** (2026-11-23 02:45) persist=false: show the result once, then swap it for an id stub
 
 Replaces v401's head+tail elision, which kept half a result in context — the
