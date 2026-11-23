@@ -338,7 +338,7 @@
         },
         "persist": {
           "type": "boolean",
-          "description": "Default false. Large output is bounded at write time: head+tail kept, the middle elided, and the full text spilled to a .ryu/out/ file named in the notice — read that path if you need the middle. Pass true only when the middle of a large result matters for the rest of the session."
+          "description": "Keep this result in the conversation for the rest of the session. Default false: the full output is returned to you now, saved under .ryu/out/tool_results/, and replaced by a short id stub once you have seen it — call fetch_result with that id to read it again. Pass true when you will cite the middle of this output repeatedly."
         }
       },
       "required": [
@@ -817,6 +817,22 @@
         }
       },
       "required": []
+    }
+  },
+  {
+    "name": "fetch_result",
+    "description": "Read back a tool result that was elided from the conversation. High-volume tool output (bash, search_files, job, ...) is returned to you in full, then replaced by a short stub naming an id like '[ryu:result a1b2c3d4e5f60718]'. Call this with that id to get the full text again — for example to re-check the middle of a build log from ten turns ago without re-running it. File reads and structure overviews are kept in context by default and do not need this.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The result id named in a stub, e.g. 'a1b2c3d4e5f60718'. A unique prefix is accepted."
+        }
+      },
+      "required": [
+        "id"
+      ]
     }
   },
   {

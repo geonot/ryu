@@ -45,6 +45,7 @@ dist/
 /.ryu/agents/
 /.ryu/context/
 /.ryu/jobs/
+/.ryu/out/
 /lib64
 /props/
 

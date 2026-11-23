@@ -670,6 +670,6 @@ def test_tool_set_actually_shrinks_the_surface():
     cfg = Config.load()
     full = len(cfg.tools)
     assert not cfg.apply_tool_set("min")
-    assert len(cfg.tools) == 9 < full
+    assert len(cfg.tools) == 10 < full
     cfg.apply_tool_set("max")
     assert len(cfg.tools) == full

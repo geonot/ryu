@@ -77,6 +77,7 @@ SUBAGENT_BASE_TOOLS = {
     "build",
     "run",
     "test",
+    "fetch_result",
 }
 
 AGENT_TOOL_NAMES = {

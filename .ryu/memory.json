@@ -595,6 +595,28 @@
       "ts_created": "2026-11-22T23:53:12+00:00",
       "ts_accessed": "2026-11-23T01:50:56+00:00",
       "access_count": 1
+    },
+    "ryu-persist-false-stub-design": {
+      "key": "ryu-persist-false-stub-design",
+      "summary": "persist=false = full inline once then id stub; persist set = multi_file_read/file_overview/memory_get/fetch_result; residency guard must include _STUB_MARK",
+      "data": "v402/v403. persist=false means: SHOW the result, then swap it for an id stub.\n\nCONTRACT (tests/test_tool_result_persistence.py, 22 tests)\n1. `ToolExecutor.prepare_result(tool_name, inp, tool_use_id, text)` returns the FULL text inline \u2014 no elision \u2014 and, for a non-persist tool, stores the full body at `.ryu/out/tool_results/<id>.txt` (id = sha256[:16], content-addressed so a re-run reuses one file) and queues a stub in `_stub_queue[tool_use_id]`.\n2. `apply_stubs(messages)` performs the swap. Called from core.py (`send_user_message` loop, right after the assistant turn is appended) and tui.py (`_handle_response`, same place). That position is the whole design: the model must SEE the body in the request that follows the tool call, so the swap happens only after its next reply arrives.\n3. `fetch_result(id)` revives by id (unique prefix accepted; lists recent ids on a miss). Registered in `_handlers`, advertised in tools.json, capability `read`, member of `+inspect`, added to SUBAGENT_BASE_TOOLS.\n4. Head+tail \"keep half\" is GONE (`_BASH_HEAD_BYTES`/`_BASH_TAIL_BYTES`/`_spill_output`/`_prune_spill` deleted). `_format_bash_output` returns output whole.\n\nPER-TOOL DEFAULTS \u2014 `_PERSIST_DEFAULT_TRUE`\n`{multi_file_read, file_overview, memory_get, fetch_result}`.\n- The first three are REFERENCE material the model cites later, so they stay in context.\n- `memory_get` belongs here: it returns stored memory DATA (the largest live entry is 4,566 chars, well past the 2,000-byte stub gate), and a stubbed memory body would force a fetch_result round trip just to re-read a note the model needs to keep applying. Do NOT drop it from this set.\n- `fetch_result` is included despite not being a read: it exists solely to bring text back into context, so stubbing it again on the next turn would answer every revival with the stub the caller just escaped.\n- Everything else (bash, search_files, job, test, lint, git, \u2026) defaults to non-persist. Explicit `persist` in the call overrides either way (`should_persist`).\n\nSIZE GATE \u2014 `_STUB_MIN_BYTES = 2_000`. Results at or below it stay inline: the stub would be bigger than the bytes it saves and reviving costs a round trip. Measured over 3,766 live calls: 24% exceed 2KB and carry 78% of all result bytes (5.0 MB of 6.3 MB), so gating loses ~nothing.\n`_MAX_INLINE_RESULT_BYTES = 200_000` caps a single inline body; the full text is on disk regardless.\n`_RESULTS_KEEP = 500` prunes the store (`.ryu` must not become a second audit log). Duplicate bodies share one file.\n\nCACHE MATH (a correction owed to the user)\nryu marks a moving `cache_control` breakpoint at the TAIL of the last message, so providers cache the longest matching PREFIX; rewriting a message at position k keeps [0,k) and misses the rest. Trimming an OLD result (small k) invalidates nearly the whole prefix \u2014 that is why \"clear after N turns\" loses money. Trimming the result the model read ONE TURN AGO (k at the tail) invalidates only that single new turn, which is billed fresh anyway. Same mechanism, opposite end of the list, opposite cost. The user's design is the affordable case.\n\nPITFALL \u2014 FIXED, DO NOT REGRESS. `_resident_reads()` skips sections beginning with `_READ_DEDUP_MARK` (`\"[ryu: \"`) so a dedup/diff stub is never treated as file text. But `_STUB_MARK` is `\"[ryu:result \"`, which does NOT start with `\"[ryu: \"` \u2014 so the stub-half of that guard was inert. Consequence: a `multi_file_read` opted out of persistence (`persist=False`) had its body stubbed, then counted as resident file text; the next read of that file diffed the REAL file against the STUB and answered with a bogus \"changed since your read \u2014 showing the diff\" whose every added line was the file. Fix (tools.py ~2587):\n`if section.startswith((self._READ_DEDUP_MARK, self._STUB_MARK)):`\nAny new marker that stands in for file text must be added to that tuple. Regression test `test_stubbed_body_is_not_read_residency` asserts `_resident_reads() == {}` and that a re-read serves the file with no \"changed since your read\" text; verified to FAIL when the tuple loses `_STUB_MARK`.\n\nTESTS: 22 in tests/test_tool_result_persistence.py, including an end-to-end ordering test through the real `send_user_message` loop that snapshots messages at send time and asserts request #2 holds the full body while request #3 holds the bare stub.\n\nNOTE: full-suite runs use `-qq` (pyproject `addopts = \"-q\"` plus an explicit `-q`), which suppresses the summary line entirely \u2014 a clean run ends at `[100%]` with no \"N passed\". Judge by exit code, not by the absent summary.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "persist",
+        "context",
+        "cache",
+        "tools",
+        "fetch_result",
+        "architecture",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-23T02:23:47+00:00",
+      "ts_accessed": "2026-11-23T02:42:01+00:00",
+      "access_count": 1
     }
   }
 }

@@ -71,6 +71,7 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "search_files": "read",
     "git": "read",
     "tool_help": "read",
+    "fetch_result": "read",
     "agent_templates": "read",
     "agent_list": "read",
     "agent_get": "read",

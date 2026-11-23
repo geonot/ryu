@@ -83,6 +83,7 @@ GROUPS: dict[str, frozenset[str]] = {
             "file_overview",
             "search_files",
             "git",
+            "fetch_result",
         }
     ),
     "project": frozenset({"build", "run", "test", "lint"}),
@@ -159,6 +160,7 @@ BASE: tuple[str, ...] = (
     "multi_file_edit",
     "str_replace_based_edit_tool",
     "save",
+    "fetch_result",
 )
 
 MINIMAL: tuple[str, ...] = (
@@ -170,6 +172,7 @@ MINIMAL: tuple[str, ...] = (
     "clear_context",
     "save",
     "search_files",
+    "fetch_result",
 )
 
 KIT: tuple[str, ...] = (
@@ -191,6 +194,7 @@ KIT: tuple[str, ...] = (
     "task_update",
     "task_complete",
     "sequence",
+    "fetch_result",
 )
 
 CODING: tuple[str, ...] = (

@@ -1723,14 +1723,16 @@ class ToolExecutor:
     _STUB_MARK = "[ryu:result "
 
     #: Tools whose output is REFERENCE material the model keeps citing, so the
-    #: default is to leave it in context. Everything else is high-volume and
-    #: low-citation: the model sees it once, then it becomes a stub.
+    #: default is to leave it in context: the file reads and a memory lookup.
+    #: Everything else is high-volume and low-citation — its text is worth
+    #: seeing once, not carrying for the rest of the session. An explicit
+    #: ``persist`` overrides this either way.
+    #:
+    #: ``fetch_result`` is included despite not being a read: it exists solely to
+    #: bring text back into context, so stubbing it again on the next turn would
+    #: answer every revival with the stub the caller just escaped.
     _PERSIST_DEFAULT_TRUE = frozenset(
-        {
-            "multi_file_read",
-            "file_overview",
-            "memory_get",
-        }
+        {"multi_file_read", "file_overview", "memory_get", "fetch_result"}
     )
 
     _RESULTS_DIRNAME = "tool_results"
@@ -1866,6 +1868,7 @@ class ToolExecutor:
         except OSError as e:
             return f"Error: could not read stored result '{path.name}': {e}"
         return f"[ryu:result {path.stem}] full text, {len(text):,} bytes:\n{text}"
+
     def _format_bash_output(
         self, result: subprocess.CompletedProcess, prefix: str = ""
     ) -> str:
@@ -2584,7 +2587,7 @@ class ToolExecutor:
                     path = spec.get("path")
                     if not path or section.startswith("Error:"):
                         continue
-                    if section.startswith(self._READ_DEDUP_MARK):
+                    if section.startswith((self._READ_DEDUP_MARK, self._STUB_MARK)):
                         continue
                     vr = spec.get("view_range")
                     window = f"{vr[0]}-{vr[1]}" if isinstance(vr, (list, tuple)) and len(vr) == 2 else ""

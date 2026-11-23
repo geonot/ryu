@@ -1,4 +1,48 @@
 # Changelog
+- **[404]** (2026-11-23 02:45) persist=false: show the result once, then swap it for an id stub
+
+Replaces v401's head+tail elision, which kept half a result in context — the
+worst of both: the interesting line (usually the last one) was gone, and the
+bytes were still there.
+
+New contract: a non-persist tool's output is returned to the model IN FULL in
+the turn that produced it, saved to .ryu/out/tool_results/<sha16>.txt, and
+replaced by a short [ryu:result <id>] stub one assistant turn later. The model
+sees what it ran; the history stops carrying it. fetch_result revives by id.
+
+WHY THE ORDER IS THE DESIGN. ryu marks a moving cache_control breakpoint at the
+tail of the last message, so providers cache the longest matching PREFIX.
+Rewriting a message at position k preserves [0,k) and misses everything after.
+Stubbing the result the model read ONE TURN AGO (k at the tail) invalidates only
+that single new turn, which is billed fresh anyway — so the saving compounds.
+Stubbing old results instead would destroy nearly the whole cached prefix, which
+is why "clear results after N turns" loses money. My earlier blanket objection
+against trimming was wrong for this tail-adjacent case.
+
+Settings: _STUB_MIN_BYTES = 2_000 (24% of 3,766 live calls exceed it and carry
+78% of all result bytes, so the gate loses almost nothing); _MAX_INLINE_RESULT_BYTES
+= 200_000 caps one inline body, full text on disk regardless; _RESULTS_KEEP = 500
+prunes the store; content-addressed ids mean duplicates share one file.
+
+Persist-by-default = multi_file_read, file_overview, memory_get, fetch_result —
+reference material the model cites later. fetch_result must be exempt or every
+revival is immediately re-stubbed. An explicit `persist` in the call overrides.
+
+BUG FIXED: _resident_reads() skipped sections starting with _READ_DEDUP_MARK
+("[ryu: ") but the stub mark is "[ryu:result ", which does not start with it — so
+the stub half of that guard was inert. A multi_file_read opted out of persistence
+was stubbed, then counted as resident file text; the next read diffed the REAL
+file against the STUB and answered "changed since your read" with the whole file
+as added lines. The guard now takes a tuple of marks.
+
+Also: .ryu/out/ is gitignored (save runs `git add --all`; stored tool bodies are
+local state, not source), and the deleted test_bash_output_bounding.py is removed —
+HEAD had left it in place while the code it tests was already gone, so a fresh
+checkout of [403] failed 4 tests.
+
+Tests: 22 in tests/test_tool_result_persistence.py, including an end-to-end
+ordering test through the real send_user_message loop asserting request #2 holds
+the full body and request #3 the bare stub. Full suite green, ruff clean.
 - **[403]** (2026-11-23) The model's window IS the budget — v402 had it backwards
 
 v402 added per-model limits but applied them as a clamp: the budget was

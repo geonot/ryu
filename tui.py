@@ -6014,6 +6014,10 @@ SummaryCard {{
         while True:
             assistant_content = resp.get("content", [])
             self.ryu.messages.append({"role": "assistant", "content": assistant_content})
+            # The reply above is the model's acknowledgement that it read what
+            # it asked for; only now are those bodies replaced by ids, so the
+            # edit re-bills this single new turn rather than the history.
+            self.ryu.tool_executor.apply_stubs(self.ryu.messages)
 
             tool_uses = []
             for block in assistant_content:
@@ -6178,7 +6182,14 @@ SummaryCard {{
                     {
                         "type": "tool_result",
                         "tool_use_id": tool_id,
-                        "content": result if result else f"{tool_name} completed successfully.",
+                        "content": self.ryu._result_content(
+                            self.ryu.tool_executor,
+                            tool_name,
+                            tool_input,
+                            tool_id,
+                            result,
+                            sig.action is ToolAction.NORMAL,
+                        ),
                     }
                 )
 
