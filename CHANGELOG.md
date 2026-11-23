@@ -1,4 +1,72 @@
 # Changelog
+- **[415]** (2026-11-23 14:05) Orchestration in core: workflows, `/orchestrate`, a `orchestrate` tool, and a center-pane view
+
+Orchestration existed only as a sibling package (`~/Mosaic/orchestration`)
+speaking ryu's socket protocol from outside. That package is good at what it
+does, but it cannot be the answer for a ryu install: it is not published, a
+plain `pip install ryu-ai` never sees it, and it reimplements the wire format
+that this tree already owns. So the workflow engine is now native, and the two
+halves ryu already had — sibling terminals addressable by project
+(`ryu_ai.projects`) and a durable dispatch ledger (`ryu_ai.fleet`) — finally
+have a planner in front of them.
+
+`ryu_ai/workflow.py`
+    The engine, with no dependency on the external package. `Step`, a validated
+    `Plan` (deterministic Kahn ordering over a heap), and `run_plan` with
+    retries and skip-on-failed-dependency. A step is exactly one of `command`
+    (argv, no shell — no quoting rules, no injection surface) or `project` +
+    `prompt` (a hand-off to another terminal). Errors are a `WorkflowError`
+    hierarchy: a malformed file names the offending `steps[i]` instead of
+    escaping as a traceback, including the self-dependency case, which `Step`
+    raises as a bare `ValueError`.
+
+    Failure skips rather than aborts. A step whose dependency did not succeed is
+    `skipped` and never runs, so a refused hand-off cannot be followed by
+    downstream work that assumes the peer received its instruction — the whole
+    reason the DAG exists. Independent branches still run.
+
+`/orchestrate [run|check|list|show|history]` (aliases `/orch`, `/workflow`, `/wf`)
+    The human half. Bare invocation lists, per the registry rule that a bare
+    command reports state. `check` validates and prints the plan without running
+    anything, so a plan can be verified before it is handed out.
+
+`orchestrate` tool
+    The model half — `list`/`check`/`show`/`run`/`history` over the same engine.
+    Capability is input-sensitive: inspection actions are `read`, `run` is
+    `spawn`. An absent or unrecognised action deliberately falls back to the
+    static table (`spawn`) instead of adopting the handler's `list` default,
+    because `readonly` membership is derived from that table — relaxing the bare
+    call to `read` would let a read-only surface execute a DAG. A pre-existing
+    permission contract test caught this disagreement between the resolver and
+    the table; the resolver was wrong and was fixed, not the test.
+
+OrchestrationView
+    Center-pane view: workflow files, the plan of the one in focus, the last run
+    report, and the ledger. Read-only on purpose — it is the record, not a
+    control surface. `/orchestrate` is intercepted in the TUI to open it, and
+    `run` executes off the UI thread (command steps shell out) before echoing the
+    report to the conversation as the durable trail.
+
+Shared execution path
+    `Ryu.execute_workflow` is the one implementation behind the slash command and
+    the TUI worker, so the ledger is written exactly once per run and `history`
+    does not depend on how a workflow was launched. Dispatch receipts recorded by
+    a workflow are prefixed with the step status: a `skipped` step was never
+    *sent*, and recording it as a bare failure would read like the peer refused.
+
+Also: a `+workflows` tool group (in `orchestrator` and `complete`), a
+`fleet-orchestrator` agent template (worker tier — `coordinator` stays the only
+leader), and README coverage of the workflow format, failure semantics and the
+pane.
+
+Verified: the full suite passes — 1733 tests collected, up from 1619 before
+this change (+114: 49 workflow-engine, 26 slash-command, 30 tool/capability, 9
+TUI pilot). Mutation-checked the properties that matter: disabling
+skip-on-failed-dependency fails 3 tests, breaking the retry loop fails 2,
+relaxing `run` to `read` fails 2, and removing the TUI interception fails the
+view test with "conversation" where "orchestration-view" was expected.
+`ruff check ryu_ai tests` clean.
+
 - **[414]** (2026-11-23 13:38) Fix test collection, and make the CI lint/type steps installable
 
 Three independent defects made the test suite and the CI gate red. All three were reproduced before being fixed.

@@ -37,12 +37,13 @@ def _write_template(root: Path, name: str, body: str) -> Path:
     return f
 
 
-def test_ten_builtins_present(tmp_path):
+def test_eleven_builtins_present(tmp_path):
     templates = load_templates(project_root=tmp_path)
     builtin = {n for n, t in templates.items() if t.source == "built-in"}
-    assert len(builtin) == 10
+    assert len(builtin) == 11
     assert "code-reviewer" in builtin
     assert "coordinator" in builtin
+    assert "fleet-orchestrator" in builtin
     assert builtin == set(BUILTIN_TEMPLATES)
 
 

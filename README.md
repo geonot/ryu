@@ -461,11 +461,11 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `kit`          |    19 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
 | `coding`       |    32 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
 | `standard`     |    38 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    41 |  −31% | Read, plan, delegate, verify — no direct editing        |
+| `orchestrator` |    42 |  −31% | Read, plan, delegate, verify — no direct editing        |
 | `meta`         |    44 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    53 |   −5% | Everything genuinely usable — curated, unlike `max`     |
+| `complete`     |    54 |   −5% | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    19 |  −74% | Inspection only; derived from permission capabilities   |
-| `max`          |    56 |     — | The raw registry, including plugins (**the default**)    |
+| `max`          |    57 |     — | The raw registry, including plugins (**the default**)    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -538,6 +538,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+projects`  |  1 | Sibling ryu terminals: list the fleet, read one, dispatch work |
+| `+workflows` |  1 | `orchestrate` — dependency-ordered workflows across commands and peers |
 | `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
 
 The groups form a **complete, disjoint cover** of the tool space (enforced by
@@ -673,13 +674,14 @@ Three conventions hold everywhere:
 | `/trace` | system | Record and inspect raw request/response envelopes |
 | `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
 | `/toolset` | system | Show or switch the tool set; `groups` lists composable groups (aliases `/tools`, `/toolsets`) |
+| `/orchestrate` | agent | Dependency-ordered workflows across projects: `run`, `check`, `list`, `show`, `history` (aliases `/orch`, `/workflow`, `/wf`) |
 | `/reload` | system | Reinstall from source and restart in place |
 | `/help` | system | Grouped command help; `/help <topic>` for detail |
 
 ## Templated agents
 
 Templated agents are named, reusable specialist definitions that the model
-(or you) can instantiate on demand. Ten ship built-in
+(or you) can instantiate on demand. Eleven ship built-in
 (`ryu_ai/agent_templates.py`):
 
 | Template | Tier | Role |
@@ -693,6 +695,7 @@ Templated agents are named, reusable specialist definitions that the model
 | `perf-optimizer` | worker | Measure-first performance work: profile, fix, re-measure |
 | `researcher` | worker | Codebase reconnaissance: map structure, trace flows, answer questions |
 | `migrator` | worker | Dependency/API migrations applied mechanically and verified |
+| `fleet-orchestrator` | worker | Coordinates sibling ryu terminals: workflows, dispatch, ledger |
 | `coordinator` | leader | Plans, delegates to workers, synthesizes results |
 
 Add your own as `~/.ryu/agent_templates/<name>.yml` (user overlay) or
@@ -708,6 +711,62 @@ Four entry points:
   the report; this is the one-call form of create-then-dispatch
 - `agent_run_template` — instantiate + dispatch in one tool call; the agent
   persists afterwards for follow-ups via `agent_send`
+
+## Orchestration: workflows across projects
+
+One ryu terminal per project means work that spans projects needs a way to say
+"do this, then that, and only if the first actually landed". That is what a
+workflow is: a dependency graph whose steps are **either** a local command **or**
+a prompt handed to another terminal.
+
+```yaml
+# .ryu/workflows/release.yaml
+steps:
+  - name: plan
+    project: api
+    prompt: "Draft the migration plan; stop before editing."
+
+  - name: apply
+    project: web
+    prompt: "Apply the migration exactly as recorded in api's plan."
+    depends_on: [plan]
+
+  - name: verify
+    command: ["python3", "-m", "pytest", "-q"]
+    depends_on: [apply]
+    retries: 1
+```
+
+```
+/orchestrate check release    # validate + print the plan, run nothing
+/orchestrate run release      # execute it
+/orchestrate list             # workflow files under .ryu/workflows
+/orchestrate show release     # the plan, in execution order
+/orchestrate history          # what was dispatched and whether it landed
+```
+
+A step is **exactly one** of `command` (an argv list, run without a shell — no
+quoting rules, no injection surface) or `project` + `prompt`. Optional keys:
+`depends_on`, `retries` (extra attempts), and `timeout` (seconds, command steps
+only).
+
+**Failure skips, it does not abort.** A step whose dependency did not succeed is
+marked `skipped` and never runs, so a refused hand-off cannot be followed by
+downstream work that confidently builds on instructions the peer never received.
+Independent branches still run, so one failure does not discard work that was
+not downstream of it.
+
+**Ordering is a pure function of the graph.** Ready steps are taken
+alphabetically (Kahn's algorithm over a heap), so `check` and `run` agree and a
+plan is diffable across runs.
+
+`run` from the prompt line opens the orchestration pane (files, plan, last run,
+ledger) and executes command steps off the UI thread. Every dispatch step's
+receipt is written to the fleet ledger, so `history` still answers "did that
+land?" after the peer terminal has exited. The model reaches the same engine
+through the `orchestrate` tool (`list`/`check`/`show`/`run`/`history`);
+`check` and friends are classified `read`, `run` is `spawn` and is gated like any
+other work that starts a turn elsewhere.
 
 ## Observability
 

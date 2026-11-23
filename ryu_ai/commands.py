@@ -393,6 +393,45 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="orchestrate",
+        group="agent",
+        summary="Run dependency-ordered workflows across projects",
+        handler="_cmd_orchestrate",
+        usage="[run <name> | check <name> | list | show <name> | history]",
+        aliases=("orch", "workflow", "wf"),
+        frontier=True,
+        wants_progress=True,
+        subs=(
+            Sub("run", "Execute a workflow: commands locally, prompts to peers", "run <name|path>", ("go",)),
+            Sub("check", "Validate a workflow and print its plan; run nothing", "check <name|path>", ("dry", "plan")),
+            Sub("list", "Workflow files under .ryu/workflows", aliases=("ls",)),
+            Sub("show", "The plan of one workflow without running it", "show <name>"),
+            Sub("history", "The fleet ledger: what was dispatched and what landed", aliases=("log",)),
+        ),
+        detail=(
+            "A workflow is a DAG of steps, and a step is exactly one of:\n"
+            "  command: [argv, ...]        run locally, no shell, fail on non-zero\n"
+            "  project: <name> + prompt:   hand the prompt to that ryu terminal\n"
+            "\n"
+            "  /orchestrate list            workflows in .ryu/workflows\n"
+            "  /orchestrate check release   validate + print the plan\n"
+            "  /orchestrate run release     execute it\n"
+            "  /orchestrate show release    the plan, in execution order\n"
+            "\n"
+            "A step whose dependency did not succeed is SKIPPED, never run. That\n"
+            "is what makes dispatch safe: a refused hand-off cannot be followed\n"
+            "by downstream work that assumes the peer received its instruction.\n"
+            "Independent branches still run, so one failure does not throw away\n"
+            "work that was not downstream of it.\n"
+            "\n"
+            "Order is a pure function of the graph (ready steps taken\n"
+            "alphabetically), so `check` and `run` agree and the plan is\n"
+            "diffable. Dispatch steps are recorded in this project's fleet\n"
+            "ledger, so `history` still answers 'did that land?' after the peer\n"
+            "has exited."
+        ),
+    ),
+    Command(
         name="templates",
         group="agent",
         summary="List templated agents (built-in + user + project)",

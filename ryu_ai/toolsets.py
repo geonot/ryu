@@ -129,6 +129,7 @@ GROUPS: dict[str, frozenset[str]] = {
     ),
     "drives": frozenset({"drive_start", "drive_status", "drive_close"}),
     "projects": frozenset({"projects"}),
+    "workflows": frozenset({"orchestrate"}),
     "meta": frozenset({"sequence", "tool_help", "set_system", "get_user_input"}),
 }
 
@@ -145,6 +146,7 @@ GROUP_DESCRIPTIONS: dict[str, str] = {
     "agents": "Subagent creation, dispatch, messaging, shared advisories.",
     "drives": "Supervised background auto-drive units.",
     "projects": "The fleet of sibling ryu terminals: observe, dispatch, steer.",
+    "workflows": "Dependency-ordered workflows spanning local commands and peer dispatches.",
     "meta": "Harness self-reference: composition, tool docs, prompts, asking.",
 }
 
@@ -225,6 +227,7 @@ ORCHESTRATOR: tuple[str, ...] = (
     "+agents",
     "+drives",
     "+projects",
+    "+workflows",
     "memory",
     "memory_list",
     "memory_get",
@@ -283,6 +286,7 @@ COMPLETE: tuple[str, ...] = (
     "+agents",
     "+drives",
     "+projects",
+    "+workflows",
     "+media",
     "memory",
     "memory_list",

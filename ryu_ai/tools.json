@@ -1357,5 +1357,24 @@
       },
       "required": []
     }
+  },
+  {
+    "name": "orchestrate",
+    "description": "Run dependency-ordered workflows across projects. A workflow is a DAG whose steps are EITHER a local command (argv, no shell) OR a prompt handed to another ryu terminal. A step whose dependency did not succeed is skipped, never run, so downstream work cannot build on a dispatch that never landed. Actions: list, check, show, run, history.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["list", "check", "show", "run", "history"],
+          "description": "list/check/show/history are read-only. 'run' executes the workflow: it runs local commands and spawns a turn in each target project. Default: list."
+        },
+        "workflow": {
+          "type": "string",
+          "description": "Workflow name (looked up in .ryu/workflows) or a path to a YAML workflow file. Required for check, show and run."
+        }
+      },
+      "required": []
+    }
   }
 ]

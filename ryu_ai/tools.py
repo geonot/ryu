@@ -265,6 +265,7 @@ class ToolExecutor:
             "memory_get": self._exec_memory_get,
             "update_metadata": self._exec_update_metadata,
             "projects": self._exec_projects,
+            "orchestrate": self._exec_orchestrate,
             "checkpoint": self._exec_checkpoint,
             "image_generate": self._exec_image_generate,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
@@ -3825,6 +3826,66 @@ class ToolExecutor:
             else:
                 lines.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
         return "\n".join(lines)
+
+    def _exec_orchestrate(self, inp: dict) -> str:
+        """Dependency-ordered workflows: list, check, show, run, history.
+
+        The model-facing half of :mod:`ryu_ai.workflow`, mirroring the
+        ``/orchestrate`` slash command so the human and the model drive the same
+        engine. The distinction that matters for the caller is ``check`` versus
+        ``run``: ``check`` proves a workflow is shaped correctly and prints the
+        exact execution order without touching a terminal or running a command,
+        so a plan can be verified before anything is handed out.
+
+        ``run`` records each dispatch step in the fleet ledger, so a hand-off
+        made through a workflow is as answerable later as one made directly.
+        """
+        from . import workflow as wf
+
+        action = str(inp.get("action") or "list").strip().lower()
+        data_root = Path(getattr(self.config, "data_root", self.project_root / ".ryu"))
+        cwd = self.project_root
+
+        if action == "list":
+            found = wf.list_workflows(data_root)
+            if not found:
+                return (
+                    f"No workflows in {wf.workflow_dir(data_root)}.\n"
+                    "Add a .yaml file there with a `steps:` list; each step is either "
+                    "`command: [argv]` or `project:` + `prompt:`."
+                )
+            width = max(len(name) for name, _ in found)
+            lines = [f"Workflows in {wf.workflow_dir(data_root)}:"]
+            for name, path in found:
+                try:
+                    plan = wf.load_workflow(path, cwd=cwd)
+                    desc = f"{len(plan)} step(s)"
+                except wf.WorkflowError as exc:
+                    desc = f"invalid — {exc}"
+                lines.append(f"  {name:<{width}}  {desc}")
+            return "\n".join(lines)
+
+        if action == "history":
+            return self.fleet.summary()
+
+        name = str(inp.get("workflow") or "").strip()
+        if not name:
+            return f"Error: 'workflow' is required for action={action!r}"
+        try:
+            path = wf.resolve_workflow_file(data_root, name)
+            plan = wf.load_workflow(path, cwd=cwd)
+        except wf.WorkflowError as exc:
+            return f"Error: {exc}"
+
+        if action in ("check", "show"):
+            return wf.render_plan(plan, source=path.name)
+
+        if action == "run":
+            report = wf.run_plan(plan)
+            wf.record_dispatches(plan, report, self.fleet)
+            return f"Workflow {path.name}:\n{report.render()}"
+
+        return f"Error: unknown action {action!r}. Use list, check, show, run, or history."
 
     def _exec_update_metadata(self, inp: dict) -> str:
         """Write durable project metadata that renders into every prompt.

@@ -80,6 +80,11 @@ TOOL_CAPABILITIES: dict[str, str] = {
     # Listing siblings is inspection; ``dispatch`` is gated as ``spawn`` by
     # ``capability_of`` below, because it starts a turn in another process.
     "projects": "read",
+    # A workflow's *default* effect is to execute: run its command steps and
+    # spawn a turn in each target project. Listed conservatively as ``spawn``
+    # so it is never admitted to a read-only surface; ``capability_of`` then
+    # relaxes the inspection-only actions to ``read``.
+    "orchestrate": "spawn",
     "job": "state",  # polling is bookkeeping; killing only reaches jobs the agent started
     "task_create": "state",
     "task_update": "state",
@@ -138,6 +143,18 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
         # Reading the fleet is inspection. Handing another terminal an
         # instruction is spawning work it will run under its own gate.
         return "spawn" if str(inp.get("action") or "").lower() == "dispatch" else "read"
+    if name == "orchestrate" and inp is not None:
+        # Only an *explicit* inspection action is a read. An absent action is
+        # left to the static table ("spawn"), not relaxed to the handler's
+        # list default: the resolver and TOOL_CAPABILITIES must agree about the
+        # bare call, or ``readonly`` membership (derived from the table) and
+        # plan-mode gating (derived from here) would disagree — and the failure
+        # direction would be a read-only surface able to execute a DAG.
+        action = str(inp.get("action") or "").lower()
+        if action in ("list", "check", "show", "history"):
+            return "read"
+        if action:
+            return "spawn"
     if name == "str_replace_based_edit_tool" and inp is not None:
         if inp.get("command") in _EDIT_TOOL_READ_COMMANDS:
             return "read"
