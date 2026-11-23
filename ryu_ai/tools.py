@@ -356,6 +356,23 @@ class ToolExecutor:
         return self.agent._undo_history
 
     @property
+    def fleet(self):
+        """The orchestration ledger for the *active session's* project.
+
+        Derived on read rather than cached: ``data_root`` is per project now
+        (v411), so the ledger file moves with the session. Deriving means the
+        ledger cannot be left pointing at a project the session has left —
+        the same reason the sandbox and sticky cwd are bound here rather than
+        re-pointed by a switch callback. ``FleetLedger`` holds no in-memory
+        state (every mutation re-reads under a lock), so a fresh wrapper per
+        access costs one small file read and nothing else.
+        """
+        from .fleet import FleetLedger
+
+        root = getattr(self.config, "data_root", None)
+        return FleetLedger(Path(root) if root is not None else self.project_root / ".ryu")
+
+    @property
     def project_root(self) -> Path:
         """The active session's project directory.
 
@@ -3686,12 +3703,56 @@ class ToolExecutor:
         as its own turn, with its own context and its own permission gate.
         Steering input is delivered mid-turn when the peer is busy, so a
         dispatch never silently drops.
+
+        ``list``/``status``/``transcript`` describe the fleet *now* and lose
+        their knowledge when a terminal exits. The durable half is the ledger —
+        ``history`` (what this project handed out and what landed), ``queue`` /
+        ``pending`` (work parked for a project that was not running), and
+        ``deliver`` (send everything now reachable).
         """
         from . import projects as proj
 
         action = str(inp.get("action") or "list").strip().lower()
+        ledger = self.fleet
+
         if action == "list":
-            return proj.project_report()
+            report = proj.project_report()
+            summary = ledger.summary()
+            if not summary.startswith("Fleet ledger is empty"):
+                report += "\n\n" + summary
+            return report
+        if action == "history":
+            return ledger.summary()
+        if action == "pending":
+            pending_target = str(inp.get("project") or "").strip() or None
+            items = ledger.pending(pending_target)
+            if not items:
+                return "Nothing queued."
+            return "\n".join(
+                f"  ⏳ {i.target} — {i.prompt}" + (f"  ({i.attempts} attempts)" if i.attempts else "")
+                for i in items
+            )
+        if action == "deliver":
+            delivered = ledger.deliver()
+            if not delivered:
+                return "Nothing queued to deliver."
+            lines = [f"Delivered {sum(1 for r in delivered if r.get('ok'))}/{len(delivered)} queued item(s):"]
+            for r in delivered:
+                mark = "✓" if r.get("ok") else "✗"
+                why = "" if r.get("ok") else f" — {r.get('error') or 'failed'}"
+                lines.append(f"  {mark} {r.get('target')}{why}")
+            return "\n".join(lines)
+        if action == "mark":
+            raw_index = inp.get("index")
+            try:
+                index = int(raw_index) if raw_index not in (None, "") else None
+            except (TypeError, ValueError):
+                return "Error: index must be an integer"
+            mark_target = str(inp.get("project") or "").strip() or None
+            if index is None and mark_target is None:
+                return "Error: give 'index' (newest = 1) or 'project' to mark done"
+            marked = ledger.mark_done(index, target=mark_target)
+            return f"Marked {marked} dispatch(es) done." if marked else "Nothing matched to mark."
 
         target = str(inp.get("project") or "").strip()
         if action == "dispatch":
@@ -3704,7 +3765,31 @@ class ToolExecutor:
             if not targets:
                 return "Error: give 'project' or 'projects' to dispatch to"
             results = proj.dispatch(list(targets), prompt)
+            # Record every attempt, success or not: "I tried and it was
+            # offline" is exactly what makes a later "did that land?"
+            # answerable, and it is the one thing live probing cannot tell you
+            # once the terminal has exited.
+            for r in results:
+                if r.get("skipped"):
+                    continue
+                name = str(r.get("project") or r.get("path") or "?")
+                ledger.record(
+                    name,
+                    prompt,
+                    ok=bool(r.get("ok")),
+                    busy=bool(r.get("busy")),
+                    error=str(r.get("error") or ""),
+                )
+                if inp.get("queue_on_failure") and not r.get("ok"):
+                    ledger.queue(name, prompt)
             return self._render_dispatch(results)
+
+        if action == "queue":
+            prompt = str(inp.get("prompt") or "").strip()
+            if not target or not prompt:
+                return "Error: 'project' and 'prompt' are required for queue"
+            ledger.queue(target, prompt)
+            return f"Queued for {target}: {prompt}"
 
         if not target:
             return "Error: 'project' is required (a path, or a name from action='list')"
@@ -3722,7 +3807,7 @@ class ToolExecutor:
             if not reply.get("ok"):
                 return f"Error: {reply.get('error', 'transcript unavailable')}"
             return str(reply.get("transcript") or "(empty)")
-        return f"Error: unknown action {action!r}. Use list, status, transcript, or dispatch."
+        return f"Error: unknown action {action!r}. Use list, status, transcript, dispatch, queue, pending, deliver, history, or mark."
 
     @staticmethod
     def _render_dispatch(results: list[dict[str, Any]]) -> str:

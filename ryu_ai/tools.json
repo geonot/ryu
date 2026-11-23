@@ -1319,17 +1319,17 @@
   },
   {
     "name": "projects",
-    "description": "Sibling ryu terminals — one process per project, each with its own context and session. 'list' (default) shows every project's live state: busy/idle, model, task progress, queued steering. 'status' renders one, 'transcript' reads one, 'dispatch' hands a prompt to one or many (they run it as their own turn; a busy peer folds it in as steering). Dispatch is a hand-off, not a remote control: each peer keeps its own context and permission gate. Sending to the terminal you are in is refused.",
+    "description": "Sibling ryu terminals — one process per project, each with its own context and session. 'list' (default) shows every project's live state: busy/idle, model, task progress, queued steering, plus this project's dispatch ledger. 'status' renders one, 'transcript' reads one, 'dispatch' hands a prompt to one or many (they run it as their own turn; a busy peer folds it in as steering). Dispatch is a hand-off, not a remote control: each peer keeps its own context and permission gate. Sending to the terminal you are in is refused. DURABLE COORDINATION: 'dispatch' records every attempt in a per-project ledger, so 'history' answers what was sent and what landed even after a peer exits; 'queue' parks work for a project that is not running, 'pending' lists it, and 'deliver' sends everything now reachable. 'mark' closes an open dispatch once the work is actually finished.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "list (default) | status | transcript | dispatch"
+          "description": "list (default) | status | transcript | dispatch | queue | pending | deliver | history | mark"
         },
         "project": {
           "type": "string",
-          "description": "Target project: a path, or a name from action='list'. Ambiguous names are refused rather than guessed."
+          "description": "Target project: a path, or a name from action='list'. Ambiguous names are refused rather than guessed. For 'pending' it filters to one project; for 'mark' it closes that project's newest open dispatch."
         },
         "projects": {
           "type": "array",
@@ -1340,7 +1340,15 @@
         },
         "prompt": {
           "type": "string",
-          "description": "Instruction to hand the peer(s). Required for dispatch."
+          "description": "Instruction to hand the peer(s). Required for dispatch and queue."
+        },
+        "queue_on_failure": {
+          "type": "boolean",
+          "description": "For action='dispatch': when a target is unreachable, park the prompt in the queue instead of just recording the failure. Use this when the work must not be dropped."
+        },
+        "index": {
+          "type": "integer",
+          "description": "For action='mark': which open dispatch to close, counting from the newest (1 = most recent). Omit to mark by project."
         },
         "limit": {
           "type": "integer",

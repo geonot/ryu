@@ -1,0 +1,268 @@
+"""The meta project: its dispatch ledger and its scaffold.
+
+Two halves, both answering questions the live ``projects`` probe cannot:
+
+* the **ledger** is durable — ``dispatch`` records every attempt, so "did that
+  ever land?" stays answerable after the peer's terminal has exited;
+* the **queue** holds work for a project that is not running yet, delivered on
+  demand rather than by a background thread.
+
+The scaffold turns a directory into an orchestrator: persona prompt, marker,
+and a config that deliberately inherits the user's model instead of pinning one.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from ryu_ai import fleet
+from ryu_ai.fleet import FleetLedger
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    return FleetLedger(tmp_path / ".ryu")
+
+
+# ── ledger: history ─────────────────────────────────────────────────────
+def test_empty_ledger_says_so(ledger):
+    assert "empty" in ledger.summary()
+
+
+def test_record_keeps_both_success_and_failure(ledger):
+    """A failure is the fact that makes a later "did it land?" answerable."""
+    ledger.record("api", "fix auth", ok=True)
+    ledger.record("web", "add tests", ok=False, error="no running instance")
+    entries = ledger.history()
+    assert len(entries) == 2
+    assert entries[0].ok is True
+    assert entries[1].ok is False
+    assert entries[1].error == "no running instance"
+
+
+def test_history_is_newest_last_and_bounded(ledger):
+    for i in range(5):
+        ledger.record("api", f"task {i}", ok=True)
+    assert [e.prompt for e in ledger.history(limit=2)] == ["task 3", "task 4"]
+
+
+def test_summary_counts_open_and_never_landed(ledger):
+    ledger.record("api", "worked", ok=True)
+    ledger.record("web", "failed", ok=False, error="offline")
+    text = ledger.summary()
+    assert "2 open" in text
+    assert "1 never landed" in text
+
+
+def test_mark_done_by_index_closes_newest(ledger):
+    ledger.record("api", "one", ok=True)
+    ledger.record("web", "two", ok=True)
+    assert ledger.mark_done(1) == 1
+    open_prompts = [e.prompt for e in ledger.history() if not e.done]
+    assert open_prompts == ["one"], "index 1 must be the most recent, not the oldest"
+
+
+def test_mark_done_by_target(ledger):
+    ledger.record("api", "one", ok=True)
+    ledger.record("web", "two", ok=True)
+    assert ledger.mark_done(target="web") == 1
+    assert [e.target for e in ledger.history() if not e.done] == ["api"]
+
+
+def test_mark_done_skips_already_done(ledger):
+    ledger.record("api", "one", ok=True)
+    ledger.mark_done(1)
+    assert ledger.mark_done(target="api") == 0
+
+
+def test_ledger_survives_a_new_instance(tmp_path):
+    """Durability is the whole point: the record outlives the process."""
+    first = FleetLedger(tmp_path / ".ryu")
+    first.record("api", "survives", ok=True)
+    assert [e.prompt for e in FleetLedger(tmp_path / ".ryu").history()] == ["survives"]
+
+
+def test_corrupt_ledger_degrades_to_empty(tmp_path):
+    data = tmp_path / ".ryu"
+    data.mkdir(parents=True)
+    (data / "fleet.json").write_text("{not json")
+    assert "empty" in FleetLedger(data).summary()
+
+
+# ── ledger: queue ───────────────────────────────────────────────────────
+def test_queue_is_pending_until_delivered(ledger):
+    ledger.queue("api", "later work")
+    assert [p.target for p in ledger.pending()] == ["api"]
+
+
+def test_queue_dedupes_identical_work(ledger):
+    """Re-queuing after a failed delivery is common and must not duplicate."""
+    ledger.queue("api", "same prompt")
+    ledger.queue("api", "same prompt")
+    assert len(ledger.pending()) == 1
+
+
+def test_queue_keeps_distinct_prompts_for_one_target(ledger):
+    ledger.queue("api", "first")
+    ledger.queue("api", "second")
+    assert len(ledger.pending()) == 2
+
+
+def test_pending_filters_by_target(ledger):
+    ledger.queue("api", "a")
+    ledger.queue("web", "b")
+    assert [p.prompt for p in ledger.pending("web")] == ["b"]
+
+
+def test_drop_forgets_queued_work(ledger):
+    ledger.queue("api", "a")
+    ledger.queue("web", "b")
+    assert ledger.drop("api") == 1
+    assert [p.target for p in ledger.pending()] == ["web"]
+
+
+def test_deliver_leaves_unreachable_work_queued(ledger):
+    """Nothing is listening on 'nowhere', so the item stays with an attempt count."""
+    ledger.queue("nowhere-at-all", "keep me")
+    results = ledger.deliver()
+    assert len(results) == 1
+    assert results[0]["ok"] is False
+    pending = ledger.pending()
+    assert len(pending) == 1, "unreachable work must not be dropped"
+    assert pending[0].attempts == 1
+
+
+def test_deliver_bumps_attempts_instead_of_flooding_the_ledger(ledger):
+    """An unreachable target is recorded on the queue item, not as history.
+
+    ``deliver`` is meant to be called repeatedly (after each project you start).
+    Writing a ledger entry per poll would bury the one dispatch that matters
+    under identical "still offline" rows, so the attempt counter carries that
+    fact instead and a ledger entry is written when delivery is actually tried.
+    """
+    ledger.queue("nowhere-at-all", "keep me")
+    ledger.deliver()
+    ledger.deliver()
+    pending = ledger.pending()
+    assert len(pending) == 1, "unreachable work must not be dropped"
+    assert pending[0].attempts == 2
+    assert ledger.history() == [], "polls must not spam the ledger"
+
+
+def test_deliver_records_when_a_send_is_attempted(monkeypatch, ledger):
+    """Once a target resolves, the attempt IS history: it either landed or it failed."""
+    import ryu_ai.projects as projects
+
+    class _FakeInst:
+        name = "api"
+
+    monkeypatch.setattr(projects, "_resolve", lambda target: _FakeInst())
+    monkeypatch.setattr(
+        projects, "send_prompt", lambda target, prompt, timeout=3.0: {"ok": False, "error": "refused"}
+    )
+    ledger.queue("api", "do the thing")
+    results = ledger.deliver()
+    assert results[0]["ok"] is False
+    history = ledger.history()
+    assert len(history) == 1
+    assert history[0].prompt == "do the thing"
+    assert history[0].error == "refused"
+
+
+def test_deliver_with_empty_queue_is_a_noop(ledger):
+    assert ledger.deliver() == []
+
+
+# ── scaffold ────────────────────────────────────────────────────────────
+def test_scaffold_writes_persona_marker_and_config(tmp_path):
+    ok, detail = fleet.scaffold(tmp_path)
+    assert ok, detail
+    data = tmp_path / ".ryu"
+    assert (data / "system_prompt.txt").is_file()
+    assert (data / "orchestrator.json").is_file()
+    assert (data / "config.yml").is_file()
+
+
+def test_scaffold_marks_the_project(tmp_path):
+    assert not fleet.is_meta_project(tmp_path)
+    fleet.scaffold(tmp_path)
+    assert fleet.is_meta_project(tmp_path)
+
+
+def test_scaffold_config_inherits_the_model(tmp_path):
+    """A meta project must follow your model choice, not pin one."""
+    fleet.scaffold(tmp_path)
+    text = (tmp_path / ".ryu" / "config.yml").read_text()
+    assert "model:" not in text
+    assert "backend:" not in text
+    assert "project_type: orchestrator" in text
+
+
+def test_scaffold_persona_mentions_the_tools_it_should_use(tmp_path):
+    fleet.scaffold(tmp_path)
+    prompt = (tmp_path / ".ryu" / "system_prompt.txt").read_text()
+    assert "projects" in prompt
+    for action in ("dispatch", "queue", "deliver", "history", "mark"):
+        assert action in prompt, action
+
+
+def test_scaffold_refuses_to_clobber_an_existing_prompt(tmp_path):
+    """Pointing this at a real project must not replace its prompt."""
+    data = tmp_path / ".ryu"
+    data.mkdir()
+    (data / "system_prompt.txt").write_text("hand crafted, load bearing")
+    ok, detail = fleet.scaffold(tmp_path)
+    assert ok is False
+    assert "already exists" in detail
+    assert (data / "system_prompt.txt").read_text() == "hand crafted, load bearing"
+
+
+def test_scaffold_force_overwrites(tmp_path):
+    data = tmp_path / ".ryu"
+    data.mkdir()
+    (data / "system_prompt.txt").write_text("old")
+    ok, _ = fleet.scaffold(tmp_path, force=True)
+    assert ok
+    assert "orchestrator for a fleet" in (data / "system_prompt.txt").read_text()
+
+
+def test_scaffold_rejects_a_non_directory(tmp_path):
+    ok, detail = fleet.scaffold(tmp_path / "nope")
+    assert ok is False
+    assert "not a directory" in detail
+
+
+def test_meta_status_reports_a_non_meta_project(tmp_path):
+    assert "not a meta project" in fleet.meta_status(tmp_path)
+
+
+def test_meta_status_reports_the_ledger(tmp_path):
+    fleet.scaffold(tmp_path)
+    assert "Meta project" in fleet.meta_status(tmp_path)
+
+
+def test_scaffolded_project_builds_with_the_persona(tmp_path, home_for_ryu, monkeypatch):
+    """End-to-end: the persona reaches the system prompt ryu actually builds.
+
+    Runs from *inside* the meta project, because that is how one is used —
+    ``project_root`` comes from the working directory, not from ``config_path``.
+    """
+    from ryu_ai.core import Ryu
+
+    fleet.scaffold(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    ryu = Ryu(allow_user_input=False)
+    stable = ryu._build_system_parts()[0]
+    assert "orchestrator for a fleet" in stable
+
+
+@pytest.fixture
+def home_for_ryu(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        "backend: openrouter\nmodel: test-model\nopenrouter_api_key: test-key\nlog_level: ERROR\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+    return home

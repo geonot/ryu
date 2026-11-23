@@ -353,7 +353,7 @@ COMMANDS: list[Command] = [
         group="agent",
         summary="The fleet of sibling ryu terminals: observe, read, dispatch",
         handler="_cmd_projects",
-        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt> | forward <name> <host>]",
+        usage="[list | show <name> | transcript <name> [n] | dispatch <name[,name]> <prompt> | forward <name> <host> | queue <name> <prompt> | pending | deliver | history | mark [index]]",
         aliases=("fleet",),
         frontier=True,
         subs=(
@@ -362,6 +362,12 @@ COMMANDS: list[Command] = [
             Sub("transcript", "Recent turns of one project", "transcript <name> [n]"),
             Sub("dispatch", "Hand a prompt to one or more projects", "dispatch <name[,name]> <prompt>"),
             Sub("forward", "Print the ssh tunnel that lets another machine reach this project", "forward <name> <host> [user]", aliases=("tunnel", "remote")),
+            Sub("queue", "Park a prompt for a project that is not running yet", "queue <name> <prompt>"),
+            Sub("pending", "Work still waiting for a project to come up", "pending [name]", aliases=("queued",)),
+            Sub("deliver", "Send every queued item whose project is reachable now", "deliver", aliases=("flush",)),
+            Sub("history", "What this project dispatched, and what actually landed", "history [n]", aliases=("log",)),
+            Sub("mark", "Close an open dispatch once the work is done", "mark [index]", aliases=("done",)),
+            Sub("drop", "Forget queued work for one project", "drop <name>", aliases=("unqueue",)),
         ),
         detail=(
             "You run one ryu terminal per project; each is its own process with\n"

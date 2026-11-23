@@ -95,6 +95,35 @@ def no_real_project_config_writes(monkeypatch):
     monkeypatch.setattr(workspace, "persist_project_settings", _noop)
 
 
+@pytest.fixture(autouse=True)
+def restore_model_aliases():
+    """Snapshot and restore ``MODEL_ALIASES`` around every test.
+
+    Constructing a ``Ryu`` is not side-effect free: ``create_backend`` for an
+    openrouter config does ``MODEL_ALIASES["openrouter"] = dict(registry.aliases)``
+    (backends.py:294), a whole-dict *replacement* that drops statically declared
+    aliases such as ``fable``. That makes ``MODEL_ALIASES`` depend on which
+    tests ran first, and ``test_fable_alias_exists_on_every_anthropic_backend``
+    then fails only when something constructed a real Ryu earlier in the run —
+    it passes in isolation.
+
+    The root cause is in ``backends.py`` and is left alone deliberately: whether
+    live-fetched registry aliases should be authoritative for openrouter is a
+    product question, and changing a replacement into a merge would alter real
+    behaviour to fix a test-order symptom. Restoring between tests keeps the
+    suite order-independent without that risk. Two test modules already did this
+    locally; doing it once here means a new test cannot forget.
+    """
+    from ryu_ai.config import MODEL_ALIASES
+
+    saved = {k: dict(v) for k, v in MODEL_ALIASES.items()}
+    try:
+        yield
+    finally:
+        MODEL_ALIASES.clear()
+        MODEL_ALIASES.update(saved)
+
+
 @pytest.fixture
 def fake_backend() -> FakeBackend:
     return FakeBackend()

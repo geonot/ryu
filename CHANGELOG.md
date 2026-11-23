@@ -1,4 +1,26 @@
 # Changelog
+- **[413]** (2026-11-23 10:58) Add a meta project: an orchestrator persona plus a durable fleet ledger
+
+The `projects` tool could inspect siblings and hand out work, but it answered only "what is happening now" — its knowledge died with the peer's terminal, and there was no way to leave work for a project that was not running yet. A meta project needs the other half.
+
+New ryu_ai/fleet.py: FleetLedger keeps two records per *orchestrating* project, at <root>/.ryu/fleet.json:
+- ledger — append-only delivery history (target, prompt, ok/busy/error). Every attempt is recorded, success or not, because "I tried and it was offline" is the one fact live probing cannot recover later.
+- queue — work parked for an unreachable project, delivered on demand by deliver(), never by a timer. A background deliverer would outlive the session that owns it and make it impossible to say which terminal actually sent something.
+
+Completion is explicit (mark), never inferred from a peer going idle: a peer goes idle after every turn, including ones that did not do the work.
+
+Ledger lives per project rather than in ~/.ryu, which only became correct with per-project bundles (v411) — before that every project shared one .ryu and the ledger would have collided with the projects it describes.
+
+Tool surface: projects gains history, queue, pending, deliver, mark, plus queue_on_failure on dispatch. /projects gains queue/pending/deliver/history/mark/drop, and /projects dispatch now records to the ledger too. The ledger property on ToolExecutor is derived from config.data_root on read, so it follows the session across a project switch.
+
+Scaffold: `ryu --meta [DIR]` writes .ryu/system_prompt.txt (the orchestrator persona), .ryu/orchestrator.json (marker), and a config naming project_name/project_type only — backend and model are deliberately absent so a meta project inherits your model choice instead of pinning one. It refuses to overwrite an existing system prompt without --force, since pointing it at a real project must not replace a prompt that project depends on. `ryu --meta-status` prints the ledger.
+
+Two bugs found by exercising the surfaces rather than trusting them:
+
+1. /projects drop printed the project list. The handler branch existed but no `Sub` entry was declared, so resolve_sub returned "" and fell through to the default branch — every slash subcommand behind it was unreachable. Added the declaration and a test that asserts each handled subcommand is declared and routes.
+2. test_fleet.py exposed a pre-existing order dependency: constructing a real Ryu on openrouter replaces MODEL_ALIASES["openrouter"] wholesale (backends.py:294), dropping the static `fable` alias, so test_fable_alias_exists_on_every_anthropic_backend failed only when a real Ryu was built earlier in the run. Left the root cause alone (whether registry aliases should be authoritative is a product question, and merging would change real behaviour to fix a test symptom) and lifted the existing snapshot/restore convention into an autouse fixture so no future test can forget.
+
+28 tests in tests/test_fleet.py, plus the subcommand-declaration regression test. Full suite green, ruff clean.
 - **[411]** (2026-11-23 07:20) Per-project object bundles, a two-tier memory, and per-project settings
 
 A project is now a set of objects rather than a directory. This reverses v408, which gave sessions a project_root but kept data_root process-global — so every project shared one memory file, one conversation list, one audit log and one permission grant set.

@@ -2749,9 +2749,18 @@ class Ryu:
             if not targets or not prompt:
                 return "Usage: /projects dispatch <name[,name]> <prompt>"
             results = proj.dispatch(targets, prompt)
+            ledger = self.tool_executor.fleet
             out = []
             for r in results:
                 name = r.get("project") or "?"
+                if not r.get("skipped"):
+                    ledger.record(
+                        name,
+                        prompt,
+                        ok=bool(r.get("ok")),
+                        busy=bool(r.get("busy")),
+                        error=str(r.get("error") or ""),
+                    )
                 if r.get("ok"):
                     state = "queued as steering (mid-turn)" if r.get("busy") else "running"
                     out.append(f"  ✓ {name} — {state}")
@@ -2761,6 +2770,55 @@ class Ryu:
                     out.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
             delivered = sum(1 for r in results if r.get("ok"))
             return "\n".join([f"Dispatched to {delivered}/{len(results)} project(s):"] + out)
+
+        # ── durable coordination: the per-project fleet ledger ──────────
+        ledger = self.tool_executor.fleet
+
+        if sub in ("history", "log"):
+            return ledger.summary()
+
+        if sub in ("queue", "queued") and rest:
+            words = rest.split(None, 1)
+            if len(words) < 2:
+                return "Usage: /projects queue <name> <prompt>"
+            ledger.queue(words[0].strip(), words[1].strip())
+            return f"Queued for {words[0].strip()}: {words[1].strip()}"
+
+        if sub in ("pending", "queued"):
+            items = ledger.pending(rest.strip() or None)
+            if not items:
+                return "Nothing queued."
+            return "\n".join(
+                f"  ⏳ {i.target} — {i.prompt}" + (f"  ({i.attempts} attempts)" if i.attempts else "")
+                for i in items
+            )
+
+        if sub in ("deliver", "flush"):
+            delivered = ledger.deliver()
+            if not delivered:
+                return "Nothing queued to deliver."
+            lines = [f"Delivered {sum(1 for r in delivered if r.get('ok'))}/{len(delivered)}:"]
+            for r in delivered:
+                mark = "✓" if r.get("ok") else "✗"
+                why = "" if r.get("ok") else f" — {r.get('error') or 'failed'}"
+                lines.append(f"  {mark} {r.get('target')}{why}")
+            return "\n".join(lines)
+
+        if sub in ("mark", "done"):
+            index = None
+            if rest.strip():
+                if not rest.strip().isdigit():
+                    return "Usage: /projects mark [index]  (index counts back from the newest, 1 = most recent)"
+                index = int(rest.strip())
+            if index is None:
+                # No index: close the newest open dispatch.
+                index = 1
+            marked = ledger.mark_done(index)
+            return f"Marked {marked} dispatch(es) done." if marked else "Nothing matched to mark."
+
+        if sub == "drop" and rest:
+            dropped = ledger.drop(rest.strip())
+            return f"Dropped {dropped} queued item(s) for {rest.strip()}."
 
         if sub == "forward":
             words = rest.split()

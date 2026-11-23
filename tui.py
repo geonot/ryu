@@ -6454,7 +6454,36 @@ def main() -> None:
         default=None,
         help="Execution sandbox mode (default: off)",
     )
+    parser.add_argument(
+        "--meta",
+        nargs="?",
+        const=".",
+        default=None,
+        metavar="DIR",
+        help="Scaffold DIR (default: cwd) as a meta orchestrator project, then exit",
+    )
+    parser.add_argument(
+        "--meta-status",
+        nargs="?",
+        const=".",
+        default=None,
+        metavar="DIR",
+        help="Show a meta project's ledger and exit",
+    )
     args = parser.parse_args()
+
+    if args.meta is not None:
+        from ryu_ai.fleet import scaffold
+
+        ok, detail = scaffold(args.meta)
+        print(f"{'Meta project ready' if ok else 'Not scaffolded'}: {detail}")
+        raise SystemExit(0 if ok else 1)
+
+    if args.meta_status is not None:
+        from ryu_ai.fleet import meta_status
+
+        print(meta_status(args.meta_status))
+        raise SystemExit(0)
 
     def _apply_modes(r) -> None:
         if args.permission_mode:

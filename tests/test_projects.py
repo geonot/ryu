@@ -597,3 +597,28 @@ def test_projects_slash_command_shapes(tui_project):
     assert "Usage:" in ryu._cmd_projects("dispatch")
     assert "Usage:" in ryu._cmd_projects("show")
     assert "Usage:" in ryu._cmd_projects("transcript")
+
+
+def test_every_fleet_subcommand_is_declared(tui_project):
+    """A handler branch with no ``Sub`` entry is unreachable via a slash command.
+
+    ``resolve_sub`` only recognises names declared in ``Command.subs``; anything
+    else falls through to the default branch. ``drop`` was implemented in the
+    handler but never declared, so ``/projects drop api`` printed the project
+    list instead of dropping the queued work.
+    """
+    from ryu_ai import commands as cmdreg
+    from ryu_ai.core import Ryu
+
+    cmd = cmdreg.get("projects")
+    declared = {s.name for s in cmd.subs}
+    for name in ("list", "show", "transcript", "dispatch", "forward", "queue", "pending", "deliver", "history", "mark", "drop"):
+        assert name in declared, f"{name} is handled but not declared"
+        # And the resolver must actually route it.
+        sub, _rest = cmdreg.resolve_sub(cmd, f"{name} arg")
+        assert sub == name or name in ("list",), (name, sub)
+
+    ryu = Ryu(allow_user_input=False)
+    # A declared subcommand must not silently render the default fleet list.
+    out = ryu._cmd_projects("drop nothing-queued")
+    assert "Dropped" in out
