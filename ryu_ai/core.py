@@ -30,6 +30,9 @@ from .config import (
 from .context import ContextManager, ContextUsage
 from .conversations import ConversationStore
 from .ir import SystemPrompt
+from .limits import ModelLimit, resolve_limit
+from .limits import clamp_budget as _clamp_budget
+from .limits import budget_report as _budget_report
 from .memory import MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
@@ -372,6 +375,11 @@ class Ryu:
         self._build_system_prompt()
 
         self.active_package: str | None = None
+        #: The operator's configured budget, before any per-model clamp. The
+        #: effective budget is min(this, the model's ceiling) and is re-derived
+        #: on every backend/model switch -- so moving from a 128k model to a 1M
+        #: one gives the headroom back instead of keeping the smaller clamp.
+        self._base_budget: dict[str, int] | None = None
 
         # ``default_package`` is a convenience default, not an override.
         # It used to win over an explicit backend/model in config.yml.
@@ -386,6 +394,61 @@ class Ryu:
                     "default_package '%s' not found in packages config",
                     self.config.default_package,
                 )
+        self._apply_model_limits()
+
+    # -- per-model budget -------------------------------------------------
+
+    def _model_limit(self) -> ModelLimit | None:
+        """The active model's advertised ceiling, or ``None`` when unknown.
+
+        Resolves through ``build_model_id()`` first: an alias-based backend
+        (Anthropic) keeps ``config.model == "sonnet"`` and only maps it at send
+        time, so looking up the raw config value would find nothing.
+        """
+        try:
+            build = getattr(self.api, "build_model_id", None)
+            model = build() if callable(build) else self.config.model
+            return resolve_limit(
+                self.api.backend_name,
+                model or self.config.model,
+                getattr(self.api, "registry", None),
+            )
+        except Exception:
+            log.debug("could not resolve model limits", exc_info=True)
+            return None
+
+    def _apply_model_limits(self) -> list[str]:
+        """Re-derive the token budget from the configured one and the model's
+        ceiling. Returns the change notes (empty when nothing was clamped).
+
+        Always restarts from ``_base_budget``, never from the previous clamp:
+        switching 128k -> 1M must restore the headroom, and re-clamping an
+        already-clamped value would ratchet the budget down forever.
+
+        Only ever lowers. A model that offers more than the configured window
+        is reported, not silently spent -- see :mod:`ryu_ai.limits`.
+        """
+        cfg = self.config
+        names = ("max_context_token_count", "max_response_token_count", "max_tokens")
+        if getattr(self, "_base_budget", None) is None:
+            self._base_budget = {n: int(getattr(cfg, n, 0) or 0) for n in names}
+        else:
+            for n in names:
+                setattr(cfg, n, self._base_budget[n])
+
+        limit = self._model_limit()
+        self._limit = limit
+        notes = _clamp_budget(cfg, limit)
+        for note in notes:
+            log.info("token budget clamped: %s", note)
+        return notes
+
+    def _limit_notes(self) -> str:
+        """Clamp notes as a trailing block for a `/model`-style reply."""
+        notes = self._apply_model_limits()
+        if not notes:
+            return ""
+        return "\n" + "\n".join(f"  budget: {n}" for n in notes)
 
     @property
     def messages(self) -> list[dict[str, Any]]:
@@ -1051,9 +1114,12 @@ class Ryu:
         if arg in aliases:
             resolved = aliases[arg]
             self.config.model = resolved
-            return f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
+            return (
+                f"Model set to {resolved} (alias '{arg}', backend: {backend_key})"
+                + self._limit_notes()
+            )
         self.config.model = arg
-        return f"Model set to {arg} (raw, backend: {backend_key})"
+        return f"Model set to {arg} (raw, backend: {backend_key})" + self._limit_notes()
 
     def _cmd_models(self, arg: str = "") -> str:
         backend_key = self.api.backend_name
@@ -1283,6 +1349,9 @@ class Ryu:
                 if isinstance(getattr(m, "context_length", None), int)
                 else "  context     ?"
             )
+            out_cap = getattr(m, "max_completion_tokens", 0)
+            if out_cap:
+                lines.append(f"  max output  {out_cap:,}")
             price_in = getattr(m, "prompt_price", None)
             price_out = getattr(m, "completion_price", None)
             if price_in is not None:
@@ -1356,7 +1425,10 @@ class Ryu:
                 else "sonnet"
             )
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
-        return f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
+        return (
+            f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
+            + self._limit_notes()
+        )
 
     def _cmd_backends(self, arg: str = "") -> str:
         """Backend list annotated with credential status.
@@ -1481,8 +1553,14 @@ class Ryu:
             lines.append(f"  tool_set → {pkg.tool_set}")
         if pkg.max_tokens:
             self.config.max_tokens = pkg.max_tokens
+            # A package's explicit max_tokens is an operator choice, so it
+            # becomes the new base rather than being clamped back to the old one.
+            if getattr(self, "_base_budget", None) is not None:
+                self._base_budget["max_tokens"] = pkg.max_tokens
             lines.append(f"  max_tokens → {pkg.max_tokens}")
         self.active_package = pkg.name
+        notes = self._apply_model_limits()
+        lines.extend(f"  budget: {n}" for n in notes)
         return "\n".join(lines)
 
     def _cmd_package(self, arg: str) -> str:
@@ -1656,6 +1734,9 @@ class Ryu:
                 f"mode:    {self.get_system_mode_display()}",
             ]
         )
+        limit = getattr(self, "_limit", None)
+        if limit is not None:
+            lines.extend(_budget_report(self.config, limit))
         if self.active_package:
             lines.append(f"package: {self.active_package}")
         te = self.tool_executor
@@ -1748,11 +1829,13 @@ class Ryu:
             )
         self.config.model = target.id
         return (
-            f"Model set to {target.id}\n"
+            f"Model set to {target.id}"
+            + self._limit_notes()
+            + "\n"
             f"  composite {target.composite_score:.1f}  "
             f"(quality {target.quality_score:.1f} / throughput {target.throughput_score:.1f} / "
             f"availability {target.availability_score:.1f})\n"
-            f"  cost: $0.00 per Mtok"
+            "  cost: $0.00 per Mtok"
         )
 
     def _cmd_free_cheap(self, arg: str) -> str:
@@ -2025,6 +2108,7 @@ class Ryu:
             f"  reserved output   {usage.reserved:,}",
             f"  hard limit        {usage.window:,}",
             f"  compaction budget {usage.compaction:,}",
+            *_budget_report(cfg, getattr(self, "_limit", None)),
             "",
             "Prompt cache",
             f"  enabled           {'yes' if cfg.prompt_cache else 'no'}",

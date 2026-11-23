@@ -492,26 +492,24 @@
     },
     "ryu-handoff-next-steps": {
       "key": "ryu-handoff-next-steps",
-      "summary": "Resume at v399: lint reporting, N9 A/B verdict, and audit-log fixture pollution all fixed; next N13-lite effect assertions, then bash head+tail rendering",
-      "data": "HANDOFF \u2014 resume here. State at v399, full suite green (exit 0), `ruff check .` clean.\n\nSHIPPED THIS SESSION (three fixes, all committed)\n- v397: `lint` tool reporting. Root cause: parser matched only ruff's CONCISE format, but `ruff check .` DEFAULTS to the vertical format (`--> path:line:col` + rule header on the line above), so every real run parsed 0 findings and the clean branch printed \"Lint clean \u2014 no findings.\" next to \"Found 4 errors.\" Also fixed two neighbours: `fix` ran the fix command twice (double-applied, ignored paths) and `paths` was APPENDED to a command that already names its target (`ruff check . b.py` linted everything, reported b.py twice). New `_scoped_lint_cmd`. Details: `ryu-lint-tool-reporting-fix`.\n- v398: N9 A/B verdict + lever bug. Verdict: `ryu-n9-ab-verdict`. Do NOT re-run the analysis.\n- v399: test-suite audit-log pollution. `base_config` built a bare `Config()` before `chdir_tmp` ran, so `data_root` = the real repo; `tui_app` bypassed the `eval_ryu` fixture that rewrites it. Six `origin=test` entries per run + a 512-byte NUL run in the real log. Fixed in `base_config` (now takes `tmp_path`). Details: `ryu-test-fixture-audit-pollution`.\n\nN9 A/B RESULT (one line, so you need not open the memory)\nShipped exact-`(path, window)` key fires on **0 of 336** live read targets over 29 days. Ceiling if re-keyed by range coverage: 0.95% of read bytes. DECIDED: keep the flag, do NOT re-key, do NOT delete. \"60% of reads are re-reads\" is true at FILE level, irrelevant at WINDOW level \u2014 always state the key.\n\nNEXT, IN ORDER\n1. **N13-lite: effect assertions for 5-8 tools.** Substrate: `ControlResult` at ryu_ai/core.py:192. Start with `save` (assert HEAD moved), `memory set` (assert a later get returns it), `lint --fix` (assert the finding count fell \u2014 trustworthy only since v397). Do NOT do all tools; kill criterion is 30d without a fire.\n2. **bash output: HEAD+TAIL, not a bigger cap.** Live bytes: bash 60.3%, reads 24.4%. 48 bash calls (2.1%) exceed 8KB and are 17.0% of bash bytes; `_MAX_BASH_OUTPUT_BYTES = 20_000` (tools.py:1698) already caps each stream (several sit at exactly 20,036). The win is keeping the TAIL of curl/grep/sed output. Measure discarded tail bytes before building.\n3. **N4 per-model harness profiles** (largest unbuilt idea). NAMING COLLISION: `ryu_ai/profiles.py` already means *backend* profiles. Use `.ryu/shapes/` or `model_shapes`.\n4. Then N3 dream mode \u2014 entry-gated on growing the eval corpus (7 scenarios is not a safety seatbelt).\n\nUNFIXED-BY-CHOICE\n`.ryu/audit.log` still holds the one corrupt line (512 NULs at offset 3910971, written 2026-11-22T17:19 by the then-buggy fixture). Left in place deliberately: `toolstats` counts corrupt lines rather than hiding them, and it is evidence of the v399 bug. Delete it only when the log is rotated.\n\nCAVEATS FROM THE IDEAS.MD REVIEW (re-measure; provenance is v286/v305)\n- VALIDATED: N10's 68.4% next-tool top-1 reproduces.\n- REFUTED: N10's addressable surface is 9.3% (only speculates read-capability successors; real transitions are bash->bash 73%, job->job 68%).\n- MOOT: N11 (error coercion) largely shipped; live error rate 1.1%.\n- REFUTED (v398): N9's \"~20% of context bytes are wasted re-reads\" \u2014 0.95% ceiling.\n- Error-rate hygiene: 1125 `origin=test` entries in the log. Compute rates on `origin=live` only.",
+      "summary": "Resume at v401: header + bash bounding shipped; OPEN flake in test_tool_error_does_not_wedge_input (1-in-3 full-suite, never isolated) \u2014 attribute before fixing",
+      "data": "RESUME AT v401. Header reworked (v400), bash output bounded at write time (v401). Both committed; tree clean apart from .ryu/memory.json churn.\n\nOPEN \u2014 UNRESOLVED FLAKE, DO NOT ASSUME IT IS FIXED\n`tests/test_tui_process_message.py::test_tool_error_does_not_wedge_input` failed ONCE in a full-suite run on the v401 tree:\n    assert \"e1\" in results and \"Unknown tool\" in results[\"e1\"]\n    E  AssertionError: assert ('e1' in {})\ni.e. NO tool results were recorded at all \u2014 the tool_use for `no_such_tool` never produced a result, so the TUI worker likely never ran the turn to completion. That shape (empty dict, not a wrong value) points at a scheduling/race in the TUI async path, not at tool semantics.\n\nEVIDENCE GATHERED (weak \u2014 treat as a lead, not a conclusion)\n- Baseline worktree at 6d4aeeb (pre-v397): 1 full suite run, exit 0.\n- v401 tree: 2 full suite runs, 1 fail / 1 pass (second run EXIT=0).\n- Isolated: that test file passed 10/10 on the v401 tree AND 10/10 on the baseline.\n- Not reproduced on demand; no randomized ordering plugin installed (no pytest-randomly/xdist).\nSo it is at most 1-in-3 in full-suite order and never isolated. NOT PROVEN pre-existing and NOT PROVEN mine. The baseline got only ONE run \u2014 to attribute this properly, run the baseline suite 3-5x and compare failure rates before touching any code.\n\nPRIME SUSPECT IF IT IS REAL: `tests/conftest.py::base_config` now pins `data_root = tmp_path/\".ryu\"` (v399). That is the only test-infrastructure change in the window and it alters where `ensure_dirs()` writes for every fixture. If the flake recurs, this is the first thing to bisect \u2014 not the tool changes.\n\nSHIPPED THIS SESSION\n- v397 lint tool reporting (root cause: parser only matched ruff's concise format, not its default vertical format). Memory: `ryu-lint-tool-reporting-fix`.\n- v398 N9 A/B verdict \u2014 shipped key fires on 0 of 336 live read targets; keep flag, do not re-key, do not delete. Memory: `ryu-n9-ab-verdict`.\n- v399 test-suite audit-log pollution \u2014 base_config built bare Config() before chdir_tmp. Memory: `ryu-test-fixture-audit-pollution`.\n- v400 header: `RYU@<version>`, diamond and pkg label removed, ctx gauge moved to row 0 (survives to 70 cells; it used to vanish).\n- v401 bash write-time bounding + `persist` opt-out. Memory: `ryu-tool-result-write-time-bounding`. Do NOT add result expiry/trimming \u2014 the cache breakpoint at the tail makes mutating old messages self-defeating.\n\nNEXT\n1. Attribute or retire the flake (baseline suite x3-5, compare rates).\n2. N13-lite effect assertions: `save` (HEAD moved), `memory set` (get returns it), `lint --fix` (count fell \u2014 trustworthy since v397).\n3. N4 per-model shapes \u2014 naming collision: `ryu_ai/profiles.py` means BACKEND profiles; use `.ryu/shapes/`.",
       "kind": "todo",
       "tags": [
         "ryu",
         "handoff",
         "next-steps",
-        "n9",
+        "flake",
+        "v401",
         "n13",
-        "n4",
-        "lint",
-        "bash",
-        "conftest"
+        "n4"
       ],
       "confidence": 0.9,
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-22T23:30:13+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-23T01:50:56+00:00",
+      "access_count": 2
     },
     "ryu-lint-tool-reporting-fix": {
       "key": "ryu-lint-tool-reporting-fix",
@@ -552,8 +550,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:25:23+00:00",
-      "ts_accessed": "2026-11-22T23:25:23+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-23T01:50:56+00:00",
+      "access_count": 1
     },
     "ryu-test-fixture-audit-pollution": {
       "key": "ryu-test-fixture-audit-pollution",
@@ -575,6 +573,28 @@
       "ts_created": "2026-11-22T23:27:56+00:00",
       "ts_accessed": "2026-11-22T23:27:56+00:00",
       "access_count": 0
+    },
+    "ryu-tool-result-write-time-bounding": {
+      "key": "ryu-tool-result-write-time-bounding",
+      "summary": "v401: bash results bounded at write time (head+tail, spill to .ryu/out, persist opt-out). Read before adding ANY result-trimming/expiry; explains why cache mak\u2026",
+      "data": "v401. Large tool results are bounded at WRITE time, never rewritten later.\n\nWHY NOT \"clear after N turns\" (the design the user proposed, and why it loses)\nryu places a moving `cache_control` breakpoint at the tail of the last message (`dialects/anthropic.py::with_message_cache_breakpoint`). Providers cache the longest matching PREFIX. So conversation history is effectively append-only: mutating a message at position k preserves the cache for [0,k) and misses everything after.\nConsequence (counterintuitive, remember it): trimming an OLD result (small k) destroys nearly the whole cached prefix, while trimming a RECENT one (large k) is cheap. Old results are where the bytes are; recent ones are where trimming is affordable. Opposite ends of the list. So \"clear results after N turns\" reclaims tokens and SPENDS more money \u2014 self-defeating at any N>1. Same reason not to defer the decision to the next turn unless the cutoff is tail-adjacent.\n\nWHAT SHIPPED\n- `ToolExecutor._format_bash_output(result, prefix, *, persist=False)` is now an instance method (was staticmethod) because the non-persist path needs `config.data_root` for the spill.\n- Over `_MAX_BASH_OUTPUT_BYTES` (20_000) and persist=False: keep `_BASH_HEAD_BYTES`=6_000 head + `_BASH_TAIL_BYTES`=4_000 tail, elide the middle with explicit byte accounting, spill the FULL text to `.ryu/out/bash-<utcstamp>-<pid>.txt` and name that path in the notice.\n- Why head+tail: the old cap was head-only, and for curl/grep/sed the answer is the LAST line \u2014 it was discarding exactly the interesting part.\n- `persist=true` restores the old inline cap via the `bash` schema. Only for the rare case where the middle matters for the rest of the session.\n- `_prune_spill()` keeps the newest `_SPILL_KEEP`=40 files so `.ryu/` does not become a second audit log.\n\nNUMBERS THAT JUSTIFY IT\nbash = 60.3% of all live tool-result bytes; multi_file_read 24.4%. 2.1% of bash calls exceed 8KB and produce 17% of bash bytes. Measured: a 29,889-byte result renders to 10,165 bytes with head+tail intact.\n\nPERSIST POLICY BY TOOL (decided at write time, immutable after)\n- persist=True (keep body): multi_file_read, memory_get, file_overview \u2014 these get cited; re-reads are at different windows, so earlier reads are superseded reference material.\n- persist=False (bound + spill): bash, job logs, search_files dumps \u2014 high volume, low citation value.\n\nTESTS: tests/test_bash_output_bounding.py (7 tests) pins head+tail survival, byte accounting, spill naming and full fidelity, persist restoring the cap, small output untouched, spill pruning, and schema advertisement.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "tools",
+        "bash",
+        "cache",
+        "context",
+        "truncation",
+        "v401",
+        "architecture"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-22T23:53:12+00:00",
+      "ts_accessed": "2026-11-23T01:50:56+00:00",
+      "access_count": 1
     }
   }
 }

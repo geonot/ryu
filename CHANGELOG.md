@@ -1,4 +1,5 @@
 # Changelog
+- **[402]** (2026-11-23 02:16) Per-model context/output ceilings: clamp the token budget to what the active model advertises
 - **[401]** (2026-11-22 23:53) Bound bash output at write time (head+tail + spill), add persist opt-out
 
 The saving on large tool results has to come from what gets STORED, not from

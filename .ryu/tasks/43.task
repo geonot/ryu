@@ -1,0 +1,12 @@
+title: 'Redesign persist=false: full-inline then stub + fetch_result'
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-22T17:51:53'
+updated_at: '2026-11-22T17:51:53'
+result: ''
+description: 'Implement the new persist=false semantics per user request: full result
+  returned inline, persisted to .ryu/out/tool_results/<id>.<ext>, then replaced in
+  context by an identifier stub after the model has seen it; fetch_result tool to
+  revive; drop head+tail; per-tool persist defaults; per-call override.'

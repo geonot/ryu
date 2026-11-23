@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -148,6 +149,10 @@ class ToolExecutor:
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_seq: int = 0
+        #: tool_use_id -> stub text for a result the model has already seen.
+        #: Filled when the result is appended, drained by ``apply_stubs`` one
+        #: assistant turn later (see ``_apply_result_policy``).
+        self._stub_queue: dict[str, str] = {}
         self._session_tool_counts: dict[str, int] = {}
         self._session_tool_errors: int = 0
         self._session_tool_total: int = 0
@@ -227,6 +232,7 @@ class ToolExecutor:
             "finish": self._exec_finish,
             "search_files": self._exec_search_files,
             "tool_help": self._exec_tool_help,
+            "fetch_result": self._exec_fetch_result,
             "apply_patch": self._exec_apply_patch,
             "task_notes": self._exec_task_notes,
             "memory": self._exec_memory,
@@ -1276,7 +1282,7 @@ class ToolExecutor:
                     except subprocess.TimeoutExpired as exc:
                         return self._timeout_output(exc, timeout)
                     out = self._format_bash_output(
-                        result, prefix=sandbox_notice + warning + "\n", persist=bool(inp.get("persist"))
+                        result, prefix=sandbox_notice + warning + "\n"
                     )
                     return out
         try:
@@ -1290,7 +1296,7 @@ class ToolExecutor:
         self._capture_final_cwd(cmd, run_cwd)
         notice = f"[cwd: {self._shell_cwd}]\n" if self._shell_cwd != before else ""
         return self._format_bash_output(
-            result, prefix=sandbox_notice + notice, persist=bool(inp.get("persist"))
+            result, prefix=sandbox_notice + notice
         )
 
     _MAX_CALL_TIMEOUT = 3600
@@ -1699,52 +1705,178 @@ class ToolExecutor:
         except OSError:
             pass
 
-    _MAX_BASH_OUTPUT_BYTES = 20_000
+    #: A single result larger than this is refused inline even for a
+    #: persist=false tool: shipping megabytes of shell output in one API
+    #: request is a transport failure, not a context decision. The full text is
+    #: on disk either way, so the model pages it in with ``fetch_result``.
+    _MAX_INLINE_RESULT_BYTES = 200_000
 
-    #: ``persist=False`` (the default for bash) renders a large result as
-    #: head+tail rather than head-only, and spills the full text to disk. The
-    #: tail is the part that matters: the interesting line of a ``curl`` /
-    #: ``grep`` / ``sed`` run is almost always the last one, and head-only
-    #: truncation threw it away. This is decided at WRITE time and never
-    #: rewritten, so it cannot invalidate a cached prefix.
-    _BASH_HEAD_BYTES = 6_000
-    _BASH_TAIL_BYTES = 4_000
+    #: A result at or below this size is left inline even for a non-persist
+    #: tool: the stub would be larger than the text it replaces, and reviving
+    #: it costs a round trip. Measured over 3,766 live calls, 24% exceed 2KB and
+    #: those carry 78% of all result bytes — so gating here loses almost nothing
+    #: and avoids turning small tool results into a fetch loop.
+    _STUB_MIN_BYTES = 2_000
 
-    #: How many spill files to keep. .ryu must not become a second audit log.
-    _SPILL_KEEP = 40
+    #: Prefix on every stub, so a stubbed body can never be mistaken for a real
+    #: tool result (notably by the read-residency scan).
+    _STUB_MARK = "[ryu:result "
 
-    def _spill_output(self, text: str, kind: str = "bash") -> str | None:
-        """Write a full tool result to ``.ryu/out/`` and return its path."""
+    #: Tools whose output is REFERENCE material the model keeps citing, so the
+    #: default is to leave it in context. Everything else is high-volume and
+    #: low-citation: the model sees it once, then it becomes a stub.
+    _PERSIST_DEFAULT_TRUE = frozenset(
+        {
+            "multi_file_read",
+            "file_overview",
+            "memory_get",
+        }
+    )
+
+    _RESULTS_DIRNAME = "tool_results"
+
+    #: How many stored results to keep before the oldest are dropped.
+    _RESULTS_KEEP = 500
+
+    def _results_dir(self) -> Path:
+        root = Path(getattr(self.config, "data_root", Path.cwd() / ".ryu"))
+        d = root / "out" / self._RESULTS_DIRNAME
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @staticmethod
+    def _result_id(text: str) -> str:
+        """A content-addressed id: a duplicate body reuses one file."""
+        return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def _prune_results(self, d: Path) -> None:
+        """.ryu must not become a second audit log."""
         try:
-            out_dir = Path(self.config.data_root) / "out"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-            path = out_dir / f"{kind}-{stamp}-{os.getpid()}.txt"
-            path.write_text(text)
-            self._prune_spill(out_dir)
-            return str(path)
-        except OSError:
-            return None
-
-    def _prune_spill(self, out_dir: Path) -> None:
-        """Keep only the newest ``_SPILL_KEEP`` spill files."""
-        try:
-            files = sorted(out_dir.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
-            for stale in files[self._SPILL_KEEP :]:
+            files = sorted(d.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale in files[self._RESULTS_KEEP :]:
                 stale.unlink(missing_ok=True)
         except OSError:
             pass
 
-    def _format_bash_output(self, result: subprocess.CompletedProcess, prefix: str = "", *, persist: bool = False) -> str:
-        """Format subprocess output, bounded at write time.
+    def persist_result(self, text: str, tool_name: str = "tool") -> tuple[str, str]:
+        """Store a full result under ``.ryu/out/tool_results/`` → ``(id, path)``."""
+        rid = self._result_id(text)
+        try:
+            d = self._results_dir()
+            path = d / f"{rid}.txt"
+            if not path.exists():
+                path.write_text(text)
+                self._prune_results(d)
+            return rid, str(path)
+        except OSError:
+            return rid, "(disk write failed)"
 
-        - Single stream: plain output (backward-compatible).
-        - Both streams: labeled '--- stdout ---' / '--- stderr ---' sections.
-        - Non-zero exit: always append '[Exit code: N]'.
-        - Over the cap: ``persist=True`` head-truncates (the old behaviour);
-          ``persist=False`` keeps head+tail and spills the full text to disk.
+    def should_persist(self, tool_name: str, inp: dict) -> bool:
+        """Keep this result inline for the rest of the session?
+
+        An explicit ``persist`` in the tool call wins; otherwise the tool's
+        class decides (reads are cited later, shell output is not).
         """
-        cap = self._MAX_BASH_OUTPUT_BYTES
+        explicit = inp.get("persist") if isinstance(inp, dict) else None
+        if isinstance(explicit, bool):
+            return explicit
+        return tool_name in self._PERSIST_DEFAULT_TRUE
+
+    def prepare_result(self, tool_name: str, inp: dict, tool_use_id: str, text: str) -> str:
+        """Decide how a finished result enters the conversation.
+
+        Returns the text to send inline. For a persist=false tool the full
+        text is stored on disk and returned ONCE — the model must see what it
+        just ran — and a stub is queued under *tool_use_id* for
+        :meth:`apply_stubs` to swap in on the next assistant turn.
+
+        Why not trim it now: eliding before the model has read it just turns
+        one result into a fetch loop. Why not keep it: bash is 61% of all live
+        result bytes and almost none of it is cited later.
+        """
+        if not text or not tool_use_id:
+            return text
+        if self.should_persist(tool_name, inp):
+            return text
+        if len(text) <= self._STUB_MIN_BYTES:
+            return text
+        rid, path = self.persist_result(text, tool_name)
+        inline = text
+        if len(text) > self._MAX_INLINE_RESULT_BYTES:
+            inline = (
+                text[: self._MAX_INLINE_RESULT_BYTES]
+                + f"\n… [result is {len(text):,} bytes; showing the first "
+                f"{self._MAX_INLINE_RESULT_BYTES:,}. Full text: {path}]"
+            )
+        self._stub_queue[tool_use_id] = (
+            f"{self._STUB_MARK}{rid}] {tool_name} result, {len(text):,} bytes — "
+            f"elided from history after this turn (full text: {path}). "
+            f"Call fetch_result with id='{rid}' to read it again.]"
+        )
+        return inline
+
+    def apply_stubs(self, messages: list[dict[str, Any]]) -> int:
+        """Replace results the model has already read with their stubs.
+
+        Called once the assistant turn that consumed them has arrived, so the
+        text is never removed before it has been seen. The stub replaces a
+        message at the TAIL of the history, which is the only place a rewrite
+        is affordable: it re-bills the one turn after it (already new work)
+        while dropping the result's bytes from every turn that follows.
+        """
+        if not self._stub_queue:
+            return 0
+        pending = dict(self._stub_queue)
+        applied = 0
+        for msg in messages:
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                stub = pending.pop(block.get("tool_use_id"), None)
+                if stub is None:
+                    continue
+                block["content"] = stub
+                applied += 1
+        self._stub_queue.clear()
+        return applied
+
+    def _exec_fetch_result(self, inp: dict) -> str:
+        """Read back a result that was elided from the conversation."""
+        rid = str(inp.get("id", "") or "").strip()
+        if not rid:
+            return "Error: No id provided (each stub names one, e.g. 'a1b2c3d4e5f60718')."
+        safe = "".join(c for c in rid if c.isalnum() or c in "-_")
+        if not safe:
+            return f"Error: '{rid}' is not a valid result id."
+        try:
+            d = self._results_dir()
+            matches = sorted(d.glob(f"{safe}*.txt"))
+        except OSError as e:
+            return f"Error: cannot read the result store: {e}"
+        if not matches:
+            recent = sorted(d.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+            hint = (" Recent ids: " + ", ".join(p.stem for p in recent) + ".") if recent else ""
+            return f"Error: no stored result with id '{safe}'.{hint}"
+        path = matches[0]
+        try:
+            text = path.read_text()
+        except OSError as e:
+            return f"Error: could not read stored result '{path.name}': {e}"
+        return f"[ryu:result {path.stem}] full text, {len(text):,} bytes:\n{text}"
+    def _format_bash_output(
+        self, result: subprocess.CompletedProcess, prefix: str = ""
+    ) -> str:
+        """Format subprocess output in full.
+
+        No head/tail elision. The result is delivered whole to the model and,
+        for a non-persist tool, elided from history the turn after it is read
+        (see :meth:`prepare_result`). Truncating here as well would throw away
+        the interesting line — usually the last one for curl/grep/sed — while
+        saving nothing, because those bytes are leaving the history anyway.
+        """
         stdout = (result.stdout or "").rstrip()
         stderr = (result.stderr or "").rstrip()
         exit_suffix = f"\n[Exit code: {result.returncode}]" if result.returncode != 0 else ""
@@ -1757,23 +1889,7 @@ class ToolExecutor:
             out = f"{prefix}{stderr}{exit_suffix}"
         else:
             out = f"{prefix}[Exit code: {result.returncode}]"
-        out = out.strip() or f"[Exit code: {result.returncode}]"
-
-        if len(out) <= cap:
-            return out
-        if persist:
-            return out[:cap] + f"\n… [truncated at {cap} bytes]"
-
-        spill = self._spill_output(out, "bash")
-        head, tail = self._BASH_HEAD_BYTES, self._BASH_TAIL_BYTES
-        omitted = max(0, len(out) - head - tail)
-        where = f"full output: {spill}" if spill else "output discarded"
-        return (
-            out[:head]
-            + f"\n… [{omitted:,} of {len(out):,} bytes omitted — {where}; "
-            f"narrow the command (grep/head/tail) or pass persist=true]\n"
-            + out[-tail:]
-        )
+        return out.strip() or f"[Exit code: {result.returncode}]"
 
     def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
         cmds = self.config.get_effective_commands()

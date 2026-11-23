@@ -287,8 +287,9 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `backend`                 | `claude-code`   | Which LLM backend to use (overridden by `default_package`) |
 | `model`                   | `claude-fable-5`| Model name/alias (overridden by `default_package`)       |
 | `default_package`         | `venice`        | Package applied on load — backend+provider+model+tool_set; `""` disables |
-| `max_tokens`              | `16000`         | Max output tokens per request                             |
-| `max_context_token_count` | `180000`        | Context-window budget before compaction/eviction kicks in |
+| `max_tokens`              | `16000`         | Max output tokens per request; clamped down to the model's own output ceiling |
+| `max_context_token_count` | `180000`        | Context-window budget before compaction/eviction kicks in; clamped down to the model's context ceiling |
+| `max_response_token_count`| `16000`         | Output tokens reserved out of the context window; clamped down to the model's output ceiling |
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
