@@ -14,8 +14,17 @@ pane.  Each session owns:
   * its own ``messages`` list (conversation + tool history sent to the API)
   * its own :class:`ContextManager` (independent eviction / effort / token state)
   * its own ``system_mode`` and ``_undo_history``
+  * its own ``project_root`` — the directory tool execution, the sandbox write
+    roots, project metadata and ``{{ cwd }}`` resolve against.  ``None`` means
+    "this process's cwd", which is the single-project behaviour every previous
+    version had.
   * an opaque ``scrollback`` snapshot the front-end (TUI) uses to re-render the
     visible conversation widgets when you switch back to the session
+
+``project_root`` is deliberately the *only* per-session root.  ``data_root``
+(``.ryu/``: memory, conversations, trace, audit) stays process-global, so
+knowledge and archives are shared across projects — sharing memory is the point
+of the memory tool, and conversations are already a global list.
 
 The :class:`SessionManager` holds the sessions and tracks which one is
 *active*.  ``Ryu`` delegates ``messages`` / ``context_mgr`` / ``system_mode`` /
@@ -43,6 +52,9 @@ class Session:
     system_mode: str = "code"
     undo_history: dict[str, list[str]] = field(default_factory=dict)
     scrollback: list[Any] = field(default_factory=list)
+    #: Directory this session works in. ``None`` inherits the process root, so
+    #: an unconfigured session behaves exactly as before this field existed.
+    project_root: str | None = None
     _token_memo: tuple[Any, int] | None = field(default=None, repr=False, compare=False)
 
     def _token_signature(self) -> tuple:
@@ -76,6 +88,7 @@ class Session:
             "messages": len(self.messages),
             "tokens": tokens,
             "system_mode": self.system_mode,
+            "project_root": self.project_root or "",
         }
 
 
@@ -89,12 +102,28 @@ class SessionManager:
 
     MAIN_ID = "0"
 
-    def __init__(self, context_mgr: Any, name: str = "main") -> None:
+    def __init__(self, context_mgr: Any, name: str = "main", project_root: str | None = None) -> None:
         self._sessions: dict[str, Session] = {}
         self._order: list[str] = []
         self._active_id: str = self.MAIN_ID
         self._next_id: int = 1
-        main = Session(id=self.MAIN_ID, name=name, context_mgr=context_mgr)
+        #: Root used for sessions that have no explicit one. Recorded at
+        #: construction because ``Path.cwd()`` is ambient state: a test that
+        #: changes directory (or a caller that does) must not silently move
+        #: every session's project.
+        self.default_root: str | None = project_root
+        #: Called after the active session changes, for either reason it can:
+        #: an explicit ``switch`` or a ``close`` that falls back.  Set by
+        #: :class:`ryu_ai.core.Ryu` to re-point the caches that are keyed on the
+        #: project (system prompt, sandbox, sticky cwd, task manager).  It lives
+        #: here rather than in ``Ryu.switch_session`` because every caller
+        #: mutates the active pointer through this class — a wrapper in ``Ryu``
+        #: would be missable, and a missed call means tools running in the
+        #: previous project while the UI shows the new one.
+        self.on_switch: Any = None
+        main = Session(
+            id=self.MAIN_ID, name=name, context_mgr=context_mgr, project_root=project_root
+        )
         self._sessions[self.MAIN_ID] = main
         self._order.append(self.MAIN_ID)
 
@@ -119,10 +148,28 @@ class SessionManager:
         """Make ``session_id`` active. Returns False if it does not exist."""
         if session_id not in self._sessions:
             return False
+        if session_id == self._active_id:
+            return True
         self._active_id = session_id
+        self._notify_switch()
         return True
 
-    def create(self, context_mgr: Any, name: str | None = None) -> Session:
+    def _notify_switch(self) -> None:
+        """Tell the owner the active session changed.
+
+        Deliberately swallows exceptions: a failing cache reset must not leave
+        the session pointer half-switched, which would be worse than a stale
+        cache.  The owner logs its own failures.
+        """
+        if callable(self.on_switch):
+            try:
+                self.on_switch(self.active)
+            except Exception:
+                pass
+
+    def create(
+        self, context_mgr: Any, name: str | None = None, project_root: str | None = None
+    ) -> Session:
         """Register a new session with a fresh ContextManager."""
         sid = str(self._next_id)
         self._next_id += 1
@@ -130,6 +177,7 @@ class SessionManager:
             id=sid,
             name=name or f"session-{sid}",
             context_mgr=context_mgr,
+            project_root=project_root if project_root is not None else self.default_root,
         )
         self._sessions[sid] = sess
         self._order.append(sid)
@@ -151,6 +199,7 @@ class SessionManager:
         if self._active_id == session_id:
             fallback = self._order[idx - 1] if idx > 0 else self.MAIN_ID
             self._active_id = fallback if fallback in self._sessions else self.MAIN_ID
+            self._notify_switch()
         return True, f"Closed session '{session_id}'."
 
     def rename(self, session_id: str, name: str) -> bool:

@@ -145,7 +145,7 @@ class ToolExecutor:
 
     def __init__(self, agent: Ryu) -> None:
         self.agent = agent
-        self.task_mgr = TaskManager()
+        self.task_mgr = TaskManager(getattr(agent, "project_root", None))
         self._lock = threading.Lock()
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -169,7 +169,31 @@ class ToolExecutor:
         self.permissions = PermissionManager.from_config(self.config)
         from .sandbox import SandboxPolicy
 
-        self.sandbox = SandboxPolicy.from_config(self.config)
+        self._sandbox = SandboxPolicy.from_config(self.config, project_root=self.project_root)
+
+    @property
+    def sandbox(self):
+        """The sandbox policy, bound to the *active session's* project.
+
+        Derived on read rather than re-pointed by a session-switch callback.
+        A callback has to be wired, and a missed wiring is silent: the policy
+        keeps project A's write roots while the UI shows project B, so the
+        session can write outside its own project. Binding here cannot be
+        missed — every path that acts on the filesystem goes through this
+        property.
+        """
+        policy = self._sandbox
+        try:
+            root = self.project_root
+            if Path(policy.project_root) != root:
+                policy.project_root = root
+        except Exception:
+            pass
+        return policy
+
+    @sandbox.setter
+    def sandbox(self, value) -> None:
+        self._sandbox = value
 
     def _rebuild_tool_def_index(self) -> None:
         """Build O(1) name→tool_def lookup from config.tools.
@@ -330,6 +354,17 @@ class ToolExecutor:
     @property
     def _undo_history(self):
         return self.agent._undo_history
+
+    @property
+    def project_root(self) -> Path:
+        """The active session's project directory.
+
+        Every filesystem-facing tool resolves against this rather than the
+        process cwd, so a session pointed at another project acts there for
+        real — bash, save, finish, search display paths and project metadata.
+        """
+        root = getattr(self.agent, "project_root", None)
+        return Path(root) if root is not None else Path.cwd()
 
     def format_tool_call(self, name: str, inp: dict, full: bool = False) -> str:
         def _trunc(s: str, n: int) -> str:
@@ -1106,7 +1141,7 @@ class ToolExecutor:
         except Exception:
             pass
 
-        cwd = Path.cwd().resolve()
+        cwd = self.project_root.resolve()
         repo_dir = Path(__file__).parent.parent.resolve()
         is_ryu = cwd == repo_dir or cwd.is_relative_to(repo_dir)
         version_file = cwd / "VERSION"
@@ -1221,19 +1256,56 @@ class ToolExecutor:
         return out
 
     _shell_cwd: str | None = None
+    #: Project root the sticky cwd was captured under. Kept so a session switch
+    #: can be detected on read instead of relying on a callback to clear it.
+    _shell_cwd_root: str | None = None
+
+    def forget_sticky_cwd(self) -> None:
+        """Drop the remembered shell directory."""
+        self._shell_cwd = None
+        self._shell_cwd_root = None
+
+    def _sticky_cwd(self) -> str | None:
+        """The remembered shell directory, if it belongs to the current project.
+
+        A ``cd`` outside the project is legitimate and is kept. What must not
+        survive is a ``cd`` captured in a *different* project: replaying it
+        would run this session's first bare command in the project it just
+        left.  Tracked by root rather than by path containment so an honest
+        out-of-tree ``cd`` is not thrown away.
+        """
+        if not self._shell_cwd:
+            return None
+        if self._shell_cwd_root != str(self.project_root):
+            self.forget_sticky_cwd()
+            return None
+        if not Path(self._shell_cwd).is_dir():
+            self.forget_sticky_cwd()
+            return None
+        return self._shell_cwd
+
+    def _set_sticky_cwd(self, path: str | None) -> None:
+        self._shell_cwd = path
+        self._shell_cwd_root = str(self.project_root) if path else None
 
     _CD_ONLY = _re.compile(r"^\s*cd\s+(?P<dir>[^\s;&|<>]+)\s*$")
 
     def _resolve_bash_cwd(self, cwd_override: str | None) -> tuple[str | None, str | None]:
-        """Return (run_cwd, error). Precedence: explicit cwd > sticky > None."""
+        """Return (run_cwd, error). Precedence: explicit cwd > sticky > project root."""
         if cwd_override:
             p = Path(cwd_override).expanduser()
+            if not p.is_absolute():
+                p = self.project_root / p
             if not p.is_dir():
                 return None, f"Error: cwd '{cwd_override}' does not exist or is not a directory"
             return str(p), None
-        if self._shell_cwd and Path(self._shell_cwd).is_dir():
-            return self._shell_cwd, None
-        return None, None
+        sticky = self._sticky_cwd()
+        if sticky:
+            return sticky, None
+        # Explicitly the session's project root, not None: None would let the
+        # child inherit the process cwd, which is the project this terminal
+        # booted in — wrong for any other session.
+        return str(self.project_root), None
 
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
@@ -1248,18 +1320,18 @@ class ToolExecutor:
         if m:
             target = Path(m.group("dir")).expanduser()
             if not target.is_absolute():
-                target = Path(run_cwd or Path.cwd()) / target
+                target = Path(run_cwd or self.project_root) / target
             try:
                 target = target.resolve()
             except OSError as e:
                 return f"Error: cannot resolve '{m.group('dir')}': {e}"
             if not target.is_dir():
                 return f"Error: cd: no such directory: {m.group('dir')}"
-            self._shell_cwd = str(target)
+            self._set_sticky_cwd(str(target))
             return f"cwd is now {target}"
 
         if cwd_override:
-            self._shell_cwd = run_cwd
+            self._set_sticky_cwd(run_cwd)
         timeout = self._call_timeout(inp)
         danger_mode = self.config.dangerous_commands
         exec_cmd, sandbox_notice = self.sandbox.wrap_bash(cmd, run_cwd)
@@ -1457,7 +1529,7 @@ class ToolExecutor:
         record: dict[str, Any] = {
             "id": jid,
             "cmd": cmd,
-            "cwd": str(run_cwd or Path.cwd()),
+            "cwd": str(run_cwd or self.project_root),
             "pid": proc.pid,
             "proc": proc,
             "log": log_path,
@@ -1702,10 +1774,10 @@ class ToolExecutor:
             return
         target = Path(m.group(1)).expanduser()
         if not target.is_absolute():
-            target = Path(run_cwd or Path.cwd()) / target
+            target = Path(run_cwd or self.project_root) / target
         try:
             if target.is_dir():
-                self._shell_cwd = str(target.resolve())
+                self._set_sticky_cwd(str(target.resolve()))
         except OSError:
             pass
 
@@ -2869,7 +2941,7 @@ class ToolExecutor:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
-        cwd = Path.cwd().resolve()
+        cwd = self.project_root.resolve()
         try:
             version, commit_msg = self._git_save(cwd, cwd / "VERSION", msg, changelog=True)
         except RuntimeError as e:
@@ -3180,7 +3252,7 @@ class ToolExecutor:
         if not msg:
             return "Error: No message provided"
         repo_dir = Path(__file__).parent.parent.resolve()
-        cwd = Path.cwd().resolve()
+        cwd = self.project_root.resolve()
         is_ryu_project = cwd == repo_dir or cwd.is_relative_to(repo_dir)
 
         if is_ryu_project:
@@ -3387,7 +3459,7 @@ class ToolExecutor:
             """
             if root.is_file():
                 try:
-                    return str(fpath.resolve().relative_to(Path.cwd().resolve()))
+                    return str(fpath.resolve().relative_to(self.project_root.resolve()))
                 except (ValueError, OSError):
                     return str(fpath)
             return str(fpath.relative_to(root)) if fpath.is_relative_to(root) else str(fpath)
@@ -3659,11 +3731,9 @@ class ToolExecutor:
         action = (inp.get("action") or "set").strip().lower()
         store = getattr(self.agent, "metadata", None)
         if store is None:
-            from pathlib import Path
-
             from .metadata import MetadataStore
 
-            store = MetadataStore(Path.cwd())
+            store = MetadataStore(self.project_root)
             self.agent.metadata = store
 
         if action == "list":

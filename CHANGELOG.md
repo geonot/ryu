@@ -1,4 +1,74 @@
 # Changelog
+- **[408]** (2026-11-23 06:10) Add the per-session project dimension (Session.project_root)
+
+A session can now be rooted at a project directory other than the one the process booted in — the thing that actually blocked "one instance, all projects", since Path.cwd() was read ambiently in 44 sites across 14 modules and Session had no root field at all.
+
+Design: project_root is the ONLY per-session root. data_root stays process-global, so memory/conversations/trace/audit are shared across projects.
+
+Follows the root (acting state): bash cwd + sticky cd, sandbox write roots, tasks, project metadata, {{ cwd }} and the project system prompt/mode files, /init scan, save/finish git target. Does not follow: memory, conversations, trace, audit, or terminal identity.
+
+Sandbox and sticky cwd are DERIVED ON READ rather than re-pointed by the switch callback: a test caught that a missed wiring is silent — the policy keeps project A's write roots while the UI shows B. The callback now only resets state that is genuinely copied (_ir_cache, the mtime-keyed prompt cache, the metadata store), and lives on SessionManager.switch/close because every active-session change goes through them.
+
+Surface: /session new <name> [path], /session root [id] <path>, /session root -. Wired in the TUI too, since it intercepts /session before core sees it — without that, `root` fell through to help text.
+
+18 new tests in tests/test_sessions.py + one TUI-level test. Full suite green, ruff clean.
+MULTI-PROJECT SESSIONS: THE PROJECT DIMENSION NOW EXISTS.
+
+A session can be rooted at a project directory other than the one the process
+booted in. This is the thing that actually blocked "one instance, all projects"
+— not transport. `Path.cwd()` was read ambiently in 44 places across 14
+modules, and `Session` had no root field at all, so there was no value to thread
+even if every call site had been found.
+
+Design: `project_root` is the ONLY per-session root. `data_root` (.ryu/ —
+memory, conversations, trace, audit) stays process-global, so knowledge earned
+in one project is available in the next. Sharing memory is the point of the
+memory tool, and conversations are already a global list.
+
+WHAT FOLLOWS THE ROOT (acting state):
+  bash default cwd, explicit relative cwd, the sticky cwd from `cd`
+  sandbox write roots (SandboxPolicy.from_config takes project_root)
+  tasks (.ryu/tasks/)
+  project metadata (.ryu/metadata.json)
+  {{ cwd }} in the system prompt, project system prompt/mode files, /init scan
+  `save` and `finish` (git commit target, the is-this-the-ryu-repo check)
+
+WHAT DOES NOT FOLLOW IT: memory, conversations, trace, audit, and this
+terminal's identity (presence file, control socket, project name) — one process
+is still one instance.
+
+DERIVED ON READ, NOT RE-POINTED BY A CALLBACK. The first implementation reset
+the sandbox and sticky cwd from an `on_switch` hook, and a test caught it: the
+hook has to be wired, and a missed wiring is SILENT — the policy keeps project
+A's write roots while the UI shows B, so the session writes outside its own
+project. `ToolExecutor.sandbox` and `._sticky_cwd()` now bind to
+`self.project_root` on every read, so stale state is unreachable rather than
+merely unlikely. The hook survives only for state that is genuinely copied:
+`_ir_cache` (holds the built prompt, which embeds {{ cwd }}), the mtime-keyed
+custom-prompt cache, and the metadata store.
+
+That hook lives on `SessionManager`, not on a `Ryu` wrapper, because every
+active-session change goes through `switch()` or `close()` — a wrapper would be
+missable, and `close()` falling back to another session is exactly the case a
+naive wrapper forgets.
+
+Sticky cwd tracks the root it was captured under (`_shell_cwd_root`), so a `cd`
+made in project A is not replayed in project B, while an honest out-of-tree `cd`
+inside one project still resumes.
+
+SURFACE:
+  /session new api ~/src/api      new session rooted elsewhere
+  /session root [id] <path>       move a session (default: the active one)
+  /session root -                 back to the terminal's own project
+  /session list                   shows [path] when it differs from cwd
+The TUI intercepts /session before core sees it, so all three were wired there
+too — without that, `root` fell through to the help text and was unreachable in
+the TUI, which is the only place most users would type it. `new` splits on the
+first space so the path is not swallowed into the session name.
+
+18 new tests in tests/test_sessions.py plus one TUI-level test for the
+`/session new <name> <path>` path (19 total). Full suite green, ruff clean.
+
 - **[407]** (2026-11-23 05:03) Backfill CHANGELOG entries for [405] and [406] — both were committed by task completion without a changelog entry. Documents the measured pre-fix numbers (memory 142/200 keys, conversations 17/24 payloads) and the socat-bridge finding, including the correction that uid -1 does NOT betray a bridge.
 - **[406]** (2026-11-23) Cross-machine reach without voiding the owner check
 

@@ -70,13 +70,19 @@ def recover_task_yaml(content: str) -> dict[str, Any]:
 
 
 class TaskManager:
-    """Manages hierarchical task files in ``.ryu/tasks/``."""
+    """Manages hierarchical task files in ``.ryu/tasks/``.
 
-    def __init__(self) -> None:
-        pass
+    ``root`` is the project directory the task files belong to.  It is a
+    constructor argument rather than a live ``Path.cwd()`` read because the
+    project is a per-session dimension: a session pointed at project B must
+    read and write B's tasks, not the terminal's boot directory.
+    """
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = Path(root) if root is not None else None
 
     def get_tasks_dir(self) -> Path:
-        tasks_dir = Path.cwd() / ".ryu" / "tasks"
+        tasks_dir = (self.root or Path.cwd()) / ".ryu" / "tasks"
         tasks_dir.mkdir(parents=True, exist_ok=True)
         return tasks_dir
 

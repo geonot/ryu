@@ -122,7 +122,15 @@ class SandboxPolicy:
     docker_image: str = "python:3.12-slim"
 
     @classmethod
-    def from_config(cls, config) -> SandboxPolicy:
+    def from_config(cls, config, project_root: Path | None = None) -> SandboxPolicy:
+        """Build a policy from config, rooted at *project_root*.
+
+        ``project_root`` is explicit because the project is a per-session
+        dimension: the write roots derive from it, so falling back to the
+        ambient cwd here would silently let a session in project A write inside
+        project B. ``Path.cwd()`` remains the default so a single-project
+        process behaves exactly as before.
+        """
         mode = str(getattr(config, "sandbox_mode", "off") or "off").lower()
         if mode not in SANDBOX_MODES:
             log.warning("unknown sandbox_mode %r; falling back to off", mode)
@@ -130,7 +138,7 @@ class SandboxPolicy:
         extra = [Path(p).expanduser() for p in (getattr(config, "sandbox_write_roots", None) or [])]
         return cls(
             mode=mode,
-            project_root=Path.cwd(),
+            project_root=Path(project_root) if project_root is not None else Path.cwd(),
             data_root=getattr(config, "data_root", None),
             extra_write_roots=extra,
             network=bool(getattr(config, "sandbox_network", True)),

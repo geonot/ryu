@@ -81,19 +81,30 @@ COMMANDS: list[Command] = [
         group="session",
         summary="Manage top-level interactive sessions",
         handler="_cmd_session",
-        usage="[list | new [name] | go <id> | close [id] | rename <id> <name>]",
+        usage="[list | new [name] [path] | go <id> | close [id] | rename <id> <name> | root [id] <path>]",
         aliases=("s", "sessions"),
         subs=(
             Sub("list", "Show all sessions with token counts", aliases=("ls",)),
-            Sub("new", "Spawn a session and switch to it", "new [name]", ("spawn",)),
+            Sub("new", "Spawn a session and switch to it, optionally rooted at a path", "new [name] [path]", ("spawn",)),
             Sub("go", "Switch focus to a session", "go <id>", ("switch", "sw")),
             Sub("close", "Close a session (main cannot be closed)", "close [id]", ("rm", "kill")),
             Sub("rename", "Rename a session", "rename <id> <name>", ("mv",)),
+            Sub("root", "Point a session at another project directory", "root [id] <path>", ("cwd", "project")),
         ),
         detail=(
-            "Sessions are independent conversations sharing one process, one\n"
-            "config and one project. Each owns its own message list, context\n"
-            "manager and undo history.\n\n"
+            "Sessions are independent conversations sharing one process and one\n"
+            "config. Each owns its own message list, context manager, undo\n"
+            "history and — since the project dimension was added — its own\n"
+            "project root.\n\n"
+            "  /session                        the sessions, one line each\n"
+            "  /session new api ~/src/api      new session rooted elsewhere\n"
+            "  /session root 1 ~/src/web       move session 1 to another project\n"
+            "  /session root -                 back to this terminal's project\n\n"
+            "A session's root decides where its tools act: bash, save, tasks,\n"
+            "project metadata, the sandbox write roots and the {{ cwd }}\n"
+            "substitution all follow it. Memory, conversations, trace and audit\n"
+            "do NOT follow it — .ryu/ stays shared, so what you learn in one\n"
+            "project is available in the next.\n\n"
             "TUI shortcuts: Ctrl+N new session, Ctrl+Tab cycle focus."
         ),
     ),

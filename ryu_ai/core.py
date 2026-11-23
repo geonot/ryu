@@ -352,7 +352,9 @@ class Ryu:
             )
             self.config.model = _aliases.get(_default_alias) or next(iter(_aliases.values()))
         self.session_cost: float = 0.0
-        self.sessions = SessionManager(ContextManager(self.config, self.api))
+        self.sessions = SessionManager(
+            ContextManager(self.config, self.api), project_root=str(Path.cwd())
+        )
         self.conversations = ConversationStore(self.config.data_root / "conversations")
         self._active_conversation_id: str | None = None
         self.tool_executor = ToolExecutor(self)
@@ -369,9 +371,14 @@ class Ryu:
             max_context=self.config.max_context_token_count,
         )
         self.memory = MemoryStore(self.config.data_root)
-        self.metadata = MetadataStore(Path.cwd())
+        self.metadata = MetadataStore(self.project_root)
         self._system_prompt_cache: str | None = None
         self._system_prompt_mtime: float = 0.0
+        # Every active-session change goes through SessionManager, so hooking it
+        # there is the only way to guarantee the project-keyed caches are
+        # re-pointed — see ``_on_session_switched`` for what would otherwise go
+        # stale.
+        self.sessions.on_switch = self._on_session_switched
         self._build_system_prompt()
 
         self.active_package: str | None = None
@@ -482,13 +489,130 @@ class Ryu:
     def _undo_history(self, value: dict[str, list[str]]) -> None:
         self.sessions.active.undo_history = value
 
-    def new_session(self, name: str | None = None):
+    @property
+    def project_root(self) -> Path:
+        """Directory the *active session* works in.
+
+        This is the one root that varies per session: tool execution, the
+        sandbox write roots, project metadata and the ``{{ cwd }}`` prompt
+        substitution all resolve against it.  ``data_root`` deliberately does
+        not: memory, conversations, trace and audit stay process-global, so
+        knowledge is shared across projects.
+
+        A session with no explicit root inherits the manager's default, which
+        is the cwd recorded at construction — recorded rather than read
+        live, so an ambient ``chdir`` cannot silently move every session.
+
+        Tolerates a partially constructed instance: tests (and any future
+        deferred-init path) build a ``Ryu`` with ``object.__new__`` and call
+        prompt-building helpers directly, and a property that raised there
+        would make those doubles unusable for the one thing they test.
+        """
+        sessions = getattr(self, "sessions", None)
+        root = None
+        if sessions is not None:
+            root = sessions.active.project_root or sessions.default_root
+        return Path(root) if root else Path.cwd()
+
+    def _on_session_switched(self, session: Any = None) -> None:
+        """Reset the caches that were built against the previous project.
+
+        Only the things that are *copied* rather than derived need this.  The
+        sandbox and the bash sticky cwd are now bound on read (see
+        ``ToolExecutor.sandbox`` and ``ToolExecutor._sticky_cwd``), precisely so
+        that a missed switch cannot leave them on the old project — so they are
+        deliberately absent here.
+
+        What remains is cache state that is only rebuilt on demand:
+
+        * ``_ir_cache`` / ``_system_prompt_cache`` hold the *built* prompt,
+          which embeds ``{{ cwd }}``, project identity and project metadata;
+        * ``self.metadata`` is a store bound to one ``.ryu/metadata.json``.
+
+        ``_system_prompt_cache`` is keyed on mtime alone, which is not enough on
+        its own: two projects can both have a ``.ryu/system_prompt.txt`` whose
+        mtime lands in the same second, and the stale body would then be sent
+        for the wrong project.
+        """
+        self._system_prompt_cache = None
+        self._system_prompt_mtime = 0.0
+        self._ir_cache = None
+        try:
+            from .metadata import MetadataStore
+
+            self.metadata = MetadataStore(self.project_root)
+        except Exception:
+            log.debug("could not re-point metadata store", exc_info=True)
+        executor = getattr(self, "tool_executor", None)
+        if executor is not None:
+            # Tasks live in the project's own .ryu/tasks/, so the manager's
+            # root has to move with the session too.
+            try:
+                from .tasks import TaskManager
+
+                executor.task_mgr = TaskManager(self.project_root)
+            except Exception:
+                log.debug("could not re-point task manager", exc_info=True)
+
+    def new_session(self, name: str | None = None, project_root: str | None = None):
         """Spawn a new interactive top-level session with its own context.
 
         Does NOT switch to it — the caller (TUI) decides when to switch so it
         can snapshot the current scrollback first.
         """
-        return self.sessions.create(ContextManager(self.config, self.api), name=name)
+        return self.sessions.create(
+            ContextManager(self.config, self.api), name=name, project_root=project_root
+        )
+
+    @staticmethod
+    def _validate_project_root(raw: str) -> tuple[bool, str]:
+        """Check that *raw* names a directory a session could work in."""
+        try:
+            path = Path(raw).expanduser().resolve()
+        except (OSError, ValueError) as exc:
+            return False, f"Error: {raw!r} is not a usable path ({exc})"
+        if not path.is_dir():
+            return False, f"Error: {path} is not a directory."
+        return True, str(path)
+
+    def _set_session_root(self, rest: str, session_id: str | None = None) -> str:
+        """``/session root [<id>] <path>`` — point a session at a project.
+
+        This is the whole point of the per-session dimension: the process still
+        boots in one directory, but a session can work in another.  What moves
+        with it is *acting* state — bash cwd, sandbox write roots, tasks,
+        metadata, ``{{ cwd }}``, the project system prompt.  What deliberately
+        does not move is ``data_root``: memory, conversations, trace and audit
+        stay shared, so knowledge earned in one project is available in the
+        next.
+        """
+        rest = rest.strip()
+        if not rest:
+            return "Usage: /session root [<id>] <path>"
+        # Only treat the first token as a session id when it is *only* digits
+        # AND something follows. Splitting on whitespace unconditionally would
+        # mangle a path containing a space ("/tmp/my project" -> "project").
+        head, _, tail = rest.partition(" ")
+        if head.isdigit() and tail.strip():
+            target, raw = head, tail.strip()
+        else:
+            target, raw = self.sessions.active_id, rest
+        sess = self.sessions.get(target)
+        if sess is None:
+            return f"No such session '{target}'."
+        if raw in ("-", "reset", "default"):
+            sess.project_root = self.sessions.default_root
+            if target == self.sessions.active_id:
+                self._on_session_switched(sess)
+            return f"Session '{target}' back to the process root ({sess.project_root})."
+        ok, value = self._validate_project_root(raw)
+        if not ok:
+            return value
+        sess.project_root = value
+        if target == self.sessions.active_id:
+            self._on_session_switched(sess)
+        note = " — it is the active session, so tool state moved with it" if target == self.sessions.active_id else ""
+        return f"Session '{target}' now works in {value}{note}."
 
     def _cmd_session(self, arg: str) -> str:
         """`/session` — list / new / switch / close / rename interactive sessions.
@@ -505,12 +629,27 @@ class Ryu:
             for s in self.sessions.snapshot(self.api.count_tokens_estimate):
                 mark = "*" if s["active"] else " "
                 tag = " (main)" if s["main"] else ""
-                lines.append(f"  {mark} {s['id']}: {s['name']}{tag} — {s['messages']} msgs, ~{s['tokens']:,} tok")
+                root = s.get("project_root") or ""
+                where = f"  [{root}]" if root and Path(root) != Path.cwd() else ""
+                lines.append(
+                    f"  {mark} {s['id']}: {s['name']}{tag} — {s['messages']} msgs, ~{s['tokens']:,} tok{where}"
+                )
             return "\n".join(lines)
         if sub in ("new", "spawn"):
-            sess = self.new_session(name=rest or None)
+            # ``new [name] [path]`` — a second word is a project to root it at.
+            bits = rest.split(None, 1)
+            name = bits[0] if bits else None
+            target = bits[1].strip() if len(bits) > 1 else None
+            if target:
+                ok, why = self._validate_project_root(target)
+                if not ok:
+                    return why
+            sess = self.new_session(name=name, project_root=target)
             self.sessions.switch(sess.id)
-            return f"Created and switched to session '{sess.id}' ({sess.name})."
+            where = f" rooted at {target}" if target else ""
+            return f"Created and switched to session '{sess.id}' ({sess.name}){where}."
+        if sub in ("root", "cwd", "project"):
+            return self._set_session_root(rest)
         if sub in ("switch", "go", "sw"):
             if not self.sessions.switch(rest):
                 return f"No such session '{rest}'."
@@ -940,7 +1079,7 @@ class Ryu:
         return self.system_mode
 
     def get_system_mode_display(self) -> str:
-        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
+        mode_path = self.project_root / ".ryu" / "system_mode.txt"
         if self.system_mode == "custom" and mode_path.exists():
             content = mode_path.read_text().strip()
             if content.startswith("custom:"):
@@ -2749,7 +2888,7 @@ class Ryu:
                 progress_callback(msg)
 
         _p("Scanning project…")
-        scan = pi.scan_project(Path.cwd())
+        scan = pi.scan_project(self.project_root)
         report = ["/init" + (" --analyze" if analyze else ""), "", scan.summary(), ""]
         if analyze:
             _p("Inspecting codebase…")
@@ -2858,7 +2997,7 @@ class Ryu:
         self.messages = []
         self._active_conversation_id = None
         self.memory = MemoryStore(data_root)
-        self.metadata = MetadataStore(Path.cwd())
+        self.metadata = MetadataStore(self.project_root)
         self._system_prompt_cache = None
         self._system_prompt_mtime = 0.0
         self.system_mode = "code"
@@ -3152,7 +3291,7 @@ class Ryu:
             self.send_user_message(line)
 
     def _load_project_metadata(self) -> str:
-        self.metadata = MetadataStore(Path.cwd())
+        self.metadata = MetadataStore(self.project_root)
         section = self.metadata.build_prompt_section()
         return ("\n" + section) if section else ""
 
@@ -3218,7 +3357,7 @@ class Ryu:
         return f"Task {task_id} expanded into {len(created)} subtasks:\n" + "\n".join(created)
 
     def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
-        metadata_path = Path.cwd() / ".ryu" / "metadata.json"
+        metadata_path = self.project_root / ".ryu" / "metadata.json"
         metadata = {}
         try:
             if metadata_path.exists():
@@ -3256,11 +3395,11 @@ class Ryu:
         # the live tool set at prompt-build time (see _build_system_parts).
         full_prompt = custom_prompt
 
-        prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        prompt_path = self.project_root / ".ryu" / "system_prompt.txt"
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(full_prompt)
 
-        mode_path = Path.cwd() / ".ryu" / "system_mode.txt"
+        mode_path = self.project_root / ".ryu" / "system_mode.txt"
         mode_path.write_text(f"custom:{domain}")
 
         self.system_mode = "custom"
@@ -3367,7 +3506,7 @@ class Ryu:
         small and deliberately placed *after* the cache breakpoint so it
         never invalidates the cached body.
         """
-        custom_prompt_path = Path.cwd() / ".ryu" / "system_prompt.txt"
+        custom_prompt_path = self.project_root / ".ryu" / "system_prompt.txt"
 
         is_first_message = not any(msg.get("role") == "assistant" for msg in self.messages)
 
@@ -3407,7 +3546,7 @@ class Ryu:
             base_system = filter_prompt_for_tools(base_system, active_names, known_names or active_names)
 
         base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
-        base_system = base_system.replace("{{ cwd }}", str(Path.cwd()))
+        base_system = base_system.replace("{{ cwd }}", str(self.project_root))
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
         base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))
         base_system = base_system.replace(

@@ -4396,8 +4396,13 @@ class RyuTUI(App):
         return self.ryu.api.count_tokens_estimate(self.ryu.messages)
 
     def _system_prompt_path(self) -> str:
-        """Path of the system prompt actually in force (project override wins)."""
-        custom = Path.cwd() / ".ryu" / "system_prompt.txt"
+        """Path of the system prompt actually in force (project override wins).
+
+        Resolved against the *active session's* project, since that is the
+        project whose ``.ryu/system_prompt.txt`` the prompt builder reads.
+        """
+        root = self.ryu.project_root if self.ryu else Path.cwd()
+        custom = root / ".ryu" / "system_prompt.txt"
         if custom.exists():
             return str(custom)
         return str(Path(__file__).parent / "ryu_ai" / "templates" / "system_prompt.txt")
@@ -4425,7 +4430,7 @@ class RyuTUI(App):
         max_ctx = self.ryu.config.max_context_token_count if self.ryu else 0
         yield StatusBar(
             version=self._version,
-            cwd=str(Path.cwd()),
+            cwd=str(self._project_root()),
             tokens=0,
             sys_mode=sys_mode,
             backend=backend,
@@ -5179,7 +5184,7 @@ SummaryCard {{
         except Exception:
             return
         bar.update_status(
-            cwd=str(Path.cwd()),
+            cwd=str(self._project_root()),
             tokens=self._get_token_count(),
             sys_mode=self.ryu.get_system_mode_display(),
             backend=self.ryu.api.backend_name,
@@ -5486,14 +5491,15 @@ SummaryCard {{
         self._refresh_panels()
         self.query_one("#user-input", ChatInput).focus()
 
-    def _spawn_session(self, name: str | None = None) -> None:
+    def _spawn_session(self, name: str | None = None, project_root: str | None = None) -> None:
         """Create a new interactive session and switch focus to it."""
         if self._processing:
             self.notify("Session is busy — wait for the current turn to finish.", timeout=2.5)
             return
-        sess = self.ryu.new_session(name=name)
+        sess = self.ryu.new_session(name=name, project_root=project_root)
         self._switch_session(sess.id)
-        self.notify(f"New session '{sess.name}' (id {sess.id})", timeout=2.0)
+        where = f" in {sess.project_root}" if sess.project_root else ""
+        self.notify(f"New session '{sess.name}' (id {sess.id}){where}", timeout=2.0)
 
     def _do_restart(self) -> None:
         """Re-exec the current process to pick up newly installed code."""
@@ -5619,7 +5625,11 @@ SummaryCard {{
             self._add_message(self.ryu._cmd_session("list"), "assistant")
             return
         if sub in ("new", "spawn"):
-            self._spawn_session(name=rest or None)
+            # ``new [name] [path]`` — a second word roots it at another project.
+            bits = rest.split(None, 1)
+            name = bits[0] if bits else None
+            path = bits[1].strip() if len(bits) > 1 else None
+            self._spawn_session(name=name, project_root=path)
             return
         if sub in ("switch", "go", "sw"):
             if not mgr.exists(rest):
@@ -5639,6 +5649,15 @@ SummaryCard {{
             return
         if sub in ("rename", "mv"):
             self._add_message(self.ryu._cmd_session(f"rename {rest}"), "assistant")
+            self._refresh_panels()
+            return
+        if sub in ("root", "cwd", "project"):
+            # Delegated to core: it owns the root field and resets the
+            # project-keyed caches. The TUI only has to re-render, since the
+            # active session may have moved to another project.
+            self._add_message(self.ryu._cmd_session(f"root {rest}"), "assistant")
+            self._rebuild_conversation()
+            self._update_status()
             self._refresh_panels()
             return
         from ryu_ai import commands as _cmdreg
@@ -5763,6 +5782,16 @@ SummaryCard {{
             self._set_processing(False)
 
     # ── projects: sibling instances, one per project ──────────────────
+
+    def _project_root(self) -> Path:
+        """The active session's project directory, or the process cwd.
+
+        This terminal's *identity* stays the process cwd (``_project_name``,
+        the registry, the presence file) — one process is one instance. What
+        can vary per session is where its tools act, which is this.
+        """
+        root = getattr(self.ryu, "project_root", None) if self.ryu else None
+        return Path(root) if root is not None else Path.cwd()
 
     def _project_name(self) -> str:
         try:

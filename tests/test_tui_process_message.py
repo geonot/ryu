@@ -414,3 +414,29 @@ def test_flush_after_block_unmounted_is_safe(tui_app):
             app._discard_stream()
 
     _run(scenario())
+
+
+def test_session_new_accepts_a_project_root(tui_app, tmp_path):
+    """``/session new <name> <path>`` must root the session, not name it after the path.
+
+    The TUI intercepts ``/session`` before core sees it, so this handler is the
+    only thing standing between the user and the per-session project dimension.
+    Splitting ``rest`` on the first space is what stops the path being swallowed
+    into the session *name*.
+    """
+    other = tmp_path / "other-project"
+    other.mkdir()
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app._handle_session_command(f"/session new api {other}")
+            await pilot.pause()
+            sess = app.ryu.sessions.active
+            assert sess.name == "api"
+            assert sess.project_root == str(other)
+            # The active session moved, so tool state must follow it.
+            assert app.ryu.project_root == other
+
+    _run(scenario())
