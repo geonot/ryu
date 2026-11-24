@@ -4,8 +4,15 @@ atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-11-24T13:14:57'
-updated_at: '2026-11-24T13:31:52'
-result: All subtasks complete
+updated_at: '2026-11-24T13:32:41'
+result: 'Audit complete. One genuine cohesion defect found and fixed (executor state
+  frozen at boot project: task_mgr, permissions, _tool_def_index — see 54-1), plus
+  two docstrings still describing the superseded v408 process-global data_root model.
+  Verified as NOT defective: sandbox/fleet/sticky-cwd derive on read and correctly
+  follow a switch; the TUI _after_session_swap path shares one implementation for
+  both switch routes; local_projects/close-fallback both rebind correctly (verified
+  plan->gated on close). No further workflow/cohesion defects found in the multi-project
+  paths.'
 description: 'Read ryu_ai/workspace.py, projects.py, fleet.py, sessions.py, and the
   project-related surfaces in core.py (_activate_context, _on_session_switched, local_projects,
   open_project, switch_project, give_task, resolve_project_path) plus tui.py ProjectPanel.
