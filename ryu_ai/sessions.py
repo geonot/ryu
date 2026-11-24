@@ -21,10 +21,19 @@ pane.  Each session owns:
   * an opaque ``scrollback`` snapshot the front-end (TUI) uses to re-render the
     visible conversation widgets when you switch back to the session
 
-``project_root`` is deliberately the *only* per-session root.  ``data_root``
-(``.ryu/``: memory, conversations, trace, audit) stays process-global, so
-knowledge and archives are shared across projects — sharing memory is the point
-of the memory tool, and conversations are already a global list.
+``project_root`` is the per-session root: the directory tool execution,
+    the sandbox write roots, project metadata and ``{{ cwd }}`` resolve against.
+    ``None`` means "this process's cwd", which is the single-project behaviour
+    every previous version had.
+  * an opaque ``scrollback`` snapshot the front-end (TUI) uses to re-render the
+    visible conversation widgets when you switch back to the session
+
+``data_root`` (``.ryu/``: memory, conversations, trace, audit) is **not** held
+here. A project is a bundle of objects (see ``workspace.py``), so ``.ryu``
+follows ``project_root`` and omitting it would let two projects share one memory
+file and one audit log. The one exception is memory, which is two-tier: the
+project store under ``<project>/.ryu`` plus a global store under ``~/.ryu``, so a
+cross-cutting fact still reaches every project.
 
 The :class:`SessionManager` holds the sessions and tracks which one is
 *active*.  ``Ryu`` delegates ``messages`` / ``context_mgr`` / ``system_mode`` /

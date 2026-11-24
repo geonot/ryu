@@ -522,12 +522,10 @@ class Ryu:
             pass
         executor = getattr(self, "tool_executor", None)
         if executor is not None:
-            try:
-                from .tasks import TaskManager
-
-                executor.task_mgr = TaskManager(self.project_root)
-            except Exception:
-                log.debug("could not re-point task manager", exc_info=True)
+            # Task store, permission mode and the tool index are all captured
+            # from config at construction and are all per project, so they
+            # have to be re-derived here -- see ToolExecutor.bind_to_project.
+            executor.bind_to_project()
         self._base_budget = None
         self._apply_model_limits()
 
@@ -1124,12 +1122,13 @@ class Ryu:
         """``/session root [<id>] <path>`` — point a session at a project.
 
         This is the whole point of the per-session dimension: the process still
-        boots in one directory, but a session can work in another.  What moves
-        with it is *acting* state — bash cwd, sandbox write roots, tasks,
-        metadata, ``{{ cwd }}``, the project system prompt.  What deliberately
-        does not move is ``data_root``: memory, conversations, trace and audit
-        stay shared, so knowledge earned in one project is available in the
-        next.
+        boots in one directory, but a session can work in another.  Everything
+        the project owns moves with it: ``.ryu`` (memory, conversations, trace,
+        audit), the task store, the sandbox write roots, bash cwd, metadata,
+        ``{{ cwd }}``, the project system prompt, the tool set and the
+        permission mode.  Memory is the exception that is two-tier rather than
+        per project: the project store moves, the global store under ``~/.ryu``
+        stays reachable from every project.
         """
         rest = rest.strip()
         if not rest:
@@ -2381,6 +2380,47 @@ class Ryu:
         except Exception as exc:
             return f"Could not read tool stats: {exc}"
 
+    def _effectiveness(self, rest: str = "") -> str:
+        """``/stats effectiveness [days N | all]`` — score the harness itself.
+
+        The companion to ``/stats tools``. That instrument asks what the model
+        chose; this one asks whether the choice was cheap and whether the work
+        landed, as a single number that can be diffed against a baseline.
+
+        Windows here too. ``live`` is the default origin, for the same reason
+        toolstats reports it separately: the audit log commingles real sessions
+        with test fixtures, and a rate that includes fixtures is not a
+        measurement of the model.
+        """
+        from .effectiveness import collect, render
+
+        token = (rest or "").strip().lower()
+        days: int | None = 7
+        if token in ("all", "all-time"):
+            days = None
+        elif token.startswith("days"):
+            raw = token.removeprefix("days").strip()
+            if not raw:
+                return "Usage: /stats effectiveness [days N | all]"
+            try:
+                days = int(raw)
+            except ValueError:
+                return f"Not a number: {raw!r}. Usage: /stats effectiveness days <n>"
+            if days <= 0:
+                return "Window must be at least 1 day (or use /stats effectiveness all)."
+        elif token:
+            return f"Unknown window {token!r}.\nUsage: /stats effectiveness [days N | all]"
+        try:
+            return render(
+                collect(
+                    audit_path=self.config.data_root / "audit.log",
+                    trace_dir=self.config.data_root / "trace",
+                    days=days,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a report must not break a turn
+            return f"Could not measure effectiveness: {exc}"
+
     def _context_usage(self) -> ContextUsage:
         """Canonical context-usage snapshot for every reporting surface.
 
@@ -3439,6 +3479,8 @@ class Ryu:
         if head == "tools":
             sub, trest = (rest.split(None, 1) + [""])[:2] if rest else ("", "")
             return self._toolstats(sub.lower(), trest.strip())
+        if head in ("effectiveness", "eff"):
+            return self._effectiveness(rest)
         if head in ("days", "all", "all-time", "live", "test"):
             return self._toolstats("all" if head == "all-time" else head, rest)
 

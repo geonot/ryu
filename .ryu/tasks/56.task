@@ -1,0 +1,11 @@
+title: Evaluate current model effectiveness and record baseline
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-24T13:14:57'
+updated_at: '2026-11-24T13:14:57'
+result: ''
+description: Use the measurement tooling from the previous task to establish a real
+  baseline for the current model and harness configuration. Report concrete numbers.
+  Identify the top effectiveness gaps with evidence.

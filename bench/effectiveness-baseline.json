@@ -1,0 +1,36 @@
+{
+ "generated_at": "2026-11-24T21:24:35+00:00",
+ "window": "last 7d (2026-11-17..2026-11-24)",
+ "composite": 0.5553,
+ "components": {
+  "cache_hit_rate": null,
+  "success_rate": 0.994669946699467,
+  "specialist_rate": 0.1578947368421053,
+  "convergence": 0.3556448977148177,
+  "headroom": 0.55084
+ },
+ "weights": {
+  "cache_hit_rate": 0.3,
+  "success_rate": 0.25,
+  "specialist_rate": 0.2,
+  "convergence": 0.15,
+  "headroom": 0.1
+ },
+ "raw": {
+  "api_calls": 3594,
+  "tool_calls": 4878,
+  "tool_error_rate": 0.005330053300533005,
+  "bypass_rate": 0.8421052631578947,
+  "truncation_rate": 0.0,
+  "tool_calls_per_turn": 1.3543922984356198,
+  "tokens_per_tool_call": 51691.12621359223,
+  "cache_hit_rate": null,
+  "context_pressure": 0.44916,
+  "prompt_tokens": 431152530,
+  "output_tokens": 3660661,
+  "cost": null
+ },
+ "models": [
+  "anthropic/claude-sonnet-4-6"
+ ]
+}

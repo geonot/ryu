@@ -214,11 +214,37 @@ class ToolExecutor:
     def _rebuild_tool_def_index(self) -> None:
         """Build O(1) name→tool_def lookup from config.tools.
 
-        Called at init and lazily when the tools list length changes
-        (e.g., after a /backend switch that adds/removes tools).
+        Called at init and whenever the active project's tool set changes
+        (see :meth:`bind_to_project`).
         """
         self._tool_def_index = {t.get("name"): t for t in self.config.tools if t.get("name")}
         self._tool_def_index_len = len(self.config.tools)
+
+    def bind_to_project(self) -> None:
+        """Re-point everything the executor captured from the boot project.
+
+        ``config``, ``api`` and ``.ryu`` are per project (v411) and the agent
+        rebinds them on a switch, but the executor is built once. State frozen
+        at construction therefore keeps describing the project the process
+        booted in: a session switched to a project whose ``tool_set`` offers
+        more tools still resolves only the boot project's, and one switched to
+        ``permission_mode: plan`` keeps the old mode — running the new
+        project's work under the previous project's permission grant.
+
+        ``sandbox``, ``fleet`` and the sticky cwd already derive on read and
+        need nothing here; these three hold real state.
+        """
+        try:
+            self.task_mgr = TaskManager(self.project_root)
+        except Exception:
+            log.debug("could not re-point task manager", exc_info=True)
+        try:
+            from .permissions import PermissionManager
+
+            self.permissions = PermissionManager.from_config(self.config)
+        except Exception:  # noqa: BLE001 - a bad config must not break the switch
+            log.warning("could not re-derive permissions for %s", self.project_root, exc_info=True)
+        self._rebuild_tool_def_index()
 
     def _offered_capabilities(self) -> list[str]:
         """Capabilities whose specialist tool was actually in the active set.

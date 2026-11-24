@@ -829,7 +829,8 @@ other work that starts a turn elsewhere.
 | Surface | Where | What |
 | --- | --- | --- |
 | Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`, `context_evict`) |
-| `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool. `/stats tools` reads the audit log instead: bypass rate per capability, composition (segments/call, cd-prefix daily series), and intent-matched regret |
+| `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool. `/stats tools` reads the audit log instead: bypass rate per capability, composition (segments/call, cd-prefix daily series), and intent-matched regret. `/stats effectiveness` scores the harness itself — see below |
+| Effectiveness | `ryu-effectiveness`, `/stats effectiveness` | One number for "is the harness getting good work out of the model it has": cache reuse, tool-error rate, specialist adoption, context cost per action, and window headroom, combined with published weights. Joins the audit log to the trace by session id. `--save-baseline` / `--baseline` diff two harness versions; an axis it cannot measure reads `n/a` and drops out of the composite rather than scoring as zero |
 | `/trace` | in-app | Wire-level envelope debugging: `trace on` records every backend call (model, system-prompt hash, cache breakpoints, exact tool schema); `trace last` / `trace dump <path>` to inspect |
 | Audit log | `.ryu/audit.log` | Every tool execution with its (redacted) input and result, tagged with `session` and `origin=live\|test` |
 
@@ -861,6 +862,50 @@ python scripts/redact_audit_log.py             # rewrite in place, atomically
 
 **Redaction is not rotation.** Any credential that appeared in a log should be
 treated as disclosed and rotated at the provider.
+
+### Measuring the harness, not the model
+
+The benchmark question ("is this model good?") and the harness question ("is
+this harness getting good work out of the model it has?") have different
+answers, and only the second one is actionable here. `ryu-effectiveness`
+answers the second from artifacts that already exist — no extra
+instrumentation, no network, no fixtures.
+
+```bash
+ryu-effectiveness --days 7                           # current window
+ryu-effectiveness --save-baseline bench/base.json    # record a version
+ryu-effectiveness --baseline bench/base.json         # diff after a change
+```
+
+Five ratios, each with a published weight (`effectiveness.WEIGHTS`):
+
+| Component | What it means | Reads well when |
+| --- | --- | --- |
+| `cache_hit_rate` | cached share of prompt tokens | high — the prefix is stable across turns |
+| `success_rate` | `1 − tool_error_rate` | high — arguments and tool names resolve |
+| `specialist_rate` | `1 − bypass_rate` | high — the offered tool is the one used |
+| `convergence` | `exp(−prompt_tokens_per_tool_call / 50k)` | high — each action is cheap in context |
+| `headroom` | `1 − median peak context pressure` | high — work fits in the window |
+
+Three deliberate choices in that design:
+
+- **A missing axis is `n/a`, not zero.** Some backends never report cache
+tokens; scoring those as a 0% hit rate would look like a catastrophe no code
+change could fix. Unmeasurable components drop out and the remaining weights
+renormalise.
+- **Windows are aligned.** Trace files accumulate for months while the audit log
+is windowed in days; loading all of them measured two different periods and
+produced impossible figures (88k tokens per tool call, context pressure 1.97).
+Sessions are matched by session id, and only the intersection supports a ratio
+that mixes tokens with tool calls.
+- **Robust aggregates.** Medians across sessions, not maxima: one pathological
+session pinned at a 1.0 pressure ratio made that component read `0.000` in
+every configuration ever measured — a constant, not a metric.
+
+The report ends with a `## next` block: each line names the number that
+triggered it and a concrete change to try. Re-measure, diff against the
+baseline, keep the change only if the score improved. Measure, act, re-measure,
+diff — a metric nobody acts on is just a dashboard.
 
 ## Supported providers
 

@@ -1,4 +1,35 @@
 # Changelog
+- **[433]** (2026-11-24 13:40) Multi-project cohesion: a switched project now gets its own tools and permission mode; plus the first quantitative measure of whether the harness is getting good work out of the model
+
+A session switched to another project kept the boot project's executor state.
+`ToolExecutor` builds `task_mgr`, `permissions` and `_tool_def_index` from
+`config` at construction, and all three are per project — but `_on_session_switched`
+re-pointed only the task manager. Measured: a project with `tool_set: complete`
+was offered 54 tools in `config.tools` while the executor resolved 10, and a
+project with `permission_mode: plan` ran under the previous project's `gated`
+grant. The index was also rebuilt only on a *length* change, so two projects
+with different tools but the same count stayed wrong for the process lifetime.
+One `bind_to_project()` now rebinds all three, replacing the ad-hoc block;
+`sandbox`, `fleet` and the sticky cwd already derived on read and needed
+nothing.
+
+Two docstrings still described the superseded v408 model ("`data_root` stays
+process-global") in `sessions.py` and `_set_session_root`; v411 made `.ryu` per
+project, so they now say what the code does.
+
+`ryu_ai/effectiveness.py` — `ryu-effectiveness`, and `/stats effectiveness`
+in-loop — scores the harness rather than the model, from artifacts that already
+exist: the audit log joined to the trace by session id. Five components with
+published weights (cache reuse, success, specialist adoption, context cost per
+action, window headroom). Three choices that make it trustworthy: a window
+misalignment that produced impossible figures (141k tokens/tool-call, pressure
+1.967), a population mismatch that divided one set's tokens by another's call
+count, and aggregates that collapsed two components to a constant are all
+fixed and pinned by test; an unmeasurable axis reads `n/a` and drops out of the
+composite instead of scoring zero; medians rather than maxima. Baseline at
+`bench/effectiveness-baseline.json` (composite 0.5553), with `--baseline`
+diffing two versions and a `## next` block naming the number behind each
+suggested change.
 - **[431]** (2026-11-24 12:58) Four defects from a review pass: a user-config model choice was silently discarded, the self-edit gate failed open, redaction ate ryu's own context keys, and a leaked template token became a dispatch key
 
 Config resolution: keys set in ~/.ryu/config.yml were never recorded in

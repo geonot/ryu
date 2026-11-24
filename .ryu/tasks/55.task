@@ -1,0 +1,14 @@
+title: Build harness effectiveness measurement
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-24T13:14:57'
+updated_at: '2026-11-24T13:14:57'
+result: ''
+description: 'Design and implement a quantitative way to measure how effectively the
+  model performs under the harness: task completion rate, tool-call efficiency, specialist-vs-bash
+  bypass, retry/error rates, turns-to-done, context pressure. Must be computable from
+  existing artifacts (audit.log, trace/, toolstats) plus a scenario runner. Expose
+  as a CLI and/or module with tests. This is the measurement substrate for self-directed
+  improvement.'

@@ -302,3 +302,46 @@ def test_context_mgr_is_pinned_too(ryu, tmp_path):
         assert ryu.context_mgr is not ryu.sessions.active.context_mgr
     finally:
         ryu._pinned_session = None
+
+
+def test_switch_moves_the_executors_project_state(ryu, tmp_path):
+    """The executor is built once; three of its fields are per project.
+
+    A session switched to a project with a wider ``tool_set`` must be able to
+    call the tools that project offers, and must run under *that* project's
+    ``permission_mode`` rather than the grant it booted with.
+    """
+    alpha = tmp_path / "alpha"
+    (alpha / ".ryu").mkdir(parents=True)
+    (alpha / ".ryu" / "config.yml").write_text(
+        "project_name: alpha\ntool_set: complete\npermission_mode: plan\n"
+    )
+    boot_tools = len(ryu.config.tools)
+    boot_mode = ryu.tool_executor.permissions.mode
+    assert boot_mode != "plan", "fixture assumption: boot is not already plan"
+
+    assert ryu.switch_project(str(alpha))[0]
+    executor = ryu.tool_executor
+
+    assert len(ryu.config.tools) != boot_tools, "fixture assumption: alpha differs"
+    assert len(executor._tool_def_index) == len(ryu.config.tools)
+    assert executor.permissions.mode == "plan"
+    assert executor.task_mgr.root == alpha.resolve()
+
+
+def test_switch_rebuilds_the_tool_index_even_when_the_count_matches(ryu, tmp_path):
+    """A same-size tool set must still be re-indexed, not just a different one.
+
+    The index used to be rebuilt only when the list *length* changed, so two
+    projects with different tools but the same count kept the boot index for
+    the life of the process.
+    """
+    alpha = tmp_path / "alpha"
+    (alpha / ".ryu").mkdir(parents=True)
+    boot_set = ryu.config.tool_set
+    (alpha / ".ryu" / "config.yml").write_text(f"project_name: alpha\ntool_set: {boot_set or 'min'}\n")
+    before = dict(ryu.tool_executor._tool_def_index)
+    assert ryu.switch_project(str(alpha))[0]
+    after = ryu.tool_executor._tool_def_index
+    assert after is not before, "index object must be replaced on switch"
+    assert set(after) == {t.get("name") for t in ryu.config.tools if t.get("name")}

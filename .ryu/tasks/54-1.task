@@ -1,0 +1,11 @@
+title: Refine and distill multi-project code
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-24T13:15:03'
+updated_at: '2026-11-24T13:15:03'
+result: ''
+description: 'Distill/cleanup the multi-project code paths without losing functionality:
+  remove duplicated logic, dead code, and redundant state. Guided by the confirmed
+  defect list. Keep the full suite green.'

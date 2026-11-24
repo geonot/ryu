@@ -666,9 +666,10 @@ COMMANDS: list[Command] = [
         group="project",
         summary="Session aggregates, or tool-selection telemetry",
         handler="_cmd_stats",
-        usage="[tools [days N | all | live | test]]",
+        usage="[tools [days N | all | live | test] | effectiveness [days N | all]]",
         subs=(
             Sub("tools", "Audit-log instrument: bypass, composition, regret", "tools [days N]"),
+            Sub("effectiveness", "How well the harness is getting work out of the model", "effectiveness [days N]"),
         ),
         detail=(
             "Computed from the structured JSONL session trace\n"
@@ -678,6 +679,11 @@ COMMANDS: list[Command] = [
             "`/stats tools` switches to the audit-log instrument and answers a\n"
             "different question: when the model reached for the shell instead\n"
             "of a specialist tool, what did it actually do?\n\n"
+            "`/stats effectiveness` scores the harness itself: cache reuse,\n"
+            "tool-error rate, specialist adoption, context cost per action and\n"
+            "window headroom, combined into one number you can diff against a\n"
+            "saved baseline. It states its own weights, and an axis it cannot\n"
+            "measure is reported as n/a rather than scored as zero.\n\n"
             "Every table states its WINDOW, and the default is NOT all-time.\n"
             "The audit log is a longitudinal record of a harness that changed\n"
             "underneath it: a lifetime cd-prefix rate of 38.1% once justified\n"
