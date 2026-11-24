@@ -881,6 +881,25 @@
       "ts_created": "2026-11-23T22:42:26+00:00",
       "ts_accessed": "2026-11-23T22:42:26+00:00",
       "access_count": 0
+    },
+    "ryu-config-explicit-user-vs-project": {
+      "key": "ryu-config-explicit-user-vs-project",
+      "summary": "v431 fixed: only project config recorded Config.explicit, so user-config backend/model was silently overridden by default_package; also keep repo .ryu/config.y\u2026",
+      "data": "Fixed v431. `Config.explicit` records which config keys the operator set; `Ryu.__init__` applies `default_package` only when `explicit & {\"backend\",\"model\",\"default_package\"}` is empty.\n\nThe bug: only the PROJECT-config loop in `Config.load` did `cfg.explicit.add(k)`. The USER-config loop (~/.ryu/config.yml) set attributes but never recorded intent, so an explicit `backend: anthropic` / `model: claude-opus-4-6` in user config was seen as \"operator chose nothing\" and silently replaced by the shipped `default_package` (venice), with no warning.\n\nBoth loops must add to `explicit`. Regression test: `tests/test_config.py::test_user_config_backend_is_recorded_as_explicit`.\n\nRelated trap: adding `backend:`/`model:` to the repo's own `.ryu/config.yml` breaks `test_toolsets.py::test_default_package_applies_on_construction` and two `test_model_limits` tests \u2014 those project keys legitimately suppress the package default. Commit 426 reverted exactly this. Keep `.ryu/config.yml` to project_name/project_type/test_command only.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "config",
+        "v431",
+        "default_package",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-24T20:55:07+00:00",
+      "ts_accessed": "2026-11-24T20:55:07+00:00",
+      "access_count": 0
     }
   }
 }
