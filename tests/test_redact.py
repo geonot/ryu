@@ -40,6 +40,13 @@ INNOCENT = [
     "550e8400-e29b-41d4-a716-446655440000",
     "https://example.com/path?q=search&page=2",
     "SECRET_KEY_NAME",
+    # Structural config whose key merely mentions a secret word. Redacting
+    # these made the audit log unable to record ryu's own context settings.
+    "max_context_token_count=180_000",
+    "max_response_token_count: 16000",
+    "max_compaction_token_count=8000",
+    "credential_path=/etc/creds",
+    "token_limit=5",
 ]
 
 

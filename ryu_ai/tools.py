@@ -631,6 +631,21 @@ class ToolExecutor:
         except Exception:
             log.debug("Failed to append changelog entry", exc_info=True)
 
+    #: Chat-template control tokens a model can leak into the function-name
+    #: slot. One such name reached the audit log verbatim:
+    #: ``multi_file_read<|channel|>analysis``.
+    _TEMPLATE_NOISE = _re.compile(r"<\|.*", _re.DOTALL)
+
+    @classmethod
+    def _sanitise_tool_name(cls, name: str) -> str:
+        """Reduce a model-emitted name to a dispatchable tool id.
+
+        Tool names are ``[a-z0-9_]``. Anything from the first ``<|`` control
+        token onwards is template noise, never part of the name, and dispatching
+        on it produced a ``no_such_tool`` plus a ``difflib`` guess.
+        """
+        return cls._TEMPLATE_NOISE.sub("", name).strip()
+
     def _did_you_mean(self, name: str, *, limit: int = 3) -> list[str]:
         """Return close tool-name matches for a typo'd/unknown tool name."""
         candidates = list(self._handlers) + [t.get("name") for t in self.config.tools if t.get("name")]
@@ -754,6 +769,12 @@ class ToolExecutor:
 
         if not isinstance(name, str) or not name:
             return f"Error: tool call missing a valid 'name' (got {name!r})"
+        cleaned = self._sanitise_tool_name(name)
+        if not cleaned:
+            return f"Error: tool call missing a valid 'name' (got {name!r})"
+        if cleaned != name:
+            log.warning("tool name %r carried template noise; dispatching as %r", name, cleaned)
+            name = cleaned
 
         self._session_tool_total += 1
         with self._lock:
@@ -3391,9 +3412,17 @@ class ToolExecutor:
     def _run_eval_guard() -> str:
         """Run the ryu-eval regression harness before a self-modifying commit.
 
-        Returns "" on pass/skip, or a failure report that should abort the
+        Returns "" on pass, or a failure report that should abort the
         upgrade/finish.  This is the guardrail that catches a self-edit which
         breaks the tool loop *before* it is committed and reinstalled.
+
+        Fails CLOSED.  Every caller is gated on the agent working inside the
+        ryu repo itself, where the suite is guaranteed to exist -- so "the
+        suite was not available" there means the guard could not run, not that
+        it was not applicable.  Skipping on that basis turned the gate into a
+        no-op exactly when it was needed (missing pytest, or an import the
+        self-edit broke).  ``RYU_ALLOW_UNGATED_SELF_EDIT=1`` is the deliberate
+        way out.
         """
         try:
             from .evalcli import run_evals
@@ -3401,10 +3430,24 @@ class ToolExecutor:
             rc, out = run_evals()
         except Exception as e:
             log.warning("ryu-eval guard errored: %s", e)
-            return ""
+            if os.environ.get("RYU_ALLOW_UNGATED_SELF_EDIT") == "1":
+                return ""
+            return (
+                f"ryu-eval guard could not run ({e}) — aborting self-edit.\n"
+                "Fix the guard, or set RYU_ALLOW_UNGATED_SELF_EDIT=1 to commit ungated."
+            )
         if rc != 0:
             tail = "\n".join(out.splitlines()[-25:])
             return f"ryu-eval failed — aborting (self-edit broke the tool loop?):\n{tail}"
+        if "— skipped" in out:
+            if os.environ.get("RYU_ALLOW_UNGATED_SELF_EDIT") == "1":
+                log.warning("ryu-eval skipped, proceeding: %s", out)
+                return ""
+            return (
+                f"ryu-eval did not run: {out.strip()}\n"
+                "Self-editing ryu without its regression suite is ungated. "
+                "Set RYU_ALLOW_UNGATED_SELF_EDIT=1 to proceed anyway."
+            )
         return ""
 
     def _exec_upgrade(self, inp: dict) -> str:

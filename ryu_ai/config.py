@@ -493,6 +493,7 @@ class Config:
                 cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
             elif hasattr(cfg, k):
                 setattr(cfg, k, v)
+                cfg.explicit.add(k)
 
         project_config = project_config_path or (Path.cwd() / ".ryu" / "config.yml")
         if project_config.exists():

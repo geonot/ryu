@@ -445,8 +445,8 @@ Guarantees worth knowing:
 
 ### Tool sets
 
-Ryu ships 55 tools. All of them ride in the system prompt on every turn —
-**10,565 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
+Ryu ships 57 tools. All of them ride in the system prompt on every turn —
+**11,744 tokens** of JSON schema (measured with `tiktoken`, not `chars/4`) — and
 each is a branch the model can take. That is right for a frontier model driving
 a self-modifying harness and wrong for a small local model that starts
 inventing tool names once the menu passes ~20 entries.
@@ -486,7 +486,7 @@ Two boundaries are load-bearing:
 Sizes and savings are **measured at display time** (`/toolset list`), not
 hardcoded — an earlier revision documented `readonly` as 16 tools while the code
 said 15, so the numbers now come from the live registry. Counts above are
-against the full 54-tool registry; a running session may show one fewer, since
+against the full 57-tool registry; a running session may show one fewer, since
 non-interactive runs strip `get_user_input`.
 
 Membership in `min` is selected by **session breadth** — the share of sessions
@@ -504,18 +504,17 @@ A package already encodes *which model you are talking to*, and the right tool
 surface is a function of exactly that — so packages carry a `tool_set`:
 
 ```
-/package sonnet   →  model + backend + tool_set: base      (6 tools, −86%)
-/package free     →  model + backend + tool_set: min       (8 tools, −82%)
-/package local    →  ...                       min
-/package deepseek-flash → ...                  kit        (17 tools)
-/package kimi     →  ...                       coding      (26 tools, −41%)
+/package sonnet   →  model + backend + tool_set: base      (8 tools, −86%)
+/package free     →  model + backend + tool_set: min       (10 tools, −82%)
+/package venice   →  ...                       coding      (32 tools, −44%)
+/package deepseek-flash → ...                  kit         (19 tools, −67%)
 ```
 
 The frontier packages (`fable`, `opus`, `claude-code`) pin nothing and keep the
-full surface. The reasoning is cost asymmetry: on a cached backend the 54-tool
+full surface. The reasoning is cost asymmetry: on a cached backend the 57-tool
 block sits in the cached prefix and is nearly free, so breadth is worth it. The
 free/local/cheap providers mostly ignore `cache_control`, so the same block is
-billed *every turn* — and a 54-way choice measurably degrades a smaller model's
+billed *every turn* — and a 57-way choice measurably degrades a smaller model's
 tool selection. Pairing the two makes that automatic instead of expert
 knowledge. Override any time with `/toolset <name>`.
 

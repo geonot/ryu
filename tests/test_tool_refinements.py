@@ -157,6 +157,25 @@ class TestToolAliases:
         te = _executor(tmp_path)
         assert te.exec_tool({"name": "totally_bogus", "input": {}}).startswith("Error: Unknown tool")
 
+    @pytest.mark.parametrize(
+        "leaked",
+        [
+            "multi_file_read<|channel|>analysis",
+            "multi_file_read<|channel|>final",
+        ],
+    )
+    def test_leaked_template_token_is_stripped_before_dispatch(self, tmp_path, leaked):
+        """A control token in the name slot must not become the dispatch key.
+
+        One such call reached the audit log verbatim, fell through to
+        ``no_such_tool``, and let ``difflib`` guess a replacement at cutoff 0.5.
+        """
+        te = _executor(tmp_path)
+        (tmp_path / "m.py").write_text("marker_leak_xyz\n")
+        out = te.exec_tool({"name": leaked, "input": {"files": [{"path": str(tmp_path / "m.py")}]}})
+        assert not out.startswith("Error: Unknown tool"), out
+        assert "marker_leak_xyz" in out
+
     def test_alias_dispatch_works(self, tmp_path):
         te = _executor(tmp_path)
         (tmp_path / "m.py").write_text("unique_marker_xyz\n")

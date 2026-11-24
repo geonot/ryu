@@ -1,4 +1,34 @@
 # Changelog
+- **[431]** (2026-11-24 12:58) Four defects from a review pass: a user-config model choice was silently discarded, the self-edit gate failed open, redaction ate ryu's own context keys, and a leaked template token became a dispatch key
+
+Config resolution: keys set in ~/.ryu/config.yml were never recorded in
+`Config.explicit` — only the project loop added them — so `Ryu.__init__` saw
+"the operator chose nothing" and applied the shipped `default_package`,
+replacing an explicit `backend: anthropic` / `model: claude-opus-4-6` with
+venice/deepseek and no warning. The docstring already promised user+project;
+now the user loop records intent too.
+
+Self-edit gate: `_run_eval_guard` returned "" (pass) when the suite was absent,
+pytest was missing, or the guard raised. All three callers only run inside the
+ryu repo, where tests/eval is guaranteed — so "unavailable" means the guard
+could not run, not that it did not apply, and it went silent exactly when a
+self-edit broke something. Now fails closed with `RYU_ALLOW_UNGATED_SELF_EDIT=1`
+as the deliberate override.
+
+Redaction: the `env_secret` pattern matched `TOKEN` as a substring, so
+`max_context_token_count=180_000` became `<redacted:env_secret>` — the audit log
+could not record this project's own context settings, and `has_secret` fired on
+any doc quoting them. Structural suffixes (`_count`, `_limit`, `_path`, …) are
+now excluded; credential recall is unchanged.
+
+Tool dispatch: a control token in the name slot (`multi_file_read<|channel|>
+analysis`, one real occurrence) became the dispatch key, producing
+`no_such_tool` and letting `difflib` guess a replacement at cutoff 0.5. Names
+are now cleaned at the exec_tool choke point and the raw form is logged.
+
+Also: README's registry count (55 -> 57), schema size (10,565 -> 11,744 tokens
+measured), per-package tool counts, and two `/package` lines documenting packages
+that do not exist (`local`, `kimi`).
 - **[430]** (2026-11-24 06:19) TUI lag: measure heights at Textual's real wrap width, append streamed text instead of rebuilding, cap mounted blocks, memoise the status-bar token count, gate the file-tree poll on a stat fingerprint
 - **[429]** (2026-11-23 22:42) Prompts: make every persona terse — work quietly, report outcome plus evidence
 

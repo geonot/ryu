@@ -129,6 +129,28 @@ def test_load_project_overrides_user(tmp_path, monkeypatch):
     assert cfg.project_type == "rust"
 
 
+def test_user_config_backend_is_recorded_as_explicit(tmp_path, monkeypatch):
+    """A user-config backend/model must survive ``default_package``.
+
+    ``Ryu.__init__`` applies ``default_package`` only when the operator did
+    not choose a backend/model. It reads that intent from ``Config.explicit``,
+    so a key set in ``~/.ryu/config.yml`` has to be recorded there too -- the
+    project-config loop always did, the user-config loop did not, and the
+    user's model choice was silently replaced by the shipped default.
+    """
+    home = tmp_path / "home"
+    _write_yaml(
+        home / ".ryu" / "config.yml",
+        """
+        backend: anthropic
+        model: claude-opus-4-6
+    """,
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cfg = Config.load(project_config_path=tmp_path / "absent.yml")
+    assert {"backend", "model"} <= cfg.explicit
+
+
 def test_defaults_are_a_single_endpoint():
     """One endpoint per backend: no provider/geo/region to disaggregate."""
     cfg = Config()

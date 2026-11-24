@@ -61,7 +61,16 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "env_secret",
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)[A-Z0-9_]*)"
+            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)"
+            # A key whose secret word is a *modifier* rather than the thing
+            # being held is structural config, not a credential:
+            # `max_context_token_count=180_000`, `credential_path=/etc/creds`.
+            # Without this the audit log cannot record ryu's own context
+            # settings, and `has_secret` fires on any doc quoting them.
+            r"(?!_?(?:COUNT|LIMIT|BUDGET|PATH|FILE|DIR|URL|URI|NAME|LABEL|TYPE|MODE|FLAG|SIZE|LENGTH|LEN"
+            r"|MAX|MIN|CAP|QUOTA|RATIO|PCT|PERCENT|WINDOW|THRESHOLD|TIMEOUT|TTL|EXPIRY|EXPIRES|AGE"
+            r"|HEADER|FIELD|SOURCE|PATTERN|REGEX|PROMPT|PREFIX|SUFFIX|HINT|SCHEMA|COLUMN)\b)"
+            r"[A-Z0-9_]*)"
             r"(\s*[:=]\s*)"
             r"(?!\"?<redacted:)"
             r"(\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
