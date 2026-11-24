@@ -1,4 +1,5 @@
 # Changelog
+- **[430]** (2026-11-24 06:19) TUI lag: measure heights at Textual's real wrap width, append streamed text instead of rebuilding, cap mounted blocks, memoise the status-bar token count, gate the file-tree poll on a stat fingerprint
 - **[429]** (2026-11-23 22:42) Prompts: make every persona terse — work quietly, report outcome plus evidence
 
 The stock prompt ran 915 words of prose and never once said how a reply should

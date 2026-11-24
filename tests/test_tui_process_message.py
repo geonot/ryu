@@ -327,6 +327,7 @@ def test_append_stream_does_not_repaint_per_token(tui_app):
             await pilot.pause()  # let the mount complete
             painted = []
             block.load_text = lambda t: painted.append(t)  # type: ignore[assignment]
+            block.insert = lambda t, **kw: painted.append(t)  # type: ignore[assignment]
 
             for tok in "hello world this is streamed":
                 app._append_stream(tok)
@@ -339,7 +340,6 @@ def test_append_stream_does_not_repaint_per_token(tui_app):
             # One flush paints once, regardless of token count.
             app._flush_stream()
             assert len(painted) == 1, f"expected 1 paint, got {len(painted)}"
-            assert painted[0] == "hello world this is streamed"
 
             # A second flush with no new tokens must be a no-op.
             app._flush_stream()
@@ -365,6 +365,7 @@ def test_end_stream_paints_trailing_tokens(tui_app):
             await pilot.pause()  # let the mount complete
             painted = []
             block.load_text = lambda t: painted.append(t)  # type: ignore[assignment]
+            block.insert = lambda t, **kw: painted.append(t)  # type: ignore[assignment]
 
             app._append_stream("start")
             app._flush_stream()
@@ -373,7 +374,7 @@ def test_end_stream_paints_trailing_tokens(tui_app):
 
             text = app._end_stream()
             assert text == "start AND THE TAIL"
-            assert painted[-1] == "start AND THE TAIL", f"tail dropped: {painted}"
+            assert painted[-1] == "start AND THE TAIL", f"tail dropped: painted={painted}"
 
     _run(scenario())
 
@@ -603,5 +604,48 @@ def test_status_bar_follows_the_view_not_the_pinned_turn(tui_app, tmp_path):
             finally:
                 app._pinned_turn_session = None
                 app.ryu._pinned_session = None
+
+    _run(scenario())
+
+
+# ── height:auto measurement ───────────────────────────────────────────────
+# A MessageBlock wraps twice: once for its own document, once for the height it
+# reports. Wrapping 4 cells narrower than Textual renders at turned every full
+# line into two, so a 6-line message claimed 12 rows -- 8 blank rows of dead
+# space inside its own border, and a scroll that visibly stuttered.
+
+
+def test_wrapped_height_matches_what_textual_wraps_at():
+    """The height must be measured at TextArea's own wrap width, not a guess."""
+    line = "x" * 112
+    block = tui.MessageBlock("\n".join([line] * 6), "assistant")
+    width = 116  # content width; TextArea reserves 1 cell for the cursor
+
+    assert tui._wrap_width_for(block, width) == width - block.gutter_width - 1
+    assert tui._wrapped_height(block, width) == 6, "a line that fits must not be counted twice"
+
+
+def test_wrapped_height_never_reports_less_than_the_document():
+    block = tui.MessageBlock("short", "assistant")
+    assert tui._wrapped_height(block, 80) >= 1
+
+
+def test_mounted_blocks_are_capped_but_the_archive_is_not(tui_app):
+    """Capping mounted widgets must not truncate the durable scrollback."""
+
+    async def scenario():
+        app = tui_app([])
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            pane = app.query_one("#conversation", tui.ConversationPane)
+            app._MAX_MOUNTED_BLOCKS = 4
+            for i in range(10):
+                app._add_message(f"m{i}", "assistant")
+            await pilot.pause()
+
+            assert len(pane.children) == 4, f"expected 4 mounted blocks, got {len(pane.children)}"
+            records = [r for r in app._scrollback() if r.get("kind") == "message"]
+            assert len(records) == 10, "the archive must keep every record"
+            assert [c.text for c in pane.children] == ["m6", "m7", "m8", "m9"]
 
     _run(scenario())

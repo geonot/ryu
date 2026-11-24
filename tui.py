@@ -196,69 +196,60 @@ def _pane_content_width(widget, fallback: int = 34) -> int:
     return max(8, width - 3)
 
 
-def _force_wrap(area: TextArea, width: int) -> None:
-    """Force the TextArea's wrapped document to re-wrap at *width*.
+def _wrap_width_for(area: TextArea, width: int) -> int:
+    """The width Textual itself wraps at, for a widget of content width *width*.
 
-    height:auto TextAreas can otherwise wrap against a stale or unwrapped
-    document width, which makes long assistant responses clip or overflow
-    instead of soft-wrapping.  We subtract the horizontal chrome (border +
-    padding ≈ 4 cols, and TextArea reserves 1 col for the cursor) so the
-    wrap width matches the actual visible text area.
+    Mirrors ``TextArea.wrap_width`` exactly: content width minus the gutter and
+    the single cell TextArea reserves for the cursor. Deriving it any other way
+    is what made every block over-report its height -- wrapping 4 cells
+    narrower than it renders turns each full line into two, so a 6-line message
+    claimed 12 rows and left 8 blank rows of scroll inside its own border.
     """
+    try:
+        gutter = area.gutter_width
+    except Exception:
+        gutter = 0
+    return max(1, width - gutter - 1)
+
+
+def _force_wrap(area: TextArea, width: int) -> None:
+    """Re-wrap the document at the width the widget will actually render at."""
     if width and width > 1:
-        usable = max(1, width - 5)
         try:
-            area.wrapped_document.wrap(usable)
+            area.wrapped_document.wrap(_wrap_width_for(area, width))
         except Exception:
             pass
 
 
 def _wrapped_height(area: TextArea, width: int) -> int:
-    """Robust wrapped line count for height:auto layouts.
+    """Wrapped line count for a height:auto TextArea, cached per document shape.
 
-    Cached per document shape. ``WrappedDocument.wrap`` rebuilds every line's
-    wrap offsets from scratch (character-level work) and ``height`` then sums
-    them, so an uncached call is O(document text). Textual asks every visible
-    block for its height on every relayout — a focus change, a pane toggle, a
-    scroll — so without this cache one keystroke in the input re-wraps the
-    entire conversation. The key is the document's shape plus the width, which
-    is exactly what the wrap result depends on: a completed block never
-    changes, and a streaming block always does, so it recomputes correctly.
+    ``WrappedDocument.wrap`` rebuilds every line's offsets from scratch and
+    ``height`` then sums them, so an uncached call is O(document text). Textual
+    asks every visible block for its height on every relayout -- a focus
+    change, a pane toggle, a scroll -- so without this cache one keystroke
+    re-wraps the whole conversation.
 
-    Always re-wraps to the current width first so the height reflects the
-    *actual* soft-wrapped line count rather than a stale measurement taken
-    before layout (which would clip long, unbroken paragraphs).
+    The key is the width plus every line's length: that is exactly what the
+    wrap result depends on. A finished block never changes; a streaming block
+    always does, so it re-measures correctly.
     """
     lines = area.document.lines
-    # Height depends on the per-line lengths (a 4-char line and a 6-char line
-    # wrap differently than 5 and 5), so key on exactly that — not just the
-    # totals, which would collide on reshuffled text. O(lines), not O(chars).
     key = (width, tuple(map(len, lines)))
     if getattr(area, "_wrap_cache_key", None) == key:
         return area._wrap_cache_height
     _force_wrap(area, width)
-    wh = area.wrapped_document.height
-    if wh and wh > 0:
-        if width and width > 1:
-            height = wh
-        elif wh > 1:
-            height = wh
-        else:
-            height = max(area.document.line_count, 1)
-    else:
-        raw_lines = area.document.line_count
-        if width and width > 1:
-            usable = max(1, width - 5)
-            estimated = 0
-            for i in range(raw_lines):
-                line_len = len(area.document.get_line(i))
-                estimated += max(1, -(-line_len // usable))
-            height = max(estimated, raw_lines)
-        else:
-            height = max(raw_lines, 1)
+    height = area.wrapped_document.height
+    if height <= 0:
+        # The document has never been laid out: estimate rather than report 0,
+        # which would collapse the block and clip its text on the first pass.
+        usable = _wrap_width_for(area, width) if width > 1 else 0
+        height = (
+            sum(max(1, -(-len(line) // usable)) for line in lines) if usable else len(lines)
+        )
     area._wrap_cache_key = key
-    area._wrap_cache_height = height
-    return height
+    area._wrap_cache_height = max(1, height)
+    return area._wrap_cache_height
 
 
 class _CopyableMixin(TextArea):
@@ -306,17 +297,11 @@ class MessageBlock(_CopyableMixin):
 
     def __init__(self, content: str, role: str = "user", **kwargs) -> None:
         super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
-        self.role = role
+        self.add_class(role)
 
     def get_content_height(self, container, viewport, width: int) -> int:
         """Return wrapped line count so height:auto expands correctly."""
         return _wrapped_height(self, width)
-
-    def on_resize(self, event) -> None:  # type: ignore[override]
-        """Re-wrap on resize so the height stays accurate as the terminal resizes."""
-        _force_wrap(self, event.size.width)
-        self._rewrap_and_refresh_virtual_size()
-        self.refresh(layout=True)
 
 
 class ToolOutput(_CopyableMixin):
@@ -431,14 +416,13 @@ class SummaryCard(_CopyableMixin):
     def get_content_height(self, container, viewport, width: int) -> int:
         return _wrapped_height(self, width)
 
-    def on_resize(self, event) -> None:  # type: ignore[override]
-        _force_wrap(self, event.size.width)
-        self._rewrap_and_refresh_virtual_size()
-        self.refresh(layout=True)
-
 
 class NavTree(DirectoryTree):
     """File-tree explorer — selecting a file opens it in the editor."""
+
+    #: Last fingerprint seen by the poll, so an unchanged tree costs a stat
+    #: sweep instead of a full reload-and-re-expand.
+    _disk_fingerprint: tuple | None = None
 
     _IGNORE = {
         ".git",
@@ -484,6 +468,27 @@ class NavTree(DirectoryTree):
 
         walk(self.root)
         return paths
+
+    def disk_fingerprint(self) -> tuple:
+        """Cheap change-token for what the tree is actually showing.
+
+        Only directories the tree has expanded are rendered, so only their
+        entries matter. A stat sweep over them is ~4ms, against ~48ms for a
+        reload-and-re-expand pass -- and the poll that calls this runs every 4s
+        while you are typing, so the unchanged case has to be nearly free.
+        """
+        try:
+            dirs = {str(self.root.data.path)} | self._snapshot_expanded()
+            out = []
+            for path in sorted(dirs):
+                try:
+                    with os.scandir(path) as it:
+                        out.append((path, tuple(sorted(e.name for e in it))))
+                except OSError:
+                    continue
+            return tuple(out)
+        except Exception:
+            return ()
 
     @work(exclusive=True, group="navtree-reload")
     async def _restore_after_reload(self, expanded: set[str], cursor_path) -> None:
@@ -4726,15 +4731,19 @@ class RyuTUI(App):
     def _get_token_count(self) -> int:
         # The visible session's messages, not ``ryu.messages``: during a turn that
         # accessor follows the pinned turn, and the bar must describe the chat
-        # on screen.
+        # on screen. Goes through ``Session.summary`` so it shares that cache —
+        # a real tokeniser over a long conversation is ~300ms, and the earlier
+        # direct call re-ran it on every status update, i.e. on the UI thread.
         if self.ryu is None:
             return 0
         sessions = getattr(self.ryu, "sessions", None)
         sess = getattr(sessions, "active", None) if sessions is not None else None
-        msgs = getattr(sess, "messages", None)
-        if msgs is None:
-            msgs = self.ryu.messages
-        return self.ryu.api.count_tokens_estimate(msgs)
+        if sess is None:
+            try:
+                return self.ryu.api.count_tokens_estimate(self.ryu.messages)
+            except Exception:
+                return 0
+        return sess.summary(self.ryu.api.count_tokens_estimate)["tokens"]
 
     def _system_prompt_path(self) -> str:
         """Path of the system prompt actually in force (project override wins).
@@ -4863,7 +4872,13 @@ class RyuTUI(App):
         self._refresh_projects()
 
     def _reload_file_tree(self) -> None:
-        """Refresh the nav tree from disk, preserving expand state + cursor."""
+        """Refresh the nav tree from disk, preserving expand state + cursor.
+
+        Gated on a stat fingerprint: this fires every 4s on the UI thread, and
+        a reload-and-re-expand pass costs ~48ms even when nothing changed, which
+        is a visible hitch in the middle of typing. The fingerprint covers the
+        expanded directories only -- which is exactly what is on screen.
+        """
         try:
             tree = self.query_one("#nav-tree", NavTree)
         except Exception:
@@ -4877,6 +4892,10 @@ class RyuTUI(App):
         if tree.has_focus:
             return
         try:
+            fingerprint = tree.disk_fingerprint()
+            if fingerprint == tree._disk_fingerprint:
+                return
+            tree._disk_fingerprint = fingerprint
             tree.reload_preserving_state()
         except Exception:
             pass
@@ -5605,14 +5624,36 @@ SummaryCard {{
         except Exception:
             return None
 
+    #: Cap on *mounted* conversation widgets. Scrollback itself is the durable
+    #: archive and is never trimmed -- but every record is also a live widget,
+    #: and Textual arranges all of them on every relayout, which happens on
+    #: every scroll step. Measured relayout cost: 1.6ms at 20 blocks, 7ms at
+    #: 120, 37ms at 400 -- so an unbounded pane scrolls slower and slower. Past
+    #: the cap the oldest widgets are unmounted; their records stay for the
+    #: archive and for a rebuild.
+    _MAX_MOUNTED_BLOCKS = 200
+
+    def _record(self, rec: dict, *, session: Any | None = None) -> None:
+        """Append a scrollback record, unmounting the oldest beyond the cap."""
+        self._records_for(session).append(rec)
+        pane = self._paint_target(session)
+        if pane is None:
+            return
+        stream = getattr(self, "_stream_block", None)
+        mounted = len(pane.children)
+        if mounted <= self._MAX_MOUNTED_BLOCKS:
+            return
+        for child in list(pane.children)[: mounted - self._MAX_MOUNTED_BLOCKS]:
+            if child is not stream:
+                child.remove()
+
     def _add_message(self, content: str, role: str, *, session: Any | None = None) -> None:
         pane = self._paint_target(session)
         if pane is not None:
             block = MessageBlock(content, role)
-            block.add_class(role)
             block.border_title = "user" if role == "user" else "assistant"
             pane.mount(block)
-        self._records_for(session).append({"kind": "message", "content": content, "role": role})
+        self._record({"kind": "message", "content": content, "role": role}, session=session)
         if not self._processing:
             self.query_one("#user-input", ChatInput).focus()
 
@@ -5624,7 +5665,6 @@ SummaryCard {{
         hundreds of partial duplicates into the persisted transcript.
         """
         block = MessageBlock("", "assistant")
-        block.add_class("assistant")
         block.border_title = "assistant"
         # Only mount when the pane is showing this turn's conversation. The
         # block is still created so buffering and the final scrollback record
@@ -5645,12 +5685,12 @@ SummaryCard {{
     _STREAM_FLUSH_INTERVAL = 0.06
 
     #: Repaint interval tiers, keyed on how much text is buffered. A flush is
-    #: O(buffered text): ``load_text`` rebuilds the document and
-    #: ``refresh(layout=True)`` re-wraps + relayouts the whole height:auto pane.
-    #: At 60ms that is fine for a paragraph and ruinous for a 40KB reply, where
-    #: each repaint blanks the pane long enough to read as a flicker. Backing
-    #: off as the text grows keeps long replies smooth instead of progressively
-    #: worse; the final paint in ``_end_stream`` is unaffected.
+    #: O(rows): the pane is height:auto, so every repaint relayouts the whole
+    #: conversation and the terminal redraws the region. At 60ms that is fine
+    #: for a paragraph and slow for a 40KB reply, where a repaint lands right on
+    #: the edge of a frame. Backing off as the text grows keeps long replies
+    #: smooth instead of progressively worse; ``_end_stream`` refreshes once
+    #: more at the end either way.
     _STREAM_FLUSH_TIERS = ((2_000, 0.06), (8_000, 0.10), (32_000, 0.18))
     _STREAM_FLUSH_SLOWEST = 0.30
 
@@ -5710,13 +5750,12 @@ SummaryCard {{
         Called from the API worker thread via ``call_from_thread``; safe to
         invoke after the block is gone (a context clear can unmount it).
 
-        Deliberately does NOT touch the widget. Rendering per token meant one
-        ``load_text`` (full document rebuild) plus one ``refresh(layout=True)``
-        per token; because MessageBlock is ``height: auto``, that forced
-        ``get_content_height`` -> ``_force_wrap`` to re-wrap the whole message
-        and relayout the entire ConversationPane on every token. The pane
-        collapsed and re-expanded each time, which is what produced the black
-        flashing -- and it got worse the longer the reply. The timer in
+        Deliberately does NOT touch the widget. Rendering per token meant a
+        document rebuild plus a relayout per token; because MessageBlock is
+        ``height: auto``, that forced ``get_content_height`` and relaid out the
+        whole ConversationPane every token -- the pane collapsed and
+        re-expanded each time, which is what produced the black flashing, and
+        it got worse the longer the reply. The timer in
         :meth:`_start_stream_timer` coalesces those repaints instead.
         """
         # Guard on the block EXISTING, not on it being mounted. A token can
@@ -5750,11 +5789,32 @@ SummaryCard {{
             return
         self._stream_rendered = text
         self._stream_dirty = False
-        block.load_text(text)
-        block.refresh(layout=True)
+        self._paint_stream(block, text)
         # Back off before the NEXT repaint is due: this one just proved how
         # expensive the work is at the current size.
         self._retune_stream_timer(len(text))
+
+    @staticmethod
+    def _paint_stream(block: MessageBlock, text: str) -> None:
+        """Show *text* in *block*, appending only what is new.
+
+        ``load_text`` throws the document away and rebuilds it: new Document,
+        new WrappedDocument, one full O(document) re-wrap, plus a cursor move
+        back to the origin. At 60ms that is the single most expensive thing a
+        streaming reply does, and it gets worse the longer the reply.
+
+        Text only ever grows here, so the common case is an ``insert`` at the
+        end, which Textual resolves through ``wrap_range`` on just the new
+        lines. Identical pixels, a small fraction of the work.
+        """
+        rendered = block.text
+        if text == rendered:
+            return
+        if text.startswith(rendered):
+            block.insert(text[len(rendered) :], location=block.document.end)
+        else:
+            block.load_text(text)
+        block.refresh(layout=True)
 
     def _end_stream(self) -> str:
         """Finalise the streaming block and record it in scrollback once.
@@ -5767,8 +5827,7 @@ SummaryCard {{
         block = getattr(self, "_stream_block", None)
         text = getattr(self, "_stream_text", "")
         if block is not None and block.is_mounted and text and text != getattr(self, "_stream_rendered", ""):
-            block.load_text(text)
-            block.refresh(layout=True)
+            self._paint_stream(block, text)
         self._stream_block = None
         self._stream_text = ""
         self._stream_rendered = ""
@@ -5779,7 +5838,7 @@ SummaryCard {{
             if block.is_mounted:
                 block.remove()
             return text
-        self._records_for().append({"kind": "message", "content": text, "role": "assistant"})
+        self._record({"kind": "message", "content": text, "role": "assistant"})
         return text
 
     def _add_summary_card(self, content: str, title: str = "complete", *, session: Any | None = None) -> None:
@@ -5789,7 +5848,7 @@ SummaryCard {{
             card = SummaryCard(content)
             card.border_title = title
             pane.mount(card)
-        self._records_for(session).append({"kind": "summary", "content": content, "title": title})
+        self._record({"kind": "summary", "content": content, "title": title}, session=session)
 
     def _add_context_divider(self, label: str, *, session: Any | None = None) -> None:
         """Mark a context boundary in the scrollback instead of wiping it."""
@@ -5798,7 +5857,7 @@ SummaryCard {{
             divider = Static(f"──────── {label} ────────", markup=False)
             divider.add_class("context-divider")
             pane.mount(divider)
-        self._records_for(session).append({"kind": "divider", "label": label})
+        self._record({"kind": "divider", "label": label}, session=session)
 
     def _tool_desc(self, tool_name: str, tool_input: dict) -> tuple[str, str]:
         """Return (preview, full) descriptions for a tool invocation.
@@ -5827,7 +5886,7 @@ SummaryCard {{
             "output": output,
             "full_command": full_command,
         }
-        self._records_for().append(rec)
+        self._record(rec)
         block._record = rec
         return block
 
@@ -5840,16 +5899,6 @@ SummaryCard {{
         rec = getattr(block, "_record", None)
         if rec is not None:
             rec["output"] = output
-
-    _SCROLLBACK_MAX_RECORDS = 400
-
-    def _scrollback_dir(self) -> Path | None:
-        try:
-            d = self.ryu.config.data_root / "scrollback"
-            d.mkdir(parents=True, exist_ok=True)
-            return d
-        except Exception:
-            return None
 
     def _persist_scrollback(self) -> None:
         """Archive the active conversation (best-effort, never disturbs the UI).
@@ -5902,15 +5951,13 @@ SummaryCard {{
         self.query_one("#user-input", ChatInput).focus()
 
     def _rebuild_conversation(self) -> None:
-        """Tear down the conversation pane and replay the active session's records."""
+        """Tear down the conversation pane and replay the newest records."""
         pane = self.query_one("#conversation", ConversationPane)
-        for child in list(pane.children):
-            child.remove()
-        for rec in self._scrollback():
+        pane.remove_children()
+        for rec in self._scrollback()[-self._MAX_MOUNTED_BLOCKS :]:
             kind = rec.get("kind")
             if kind == "message":
                 block = MessageBlock(rec["content"], rec["role"])
-                block.add_class(rec["role"])
                 block.border_title = "user" if rec["role"] == "user" else "assistant"
                 pane.mount(block)
             elif kind == "summary":
@@ -5925,6 +5972,7 @@ SummaryCard {{
                 block = ToolBlock(rec["tool_name"], rec.get("output"), full_command=rec.get("full_command"))
                 block._record = rec
                 pane.mount(block)
+        pane.anchor()
 
     def _switch_session(self, session_id: str) -> None:
         """Make ``session_id`` the active session and swap the conversation view.
