@@ -700,8 +700,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T07:20:54+00:00",
-      "ts_accessed": "2026-11-23T19:50:28+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-24T21:14:50+00:00",
+      "access_count": 3
     },
     "ryu-meta-orchestrator-v413": {
       "key": "ryu-meta-orchestrator-v413",
@@ -722,8 +722,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T10:58:31+00:00",
-      "ts_accessed": "2026-11-23T18:06:07+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-24T21:14:50+00:00",
+      "access_count": 2
     },
     "ryu-many-projects-one-terminal-v416": {
       "key": "ryu-many-projects-one-terminal-v416",
@@ -743,8 +743,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T18:37:50+00:00",
-      "ts_accessed": "2026-11-23T19:50:28+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-24T21:14:50+00:00",
+      "access_count": 2
     },
     "ryu-open-goto-start-v421": {
       "key": "ryu-open-goto-start-v421",
@@ -899,6 +899,46 @@
       "pinned": false,
       "ts_created": "2026-11-24T20:55:07+00:00",
       "ts_accessed": "2026-11-24T20:55:07+00:00",
+      "access_count": 0
+    },
+    "ryu-effectiveness-metric": {
+      "key": "ryu-effectiveness-metric",
+      "summary": "ryu-effectiveness / \\stats effectiveness: 5-component harness score from audit+trace joined by session id; 4 measurement bugs fixed (window alignment, populati\u2026",
+      "data": "New in this pass. `ryu_ai/effectiveness.py`, CLI `ryu-effectiveness`, in-loop surface `/stats effectiveness [days N | all]`.\n\nWHAT IT MEASURES (and why not a benchmark)\nThe harness question \u2014 \"is this harness getting good work out of the model it has\" \u2014 not \"is the model good\". Computed only from existing artifacts: `.ryu/audit.log` (tool calls) joined to `.ryu/trace/*.jsonl` (API calls: tokens, cache, duration, stop_reason, cost) by SESSION ID.\n\nFIVE COMPONENTS, weights exported in `effectiveness.WEIGHTS`:\n- cache_hit_rate 0.30 = cache_read / (input+cache_read+cache_write)\n- success_rate   0.25 = 1 - tool_error_rate\n- specialist_rate 0.20 = 1 - bypass_rate (reuses toolstats.bypass_table/BypassRow)\n- convergence   0.15 = exp(-prompt_tokens_per_tool_call/50_000)\n- headroom      0.10 = 1 - median peak context pressure\n\nFOUR MISTAKES I MADE AND FIXED (each is now a test):\n1. WINDOW MISALIGNMENT: I filtered audit by window but loaded ALL 1138 trace files (months of history). Produced 141k tokens/tool-call and context pressure 1.967. Fix: `_session_in_window` by first/last api_call ts.\n2. DIVIDING TWO DIFFERENT POPULATIONS: prompt tokens from all trace sessions / tool calls from all audit records. Fix: `_joined_ids` = intersection of session ids; only that supports a token-per-call ratio. Also per-session rate then median.\n3. MISSING AXIS SCORED AS ZERO: backends that never report cache tokens gave 0% hit rate and cost $0. Fix: return None, drop from composite, renormalise remaining weights. Same for cost.\n4. CLIFF + MAX AGGREGATES: `1-cost/50k` clamped made every config score exactly 0.000; `max` context pressure made headroom 0.000 for every config. Fix: exponential decay, median across sessions (worst reported separately as `worst_context_pressure`).\n\nBASELINE: `bench/effectiveness-baseline.json`, composite 0.5553 on a 7-day live window (success 99.5%, specialist 15.8%, convergence 0.356, headroom 0.551, cache n/a).\n`--save-baseline` / `--baseline` diff two harness versions, marking direction with +/-/!. For the gain arrow it needs to be falsifiable.\n\nUSE: report ends in a `## next` block naming the number that triggered each tip. Measure -> act -> re-measure -> diff. Do not remove components to raise the score.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "effectiveness",
+        "measurement",
+        "metrics",
+        "self-improvement",
+        "bench"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-24T21:28:19+00:00",
+      "ts_accessed": "2026-11-24T21:28:19+00:00",
+      "access_count": 0
+    },
+    "ryu-project-switch-executor-rebind": {
+      "key": "ryu-project-switch-executor-rebind",
+      "summary": "ToolExecutor captured task_mgr/permissions/_tool_def_index from the boot project; a session switch left a project's own tools unreachable and ran it under the\u2026",
+      "data": "Fixed in this pass, in `ToolExecutor.bind_to_project()` (ryu_ai/tools.py) called from `Ryu._on_session_switched` (ryu_ai/core.py).\n\nTHE BUG\n`ToolExecutor.__init__` builds three things from the BOOT project's config: `task_mgr` (root), `permissions` (PermissionManager.from_config), and `_tool_def_index` (name -> tool_def for config.tools). All three are per-project state (config/tool_set/permission_mode are per project since v411), but switching a session only rebound config/api/.ryu \u2014 the old `_on_session_switched` re-pointed task_mgr ALONE.\n\nMEASURED (hermetic probe, projA tool_set=min/permission_mode=gated -> projB tool_set=complete/permission_mode=plan):\n  Before: config.tools=54 but executor index=10, permission mode still \"gated\".\n  After:  index=54, mode=\"plan\".\nConsequence: a project's *own* tools were unreachable after a switch, and its work ran under the previous project's permission grant.\n\nWORSE SUB-CASE\n`_rebuild_tool_def_index` was also called lazily on a LENGTH change only, so two projects with different tools but the same count kept the boot index for the process lifetime. Fixed by replacing the index unconditionally in bind_to_project.\n\nDESIGN RULE ALREADY IN THIS CODEBASE (follow it)\nPrefer DERIVE-ON-READ over a switch callback, because a missed wiring is silent. `sandbox`, `fleet` and `_sticky_cwd` already derive from `self.project_root`/`config` on each read and needed nothing. These three hold real state, so they cannot derive; one explicit rebind is the right shape. Do NOT add a second callback site.\n\nTESTS: tests/test_project_switching.py::test_switch_moves_the_executors_project_state and ::test_switch_rebuilds_the_tool_index_even_when_the_count_matches.\nNote tests assign `te.task_mgr = ...` and `te.permissions = ...` directly (tests/test_new_features.py), so these must stay plain attributes, not properties.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "multi-project",
+        "cohesion",
+        "tools",
+        "permissions",
+        "project-switch"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-24T21:28:36+00:00",
+      "ts_accessed": "2026-11-24T21:28:36+00:00",
       "access_count": 0
     }
   }
