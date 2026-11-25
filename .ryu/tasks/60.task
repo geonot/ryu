@@ -1,11 +1,37 @@
 title: Fix orchestration-window input routing to the wrong project
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-24T18:06:56'
-updated_at: '2026-11-24T18:06:56'
-result: ''
+updated_at: '2026-11-24T18:32:32'
+result: 'Fixed. The orchestration window''s footer invited typing but `handle_submit`
+  routed every non-slash message to `_process_message`, which runs the turn in the
+  ACTIVE session — so a prompt written while looking at the fleet landed in an unrelated
+  project''s conversation (the reported symptom: text meant for projects/orchestrator
+  appeared in the ryu project).
+
+
+  New `_submit_to_orchestrator(text)`:
+
+  - Finds the orchestrator via Ryu.orchestrator_session() (meta-project marker).
+
+  - No orchestrator open → notify with a clear warning naming `ryu --meta`, rather
+  than silently retargeting the message.
+
+  - A turn is in flight on a *different* session → queue the text in that orchestrator''s
+  steering queue and receipt it there, instead of folding it into the unrelated turn.
+
+  - Idle → switch to the orchestrator session and run the turn there, so the answer
+  lands in the conversation the user is reading.
+
+  The window''s footer now states the behaviour ("type to instruct the orchestrator").
+
+
+  Also fixed the underlying leak class this exposed: steering was one global deque
+  and its receipt painted into the visible session. Now `_steering_queues[session_id]`
+  with `_steering_for()`/`_take_steering()`, and the consume site drains only the
+  pinned turn''s session. Updated the two existing tests that used the old attribute.'
 description: User reports prompting in the orchestration window but the text showed
   up in the ryu project conversation instead of the projects/orchestrator project.
   Investigate input routing when the orchestration view is focused, and route the
