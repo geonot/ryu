@@ -86,13 +86,19 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     (
         ("projects",),
         "Inspect other ryu terminals and hand them work with `projects` — one process per project. "
-        "`action='list'` shows what each is doing; `action='dispatch'` with `projects=[...]` fans one "
-        "instruction out to several. Use it instead of starting a second agent for work that belongs "
-        "in another project's tree.",
+        "`list` shows what each is doing; `status`/`transcript` read one; `dispatch` sends work "
+        "(with `projects=[...]` to fan out); `queue`/`pending`/`deliver` park work for a stopped "
+        "peer and send it when up; `history` is what landed; `mark` settles a dispatch as done. "
+        "Use it instead of starting a second agent for work that belongs in another project's tree.",
     ),
     (
         ("sequence",),
         "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
+    ),
+    (("run",), "Run the project with `run` (configured command), not bash."),
+    (
+        ("fetch_result",),
+        "Re-read elided tool output with `fetch_result` and its id instead of re-running the command.",
     ),
 ]
 

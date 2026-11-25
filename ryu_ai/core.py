@@ -4381,15 +4381,12 @@ class Ryu:
         is_first_message = not any(msg.get("role") == "assistant" for msg in self.messages)
 
         if custom_prompt_path.exists():
-            from .project_init import strip_legacy_tools_section, tool_guidance
+            from .project_init import strip_legacy_tools_section
 
-            # A custom prompt replaces the stock one — including every "use the
-            # dedicated tool, not bash" rule. Re-attach them, generated from the
-            # tools this model actually sees, so they can't drift from the set.
+            # A custom prompt replaces the stock one entirely, including the
+            # "use the dedicated tool" rules. Those are re-attached below from
+            # the live set, so they cannot drift from what the model can see.
             base_system = strip_legacy_tools_section(self._read_custom_system_prompt(custom_prompt_path))
-            guidance = tool_guidance({t.get("name") for t in (self.config.tools or []) if t.get("name")})
-            if guidance:
-                base_system = f"{base_system.rstrip()}\n\n{guidance}"
             self.system_mode = "custom"
         elif is_first_message and self.config.planner_prompt_template:
             base_system = self.config.planner_prompt_template
@@ -4398,22 +4395,33 @@ class Ryu:
             base_system = self.config.system_prompt_template or ""
             self.system_mode = "code"
 
-        if self.system_mode in ("code", "plan"):
-            # The stock and planner templates are hand-written against the full
-            # registry, so they name tools the active set may not contain (a
-            # ``coding`` model was still told to delegate with agent_create).
-            # The custom-prompt branch already re-attaches guidance generated
-            # from the live set; do the mirror-image thing here and drop the
-            # bullets that cannot be obeyed. User-authored custom prompts are
-            # deliberately left alone -- filtering prose someone wrote by hand
-            # would be presumptuous.
-            from .project_init import filter_prompt_for_tools
+        # Tool knowledge has exactly ONE source: ``tool_guidance()`` rendered
+        # from the set this model is actually offered. Templates carry behaviour
+        # and mark where the block goes with ``{{ tool_guidance }}``. The stock
+        # template used to hand-maintain the same rules, and that duplicate list
+        # is what let a ``coding`` model be told to delegate with a tool its set
+        # had removed. A template without the placeholder (a user's own, or the
+        # planner) gets the block appended, which is the same prompt reordered.
+        from .project_init import filter_prompt_for_tools, tool_guidance
 
-            active_names = {t.get("name") for t in (self.config.tools or []) if t.get("name")}
-            known_names = {
-                t.get("name") for t in (getattr(self.config, "all_tools", None) or []) if t.get("name")
-            }
+        active_names = {t.get("name") for t in (self.config.tools or []) if t.get("name")}
+        known_names = {
+            t.get("name") for t in (getattr(self.config, "all_tools", None) or []) if t.get("name")
+        }
+
+        # Filter BEFORE inserting guidance, deliberately. The filter drops
+        # bullets naming absent tools; running it after insertion would let it
+        # edit the generated block, and guidance is already built from the live
+        # set so it can never name an absent tool. Two mechanisms guarding the
+        # same invariant is how they start contradicting each other.
+        if self.system_mode in ("code", "plan"):
             base_system = filter_prompt_for_tools(base_system, active_names, known_names or active_names)
+
+        guidance = tool_guidance(active_names)
+        if "{{ tool_guidance }}" in base_system:
+            base_system = base_system.replace("{{ tool_guidance }}", guidance)
+        elif guidance:
+            base_system = f"{base_system.rstrip()}\n\n{guidance}"
 
         base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
         base_system = base_system.replace("{{ cwd }}", str(self.project_root))

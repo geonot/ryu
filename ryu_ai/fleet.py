@@ -40,7 +40,7 @@ from typing import Any
 
 from .locking import LockTimeout, atomic_write_text, file_lock
 
-__all__ = ["Dispatch", "LoopEvent", "PendingItem", "FleetLedger"]
+__all__ = ["Dispatch", "LoopEvent", "PendingItem", "FleetLedger", "refresh_prompt"]
 
 #: Bound both files. This is a working record, not an archive — an orchestrator
 #: that has dispatched 500 things does not need the first 400 in context.
@@ -443,11 +443,73 @@ def scaffold(root: str | Path, *, force: bool = False) -> tuple[bool, str]:
     marker = {
         "kind": META_MARKER,
         "template": template.name,
+        "prompt_digest": prompt_digest(template.read_text()),
         "created": time.time(),
         "root": str(base),
     }
     atomic_write_text(data / f"{META_MARKER}.json", json.dumps(marker, indent=2))
     return True, str(base)
+
+
+def prompt_digest(text: str) -> str:
+    """Stable fingerprint of a prompt body, for telling ours from a hand edit."""
+    import hashlib
+
+    return hashlib.sha256(text.replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def refresh_prompt(root: str | Path) -> tuple[bool, str]:
+    """Bring a meta project's persona up to the current template.
+
+    ``scaffold`` deliberately refuses to overwrite an existing
+    ``system_prompt.txt``, because pointing it at a real project must not
+    destroy a prompt that project depends on. That refusal had a cost nobody
+    noticed: the persona is *copied* at scaffold time, so every orchestrator
+    created before a prompt improvement kept the old text forever, and the
+    improvement only ever reached projects made afterwards.
+
+    The marker records a digest of what we wrote, so the two cases are
+    distinguishable: an untouched copy is ours and may be replaced; anything
+    else has been edited by a human and is left exactly as found. Silence about
+    which case applied is what would make this unsafe, so both report.
+    """
+    base = Path(root).expanduser().resolve()
+    if not is_meta_project(base):
+        return False, f"{base} is not a meta project"
+    data = base / ".ryu"
+    prompt_path = data / "system_prompt.txt"
+    template = Path(__file__).parent / "templates" / "orchestrator_prompt.txt"
+    if not template.is_file():
+        return False, f"orchestrator template missing at {template}"
+    wanted = template.read_text()
+    if not prompt_path.exists():
+        return False, f"{prompt_path} is missing — re-scaffold with force"
+    current = prompt_path.read_text()
+    try:
+        marker = json.loads((data / f"{META_MARKER}.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        marker = {}
+    recorded = str(marker.get("prompt_digest") or "")
+
+    if current.strip() == wanted.strip():
+        # Same text: nothing to write, but record the digest so a later edit is
+        # detectable. A legacy project that already matches would otherwise
+        # never acquire one and stay permanently unguarded.
+        if recorded != prompt_digest(wanted):
+            marker["prompt_digest"] = prompt_digest(wanted)
+            atomic_write_text(data / f"{META_MARKER}.json", json.dumps(marker, indent=2))
+        return True, f"{base.name}: prompt already current"
+
+    if recorded and prompt_digest(current) != recorded:
+        return False, (
+            f"{base.name}: system_prompt.txt has been edited since scaffolding — "
+            "left alone. Diff it against the template, or re-scaffold with force."
+        )
+
+    atomic_write_text(prompt_path, wanted)
+    marker["prompt_digest"] = prompt_digest(wanted)
+    atomic_write_text(data / f"{META_MARKER}.json", json.dumps(marker, indent=2))
+    return True, f"{base.name}: prompt updated to the current template"
 
 
 def meta_status(root: str | Path) -> str:

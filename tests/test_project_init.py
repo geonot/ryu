@@ -315,3 +315,58 @@ def test_entry_points_use_tomli_fallback_before_311(tmp_path, monkeypatch):
     monkeypatch.setattr(pi.sys, "version_info", (3, 10, 0))
     (tmp_path / "pyproject.toml").write_text('[project.scripts]\nx = "pkg.cli:main"\n')
     assert pi._declared_entry_points(tmp_path) == ["script x = pkg.cli:main"]
+
+
+# ── one source for tool knowledge ───────────────────────────────────────────
+#
+# Templates carry behaviour; `tool_guidance()` carries tool facts. Before this
+# split the stock prompt hand-maintained the same rules, and that duplicate was
+# what let a `coding` model be told to delegate with a tool its set had removed.
+
+TEMPLATES = pi.Path(pi.__file__).parent / "templates"
+
+
+def test_templates_that_name_tools_use_the_placeholder():
+    """The stock and orchestrator prompts must not hand-maintain tool lists."""
+    for name in ("system_prompt.txt", "orchestrator_prompt.txt"):
+        text = (TEMPLATES / name).read_text()
+        assert "{{ tool_guidance }}" in text, f"{name} must defer tool facts to the generated block"
+
+
+def test_stock_prompt_has_no_duplicate_tool_bullets():
+    """Regression: the stock prompt listed the same tool rules the generator emits."""
+    text = (TEMPLATES / "system_prompt.txt").read_text()
+    # These sentences came from the hand-written list that has been removed.
+    assert "Never `sed -i`, `echo >`, heredocs" not in text
+    assert "No `cd` prefixes; the working directory persists" not in text
+    # And the generator still says both, so nothing was lost with the deletion.
+    g = pi.tool_guidance({"str_replace_based_edit_tool", "bash", "multi_file_read", "search_files"})
+    assert "sed -i" in g
+
+
+def test_orchestrator_prompt_defers_the_projects_actions_to_guidance():
+    """The action list moved into the generator; the prompt says where it lives."""
+    text = (TEMPLATES / "orchestrator_prompt.txt").read_text()
+    assert "{{ tool_guidance }}" in text
+    assert "Tool Use" in text, "the prompt must point at the generated block"
+    # The hand-maintained list is gone (it drifted from the schema).
+    assert "`queue` / `deliver` — park work" not in text
+
+
+def test_guidance_names_every_projects_action():
+    """The generator is now the only description of `projects`, so it must be complete.
+
+    `mark` and `queue` were previously described only in the orchestrator
+    template; dropping that list without widening this rule silently removed
+    them from the model's knowledge.
+    """
+    g = pi.tool_guidance({"projects"})
+    for action in ("list", "status", "transcript", "dispatch", "queue", "deliver", "history", "mark"):
+        assert f"`{action}`" in g, f"projects action {action!r} is undocumented"
+
+
+def test_guidance_covers_run_and_fetch_result():
+    """`run` and `fetch_result` were described only in the deleted template lines."""
+    g = pi.tool_guidance({"run", "fetch_result", "bash"})
+    assert "`run`" in g
+    assert "`fetch_result`" in g

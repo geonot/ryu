@@ -199,11 +199,21 @@ def test_scaffold_config_inherits_the_model(tmp_path):
 
 
 def test_scaffold_persona_mentions_the_tools_it_should_use(tmp_path):
+    """The persona must reach the model with the projects actions documented.
+
+    The actions used to be hand-listed in the prompt, which is exactly what
+    drifted from the schema. Tool knowledge now arrives through the
+    ``{{ tool_guidance }}`` placeholder, substituted at build time from the live
+    set -- so the guarantee is checked where it is actually assembled.
+    """
+    from ryu_ai.project_init import tool_guidance
+
     fleet.scaffold(tmp_path)
     prompt = (tmp_path / ".ryu" / "system_prompt.txt").read_text()
-    assert "projects" in prompt
+    assert "{{ tool_guidance }}" in prompt, "the persona must defer tool facts to the generated block"
+    guidance = tool_guidance({"projects", "tool_help"})
     for action in ("dispatch", "queue", "deliver", "history", "mark"):
-        assert action in prompt, action
+        assert f"`{action}`" in guidance, f"projects action {action!r} is undocumented"
 
 
 def test_scaffold_refuses_to_clobber_an_existing_prompt(tmp_path):
@@ -314,3 +324,63 @@ def test_a_legacy_ledger_file_without_events_still_reads(tmp_path):
     assert ledger.events() == []
     ledger.note("turn_finished", "/p", "")
     assert len(ledger.events()) == 1
+
+
+# ── keeping a scaffolded persona current ────────────────────────────────
+def test_refresh_brings_a_legacy_persona_up_to_the_template(tmp_path):
+    """Existing orchestrators were scaffolded by an older ryu.
+
+    Their marker predates ``prompt_digest``, so there is no way to know whether
+    the file was edited — and an absent digest therefore means "adopt it", which
+    is the whole migration path. A project scaffolded *now* and then edited is
+    the case the digest guards, and that is covered separately.
+    """
+    import json
+
+    fleet.scaffold(tmp_path)
+    prompt = tmp_path / ".ryu" / "system_prompt.txt"
+    prompt.write_text("stale persona from an older ryu\n")
+    marker_path = tmp_path / ".ryu" / "orchestrator.json"
+    marker = json.loads(marker_path.read_text())
+    marker.pop("prompt_digest")
+    marker_path.write_text(json.dumps(marker))
+
+    ok, detail = fleet.refresh_prompt(tmp_path)
+    assert ok, detail
+    template = (fleet.Path(fleet.__file__).parent / "templates" / "orchestrator_prompt.txt").read_text()
+    assert prompt.read_text() == template
+    assert json.loads(marker_path.read_text())["prompt_digest"] == fleet.prompt_digest(template)
+
+
+def test_refresh_leaves_a_hand_edited_persona_alone(tmp_path):
+    fleet.scaffold(tmp_path)
+    prompt = tmp_path / ".ryu" / "system_prompt.txt"
+    prompt.write_text(prompt.read_text() + "\n\nA rule this project depends on.\n")
+
+    ok, detail = fleet.refresh_prompt(tmp_path)
+    assert not ok
+    assert "left alone" in detail
+    assert "A rule this project depends on" in prompt.read_text()
+
+
+def test_refresh_is_idempotent_and_reports_so(tmp_path):
+    fleet.scaffold(tmp_path)
+    first = fleet.refresh_prompt(tmp_path)
+    assert first[0] and "already current" in first[1]
+    assert fleet.refresh_prompt(tmp_path) == first
+
+
+def test_refresh_refuses_a_non_meta_project(tmp_path):
+    ok, detail = fleet.refresh_prompt(tmp_path)
+    assert not ok
+    assert "not a meta project" in detail
+
+
+def test_scaffold_records_the_prompt_digest(tmp_path):
+    """Without the digest, refresh cannot tell its own copy from a hand edit."""
+    import json
+
+    fleet.scaffold(tmp_path)
+    marker = json.loads((tmp_path / ".ryu" / "orchestrator.json").read_text())
+    template = (fleet.Path(fleet.__file__).parent / "templates" / "orchestrator_prompt.txt").read_text()
+    assert marker["prompt_digest"] == fleet.prompt_digest(template)

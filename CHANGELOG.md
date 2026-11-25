@@ -1,4 +1,39 @@
 # Changelog
+- **[443]** (2026-11-24 19:05) Prompts: delete the word budgets, give tool knowledge one source, and stop scaffolding a persona that can never improve
+
+Removed the per-template word budgets from `tests/test_prompt_concision.py`.
+A ceiling measures length, not effectiveness, and is as easily satisfied by
+deleting a needed rule as by tightening prose — which is exactly what happened
+twice while working on the orchestrator prompt. The content assertions stay:
+they test that each persona actually states the reporting contract.
+
+Tool knowledge now has ONE source. `tool_guidance()` renders the tool rules from
+the set the model is actually offered; the stock template hand-maintained the
+same rules and the orchestrator template hand-listed every `projects` action, so
+both drifted from the registry. Both templates now carry `{{ tool_guidance }}`
+and the rules live only in the generator. `_build_system_prompt` filters the
+template BEFORE substituting, so the filter can never edit generated bullets —
+two mechanisms guarding one invariant is how they start contradicting each
+other.
+
+Widened `_RULES` for what the deleted template lines had been carrying: the
+`projects` rule now names every action (`list`, `status`, `transcript`,
+`dispatch`, `queue`, `pending`, `deliver`, `history`, `mark`), and `run` /
+`fetch_result` gained rules. Without that, removing the hand-written lists would
+have silently dropped `mark` and `queue` from the model's knowledge — caught by
+`test_guidance_names_every_projects_action`.
+
+Orchestrator prompt restructured around four questions rather than seven
+overlapping sections: what you coordinate, what a dispatch must contain, that a
+finished turn is your cue, and judgement rules. Same guidance, less to hold.
+
+`fleet.refresh_prompt()` — `scaffold()` copies the template once, so every
+orchestrator created before a prompt improvement kept the old text forever and
+the improvement only reached projects made afterwards. The marker now records a
+digest of what was written, so the two cases are distinguishable: an untouched
+copy is ours and is replaced; anything edited by a human is left exactly as
+found, and both report which happened. A legacy marker with no digest is
+adopted, which is the migration path.
 - **[433]** (2026-11-24 13:40) Multi-project cohesion: a switched project now gets its own tools and permission mode; plus the first quantitative measure of whether the harness is getting good work out of the model
 
 A session switched to another project kept the boot project's executor state.

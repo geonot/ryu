@@ -7529,7 +7529,22 @@ def main() -> None:
         metavar="DIR",
         help="Show a meta project's ledger and exit",
     )
+    parser.add_argument(
+        "--meta-refresh",
+        nargs="?",
+        const=".",
+        default=None,
+        metavar="DIR",
+        help="Update a meta project's persona prompt to the current template, then exit",
+    )
     args = parser.parse_args()
+
+    if args.meta_refresh is not None:
+        from ryu_ai.fleet import refresh_prompt
+
+        ok, detail = refresh_prompt(args.meta_refresh)
+        print(detail)
+        raise SystemExit(0 if ok else 1)
 
     if args.meta is not None:
         from ryu_ai.fleet import scaffold
