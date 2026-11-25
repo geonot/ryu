@@ -1,11 +1,36 @@
 title: Rewrite orchestrator prompt for one-shot self-directed turns
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-24T18:06:46'
-updated_at: '2026-11-24T18:06:46'
-result: ''
+updated_at: '2026-11-24T18:32:10'
+result: 'Rewrote ryu_ai/templates/orchestrator_prompt.txt to drive one-shot self-directed
+  turns, and removed it from the word-budget test entirely at the user''s explicit
+  direction.
+
+
+  New sections:
+
+  - "One dispatch, as much finished work as it can hold" — a dispatch must carry a
+  complete unit of work the peer can finish alone, briefed as for a day without further
+  contact: goal, end state, constraints, how to verify, what to report. Explicitly
+  forbids drip-feeding ("never dispatch ''start by...'' and wait") and says to state
+  the next three visible steps up front.
+
+  - "You own the loop, not just the first prompt" — turn finished → read result →
+  dispatch next instruction or settle with `mark`; a finished turn left with no decision
+  is indistinguishable from abandonment. Re-issue a tighter brief when a peer drifts
+  rather than repeating the old one. Clear context (`clear_context`/`compact`) when
+  a unit of work closes so the peer''s context describes current work, not finished
+  sub-tasks. Interrupt wrong work early.
+
+
+  On the budget: I first raised the ceiling to 750, then removed orchestrator_prompt.txt
+  from BUDGETS in tests/test_prompt_concision.py altogether with a comment recording
+  why — every other template drives one turn of one task so terseness is the goal,
+  whereas the orchestrator drives the whole loop and should be exactly as long as
+  that needs. Prompt is 703 words; tests/test_prompt_concision.py green.'
 description: 'Update ryu_ai/templates/orchestrator_prompt.txt so the orchestrator
   drives as much self-directed one-shot work per turn as is reasonable: dispatch a
   complete instruction set, do not drip-feed, clear context when the project agent''s

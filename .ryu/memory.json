@@ -940,6 +940,26 @@
       "ts_created": "2026-11-24T21:28:36+00:00",
       "ts_accessed": "2026-11-24T21:28:36+00:00",
       "access_count": 0
+    },
+    "ryu-orchestrator-loop-v438": {
+      "key": "ryu-orchestrator-loop-v438",
+      "summary": "v438: orchestrator owns the turn loop (ledger events + orchestration-window \"loop\" section); fixed 4 cross-project leaks \u2014 check-ins, steering queue, orchestra\u2026",
+      "data": "Shipped v438. The orchestrator now owns the loop, and four cross-project leaks are closed.\n\nWHY THE LEAKS HAPPENED (all the same root cause)\n`_add_message(session=None)` falls back to the ACTIVE session. Several call sites passed None when the message was not about the visible project, so notes painted into whatever conversation was on screen.\n\n1. `_check_watches` did `for _root, text in notes` \u2014 discarding the project root that `poll_watch` returns precisely so the caller could route it. Fixed with `_note_to_project`, which records a durable ledger event AND speaks into the ORCHESTRATOR session (via new `Ryu.orchestrator_session()`, which finds a `fleet.is_meta_project` marker). Never the project's own transcript, never the active one. This is why one \"no movement\" note appeared in two projects at once.\n2. Steering was a single global `_steering_queue` and the receipt painted into the visible session. Now `_steering_queues: dict[session_id -> deque]` with `_steering_for()` / `_take_steering(session_id)`. The consume site drains ONLY the pinned turn's session, so a steer meant for project B cannot be eaten by an unrelated turn.\n3. Typing while the orchestration window is front went to the active project. Now `_submit_to_orchestrator()`: switches to the orchestrator session and runs the turn there; refuses with a clear notice if no orchestrator is open; queues behind a running turn instead of folding it in.\n4. `logging.basicConfig` (installed by `Config.load`) writes to stderr = the tty the TUI is painting. One `log.warning` scribbled a raw timestamped line below the layout permanently. `tui._detach_console_logging()` now redirects root console handlers to `<data_root>/logs/ryu.log` before `app.run()`.\n\nLOOP VISIBILITY\n`fleet.FleetLedger` gained a third record: `events` (LoopEvent kind/target/detail/at, bounded 200, newest last) via `note()` / `events()`. `_read`/`_write` tolerate a legacy fleet.json without the key. `workflow.render_overview` gained a \"loop\" section rendering human labels (\"turn finished\", \"new instructions\", \"context cleared\", \"check-in\"), placed before the ledger. TUI emits `turn_finished` in `_process_message`'s finally, and `instructions_sent` / `dispatch_failed` in `_report_send`.\n\nORCHESTRATOR PROMPT \u2014 NO WORD CEILING\nAdded the loop contract: one dispatch = a complete unit of work (goal, end state, constraints, how to verify, what to report); never drip-feed; a finished turn is the cue to re-task or `mark`; re-brief a drifting peer rather than repeating; tell the peer to `clear_context`/`compact` when a unit closes.\n\n`orchestrator_prompt.txt` is deliberately ABSENT from `BUDGETS` in tests/test_prompt_concision.py. Every other template drives one turn of one task so terseness is the goal; the orchestrator drives the whole loop and should be as long as the loop needs. The user was explicit: do not make a ceiling.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "orchestrator",
+        "multi-project",
+        "tui",
+        "leak",
+        "v438"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T02:31:51+00:00",
+      "ts_accessed": "2026-11-25T02:31:51+00:00",
+      "access_count": 0
     }
   }
 }
