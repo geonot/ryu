@@ -1,12 +1,16 @@
 title: 'Fix: bare model aliases reach the wire unresolved (opus 404); create_backend
   ignores config.auth'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-24T21:03:42'
-updated_at: '2026-11-24T21:03:42'
-result: ''
+updated_at: '2026-11-24T21:11:18'
+result: 'Four verified defects fixed behind one resolve_model() entry point: create_backend
+  now passes config.auth (subscription was silently api_key); alias lookup normalises
+  case/whitespace and falls back across both Anthropic credential tables; /model refuses
+  an alias owned by another backend instead of writing it as a raw id; build_model_id
+  and the wire model now agree. Committed [447].'
 description: 'From /start ryu failing with `404 Specified model not found: opus. Did
   you mean: claude-opus-5, claude-opus-5-fast, claude-opus-5-5?`
 
