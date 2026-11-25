@@ -1,0 +1,14 @@
+title: BOM data + hardware cost model
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-25T03:27:41'
+updated_at: '2026-11-25T03:39:13'
+result: data/bom.csv (75 lines, 4 variant qty columns, prices) + model/hardware.py
+  (roll-up, volume bridge 5/10/25/50, config pricing, NRE, econ reconciliation). Runs
+  clean, ruff clean.
+description: Create data/bom.csv (part-level BOM for 4 machine variants) and model/hardware.py
+  computing group subtotals, volume-scaled cost bridge (5/25/50 units), deployed capex,
+  config adders, NRE budget, and payback reconciliation against model/econ.py. Must
+  run clean from repo root.

@@ -9,6 +9,8 @@ and produces a protocol-valid message list.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ryu_ai.context import ContextManager
 from ryu_ai.core import Ryu
 from ryu_ai.sessions import SessionManager
@@ -251,3 +253,83 @@ def test_job_notice_joins_the_tool_results_of_a_running_round(base_config, monke
         if isinstance(b, dict) and b.get("type") == "tool_result"
     ]
     assert results and results[0]["tool_use_id"] == "t1"
+
+
+# --- session kickoff briefing ------------------------------------------------
+#
+# A new interactive session opens with an orient→review→plan block so the first
+# turn refines the request, cleans the task list and states the plan instead of
+# charging at the code. Interactive only: a headless run (bench, eval, -x) gets
+# its prompt and nothing else, or every measurement is taken against a harness
+# that injected a turn the caller never wrote.
+
+
+def _kickoff_ryu(base_config, responses, *, allow_user_input=True):
+    ryu = _make_ryu(base_config, responses)
+    ryu.allow_user_input = allow_user_input
+    base_config.session_kickoff = True
+    base_config.session_kickoff_template = (Path(__file__).resolve().parent.parent / "ryu_ai" / "templates" / "session_kickoff.txt").read_text()
+    return ryu
+
+
+def _opening_texts(ryu):
+    """The text blocks of the first (user) message that was actually sent."""
+    first = ryu.api.calls[0]["messages"][0]
+    return [b.get("text", "") for b in first["content"] if isinstance(b, dict)]
+
+
+def test_kickoff_rides_on_the_first_turn(base_config, monkeypatch, chdir_tmp):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _kickoff_ryu(base_config, [{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}])
+    ryu.send_user_message("do the thing")
+    texts = _opening_texts(ryu)
+    assert texts[0] == "do the thing", "the user's own words must stay first"
+    assert any("Session start" in t for t in texts[1:])
+
+
+def test_kickoff_only_on_the_first_turn(base_config, monkeypatch, chdir_tmp):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _kickoff_ryu(
+        base_config,
+        [
+            {"content": [{"type": "text", "text": "one"}], "stop_reason": "end_turn"},
+            {"content": [{"type": "text", "text": "two"}], "stop_reason": "end_turn"},
+        ],
+    )
+    ryu.send_user_message("first")
+    ryu.send_user_message("second")
+    second = ryu.api.calls[1]["messages"][-2]["content"]  # last user turn before the reply
+    joined = "\n".join(b.get("text", "") for b in second if isinstance(b, dict))
+    assert "Session start" not in joined
+
+
+def test_kickoff_absent_in_headless_runs(base_config, monkeypatch, chdir_tmp):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _kickoff_ryu(
+        base_config,
+        [{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}],
+        allow_user_input=False,
+    )
+    ryu.send_user_message("benchmark prompt")
+    assert _opening_texts(ryu) == ["benchmark prompt"]
+
+
+def test_kickoff_kill_switch(base_config, monkeypatch, chdir_tmp):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _kickoff_ryu(base_config, [{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}])
+    ryu.config.session_kickoff = False
+    ryu.send_user_message("hi")
+    assert _opening_texts(ryu) == ["hi"]
+
+
+def test_kickoff_is_filtered_to_the_active_tool_set(base_config, monkeypatch, chdir_tmp):
+    """A `min` set must not be told to call a tool it does not have."""
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    ryu = _kickoff_ryu(base_config, [{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}])
+    ryu.config.tools = [{"name": "task_list"}, {"name": "bash"}]
+    ryu.config.all_tools = [{"name": t} for t in ("task_list", "bash", "finish")]
+    ryu.config.session_kickoff_template = "- use `task_list` to review\n- use `finish` to stop\nplain prose survives\n"
+    ryu.send_user_message("hi")
+    brief = [t for t in _opening_texts(ryu) if "plain prose" in t][0]
+    assert "`task_list`" in brief, "an active tool's bullet must be kept"
+    assert "`finish`" not in brief, "an absent tool's bullet must be dropped"

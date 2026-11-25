@@ -4713,6 +4713,10 @@ class RyuTUI(App):
         #: project worked was steered into a queue nothing ever drained: the
         #: receipt appeared in the right window and the text was never sent.
         self._turns_in_flight: set[str] = set()
+        #: Session ids with a slash command in flight. Commands are per-project
+        #: work too: one project running a command must not block another's, and
+        #: must not be silently run twice over itself.
+        self._commands_in_flight: set[str] = set()
         #: Per-turn stream buffers, keyed by session id.
         self._streams: dict[str, _StreamState] = {}
         self._steering_queues: dict[str, collections.deque[str]] = {}
@@ -6343,20 +6347,50 @@ SummaryCard {{
             self._handle_project_command(_res.command.name, _res.arg)
             return
         if self._processing:
-            # Dropping it in the steering queue would hand the model prose it
-            # has no way to run, and silently losing the command is worse than
-            # saying so.
-            self.notify("A turn is running — commands are accepted when it finishes.", timeout=3.0)
-            return
+            # A command that needs no turn is a render of facts ryu already
+            # holds (`/help` reads the registry table). Refusing it while a
+            # turn runs, or queueing it, told the operator "a turn is running"
+            # for a question that never needed one. Answer it inline: the
+            # command is cheap by declaration, and the exclusive turn worker is
+            # deliberately NOT used here because entering it would cancel the
+            # live turn.
+            if _res.ok and not _res.command.needs_turn:
+                self._add_message(text, "user")
+                try:
+                    result = self.ryu.handle_slash_command(text)
+                except Exception as e:  # noqa: BLE001 - a bad render must not kill the turn
+                    result = f"Command error: {e}"
+                if result:
+                    self._add_message(result, "assistant")
+                self._update_status()
+                return
+            # Scoped to THIS project. A turn running in another project is not a
+            # reason to refuse work here — turns are per-task, and the fleet
+            # pane is most useful precisely when peers are busy. Only this
+            # project's own turn (or its own running command) defers it.
+            sid = str(getattr(self.ryu.sessions.active, "id", ""))
+            busy_here = sid in self._turns_in_flight or sid in self._commands_in_flight
+            if busy_here:
+                # Dropping it in the steering queue would hand the model prose it
+                # has no way to run, and silently losing the command is worse than
+                # saying so.
+                self.notify("A turn is running — commands are accepted when it finishes.", timeout=3.0)
+                return
         self._add_message(text, "user")
         self._process_slash_command(text)
 
-    #: Exclusive workers cancel every peer in their *group*, and the group
-    #: defaults to "default". Each exclusive worker therefore names its own
-    #: group; sharing one would let a background refresh cancel a live turn.
-    @work(exclusive=True, group="turn")
+    #: NON-exclusive, and never on a group that cancels turns. This worker used
+    #: to be ``exclusive=True, group="turn"``, which put commands and turns in
+    #: one cancellation group: running a command while a turn was live cancelled
+    #: the turn. That is why every command had to be refused mid-turn, which is
+    #: why `/help` answered "a turn is running". Scoping is per PROJECT instead:
+    #: ``_commands_in_flight`` refuses a second command for the *same* session
+    #: only, and a turn in another project no longer blocks this one.
+    @work(exclusive=False, group="turn")
     async def _process_slash_command(self, text: str) -> None:
         """Process a slash command asynchronously to keep TUI responsive."""
+        sid = str(getattr(self.ryu.sessions.active, "id", ""))
+        self._commands_in_flight.add(sid)
         self._set_processing(True)
         try:
 
@@ -6376,6 +6410,7 @@ SummaryCard {{
         except Exception as e:
             self._add_message(f"Command error: {str(e)}", "assistant")
         finally:
+            self._commands_in_flight.discard(sid)
             self._set_processing(False)
 
     def _handle_conversation_command(self, arg: str) -> None:

@@ -1,11 +1,23 @@
 title: 'Session kickoff ritual: refine prompt, review tasks, plan the session'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-25T03:25:14'
-updated_at: '2026-11-25T03:25:14'
-result: ''
+updated_at: '2026-11-25T03:49:49'
+result: 'Sessions now open with an orient→review→plan briefing, injected as a second
+  text block on the opening turn (user''s own words stay first). New ryu_ai/templates/session_kickoff.txt:
+  restate the request as a testable goal, task_list review (close done / drop stale
+  / re-verify premises against the tree), assess outstanding work, then a short session
+  plan and begin in the same turn. Wired via Config.session_kickoff (kill switch,
+  default True) + session_kickoff_template, and Ryu._session_kickoff() (core.py).
+  The predicate is "no assistant message yet" — the same one the planner prompt uses
+  — so a first turn that died on an API error still gets the brief on retry. Empty
+  in headless runs (allow_user_input=False) so bench/eval/-x measurements are never
+  taken against a harness that injected a turn the caller did not write. Filtered
+  through filter_prompt_for_tools so a `min` set is not told to call task_list if
+  absent. Five tests added to tests/test_core_smoke.py; the two presence tests verified
+  to fail against the unfixed code. Full suite 1926 passed.'
 description: 'Every new session should open with an explicit ritual before any work:
   restate/refine the request into a testable goal, review and clean the task list
   (close done, drop stale, re-verify open premises against the tree), assess outstanding

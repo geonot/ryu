@@ -1,0 +1,14 @@
+title: Style guide page + CSS additions
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-25T03:27:41'
+updated_at: '2026-11-25T03:39:13'
+result: 'site/style.html: 11 sections, tokens, 12 measured contrast pairs with AA
+  pass/fail, type scale, spacing set, 14 components live + markup, states, a11y, print.
+  CSS gained demo/snippet/elev/specgrid/meter/focus-visible + 1100px nav tier.'
+description: 'site/style.html: tokens, measured contrast ratios, type scale specimens,
+  spacing/layout rules, every component with live example and markup snippet, states,
+  accessibility, print. Add snippet/pre, focus-visible, figure styles to site/assets/style.css
+  without regressions.'

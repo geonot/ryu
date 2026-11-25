@@ -1,0 +1,13 @@
+title: Wire new pages into site
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-25T03:27:41'
+updated_at: '2026-11-25T03:39:13'
+result: 11-link nav on all 11 pages, eyebrows renumbered 01-10, index cards + file
+  map + README + CHANGELOG, docs/hardware-build-guide.md. Link/fragment check clean,
+  nav 1 row 901-1280px, print PDF verified.
+description: Nav (Hardware, Style) on all pages, eyebrow renumbering, masthead tag
+  trim, nav sizing so 11 links fit at 1120px, index cards + file map, README table,
+  docs/hardware-build-guide.md, link checker run.

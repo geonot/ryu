@@ -353,6 +353,12 @@ class Config:
     crashover_prompt_template: str = ""
     driver_prompt_template: str = ""
     worker_prompt_template: str = ""
+    session_kickoff_template: str = ""
+    #: Open a new interactive session with the orient→review→plan briefing.
+    #: Interactive only: a headless run (bench, eval, -x) must never be handed
+    #: a turn it did not ask for. Off is the kill switch if the briefing ever
+    #: costs more turns than it saves.
+    session_kickoff: bool = True
     tools: list[dict[str, Any]] = field(default_factory=list)
     tool_set: str = "max"
     tool_sets: dict[str, Any] = field(default_factory=dict)
@@ -563,6 +569,7 @@ class Config:
             ("crashover_prompt.txt", "crashover_prompt_template"),
             ("driver_prompt.txt", "driver_prompt_template"),
             ("worker_prompt.txt", "worker_prompt_template"),
+            ("session_kickoff.txt", "session_kickoff_template"),
         ]:
             tpl_path = package_templates / tpl_name
             if tpl_path.exists():

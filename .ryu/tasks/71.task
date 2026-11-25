@@ -1,0 +1,24 @@
+title: /help answered "a turn is running" in orchestrator view (commands share the
+  turn cancellation group)
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-25T03:41:08'
+updated_at: '2026-11-25T03:41:08'
+result: ''
+description: 'Reported bug: typing `/help` in the projects/orchestrator view answered
+  "A turn is running — commands are accepted when it finishes."
+
+
+  Root cause was two defects. (1) `_process_slash_command` was declared `@work(exclusive=True,
+  group="turn")` — the SAME cancellation group as `_process_message` — so entering
+  it mid-turn would have CANCELLED the live turn. The refuse-if-busy check at tui.py
+  was there to prevent that. (2) `_processing` is app-wide, so a turn in ANY project
+  deferred a command written to an idle one.
+
+
+  Fix: make command workers non-exclusive and scope the busy check per project (`_turns_in_flight`
+  / new `_commands_in_flight`), and add `Command.needs_turn` (declared False for `/help`)
+  so a pure registry render is answered inline mid-turn instead of queueing behind
+  a turn it never needed.'

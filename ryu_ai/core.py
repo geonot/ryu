@@ -4871,6 +4871,35 @@ class Ryu:
             if not already_bound:
                 self.unbind_turn()
 
+    def _session_kickoff(self) -> str:
+        """The orient→review→plan briefing for a session's opening turn, or "".
+
+        Empty on every turn after the first, in a headless run, and when
+        ``session_kickoff`` is off. The predicate is "no assistant message yet"
+        — the same one the planner prompt uses — so a session whose first turn
+        died on an API error still gets the briefing on the retry.
+
+        Filtered to the active tool set: the briefing names ``task_list`` and
+        friends, and an instruction naming an absent tool costs a turn spent
+        discovering it is not there.
+        """
+        if not getattr(self, "allow_user_input", True):
+            return ""
+        if not getattr(self.config, "session_kickoff", True):
+            return ""
+        template = getattr(self.config, "session_kickoff_template", "") or ""
+        if not template.strip():
+            return ""
+        if any(msg.get("role") == "assistant" for msg in self.messages):
+            return ""
+        from .project_init import filter_prompt_for_tools
+
+        active = {t.get("name") for t in (self.config.tools or []) if t.get("name")}
+        known = {
+            t.get("name") for t in (getattr(self.config, "all_tools", None) or []) if t.get("name")
+        }
+        return filter_prompt_for_tools(template.strip(), active, known or active)
+
     def _run_turn(
         self,
         text: str,
@@ -4954,6 +4983,12 @@ class Ryu:
             return kept
 
         opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        kickoff = self._session_kickoff()
+        if kickoff:
+            # A separate block, after the user's own words: the request stays
+            # the first thing read, and the briefing is filtered to the live
+            # tool set so a `min` set is never told to call a tool it lacks.
+            opening.append({"type": "text", "text": kickoff})
         # A job that finished while this session was idle is waiting. Deliver it
         # with the user's first message, or it would sit unread until the model
         # happened to make a tool call (which might never happen on a turn that

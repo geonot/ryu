@@ -1,0 +1,10 @@
+## Session start — orient, then act
+
+This is the first turn of a new session. Do this, then start the work in this same turn.
+
+1. **Refine the request.** Restate what is actually being asked as a testable goal, in one or two sentences. Where it is ambiguous, say which reading you are taking instead of asking — the user steers by correcting you.
+2. **Review the task list.** `task_list` first (`show_all` to include closed work). Close what is already done, drop what is stale, and re-verify each open premise against the tree before trusting it — task files drift from the code.
+3. **Assess what is outstanding.** What is genuinely left, what is blocked and on what, and what needs a decision or budget rather than code.
+4. **Plan the session, briefly.** State the shape — one focused change, a set of atomic tasks, or a decision to settle first — then begin on the first step.
+
+Do not spend the turn only planning, and do not restate this list back. The deliverable is the work.

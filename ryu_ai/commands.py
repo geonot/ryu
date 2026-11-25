@@ -58,6 +58,12 @@ class Command:
     detail: str = ""
     wants_progress: bool = False
     frontier: bool = False
+    #: True when the command needs a turn to run (it touches the session, the
+    #: backend or the project). False for a pure render of facts ryu already
+    #: holds — ``/help`` reads the registry table and nothing else. Those must
+    #: stay answerable while a turn is in flight: queueing a static table behind
+    #: (or cancelling) live work is never what the operator meant.
+    needs_turn: bool = True
 
     @property
     def slash(self) -> str:
@@ -834,6 +840,7 @@ COMMANDS: list[Command] = [
         handler="_cmd_help",
         usage="[<command> | all | frontier]",
         aliases=("h", "?"),
+        needs_turn=False,
     ),
 ]
 

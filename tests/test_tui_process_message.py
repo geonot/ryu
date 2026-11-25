@@ -709,16 +709,24 @@ def test_plain_text_while_processing_is_still_steered(tui_app):
 
 
 def test_other_commands_while_busy_are_refused_not_steered(tui_app):
-    """A command the front-end does not own is deferred loudly, never handed over."""
+    """A command that needs a turn is deferred while THIS project's turn runs.
+
+    "Busy" is per project now, so the test has to put the session in flight —
+    not just flip the app-wide flag. A turn in *another* project must not defer
+    a command here (see test_command_runs_while_a_peer_project_is_busy).
+    """
     app = tui_app([])
 
     async def scenario():
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
+            sid = app.ryu.sessions.active.id
+            app._turns_in_flight.add(sid)
             app._processing = True
             try:
                 await app._route_submitted_text("/credits")
             finally:
+                app._turns_in_flight.discard(sid)
                 app._processing = False
             await pilot.pause()
             assert not app._take_steering(app.ryu.sessions.active.id), "command leaked into steering"
@@ -749,5 +757,69 @@ def test_orchestration_text_reaches_the_orchestrator_during_a_peer_turn(tui_app,
             await pilot.pause()
             assert sent == ["check on the fleet"], sent
             assert not app._take_steering(app.ryu.sessions.active.id)
+
+    _run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Commands are per-project, and a no-turn command is never deferred.
+# ---------------------------------------------------------------------------
+
+
+def test_help_answers_while_a_turn_is_running(tui_app):
+    """`/help` in the orchestrator said "a turn is running" and queued nothing.
+
+    It renders the command registry and needs no turn, but it sat behind the
+    same gate as commands that do — so mid-turn it was refused, and the gate
+    existed because the command worker was ``exclusive=True`` on the *turn*
+    group, where entering it would have CANCELLED the live turn.
+    """
+    from ryu_ai import commands as cmdreg
+
+    assert not cmdreg._INDEX["help"].needs_turn, "the fix relies on this declaration"
+
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            sid = app.ryu.sessions.active.id
+            app._turns_in_flight.add(sid)
+            app._processing = True
+            try:
+                await app._route_submitted_text("/help")
+            finally:
+                app._turns_in_flight.discard(sid)
+                app._processing = False
+            await pilot.pause()
+            painted = "\n".join(_conversation_texts(app))
+            assert "slash commands" in painted, f"/help never rendered: {painted[:400]!r}"
+
+    _run(scenario())
+
+
+def test_command_runs_while_a_peer_project_is_busy(tui_app, monkeypatch):
+    """Another project's turn is not this project's turn.
+
+    ``_processing`` is app-wide, so it said "busy" for a command written to an
+    idle project whenever any peer was working — refusing work exactly when the
+    fleet pane is most useful.
+    """
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            ran: list[str] = []
+            monkeypatch.setattr(app, "_process_slash_command", lambda text: ran.append(text))
+            app._turns_in_flight.add("some-other-project-session")
+            app._processing = True
+            try:
+                await app._route_submitted_text("/credits")
+            finally:
+                app._turns_in_flight.discard("some-other-project-session")
+                app._processing = False
+            await pilot.pause()
+            assert ran == ["/credits"], f"a peer's turn blocked this project: {ran}"
 
     _run(scenario())
