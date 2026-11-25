@@ -1,11 +1,14 @@
 title: /start must not busy-wait while a turn is already in progress
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-24T21:03:42'
-updated_at: '2026-11-24T21:03:42'
-result: ''
+updated_at: '2026-11-24T21:11:24'
+result: '/start no longer refuses when a turn is running: navigation happens immediately
+  (the running turn is pinned) and the kickoff turn is queued, drained by _drain_queued_starts
+  when the turn ends. Verified drain-while-busy is a no-op and drain-when-idle launches
+  exactly once. Committed [447].'
 description: 'User report: busy wait for the turn to finish when trying `/start vend`
   while ryu is progressing.
 
