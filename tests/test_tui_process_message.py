@@ -649,3 +649,105 @@ def test_mounted_blocks_are_capped_but_the_archive_is_not(tui_app):
             assert [c.text for c in pane.children] == ["m6", "m7", "m8", "m9"]
 
     _run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Routing: a slash command is never steering, and the orchestration window owns
+# its own text even mid-turn.
+# ---------------------------------------------------------------------------
+
+
+def test_slash_command_is_never_steered_while_a_turn_runs(tui_app, monkeypatch):
+    """`/start ven` typed mid-turn used to reach the model as "USER STEERING".
+
+    ``handle_submit`` checked ``_processing`` before it looked at the text, so
+    every line submitted during a turn was folded into that turn as prose —
+    including commands, which a model cannot execute. The command silently
+    became a comment in a transcript and nothing happened.
+    """
+    app = tui_app([])
+    calls = []
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(
+                app, "_handle_project_command", lambda name, arg: calls.append((name, arg))
+            )
+            app._processing = True
+            try:
+                await app._route_submitted_text("/start ven")
+            finally:
+                app._processing = False
+            await pilot.pause()
+
+            assert calls == [("start", "ven")], f"command was not dispatched: {calls}"
+            assert not app._take_steering(app.ryu.sessions.active.id), (
+                "a slash command must never be delivered as steering"
+            )
+
+    _run(scenario())
+
+
+def test_plain_text_while_processing_is_still_steered(tui_app):
+    """The fix must not stop genuine mid-turn steering from working."""
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app._processing = True
+            try:
+                await app._route_submitted_text("actually, use plan B")
+            finally:
+                app._processing = False
+            await pilot.pause()
+            queued = app._take_steering(app.ryu.sessions.active.id)
+            assert queued == ["actually, use plan B"], queued
+
+    _run(scenario())
+
+
+def test_other_commands_while_busy_are_refused_not_steered(tui_app):
+    """A command the front-end does not own is deferred loudly, never handed over."""
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app._processing = True
+            try:
+                await app._route_submitted_text("/credits")
+            finally:
+                app._processing = False
+            await pilot.pause()
+            assert not app._take_steering(app.ryu.sessions.active.id), "command leaked into steering"
+
+    _run(scenario())
+
+
+def test_orchestration_text_reaches_the_orchestrator_during_a_peer_turn(tui_app, monkeypatch):
+    """Typing into the orchestration window while a *peer* works must not steer.
+
+    The busier path is the likelier one: the orchestrator is being written to
+    precisely when its fleet is busy. Checking ``_processing`` first meant those
+    messages were folded into whichever project's turn happened to be running.
+    """
+    app = tui_app([])
+    sent = []
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            monkeypatch.setattr(app, "_viewing_orchestration", lambda: True)
+            monkeypatch.setattr(app, "_submit_to_orchestrator", lambda text: sent.append(text))
+            app._processing = True
+            try:
+                await app._route_submitted_text("check on the fleet")
+            finally:
+                app._processing = False
+            await pilot.pause()
+            assert sent == ["check on the fleet"], sent
+            assert not app._take_steering(app.ryu.sessions.active.id)
+
+    _run(scenario())

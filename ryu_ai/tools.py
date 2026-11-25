@@ -12,6 +12,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter as _Counter
@@ -3139,6 +3140,33 @@ class ToolExecutor:
         except Exception:
             return None
 
+    def _authoring_trailer(self) -> str:
+        """The commit trailer pinning which model and backend wrote this change.
+
+        Several models drive this repo, and nothing in the history distinguished
+        one author's commit from another's. That is not cosmetic: when a commit
+        turns out to be wrong, "which model produced it" is the first question
+        and the only honest answer used to be "unknown". A trailer answers it
+        from the commit itself, so it survives the conversation being gone.
+
+        Returns the body suffix (leading newline included) or "" when the model
+        is unknown — an empty trailer would be a lie dressed as metadata.
+        """
+        try:
+            model = (getattr(self.config, "model", "") or "").strip()
+        except Exception:
+            model = ""
+        if not model:
+            return ""
+        try:
+            backend = (getattr(self.api, "backend_name", "") or getattr(self.config, "backend", "") or "").strip()
+        except Exception:
+            backend = ""
+        trailer = f"\n\nAuthored-By: {model}"
+        if backend:
+            trailer += f"\nAuthored-Backend: {backend}"
+        return trailer
+
     def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int, str]:
         """Increment VERSION, stage all changes, and commit.
 
@@ -3175,7 +3203,9 @@ class ToolExecutor:
             version -= 1
             version_file.write_text(str(version) + "\n")
             raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
-        result = subprocess.run(["git", "commit", "-m", commit_msg], cwd=cwd, capture_output=True, text=True)
+        result = subprocess.run(
+            ["git", "commit", "-m", commit_msg + self._authoring_trailer()], cwd=cwd, capture_output=True, text=True
+        )
         if result.returncode != 0:
             raise RuntimeError(f"git commit failed: {result.stderr}")
         return version, commit_msg
@@ -3404,6 +3434,15 @@ class ToolExecutor:
         return "Error: patch did not apply.\n" + "\n".join(errors)
 
     @staticmethod
+    def _repo_root() -> Path:
+        """Directory of the ryu checkout this executor is running from.
+
+        A method, not an inline ``Path(__file__)``, because it is the seam that
+        makes ``finish``/``upgrade`` testable without touching the real repo.
+        """
+        return Path(__file__).parent.parent.resolve()
+
+    @staticmethod
     def _tag_pre_upgrade(repo_dir: Path) -> str:
         """Tag HEAD before a self-modifying upgrade so there is always a
         one-command rollback path (`git reset --hard <tag>` + reinstall).
@@ -3433,6 +3472,255 @@ class ToolExecutor:
         except Exception:
             log.debug("pre-upgrade tagging failed", exc_info=True)
         return ""
+
+    #: Probe run in a *fresh, isolated* interpreter after ``pip install -e .``.
+    #: Reports JSON so the caller never has to parse a traceback textually, and
+    #: never raises on a bad install -- a broken install is exactly the input it
+    #: is supposed to describe.
+    _INSTALL_PROBE = r"""
+import importlib
+import importlib.metadata as md
+import json
+import sys
+from pathlib import Path
+
+errors = []
+info = {"errors": errors, "modules": {}, "entry_points": [], "ok": False}
+
+try:
+    dist = md.distribution("ryu-ai")
+except Exception as e:
+    errors.append("distribution 'ryu-ai' has no metadata: %s: %s" % (type(e).__name__, e))
+    dist = None
+else:
+    info["version"] = dist.version
+    want = sys.argv[1] if len(sys.argv) > 1 else ""
+    if want and dist.version != want:
+        errors.append("installed version %r != VERSION file %r" % (dist.version, want))
+
+for mod in ("ryu_ai", "tui"):
+    try:
+        m = importlib.import_module(mod)
+    except Exception as e:
+        errors.append("import %s: %s: %s" % (mod, type(e).__name__, e))
+    else:
+        info["modules"][mod] = getattr(m, "__file__", None)
+
+# The console scripts are the package's public surface: `pyproject.toml` names
+# them and a wrong `py-modules`/package-data list breaks them while leaving
+# `import ryu_ai` working. Loading each one is the only way to know they resolve.
+expected = {
+    "ryu", "ryu-ai", "ryu-cli", "ryu-eval", "ryu-setup", "ryu-toolstats", "ryu-effectiveness",
+}
+try:
+    eps = md.entry_points(group="console_scripts")
+except Exception as e:
+    errors.append("entry points unreadable: %s: %s" % (type(e).__name__, e))
+    eps = []
+seen = set()
+for ep in eps:
+    if ep.name not in expected:
+        continue
+    seen.add(ep.name)
+    try:
+        ep.load()
+    except Exception as e:
+        errors.append("console script %s -> %s: %s: %s" % (ep.name, ep.value, type(e).__name__, e))
+    else:
+        info["entry_points"].append(ep.name)
+for missing in sorted(expected - seen):
+    errors.append("console script %r is not installed" % missing)
+
+# Package data is not importable, so nothing above would notice it going
+# missing. `tools.json` is the whole tool registry; a wheel without it starts
+# an agent with no tools.
+ryu_file = info["modules"].get("ryu_ai")
+if ryu_file:
+    pkg = Path(ryu_file).parent
+    for rel in ("tools.json", "templates/system_prompt.txt"):
+        if not (pkg / rel).exists():
+            errors.append("package data missing: ryu_ai/%s" % rel)
+
+    # A shadowed install: `pip install -e .` was run in *this* checkout (its
+    # egg-info is here), so the interpreter must resolve `ryu_ai` back to this
+    # tree. If it resolves elsewhere, some other checkout is winning on
+    # sys.path and every "verified" run is really exercising different code --
+    # green checks on a tree nobody edited.
+    repo = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    if repo is not None and any(repo.glob("*.egg-info")):
+        try:
+            pkg.resolve().relative_to(repo.resolve())
+        except ValueError:
+            errors.append(
+                "editable install is shadowed: ryu_ai resolves to %s, outside %s" % (pkg, repo)
+            )
+
+info["ok"] = not errors
+print(json.dumps(info))
+"""
+
+    @classmethod
+    def _smoke_installed_package(
+        cls, repo_dir: Path, expected_version: str = "", python: str | None = None
+    ) -> str:
+        """Verify what ``pip install`` *actually produced*, not the source tree.
+
+        Returns ``""`` when the install is sound, else a report to abort on.
+
+        The check runs in a throwaway cwd with ``-I``, which drops the script
+        directory and any inherited ``PYTHONPATH`` from ``sys.path``. That is
+        the whole point: the previous smoke ran ``import ryu_ai`` with
+        ``cwd=repo_dir``, where the working tree shadows site-packages, so it
+        passed whether or not the install did anything at all -- it could only
+        ever confirm the source tree imports, which ruff and the eval guard had
+        already established.
+
+        *python* overrides the interpreter, so the same probe can assert "this
+        interpreter cannot see the package" (the case where pip installed into
+        a different environment than the one ryu runs on).
+        """
+        probe = python or sys.executable
+        with tempfile.TemporaryDirectory(prefix="ryu-install-probe-") as tmp:
+            try:
+                r = subprocess.run(
+                    [probe, "-I", "-c", cls._INSTALL_PROBE, expected_version, str(repo_dir)],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+            except (subprocess.TimeoutExpired, OSError) as e:
+                return f"Installed-package smoke could not run: {type(e).__name__}: {e}"
+
+        combined = ((r.stdout or "") + (r.stderr or "")).strip()
+        if r.returncode != 0:
+            return f"Installed-package smoke crashed (exit {r.returncode}):\n{combined[:1500]}"
+        try:
+            info = json.loads(combined.splitlines()[-1])
+        except (ValueError, IndexError):
+            return f"Installed-package smoke produced no report:\n{combined[:1500]}"
+
+        errors = info.get("errors") or []
+        if errors or not info.get("ok"):
+            listed = "\n".join(f"  - {e}" for e in errors[:12]) or "  - (no detail)"
+            return f"Installed-package smoke failed:\n{listed}"
+        return ""
+
+    @classmethod
+    def _pip_install_editable(cls, repo_dir: Path, python: str | None = None) -> str:
+        """Reinstall the tree and prove the result works; ``""`` when it does.
+
+        Install and verification are one step on purpose: between them there is
+        a window where the interpreter's path points at code nobody has checked,
+        and a caller that installs without verifying is a caller that ships it.
+        """
+        probe = python or sys.executable
+        result = subprocess.run(
+            [probe, "-m", "pip", "install", "-e", "."],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "") + (result.stdout or "")
+            return f"pip install -e . failed (exit {result.returncode}):\n{detail.strip()[:1500]}"
+
+        expected = ""
+        try:
+            expected = (repo_dir / "VERSION").read_text().strip()
+        except OSError:
+            pass
+        return cls._smoke_installed_package(repo_dir, expected, python=python)
+
+    @staticmethod
+    def _git_output(repo_dir: Path, *args: str) -> str:
+        """Stdout of a git command, or "" when it fails. Read-only by design."""
+        try:
+            r = subprocess.run(["git", *args], cwd=repo_dir, capture_output=True, text=True, timeout=30)
+        except (subprocess.TimeoutExpired, OSError):
+            return ""
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    @classmethod
+    def _rollback_self_edit(
+        cls, repo_dir: Path, tag: str = "", python: str | None = None, reinstall: bool = True
+    ) -> str:
+        """Undo a self-edit whose install was broken, and say what happened.
+
+        The old code returned ``"Rollback: git reset --hard <tag> && pip install
+        -e ."`` and left the repository on the broken commit. A hint is only a
+        remedy if the reader acts on it, and the reader here is the very model
+        whose freshly installed tooling is now suspect -- the failure mode where
+        it does not read the hint is precisely the one that matters. So the
+        reversal happens here.
+
+        ``git reset --hard`` restores ``VERSION`` along with the code, and the
+        reinstall then puts last-known-good on the interpreter's path. The
+        failed commit is reported by SHA so it is never lost by accident
+        (``reset --hard`` keeps it on the reflog, but the reflog is not a
+        commit message).
+        """
+        failed = cls._git_output(repo_dir, "rev-parse", "HEAD")
+        target = tag if tag and cls._git_output(repo_dir, "rev-parse", "--verify", f"{tag}^{{commit}}") else ""
+        if not target:
+            # No pre-upgrade tag (tagging is best-effort and can fail on a
+            # locked repo): the commit is still HEAD, so its parent is the
+            # last-known-good state.
+            parent = cls._git_output(repo_dir, "rev-parse", "--verify", "HEAD~1^{commit}")
+            if not parent:
+                return (
+                    f"Could not roll back: no pre-upgrade tag and no parent commit.\n"
+                    f"The broken install stands at {failed or 'HEAD'} — fix it by hand."
+                )
+            target = "HEAD~1"
+
+        try:
+            reset = subprocess.run(
+                ["git", "reset", "--hard", target], cwd=repo_dir, capture_output=True, text=True, timeout=60
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return f"Rollback failed ({type(e).__name__}: {e}) — reset to {target} by hand."
+        if reset.returncode != 0:
+            detail = (reset.stderr or reset.stdout).strip()[:800]
+            return f"Rollback failed — `git reset --hard {target}` errored:\n{detail}"
+
+        restored = cls._git_output(repo_dir, "rev-parse", "HEAD")
+        lines = [
+            f"Auto-rolled back to {tag or target} ({restored[:12]}).",
+            f"  broken commit: {failed[:12] if failed else '(unknown)'}  (still in the reflog)",
+        ]
+        if not reinstall:
+            lines.append("  reinstall: skipped")
+            return "\n".join(lines)
+        if not (repo_dir / "pyproject.toml").exists():
+            lines.append("  reinstall: skipped (no pyproject.toml to install)")
+            return "\n".join(lines)
+
+        install_err = cls._pip_install_editable(repo_dir, python=python)
+        if install_err:
+            lines.append(f"  reinstall FAILED — the tree is restored but the install is not:\n{install_err}")
+        else:
+            lines.append("  reinstalled and re-verified ✓")
+        return "\n".join(lines)
+
+    def _install_and_verify(self, repo_dir: Path, rollback_tag: str = "") -> str:
+        """Install the tree, prove the installed package works, roll back if not.
+
+        Returns ``""`` when the install verified, else the failure report with
+        the rollback outcome already appended -- the caller must abort on any
+        non-empty result, because by then the tree has been restored and it is
+        about to falsely report success.
+
+        Shared by ``finish`` and ``upgrade`` so the two cannot drift: the guard
+        that protected one and not the other is how the install-first bug
+        survived in the first place.
+        """
+        install_err = self._pip_install_editable(repo_dir)
+        if not install_err:
+            return ""
+        rollback = self._rollback_self_edit(repo_dir, rollback_tag)
+        return f"{install_err}\n\n{rollback}"
 
     @staticmethod
     def _run_eval_guard() -> str:
@@ -3480,7 +3768,7 @@ class ToolExecutor:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
-        repo_dir = Path(__file__).parent.parent.resolve()
+        repo_dir = self._repo_root()
         eval_err = self._run_eval_guard()
         if eval_err:
             return eval_err
@@ -3489,18 +3777,12 @@ class ToolExecutor:
             version, commit_msg = self._git_save(repo_dir, repo_dir / "VERSION", msg)
         except RuntimeError as e:
             return str(e)
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-e", "."],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            hint = f"\nRollback: git reset --hard {rollback_tag} && pip install -e ." if rollback_tag else ""
-            return f"Saved [{version}] but pip install failed: {result.stderr}{hint}"
+
+        install_err = self._install_and_verify(repo_dir, rollback_tag)
+        if install_err:
+            return f"Saved [{version}] but the install did not verify — aborting upgrade.\n{install_err}"
         tag_note = f" (rollback tag: {rollback_tag})" if rollback_tag else ""
-        return f"Upgraded: {commit_msg}\npip install -e . successful{tag_note}"
+        return f"Upgraded: {commit_msg}\npip install -e . successful, installed package verified ✓{tag_note}"
 
     def _exec_set_system(self, inp: dict) -> str:
         project_desc = inp.get("project_description", "")
@@ -3512,38 +3794,48 @@ class ToolExecutor:
             return "Error: No domain provided"
         return self.agent._generate_custom_system_prompt(project_desc, task_desc, domain)
 
+    def _preflight_self_edit(self, repo_dir: Path) -> str:
+        """Gate a self-edit before it is committed; ``""`` when it may proceed.
+
+        Lint, then a source-tree smoke, then the eval suite. All three run
+        against the *working tree* and all three are cheap, so a self-edit that
+        breaks at source level never reaches a commit. They cannot, however,
+        say anything about the installed package -- the working tree shadows
+        site-packages -- which is why the post-install verification exists.
+        """
+        lint_result = subprocess.run(
+            ["ruff", "check", "."], cwd=repo_dir, capture_output=True, text=True, timeout=60
+        )
+        if lint_result.returncode != 0:
+            lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
+            return f"Lint failed - aborting finish:\n{lint_output}"
+        smoke_result = subprocess.run(
+            [sys.executable, "-c", "import ryu_ai; import tui"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if smoke_result.returncode != 0:
+            smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
+            return f"Smoke test failed - aborting finish:\n{smoke_output}"
+        return self._run_eval_guard()
+
     def _exec_finish(self, inp: dict) -> str:
         msg = inp.get("message", "")
         if not msg:
             return "Error: No message provided"
-        repo_dir = Path(__file__).parent.parent.resolve()
+        repo_dir = self._repo_root()
         cwd = self.project_root.resolve()
         is_ryu_project = cwd == repo_dir or cwd.is_relative_to(repo_dir)
 
         if is_ryu_project:
-            lint_result = subprocess.run(
-                ["ruff", "check", "."], cwd=repo_dir, capture_output=True, text=True, timeout=60
-            )
-            if lint_result.returncode != 0:
-                lint_output = (lint_result.stdout or "") + (lint_result.stderr or "")
-                return f"Lint failed - aborting finish:\n{lint_output}"
-            smoke_result = subprocess.run(
-                [sys.executable, "-c", "import ryu_ai; import tui"],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if smoke_result.returncode != 0:
-                smoke_output = (smoke_result.stdout or "") + (smoke_result.stderr or "")
-                return f"Smoke test failed - aborting finish:\n{smoke_output}"
-            eval_err = self._run_eval_guard()
-            if eval_err:
-                return eval_err
+            preflight_err = self._preflight_self_edit(repo_dir)
+            if preflight_err:
+                return preflight_err
 
         version_file = cwd / "VERSION"
-        if is_ryu_project:
-            self._tag_pre_upgrade(repo_dir)
+        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu_project else ""
         try:
             version, commit_msg = self._git_save(cwd, version_file, msg, changelog=True)
         except RuntimeError as e:
@@ -3551,16 +3843,15 @@ class ToolExecutor:
 
         pip_status = ""
         if is_ryu_project:
-            pip_result = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-e", "."],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if pip_result.returncode != 0:
-                return f"Saved [{version}] but pip install failed: {pip_result.stderr}"
-            pip_status = "pip install -e . ✓"
+            # Install AND verify as one step. The old order was smoke -> tag ->
+            # commit -> pip install, which meant the smoke ran against the
+            # working tree before the install and could not see a broken or
+            # shadowed package at all; a failing install then left the commit
+            # standing with a rollback hint nobody was obliged to follow.
+            install_err = self._install_and_verify(repo_dir, rollback_tag)
+            if install_err:
+                return f"Saved [{version}] but the install did not verify — finish aborted.\n{install_err}"
+            pip_status = "pip install -e . ✓ (installed package verified)"
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)

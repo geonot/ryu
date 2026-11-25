@@ -17,9 +17,25 @@ from typing import Any, Callable
 
 import yaml
 
-from .config import BACKEND_NAMES, MODEL_ALIASES, Config
+from .config import BACKEND_NAMES, DEFAULT_PACKAGES, MODEL_ALIASES, Config
 
+#: Order is the default: ``_ask``'s fallback for the backend choice is the first
+#: entry, so the first row must be the backend ryu ships configured for. It used
+#: to be ``claude-code``, which meant a wizard run that accepted every default
+#: wrote ``backend: claude-code`` into ~/.ryu/config.yml -- and because the
+#: loader honours an explicit backend over ``default_package``, that pinned the
+#: machine to Anthropic for good, silently, on first run.
 BACKEND_CATALOG: list[dict[str, Any]] = [
+    {
+        "name": "venice",
+        # Same model the shipped `venice` package uses, so the wizard and the
+        # default cannot drift into two different "defaults".
+        "summary": "Venice (one key, no content filter — the shipped default)",
+        "fields": [
+            ("venice_api_key", "Venice API key", True),
+        ],
+        "default_model": DEFAULT_PACKAGES["venice"]["model"],
+    },
     {
         "name": "claude-code",
         "summary": "Claude Pro/Max subscription (reuses the Claude Code CLI's OAuth login — no key needed)",

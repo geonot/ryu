@@ -75,7 +75,7 @@ def test_wizard_anthropic_aws_end_to_end(tmp_path: Path, capsys):
     rc = sw.run_wizard(
         input_fn=scripted(
             [
-                "2",
+                "anthropic-aws",
                 "sk-ant-test",
                 "",
                 "opus",
@@ -130,7 +130,7 @@ def test_wizard_required_field_reprompts(tmp_path: Path):
     rc = sw.run_wizard(
         input_fn=scripted(
             [
-                "3",
+                "openrouter",
                 "",
                 "sk-or-2",
                 "",
@@ -191,3 +191,55 @@ def test_verify_config_failure(monkeypatch, tmp_path: Path):
     ok, msg = sw.verify_config()
     assert not ok
     assert "401" in msg
+
+
+def test_wizard_defaults_to_the_shipped_venice_package(tmp_path: Path):
+    """Accepting every default must land on `venice`, not `claude-code`.
+
+    The wizard's first catalog row is what a bare Enter selects, and the
+    loader honours an explicit `backend:` over `default_package`. So a first run
+    that accepted the default wrote `backend: claude-code` and pinned the
+    machine to Anthropic for good -- the venice default package never applied
+    again, with nothing on screen to say so.
+    """
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    path = tmp_path / "config.yml"
+    rc = sw.run_wizard(
+        input_fn=scripted(["", "vk-test", ""]),  # Enter, key, Enter (model default)
+        config_path=path,
+        skip_verify=True,
+    )
+
+    assert rc == 0
+    data = yaml.safe_load(path.read_text())
+    assert data["backend"] == "venice", f"default backend is not the shipped one: {data.get('backend')}"
+    assert data["model"] == DEFAULT_PACKAGES["venice"]["model"], "wizard default model drifted from the package"
+    assert data["venice_api_key"] == "vk-test"
+
+
+def test_wizard_venice_default_model_matches_the_package():
+    """One source for "the default model": the package the loader applies."""
+    from ryu_ai.config import DEFAULT_PACKAGES
+
+    entry = sw.backend_entry("venice")
+    assert entry is not None, "venice must be selectable, or the default cannot be expressed"
+    assert entry["default_model"] == DEFAULT_PACKAGES["venice"]["model"]
+
+
+def test_wizard_venice_config_applies_the_same_package_defaults(tmp_path: Path, monkeypatch):
+    """What the wizard writes must resolve to the same backend the package picks."""
+    from ryu_ai.config import Config
+
+    path = tmp_path / ".ryu" / "config.yml"
+    sw.run_wizard(
+        input_fn=scripted(["", "vk-test", ""]),
+        config_path=path,
+        skip_verify=True,
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    cfg = Config.load()
+    assert cfg.backend == "venice"
+    assert cfg.model == "deepseek-v4-1-flash-1017"

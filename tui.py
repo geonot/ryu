@@ -6066,54 +6066,87 @@ SummaryCard {{
             return
 
         input_widget.text = ""
+        await self._route_submitted_text(text)
 
-        if self._processing:
-            self._steer(text)
+    async def _route_submitted_text(self, text: str) -> None:
+        """Send one submitted line to whatever owns it.
+
+        Order is the whole point. This used to steer first and dispatch
+        second, so *any* line typed while a turn was in flight was folded into
+        that turn as "USER STEERING" prose -- including slash commands, which
+        the model cannot execute. `/start ven` typed from the orchestration
+        window while a peer worked was delivered as text and nothing started.
+
+        So: commands are never steering (they are addressed to ryu, not the
+        model); text written into the orchestration window is the
+        orchestrator's business even mid-turn; only plain prose meant for the
+        project already running is steering.
+        """
+        if text.startswith("/"):
+            await self._route_slash_command(text)
             return
 
         # Typing while the orchestration window is in front is a message to the
-        # orchestrator, not to whichever project happens to be active. The
-        # window says so at the bottom of its own render, and the alternative is
-        # what actually happened: a prompt meant for the orchestrator landed in
-        # an unrelated project's conversation.
-        if self._viewing_orchestration() and not text.startswith("/"):
+        # orchestrator, not to whichever project happens to be active. This has
+        # to be checked before the processing short-circuit: otherwise every
+        # prompt written to the orchestrator during a peer's turn was steered
+        # into the *project's* turn instead, and the orchestrator never saw it.
+        # ``_submit_to_orchestrator`` already handles the busy cases (steer its
+        # own turn, queue behind someone else's).
+        if self._viewing_orchestration():
             self._submit_to_orchestrator(text)
             return
 
-        if text.startswith("/"):
-            from ryu_ai import commands as _cmdreg
-
-            _res = _cmdreg.resolve(text)
-            if _res.ok and _res.command.name == "session":
-                self._add_message(text, "user")
-                self._handle_session_command("/session " + _res.arg)
-                return
-            if _res.ok and _res.command.name == "conversations":
-                self._add_message(text, "user")
-                self._handle_conversation_command(_res.arg)
-                return
-            if _res.ok and _res.command.name == "orchestrate":
-                # Same rule as the two above: the front-end owns the view swap,
-                # so `/orchestrate` opens the center pane rather than dropping a
-                # wall of plan text into the conversation.
-                self._add_message(text, "user")
-                self._handle_orchestrate_command(_res.arg)
-                return
-            if _res.ok and _res.command.name in ("open", "goto", "start"):
-                # These three change which project the terminal is on. The
-                # front-end owns the view swap and the turn machinery, so core
-                # cannot drive them -- same rule as /session and /orchestrate.
-                self._add_message(text, "user")
-                self._handle_project_command(_res.command.name, _res.arg)
-                return
-            self._add_message(text, "user")
-            self._process_slash_command(text)
+        if self._processing:
+            self._steer(text)
             return
 
         self._add_message(text, "user")
         self._update_status()
 
         self._process_message(text)
+
+    async def _route_slash_command(self, text: str) -> None:
+        """Dispatch a slash command, front-end-owned ones first.
+
+        `/session`, `/conversations`, `/orchestrate` and the project movers
+        change what the UI is showing, so the front-end has to drive them.
+        Everything else delegates to core through ``_process_slash_command`` --
+        which is itself a turn-group worker, so it must not be launched while
+        another turn is running.
+        """
+        from ryu_ai import commands as _cmdreg
+
+        _res = _cmdreg.resolve(text)
+        if _res.ok and _res.command.name == "session":
+            self._add_message(text, "user")
+            self._handle_session_command("/session " + _res.arg)
+            return
+        if _res.ok and _res.command.name == "conversations":
+            self._add_message(text, "user")
+            self._handle_conversation_command(_res.arg)
+            return
+        if _res.ok and _res.command.name == "orchestrate":
+            self._add_message(text, "user")
+            self._handle_orchestrate_command(_res.arg)
+            return
+        if _res.ok and _res.command.name in ("open", "goto", "start"):
+            # These three change which project the terminal is on. The
+            # front-end owns the view swap and the turn machinery, so core
+            # cannot drive them -- same rule as /session and /orchestrate.
+            # `/start` refuses on its own when a turn is running; the others
+            # are safe mid-turn because the running turn is pinned.
+            self._add_message(text, "user")
+            self._handle_project_command(_res.command.name, _res.arg)
+            return
+        if self._processing:
+            # Dropping it in the steering queue would hand the model prose it
+            # has no way to run, and silently losing the command is worse than
+            # saying so.
+            self.notify("A turn is running — commands are accepted when it finishes.", timeout=3.0)
+            return
+        self._add_message(text, "user")
+        self._process_slash_command(text)
 
     #: Exclusive workers cancel every peer in their *group*, and the group
     #: defaults to "default". Each exclusive worker therefore names its own

@@ -42,6 +42,9 @@ dist/
 /.coverage
 /.ryu/audit.log
 /.ryu/audit.log.*
+# Runtime orchestration ledger: rewritten constantly by the running instance,
+# so committing it means every save carries another instance's scratch state.
+/.ryu/fleet.json
 /.ryu/agents/
 /.ryu/context/
 /.ryu/jobs/
