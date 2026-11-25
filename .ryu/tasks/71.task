@@ -1,12 +1,23 @@
 title: /help answered "a turn is running" in orchestrator view (commands share the
   turn cancellation group)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-25T03:41:08'
-updated_at: '2026-11-25T03:41:08'
-result: ''
+updated_at: '2026-11-25T03:49:53'
+result: 'Fixed: `/help` (and any no-turn command) now answers mid-turn instead of
+  reporting "a turn is running". Two causes. (1) `_process_slash_command` was `@work(exclusive=True,
+  group="turn")` — the same cancellation group as `_process_message` — so running
+  a command during a live turn would have CANCELLED the turn; the refuse-if-busy check
+  existed to prevent that. Made it non-exclusive and scoped the deferral per project
+  via `_turns_in_flight` plus a new `_commands_in_flight` set, so a peer project''s
+  turn no longer blocks commands here. (2) Added `Command.needs_turn` (default True,
+  declared False for `/help`), and the router answers those inline — a registry render
+  needs no turn. /help is the only no-turn command today. Tests: test_help_answers_while_a_turn_is_running
+  and test_command_runs_while_a_peer_project_is_busy (both verified to FAIL unfixed),
+  plus test_other_commands_while_busy_are_refused_not_steered updated to the truthful
+  per-project condition. Full suite 1926 passed, ruff clean.'
 description: 'Reported bug: typing `/help` in the projects/orchestrator view answered
   "A turn is running — commands are accepted when it finishes."
 
