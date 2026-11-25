@@ -1,11 +1,14 @@
 title: Scope agents pane to current project
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-25T14:11:42'
-updated_at: '2026-11-25T14:11:42'
-result: ''
+updated_at: '2026-11-25T14:36:29'
+result: SubAgent now records its creating project root (orch._project_root()) and
+  snapshot() exposes it; AgentPanel._mine() filters rows to the visible project, keeping
+  untagged agents, and `_last_snapshot` stores the filtered list so a resize can't
+  reintroduce foreign rows. Tests in tests/test_tui_process_message.py.
 description: Agents pane should only show agents dispatched by the current project,
   not all agents from all projects. Look at refresh_agents and the fleet/agents snapshot
   source.
