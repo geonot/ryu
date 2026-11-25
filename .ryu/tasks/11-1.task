@@ -1,12 +1,18 @@
 title: 'finish: verify the INSTALLED package after pip install, roll back on failure,
   record authoring model'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-11T17:46:05'
-updated_at: '2026-11-11T17:46:05'
-result: ''
+updated_at: '2026-11-24T19:54:43'
+result: Committed as [444]. finish/upgrade now install-then-verify the INSTALLED package
+  in an isolated `-I` subprocess (metadata+version, imports, all console scripts,
+  package data, and editable-shadowing check), auto-roll back to the pre-upgrade tag
+  on failure, and stamp `Authored-By`/`Authored-Backend` trailers. Also fixed the
+  venice-by-default regression (/start steering misroute and the ryu-setup claude-code
+  default). 13 new tests in tests/test_finish_install_guard.py, +4 routing tests,
+  +3 wizard tests; full suite green.
 description: 'Item 2 of old task 11 (review.md §1.4, §3.3). After `pip install -e
   .` inside finish, verify the INSTALLED package and roll back on failure.
 
