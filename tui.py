@@ -4805,7 +4805,10 @@ class RyuTUI(App):
                 yield TaskView(id="task-view")
                 yield ProjectView(id="project-view")
                 yield OrchestrationView(id="orchestration-view")
-                yield SettingsView(self._tui_settings, id="settings-view")
+                # NOT mounted here. 104 widgets that are never shown still sit
+                # in every widget's event-dispatch walk and layout pass, which
+                # measured ~26% of the per-keystroke cost (117ms -> 87ms with it
+                # gone). Mounted on first Ctrl+, instead -- see _ensure_settings_view.
             with Vertical(id="right-panels"):
                 yield FileTreePanel(id="files-panel")
                 yield TaskPanel(id="task-panel")
@@ -4935,6 +4938,11 @@ class RyuTUI(App):
             pass
 
     def _show_view(self, view: str) -> None:
+        if view == "settings-view":
+            # Mounted lazily (see _ensure_settings_view), and ContentSwitcher
+            # refuses to switch to a child it does not have yet — so create it
+            # before the switch, not after.
+            self._ensure_settings_view()
         self.query_one("#center", ContentSwitcher).current = view
         if view != "agent-view":
             self._viewing_agent = None
@@ -4947,6 +4955,10 @@ class RyuTUI(App):
         elif view == "orchestration-view":
             self.call_after_refresh(lambda: self._safe_focus("#orchestration-view"))
         elif view == "settings-view":
+            try:
+                self.query_one("#settings-view", SettingsView).sync_from(self._tui_settings, self)
+            except Exception:
+                pass
             self.call_after_refresh(lambda: self._safe_focus("#settings-view"))
         elif view == "project-view":
             self.call_after_refresh(lambda: self._safe_focus("#project-prompt"))
@@ -5443,11 +5455,25 @@ class RyuTUI(App):
         if switcher.current == "settings-view":
             self.action_show_conversation()
             return
+        self._show_view("settings-view")
+
+    def _ensure_settings_view(self) -> SettingsView:
+        """Mount the settings view on first use and return it.
+
+        The view is a hundred-odd widgets, and its cost is paid by *every*
+        keystroke whether or not it is on screen: Textual walks all mounted
+        widgets to dispatch and lay out. Mounting it eagerly bought a one-frame
+        head start on a key most sessions never press. ``_show_view`` calls this
+        before switching, because a ContentSwitcher will not activate a child it
+        does not have yet.
+        """
         try:
-            self.query_one("#settings-view", SettingsView).sync_from(self._tui_settings, self)
+            return self.query_one("#settings-view", SettingsView)
         except Exception:
             pass
-        self._show_view("settings-view")
+        view = SettingsView(self._tui_settings, id="settings-view")
+        self.query_one("#center", ContentSwitcher).mount(view)
+        return view
 
     def _commit_settings(self, result: dict) -> None:
         """Persist settings from the settings view and apply them."""
@@ -5633,11 +5659,11 @@ SummaryCard {{
 
     #: Cap on *mounted* conversation widgets. Scrollback itself is the durable
     #: archive and is never trimmed -- but every record is also a live widget,
-    #: and Textual arranges all of them on every relayout, which happens on
-    #: every scroll step. Measured relayout cost: 1.6ms at 20 blocks, 7ms at
-    #: 120, 37ms at 400 -- so an unbounded pane scrolls slower and slower. Past
-    #: the cap the oldest widgets are unmounted; their records stay for the
-    #: archive and for a rebuild.
+    #: and Textual walks every mounted widget on every relayout, which happens
+    #: on every scroll step AND on every keystroke. Measured: ~0.4ms of typing
+    #: latency per live block, ~1.5ms of scroll per 100 blocks. Past the cap the
+    #: oldest widgets are unmounted; their records stay for the archive and for
+    #: a rebuild.
     _MAX_MOUNTED_BLOCKS = 200
 
     def _record(self, rec: dict, *, session: Any | None = None) -> None:

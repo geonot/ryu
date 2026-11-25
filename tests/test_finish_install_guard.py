@@ -321,3 +321,53 @@ def test_no_trailer_when_the_model_is_unknown(repo, monkeypatch):
 
     body = _git(repo, "log", "-1", "--format=%B")
     assert "Authored-By" not in body, body
+
+
+# ---------------------------------------------------------------------------
+# The third self-install path: task_complete
+# ---------------------------------------------------------------------------
+
+
+def test_task_complete_verifies_the_installed_package(repo, monkeypatch):
+    """`task_complete` installed and reported "Reinstalled ✓" unchecked.
+
+    It was a third copy of the same mistake: `pip returncode == 0` taken as
+    proof the package works. On the ryu repo it now runs the same guard, so a
+    broken install is caught and rolled back here too.
+    """
+    te = _executor(repo, monkeypatch)
+    tasks_dir = repo / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (tasks_dir / "1.task").write_text(
+        "title: 'a task'\nstatus: pending\npriority: medium\natomic: true\n"
+        "blocked_by: []\ndescription: 'do the thing'\n"
+    )
+    calls = []
+    monkeypatch.setattr(
+        ToolExecutor,
+        "_pip_install_editable",
+        classmethod(lambda cls, *a, **k: calls.append("install") or "pip install -e . failed (exit 1):\nERROR: broken"),
+    )
+
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "did it"}})
+
+    assert calls, "task_complete did not run the install guard"
+    assert "did not verify" in out, out
+    assert "rolled back" in out
+    assert "ERROR: broken" in out
+
+
+def test_task_complete_reports_a_verified_install(repo, monkeypatch):
+    te = _executor(repo, monkeypatch)
+    tasks_dir = repo / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True)
+    (tasks_dir / "1.task").write_text(
+        "title: 'a task'\nstatus: pending\npriority: medium\natomic: true\n"
+        "blocked_by: []\ndescription: 'do the thing'\n"
+    )
+    monkeypatch.setattr(ToolExecutor, "_pip_install_editable", classmethod(lambda cls, *a, **k: ""))
+
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "did it"}})
+
+    assert "installed package verified" in out, out
+    assert (repo / "wip.txt").exists() is False  # untouched tree, nothing to roll back

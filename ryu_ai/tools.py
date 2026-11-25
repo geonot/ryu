@@ -1224,11 +1224,12 @@ class ToolExecutor:
             pass
 
         cwd = self.project_root.resolve()
-        repo_dir = Path(__file__).parent.parent.resolve()
+        repo_dir = self._repo_root()
         is_ryu = cwd == repo_dir or cwd.is_relative_to(repo_dir)
         version_file = cwd / "VERSION"
         commit_line = ""
         new_version = None
+        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu else ""
         try:
             result_snippet = result.strip()[:72] if result else ""
             if result_snippet:
@@ -1238,25 +1239,30 @@ class ToolExecutor:
             new_version, full_commit = self._git_save(cwd, version_file, commit_msg)
             commit_line = f"\nCommitted: {full_commit}"
             if is_ryu:
-                pip = subprocess.run(
-                    [sys.executable, "-m", "pip", "install", "-e", "."],
-                    cwd=repo_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                if pip.returncode == 0:
-                    commit_line += "\nReinstalled: pip install -e . ✓"
+                # A third self-install path, and it had the same flaw as finish
+                # and upgrade: `returncode == 0` was taken as proof the package
+                # works, without ever importing it. Same guard, same rollback.
+                install_err = self._install_and_verify(repo_dir, rollback_tag)
+                if install_err:
+                    commit_line += f"\nInstalled package did not verify — rolled back:\n{install_err}"
                 else:
-                    commit_line += f"\npip install failed: {pip.stderr.strip()}"
+                    commit_line += "\nReinstalled: pip install -e . ✓ (installed package verified)"
         except RuntimeError:
             pass
 
-        summary = self._build_task_summary(task_id, task, result, new_version)
+        summary = self._build_task_summary(task_id, task, result, new_version, commit_line)
         return _control(f"__TASK_DONE__:{summary}", _action().TASK_DONE, summary)
 
-    def _build_task_summary(self, task_id: str, task: dict, result: str, version: int | None) -> str:
-        """Build the completion summary card returned to the TUI."""
+    def _build_task_summary(
+        self, task_id: str, task: dict, result: str, version: int | None, commit_line: str = ""
+    ) -> str:
+        """Build the completion summary card returned to the TUI.
+
+        *commit_line* carries the commit/install outcome. It used to be computed
+        and then dropped on the floor, so `task_complete` never told the model
+        what it had committed or that the reinstall had failed -- including on
+        the ryu repo, where that reinstall is what puts the new code live.
+        """
         title = task.get("title", "Untitled")
         ver_line = f"v{version}" if version else ""
         lines = [
@@ -1268,6 +1274,9 @@ class ToolExecutor:
         if result:
             for ln in result.splitlines():
                 lines.append(f"  {ln}")
+        for extra in (commit_line or "").splitlines():
+            if extra.strip():
+                lines.append(f"  {extra.strip()}")
         tm = self.task_mgr
         pending = [t for t in tm.get_all_tasks() if t.get("status") not in ("complete",) and t.get("id") != task_id]
         if pending:

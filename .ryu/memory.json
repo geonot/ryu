@@ -960,6 +960,25 @@
       "ts_created": "2026-11-25T02:31:51+00:00",
       "ts_accessed": "2026-11-25T02:31:51+00:00",
       "access_count": 0
+    },
+    "tui-latency-widget-count": {
+      "key": "tui-latency-widget-count",
+      "summary": "TUI lag = Textual per-widget dispatch, not ryu code. SettingsView mounted eagerly cost 26% of keystroke latency; pane.children lags mount/remove.",
+      "data": "TUI latency in ryu is dominated by Textual's per-widget event dispatch + layout, not by ryu-owned code. Profiling 10 keystrokes showed ~0.35ms of ryu code against ~180ms of `_get_dispatch_methods`/`inspect.signature` walk.\n\nMeasurement notes (harness floors ~64ms/keystroke because Pilot.press awaits every widget queue, so only deltas are meaningful):\n- Each live conversation block: ~+0.4ms typing, ~+1.5ms scroll per 100 blocks. Static vs TextArea makes no difference \u2014 it is widget COUNT, not widget type.\n- `_persist_scrollback`, `_check_watches`, `_check_jobs`, `_reload_file_tree`, `_refresh_panels`, `_update_status` are all sub-1ms. Not the problem.\n- Panel refreshes are already fingerprint-gated (TaskPanel stat-only, AgentPanel signature, nav tree disk_fingerprint). Don't \"optimise\" them again.\n\nFIXED (v445): SettingsView (104 widgets) was mounted at startup in the ContentSwitcher and never shown. Removing it: 117ms -> 87ms/keystroke, 156 -> 51 widgets. Now mounted lazily by `_ensure_settings_view()` on first Ctrl+,. IMPORTANT: `_show_view` must call `_ensure_settings_view()` BEFORE setting `ContentSwitcher.current` \u2014 the switcher refuses to activate a child it does not have yet, and mounting is async so a test that queries immediately after `action_open_settings` needs `await pilot.pause()`.\n\nPITFALL: `pane.children` (the DOM) lags `mount()`/`remove()`. Anything that counts mounted children to maintain a shadow index (e.g. a windowing scheme tracking which scrollback slice is mounted) will drift badly \u2014 a trim loop that iterates `pane.children[:n]` right after mounts can double-count and corrupt the index. I abandoned a scroll-windowing scheme (`_window_start`) for this reason. If revisiting: track mounted widgets in an explicit list, not the DOM.\n\nTests: tests/test_tui_latency.py pins lazy settings mount + a <80 startup widget ceiling.",
+      "kind": "pitfall",
+      "tags": [
+        "tui",
+        "latency",
+        "textual",
+        "pitfall",
+        "v445"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T04:09:31+00:00",
+      "ts_accessed": "2026-11-25T04:09:31+00:00",
+      "access_count": 0
     }
   }
 }
