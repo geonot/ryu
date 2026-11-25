@@ -6270,11 +6270,12 @@ SummaryCard {{
         idle" every few seconds trains people to ignore it, which is worse than
         having none.
 
-        Each note is filed against the session that owns the project it talks
-        about. ``poll_watch`` returns ``(root, message)`` pairs precisely so the
-        caller can do this; dropping the root and painting into the active
-        conversation put a note about project B into project A's transcript,
-        where it reads as a statement about the wrong project.
+        Each note is addressed to the party that can act on it — the
+        orchestrator, via :meth:`_note_to_project`. ``poll_watch`` returns
+        ``(root, message)`` pairs precisely so the caller can route them;
+        dropping the root and painting into the active conversation put a note
+        about project B into project A's transcript, where it read as a
+        statement about the wrong project.
         """
         if self.ryu is None:
             return
