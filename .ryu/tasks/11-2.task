@@ -1,12 +1,15 @@
 title: 'Eval guard breadth: add eviction-under-pressure, streaming, free-failover
   mid-tool-loop'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-11T17:46:05'
-updated_at: '2026-11-11T17:46:05'
-result: ''
+updated_at: '2026-11-24T20:58:37'
+result: 'Eval guard widened 7 -> 11 scenarios: eviction-fires-at-trigger, eviction-leaves-coherent-state,
+  streamed==blocking turn, failover-between-tool-calls. Each verified by mutation
+  (10 deliberate breakages, all abort the gate). Committed as [445]. Suite 2.5s; full
+  tests/ green.'
 description: 'Item 3 of old task 11 (review.md §3.3). Expand the deterministic eval
   guard so a self-modification that corrupts the loop cannot ship green.
 
