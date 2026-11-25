@@ -923,3 +923,73 @@ def test_duck_typed_executor_without_prepare_result_still_runs(chdir_tmp):
     orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
     out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
     assert "plain done" in out
+
+
+# --- agent project scoping (cwd correctness) ---------------------------------
+#
+# Agent work is done on behalf of a SESSION, so it must land in that session's
+# project. Two separate ways it used to land somewhere else: the three
+# ``Path.cwd()`` reads targeted the directory the process booted in, and worker
+# threads started with an empty contextvars context, so the turn binding was
+# invisible and every project-scoped read fell back to the active session —
+# the orchestrator's project, not the dispatching one's.
+
+
+def test_agent_threads_inherit_the_turn_context(chdir_tmp):
+    """A background worker must see the dispatching turn's contextvars.
+
+    A bare ``threading.Thread`` starts with an EMPTY context, which is how a
+    subagent dispatched from project B ended up acting on project A.
+    """
+    import contextvars
+
+    var: contextvars.ContextVar[str | None] = contextvars.ContextVar("probe", default=None)
+    var.set("project-B")
+    seen: list[str | None] = []
+
+    orch = AgentOrchestrator(_make_leader())
+    t = orch._start_thread(lambda: seen.append(var.get()))
+    t.join(5)
+    assert seen == ["project-B"], "worker thread did not inherit the turn context"
+
+
+def test_pool_dispatch_inherits_the_turn_context(chdir_tmp):
+    """Parallel dispatch runs each job in a copy of the caller's context."""
+    import contextvars
+
+    var: contextvars.ContextVar[str | None] = contextvars.ContextVar("probe", default=None)
+    var.set("project-B")
+    seen: list[tuple[str, str | None]] = []
+
+    orch = AgentOrchestrator(_make_leader([_text_response("a"), _text_response("b")]))
+    orch.handle_tool("agent_create", {"name": "one", "system_prompt": "x"})
+    orch.handle_tool("agent_create", {"name": "two", "system_prompt": "x"})
+    orig = orch._run
+
+    def spy(sub, task):
+        seen.append((sub.id, var.get()))
+        return orig(sub, task)
+
+    orch._run = spy
+    orch.handle_tool(
+        "agent_dispatch",
+        {
+            "dispatches": [
+                {"agent_id": "a1", "task": "A"},
+                {"agent_id": "a2", "task": "B"},
+            ]
+        },
+    )
+    assert seen == [("a1", "project-B"), ("a2", "project-B")]
+
+
+def test_agent_paths_use_the_project_root_not_the_ambient_cwd(chdir_tmp, tmp_path_factory):
+    """Agent state files land in the session's project, not the boot directory."""
+    project = tmp_path_factory.mktemp("project-b")
+    leader = _make_leader([_text_response("ok")])
+    leader.project_root = project
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert (project / ".ryu" / "agents" / "a1.yaml").exists()
+    assert not (chdir_tmp / ".ryu" / "agents" / "a1.yaml").exists()

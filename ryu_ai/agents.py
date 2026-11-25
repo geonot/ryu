@@ -49,6 +49,7 @@ a UI can refresh live — TUI bridges it with ``call_from_thread``.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import logging
 import threading
@@ -580,7 +581,10 @@ class AgentOrchestrator:
         else:
             workers = min(len(jobs), self.max_concurrency)
             pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-agent")
-            futures = [pool.submit(self._run, sub, task) for sub, task in jobs]
+            # One context copy per job: a Context cannot be entered by two
+            # threads at once, and without any copy the pool workers would see
+            # no turn binding at all (ThreadPoolExecutor does not propagate).
+            futures = [pool.submit(contextvars.copy_context().run, self._run, sub, task) for sub, task in jobs]
             deadline = (time.monotonic() + timeout) if timeout else None
             results = []
             for (sub, _task), fut in zip(jobs, futures, strict=True):
@@ -627,10 +631,7 @@ class AgentOrchestrator:
         ids: list[str] = []
         for sub, task in jobs:
             ids.append(sub.id)
-            t = threading.Thread(
-                target=self._bg_run, args=(sub, task), name=f"ryu-bg-{sub.id}", daemon=True
-            )
-            t.start()
+            self._start_thread(self._bg_run, sub, task, name=f"ryu-bg-{sub.id}")
 
         handles = ", ".join(ids)
         return (
@@ -838,7 +839,7 @@ class AgentOrchestrator:
                 self._notify("drive", None)
 
             try:
-                transcript_path = Path.cwd() / ".ryu" / "autodrive" / f"{drive_id}.md"
+                transcript_path = self._project_root() / ".ryu" / "autodrive" / f"{drive_id}.md"
                 result = run_auto_drive(
                     self.agent,
                     goal,
@@ -869,10 +870,9 @@ class AgentOrchestrator:
                     log.debug("advisory post for drive %s failed", unit.id, exc_info=True)
                 self._notify("drive", None)
 
-        t = threading.Thread(target=_runner, name=f"ryu-drive-{drive_id}", daemon=True)
+        t = self._start_thread(_runner, name=f"ryu-drive-{drive_id}")
         with self._lock:
             self._drive_threads[drive_id] = t
-        t.start()
         self._notify("drive", None)
         return (
             f"Started drive unit {drive_id} (background, up to {max_rounds} rounds).\n"
@@ -1202,6 +1202,31 @@ class AgentOrchestrator:
             resolved = profile.resolve(model)
         return resolved, target, ""
 
+    def _project_root(self) -> Path:
+        """The *session's* project directory, never the ambient cwd.
+
+        Agent work is done on behalf of a session, so it must land in that
+        session's project. Reading ``Path.cwd()`` here would silently target
+        whatever directory the process booted in — wrong for every project
+        but the first.
+        """
+        root = getattr(self.agent, "project_root", None)
+        return Path(root) if root else Path.cwd()
+
+    def _start_thread(self, target: Any, *args: Any, name: str = "") -> threading.Thread:
+        """Run *target* in a daemon thread that INHERITS this turn's context.
+
+        A bare ``threading.Thread`` starts with an empty ``contextvars``
+        context, so the turn binding (session + project bundle) is invisible
+        inside it and every project-scoped read falls back to the active
+        session. A subagent dispatched from a turn on project B would then act
+        on whichever project the terminal is showing.
+        """
+        ctx = contextvars.copy_context()
+        thread = threading.Thread(target=ctx.run, args=(target, *args), name=name, daemon=True)
+        thread.start()
+        return thread
+
     def _backend_for(self, backend: str, model: str) -> tuple[str, str, Any]:
         """Return ``(model, backend, client)`` for an override pair, cached.
 
@@ -1258,7 +1283,7 @@ class AgentOrchestrator:
         digest = self.advisory_digest(exclude=sub.name[:24])
         digest_block = f"\n\n{digest}" if digest else ""
         return (
-            f"{role} working under a leader in `{Path.cwd()}`.\n"
+            f"{role} working under a leader in `{self._project_root()}`.\n"
             "Act with tools rather than describing what could be done; batch independent "
             "calls in one turn and do not re-read what you already have.\n"
             "No human is available — never ask for user input; work autonomously.\n"
@@ -1288,7 +1313,7 @@ class AgentOrchestrator:
         try:
             import yaml
 
-            agents_dir = Path.cwd() / ".ryu" / "agents"
+            agents_dir = self._project_root() / ".ryu" / "agents"
             agents_dir.mkdir(parents=True, exist_ok=True)
             (agents_dir / f"{sub.id}.yaml").write_text(
                 yaml.dump(

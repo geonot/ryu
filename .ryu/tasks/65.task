@@ -1,0 +1,33 @@
+title: Agent cwd must be the session's project, not the orchestrator's
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-25T03:25:14'
+updated_at: '2026-11-25T03:27:02'
+result: 'Agent work now follows the dispatching session''s project. Two defects fixed
+  in ryu_ai/agents.py: (1) worker threads were bare threading.Thread / ThreadPoolExecutor.submit,
+  which start with an EMPTY contextvars context — the turn binding (session + project
+  bundle) was invisible inside them, so every project-scoped read fell back to the
+  active session (the orchestrator''s project). Added _start_thread (contextvars.copy_context().run)
+  and per-job copy_context() for pool dispatch. (2) Three ambient Path.cwd() reads
+  (_persist, _system_for, drive transcript) targeted the boot directory; replaced
+  with a _project_root() helper on the leader. Three tests added, each verified to
+  FAIL against the unfixed code and pass after (test_agent_threads_inherit_the_turn_context,
+  test_pool_dispatch_inherits_the_turn_context, test_agent_paths_use_the_project_root_not_the_ambient_cwd).
+  tests/test_agents.py fully green; ruff clean.'
+description: 'Subagent/drive work resolves project-scoped state through `self.agent.project_root`,
+  which falls back to `sessions.active` when no turn is bound. Worker threads are
+  started as bare `threading.Thread` / `ThreadPoolExecutor.submit`, so they get an
+  EMPTY contextvars context — `_turn()` returns None and every subagent acts on whatever
+  project the terminal happens to be on (the orchestrator''s). Plus three `Path.cwd()`
+  reads in agents.py resolve to the boot directory.
+
+
+  Fix: propagate `copy_context()` into every agent thread (bg dispatch, pool dispatch,
+  drive runner) and replace the three ambient `Path.cwd()` reads with a `_project_root()`
+  helper. Done when a subagent dispatched from a session on project B reads/writes
+  B''s files and config, pinned by a test that fails against the unfixed code.
+
+
+  OUT OF SCOPE: task 22 (min-vs-max A/B), which stays parked.'
