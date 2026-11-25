@@ -1,11 +1,11 @@
 title: 'H3: Self-modification safety — remaining (11-1..11-3)'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-08-14T12:10:26'
-updated_at: '2026-11-11T17:46:05'
-result: ''
+updated_at: '2026-11-24T22:34:30'
+result: All subtasks complete
 description: 'H3 narrowed at the v380 triage. Three of the original seven items are
   CLOSED as already shipped; the real remaining debt is split into three atomic subtasks
   (11-1, 11-2, 11-3).

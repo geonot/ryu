@@ -1,11 +1,16 @@
 title: 'Effort auto-close: unclosed efforts pin files forever'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-11-11T17:46:06'
-updated_at: '2026-11-11T17:46:06'
-result: ''
+updated_at: '2026-11-24T22:34:30'
+result: 'ContextManager.sweep_efforts auto-closes idle efforts at effort_idle_turns
+  (default 3, 0 disables), releases pins, and returns an EffortAutoClose notice surfaced
+  to the model in both turn loops. Cycle prevention: countdown compares against pre-turn
+  pins (auto_track would otherwise reset it on any read) and the opening turn matches
+  by span overlap, not start_idx. 3 regression tests in test_context.py, each verified
+  failing against the unfixed code. Committed as [454].'
 description: 'Item 6 of old task 11 (review.md §2a). An effort whose `end` is never
   called keeps its files pinned indefinitely, silently defeating eviction for the
   rest of the session — the pin machinery protects context exactly until the model
