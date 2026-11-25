@@ -1,4 +1,37 @@
 # Changelog
+- **[447]** (2026-11-25 05:11) Fix bare model aliases reaching the wire (the `opus` 404), queue /start mid-turn, drain orchestrator steering, add --verbose
+
+Four verified defects behind `404 Specified model not found: opus`: (1)
+`create_backend` never passed `config.auth` to `AnthropicBackend`, which falls
+back to `profile.auth` (hardcoded "api_key") — so a subscription config was
+silently treated as metered and picked the wrong alias table; (2)
+`_resolve_model` was an exact dict lookup with no normalisation, so 'Opus' and
+'opus ' reached the provider verbatim; (3) MODEL_ALIASES has no "anthropic" key,
+so `/model opus` wrote the bare alias to config.model and called it "raw"; (4)
+`OpenAIBackend._build_request` sent config.model raw while `build_model_id()`
+returned a namespaced id — two different model strings per backend, which
+limits.py stripped the prefix off to compensate.
+
+Now one `resolve_model()` entry point per backend decides what goes on the wire,
+normalises case/whitespace, and on Anthropic falls back across both credential
+tables so a name that is an alias in either mode never ships unresolved.
+`/model` refuses an alias that belongs to a different backend with a "did you
+mean" listing instead of writing it as a raw id; real ids (slashes, colons,
+dots) still pass through.
+
+`/start` during a turn no longer refuses. The navigation happens immediately
+(the running turn is pinned to its own session, so a swap cannot misroute it)
+and only the kickoff turn is queued, drained when the turn ends.
+
+The orchestrator pane promised "this will be sent to the orchestrator when it
+finishes" and nothing ever sent it — the text sat in the orchestrator
+session's steering queue, which only that session's own turn drains, so
+addressing the fleet while a project ran was silently lost. Added
+`_drain_orchestrator_steering`, called alongside the /start drain.
+
+`--verbose` raises the process to DEBUG and echoes the tracer's events live.
+Both sinks redact through ryu_ai.redact, so turning detail on cannot leak a key
+into a log the user later pastes into a bug report.
 - **[445]** (2026-11-25 04:58) task 11-2: eval guard now catches broken eviction, streaming, and failover — 7 -> 11 scenarios, each proven to fail when its subsystem is broken
 
 The deterministic eval harness only drove `Ryu.send_user_message`, so three

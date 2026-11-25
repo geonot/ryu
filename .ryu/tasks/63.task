@@ -1,0 +1,22 @@
+title: Drive the orchestrator while project turns are in flight
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-24T21:03:49'
+updated_at: '2026-11-24T21:03:49'
+result: ''
+description: 'User: "we need to be able to control the orchestrator while turns are
+  running on projects."
+
+
+  Today the orchestrator can only be driven between turns. The TUI routes input through
+  _process_message, which is @work(exclusive=True, group="turn"), so anything typed
+  while a project turn runs either queues behind it or (worse) gets treated as input
+  to that turn.
+
+
+  DoD: the orchestrator surface accepts and acts on commands (start/redirect/interrupt/report)
+  while another project''s turn is in flight; the in-flight turn is not silently cancelled
+  or corrupted. Regression test drives a slow turn on project A and issues an orchestrator
+  command targeting project B.'

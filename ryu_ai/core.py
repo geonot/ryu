@@ -1821,10 +1821,40 @@ class Ryu:
                 + note
                 + self._limit_notes()
             )
+        elsewhere = self._alias_elsewhere(arg, backend_key)
+        if elsewhere:
+            return elsewhere
         self.config.model = arg
         note = self._persist_settings(model=arg)
         return f"Model set to {arg} (raw, backend: {backend_key})" + note + self._limit_notes()
 
+    @staticmethod
+    def _alias_elsewhere(arg: str, backend_key: str) -> str | None:
+        """Refuse a bare alias that belongs to a *different* backend.
+
+        ``opus`` means nothing to Venice or OpenRouter's model list, but it is a
+        real alias on both Anthropic tables -- so ``/model opus`` used to be
+        written verbatim and 404 several seconds later on the next send. The
+        user's intent is unambiguous here: they meant a model, not a raw id.
+        Raw ids are still allowed (they are not aliases anywhere), which keeps
+        ``/model anthropic/claude-opus-4.6`` working.
+        """
+        key = (arg or "").strip().lower()
+        if not key or "/" in key or ":" in key or "." in key:
+            return None
+        owners = {
+            name: table[key]
+            for name, table in MODEL_ALIASES.items()
+            if name != backend_key and key in (table or {})
+        }
+        if not owners:
+            return None
+        owner_list = ", ".join(f"{n} → {m}" for n, m in sorted(owners.items()))
+        return (
+            f"'{arg}' is an alias, not a model id — it is not defined for "
+            f"'{backend_key}'.\n  Defined as: {owner_list}\n"
+            f"Switch backend first (/backend <name>), or pass the full model id."
+        )
     def _cmd_models(self, arg: str = "") -> str:
         backend_key = self.api.backend_name
 

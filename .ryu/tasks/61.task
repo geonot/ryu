@@ -1,0 +1,39 @@
+title: 'Fix: bare model aliases reach the wire unresolved (opus 404); create_backend
+  ignores config.auth'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-24T21:03:42'
+updated_at: '2026-11-24T21:03:42'
+result: ''
+description: 'From /start ryu failing with `404 Specified model not found: opus. Did
+  you mean: claude-opus-5, claude-opus-5-fast, claude-opus-5-5?`
+
+
+  Verified defects (each reproduced, not inferred):
+
+  1. `create_backend("anthropic")` (backends.py:926-955) calls `AnthropicBackend(config,
+  profile)` and NEVER passes `config.auth`. `AnthropicBackend.__init__` then falls
+  back to `profile.auth`, which is hardcoded `"api_key"` (profiles.py). So `config.auth
+  = "subscription"` is silently ignored and `_ALIAS_TABLE` picks `anthropic-aws` instead
+  of `claude-code`. Reproduced: config.auth=''subscription'' -> backend.auth=''api_key''
+  for both values.
+
+  2. `_resolve_model` (backends.py:539-541) is an exact dict lookup with no `.strip().lower()`
+  normalisation, unlike `profile.resolve`. Reproduced: ''Opus'', ''opus '' and ''
+  claude-opus-5'' all pass through unresolved to the wire.
+
+  3. `MODEL_ALIASES` has no `"anthropic"` key (only anthropic-aws / claude-code),
+  so `_cmd_model` (core.py:1816-1818) treats a bare `opus` as a raw model id and writes
+  it to config.model verbatim with "Model set to opus (raw)". Any surface that does
+  not go through AnthropicBackend._resolve_model then sends `opus` literally.
+
+  4. `OpenAIBackend._build_request` (backends.py:344-353) sends `self.config.model`
+  raw, while `build_model_id()` (line 324) returns `f"{profile.name}:{config.model}"`.
+  Two different model strings per backend; limits.py has to strip the prefix to compensate.
+
+
+  DoD: a bare alias on any path either resolves to a real model id or is rejected
+  at set time with a "did you mean" listing — never sent to the provider as-is. Regression
+  test per defect.'

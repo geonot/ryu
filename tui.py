@@ -4669,6 +4669,12 @@ class RyuTUI(App):
         self._stream_text: str = ""
         self._last_stream_had_text: bool = False
         self._steering_queues: dict[str, collections.deque[str]] = {}
+        #: Kickoff prompts from ``/start`` issued while a turn was running.
+        #: The navigation part of /start happens immediately (a running turn is
+        #: pinned to its own session, so a swap cannot misroute it); only the
+        #: turn it would begin has to wait. Refusing outright made the user
+        #: re-issue the command after watching for a turn they could not see.
+        self._queued_starts: collections.deque[str] = collections.deque()
         #: Job ids whose completion notice has already been painted into the
         #: conversation by the idle tick, so it is shown once, not every tick.
         self._shown_job_notices: set[str] = set()
@@ -6266,14 +6272,12 @@ SummaryCard {{
             self._refresh_projects()
             return
 
-        # /start — go there, record the goal, then actually run it. This one
-        # DOES need the guard: it begins a second turn, and the worker group is
-        # exclusive, so it would cancel or race the turn already in flight.
-        # A plain goto above is safe because the running turn is pinned.
-        if self._processing:
-            self.notify("Busy — wait for the current turn to finish.", timeout=2.5)
-            return
-
+        # /start — go there, record the goal, then actually run it. The
+        # navigation below is safe mid-turn (the running turn is pinned to its
+        # own session), so it always happens; only the turn /start would BEGIN
+        # has to wait, because the worker group is exclusive and it would cancel
+        # or race the turn already in flight. Queueing it beats refusing: the
+        # user asked for the project to be put to work, and it still will be.
         words = arg.strip().split(None, 1)
         if not words:
             self._add_message(
@@ -6298,9 +6302,59 @@ SummaryCard {{
         if not kickoff:
             self.notify(detail.splitlines()[-1], timeout=3.0)
             return
+        if self._processing:
+            self._queued_starts.append(kickoff)
+            self.notify(
+                f"Queued for {target} — it starts when the current turn finishes.",
+                timeout=4.0,
+            )
+            return
         self._add_message(kickoff, "user")
         self._update_status()
         self._process_message(kickoff)
+
+    def _drain_queued_starts(self) -> None:
+        """Begin the next queued ``/start`` kickoff, if any and if idle.
+
+        Called when a turn ends. A turn that itself came from the queue will
+        call this again on finishing, so a backlog drains in order.
+        """
+        if self._processing or not self._queued_starts:
+            return
+        kickoff = self._queued_starts.popleft()
+        self._add_message(kickoff, "user")
+        self._update_status()
+        self._process_message(kickoff)
+
+    def _drain_orchestrator_steering(self) -> None:
+        """Run the orchestrator turn for text queued while a project was busy.
+
+        :meth:`_submit_to_orchestrator` promises "this will be sent to the
+        orchestrator when it finishes" -- and nothing used to send it. The text
+        sat in the orchestrator session's steering queue, which only that
+        session's own turn ever drains, so addressing the orchestrator while a
+        project ran was silently lost. That is the whole point of the pane: the
+        fleet is watched *while* work is in flight.
+
+        Deferred rather than immediate because the turn worker group is
+        exclusive: a second concurrent turn would cancel the running project's.
+        """
+        if self._processing or self.ryu is None:
+            return
+        try:
+            orch = self.ryu.orchestrator_session()
+        except Exception:
+            return
+        if orch is None:
+            return
+        queued = self._take_steering(orch.id)
+        if not queued:
+            return
+        prompt = "\n".join(queued)
+        self._switch_session(orch.id)
+        self._add_message(prompt, "user", session=orch)
+        self._update_status()
+        self._process_message(prompt)
 
     def _next_task_prompt(self) -> str:
         """The first unblocked atomic task in the active project, as a prompt.
@@ -6694,6 +6748,8 @@ SummaryCard {{
             self.ryu._pinned_session = None
             self._set_processing(False)
             self._note_turn_finished()
+            self._drain_queued_starts()
+            self._drain_orchestrator_steering()
 
     def _note_turn_finished(self) -> None:
         """Record that a project's turn ended, so the loop is visible.
@@ -7589,6 +7645,13 @@ def main() -> None:
         help="Show a meta project's ledger and exit",
     )
     parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        dest="verbose",
+        help="DEBUG logging, plus the event stream printed as it happens",
+    )
+    parser.add_argument(
         "--meta-refresh",
         nargs="?",
         const=".",
@@ -7627,6 +7690,10 @@ def main() -> None:
 
             r.config.sandbox_mode = args.sandbox_mode
             r.tool_executor.sandbox = SandboxPolicy.from_config(r.config)
+        if args.verbose:
+            from ryu_ai.debug import enable_verbose
+
+            enable_verbose(r)
 
     if args.exec_cmd:
         prompt = " ".join(args.exec_cmd)

@@ -1,0 +1,21 @@
+title: Verbose logging switch + durable event log for debugging a bad run
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-24T21:03:49'
+updated_at: '2026-11-24T21:03:49'
+result: ''
+description: 'User: "we need more debug, at least let us start with verbose logging
+  option, keep log of events maybe."
+
+
+  The logging setup lives in ryu_ai/__init__.py (or core) with log levels but no user-facing
+  switch. Events exist in two places already: the trace sink (Ryu._emit_trace, ryu_ai/trace.py)
+  and the audit log.
+
+
+  DoD: a user-facing verbose switch (CLI flag and/or /debug command) that raises log
+  level to DEBUG and prints the event stream; a durable event log under .ryu/logs/
+  that survives the turn so a bad run can be read back afterwards. Must not leak secrets
+  — ryu_ai/redact.py already exists and must be applied to any new sink.'

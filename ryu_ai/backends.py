@@ -322,7 +322,24 @@ class OpenAIBackend(Backend):
         return self.profile.name
 
     def build_model_id(self) -> str:
-        return f"{self.profile.name}:{self.config.model}"
+        return f"{self.profile.name}:{self.resolve_model()}"
+
+    def resolve_model(self, model: str | None = None) -> str:
+        """The model id that actually goes on the wire.
+
+        One entry point so no surface can disagree about the model: the raw
+        ``config.model`` used to be sent by ``_build_request`` while
+        ``build_model_id`` reported a namespaced id, and an alias set after
+        construction (via ``/model``) was never resolved at all -- the alias
+        string reached the provider and came back as a 404.
+        """
+        raw = str(self.config.model if model is None else model).strip()
+        if not raw:
+            return getattr(self.profile, "default_model", "") or raw
+        name = getattr(self.profile, "name", "") or ""
+        aliases = dict(getattr(self.profile, "aliases", None) or {})
+        aliases.update(MODEL_ALIASES.get(name, None) or {})
+        return aliases.get(raw.lower(), raw)
 
     # -- send ------------------------------------------------------------
 
@@ -345,7 +362,7 @@ class OpenAIBackend(Backend):
             messages,
             system,
             tools_cfg,
-            model=self.config.model,
+            model=self.resolve_model(),
             max_tokens=self.config.max_tokens,
             reasoning_effort=getattr(self.config, "reasoning_effort", "") or "",
             wants_tools=self.supports_tools,
@@ -536,12 +553,32 @@ class AnthropicBackend(Backend):
     #: them changed the model while keeping the alias.
     _ALIAS_TABLE = {"api_key": "anthropic-aws", "subscription": "claude-code"}
 
+    def resolve_model(self, model: str | None = None) -> str:
+        """Resolve a tier alias against this credential mode's table.
+
+        Exact-lookup only was two bugs at once: ``'Opus'``/``'opus '`` (what a
+        user types) missed and reached the provider verbatim, and an alias
+        belonging to the *other* credential mode -- ``opus`` while on a
+        subscription, say -- 404'd instead of resolving. The primary table for
+        this mode wins; the other mode's table is a fallback, so a name that is
+        an alias in either mode never goes on the wire unresolved.
+        """
+        raw = str(self.config.model if model is None else model).strip()
+        if not raw:
+            return getattr(self.profile, "default_model", "") or raw
+        primary = self._ALIAS_TABLE.get(self.auth, "anthropic-aws")
+        for table_name in (primary, "claude-code", "anthropic-aws"):
+            table = MODEL_ALIASES.get(table_name) or {}
+            hit = table.get(raw) or table.get(raw.lower())
+            if hit:
+                return hit
+        return raw
+
     def _resolve_model(self) -> str:
-        table = MODEL_ALIASES.get(self._ALIAS_TABLE.get(self.auth, "anthropic-aws"), {})
-        return table.get(self.config.model, self.config.model)
+        return self.resolve_model()
 
     def build_model_id(self) -> str:
-        return self._resolve_model()
+        return self.resolve_model()
 
     # -- credentials -----------------------------------------------------
 
@@ -951,7 +988,11 @@ def create_backend(config: Config) -> Backend:
             return OpenAIBackend(config, legacy)
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")
     if profile.dialect == "anthropic":
-        return AnthropicBackend(config, profile)
+        # ``config.auth`` must be honoured here. AnthropicBackend falls back to
+        # ``profile.auth`` (hardcoded "api_key") when not given one, so a
+        # subscription config was silently treated as metered -- which picks the
+        # wrong alias table and resolves ``opus`` to the API-key generation.
+        return AnthropicBackend(config, profile, auth=(config.auth or ""))
     return OpenAIBackend(config, profile)
 
 
