@@ -46,6 +46,7 @@ ryu-ai = "tui:main"
 ryu-cli = "ryu_ai.core:main"
 ryu-eval = "ryu_ai.evalcli:main"
 ryu-toolstats = "ryu_ai.toolstats:main"
+ryu-notify = "ryu_ai.notify:main"
 ryu-effectiveness = "ryu_ai.effectiveness:main"
 ryu-setup = "ryu_ai.setup_wizard:main"
 

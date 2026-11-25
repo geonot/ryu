@@ -124,6 +124,9 @@ projects
   /open <name|path>   open a project here, stay on the current one
   /goto <name|path>   switch to it — open or CREATE it if ryu does not know it
   /start <name> [goal]  /goto, write the goal as a task, run it, keep tabs on it
+  /orchestrate space   switch to the orchestrator's own virtual project
+                       (~/.ryu/orchestration) — its own tasks, agents and
+                       memory, separate from every checkout
   unknown names are created under the workspace dir (config workspace_dir,
   else $RYU_WORKSPACE, else ~/projects); a path needs its parent to exist.
   one terminal holds many project folders. alt+o opens another; selection:
@@ -349,6 +352,7 @@ class ToolBlock(Static):
         self.output = output
         self._cmd_collapsible: Collapsible | None = None
         self._out_collapsible: Collapsible | None = None
+        self._out_widget: ToolOutput | None = None
         super().__init__()
         self.border_title = Content(tool_name.split("(")[0])
 
@@ -387,8 +391,9 @@ class ToolBlock(Static):
             yield self._cmd_collapsible
 
         content = self.output or "..."
+        self._out_widget = ToolOutput(content)
         self._out_collapsible = Collapsible(
-            ToolOutput(content),
+            self._out_widget,
             title=self._get_summary(),
             collapsed=True,
         )
@@ -396,10 +401,13 @@ class ToolBlock(Static):
 
     def update_output(self, output: str) -> None:
         self.output = output
-        if self._out_collapsible:
+        if self._out_collapsible is not None:
             self._out_collapsible.title = self._get_summary()
-            output_widget = self._out_collapsible.query_one(ToolOutput)
-            output_widget.update(output)
+        # Hold the widget directly: the Collapsible composes its children only
+        # once *it* is mounted, so a query_one(ToolOutput) here can still raise
+        # NoMatches for a block that has been mounted but not yet composed.
+        if self._out_widget is not None:
+            self._out_widget.update(output)
 
 
 class ConversationPane(ScrollableContainer):
@@ -1800,16 +1808,30 @@ class TaskPanel(Vertical):
         yield SafeListView(id="task-list")
 
     def _task_root(self):
-        """The project the active session works in, or None for the process cwd.
+        """The project the *visible* session works in, or None for the process cwd.
 
-        Tasks are written by the executor into the *session's* project
-        (``.ryu/tasks/``), so the panel must read from the same place. Reading
-        the process cwd instead shows an empty list when a session is rooted
-        elsewhere — the tasks exist, just somewhere this panel is not looking.
+        Tasks are written by the executor into the session's project
+        (``.ryu/tasks/``), so the panel must read from the same place. Two
+        corrections over ``ryu.project_root``:
+
+        * it must follow the session the pane is SHOWING, not the turn that is
+          pinned right now — otherwise a build running in project A redraws
+          this pane with A's tasks while the user is looking at B;
+        * it must never fall back to ``TaskManager(None)``, which silently reads
+          the boot directory and shows a *third* project's tasks.
         """
+        try:
+            root = self.app._project_root()
+            if root is not None:
+                return root
+        except Exception:
+            pass
         try:
             return self.app.ryu.project_root
         except Exception:
+            # Unmounted (a bare panel in a test, or a widget built before it is
+            # installed): there is no app to ask, so the process cwd — the same
+            # root ``TaskManager()`` would have used — is the only answer.
             return None
 
     def refresh_tasks(self) -> None:
@@ -1824,8 +1846,12 @@ class TaskPanel(Vertical):
         try:
             from ryu_ai.tasks import TaskManager
 
-            tm = TaskManager(self._task_root())
-            fingerprint = tm.tasks_fingerprint()
+            root = self._task_root()
+            tm = TaskManager(root)
+            # The root belongs in the signature: two projects can present the
+            # same ids, sizes and mtimes (or no tasks at all), and a switch
+            # then left the previous project's rows on screen.
+            fingerprint = (str(root), tm.tasks_fingerprint())
         except Exception:
             tm, fingerprint = None, ()
         avail = _pane_content_width(self)
@@ -1983,8 +2009,33 @@ class AgentPanel(Vertical):
         self._signature = None
         self.refresh_agents(self._last_snapshot, self._last_sessions)
 
+    def _project_root(self) -> str:
+        """Root of the project the pane is showing, or '' when unknowable."""
+        try:
+            return str(self.app._project_root())
+        except Exception:
+            return ""
+
+    def _mine(self, snapshot: list[dict]) -> list[dict]:
+        """Subagents dispatched by the visible project.
+
+        An agent with no recorded project (built directly by a test, or created
+        before agents carried the field) is kept: dropping rows because the tag
+        is missing would hide real work, which is the one failure this pane
+        exists to prevent.
+        """
+        root = self._project_root()
+        if not root:
+            return list(snapshot)
+        return [a for a in snapshot if not a.get("project") or a.get("project") == root]
+
     def refresh_agents(self, snapshot: list[dict], sessions: list[dict] | None = None) -> None:
         sessions = sessions or []
+        # Subagents belong to the project that dispatched them, so the pane must
+        # show the ones belonging to the project on screen. Listing every
+        # project's workers here made "who is working for me" unanswerable, and
+        # clicking a foreign row opened a transcript from another project.
+        snapshot = self._mine(snapshot)
         self._last_snapshot = snapshot
         self._last_sessions = sessions
         avail = _pane_content_width(self)
@@ -6593,16 +6644,16 @@ SummaryCard {{
         """Take the background-job completions queued for the leader, or ''.
 
         Called from the turn loop so a job that finished during the round is
-        delivered in the next request. Scoped to the leader's owner (None):
-        a subagent's jobs belong to that subagent's own loop, and draining
-        them here would silently steal its results.
+        delivered in the next request. Scoped to the leader's owner (None) and
+        to the turn's own session: a subagent's jobs belong to that subagent's
+        own loop, and another project's jobs belong to that project's turn.
         """
         executor = getattr(self.ryu, "tool_executor", None) if self.ryu else None
         drain = getattr(executor, "drain_job_completions", None)
         if drain is None:
             return ""
         try:
-            done = drain(None)
+            done = drain(None, self._current_turn_session().id)
         except Exception:
             return ""
         if not done:
@@ -6622,6 +6673,12 @@ SummaryCard {{
         turn starts. This only makes it visible to the human in the meantime,
         which is why a running turn is skipped: it is about to deliver it
         itself.
+
+        Each notice is filed under the session that SPAWNED the job, not the
+        one on screen: a build started in project A used to be painted into
+        project B's transcript when you had navigated away. If that session is
+        not the visible one, the human gets a toast naming the project instead —
+        the text is already in A's scrollback, waiting for the switch.
         """
         if self.ryu is None or self._processing:
             return
@@ -6638,8 +6695,33 @@ SummaryCard {{
             return
         for item in fresh:
             self._shown_job_notices.add(item.get("id"))
+            tag = str(item.get("session") or "")
+            owner = self._session_by_id(tag)
+            if owner is not None:
+                self._add_message(item["text"], "assistant", session=owner)
+                if owner is self.ryu.sessions.active:
+                    continue
+                head = item["text"].splitlines()[0] if item["text"] else "job finished"
+                self.notify(f"{owner.name}: {head}", timeout=5.0)
+                continue
+            if tag:
+                # Its project was closed while the job ran. Filing it into the
+                # visible conversation is how a result ends up attributed to
+                # work that has nothing to do with it — a toast is enough.
+                head = item["text"].splitlines()[0] if item["text"] else "job finished"
+                self.notify(f"closed session {tag}: {head}", timeout=5.0)
+                continue
             self._add_message(item["text"], "assistant")
         self._update_status()
+
+    def _session_by_id(self, session_id: Any) -> Any | None:
+        """The session with this id, or None when it is unknown/closed."""
+        if not session_id or self.ryu is None:
+            return None
+        try:
+            return self.ryu.sessions.get(str(session_id))
+        except Exception:
+            return None
 
     def _handle_orchestrate_command(self, arg: str) -> None:
         """Front-end `/orchestrate` handler: render the fleet in the center pane.
@@ -6657,6 +6739,10 @@ SummaryCard {{
         sub, rest = _cmdreg.resolve_sub(cmd, arg) if cmd is not None else ("", arg)
         rest = rest.strip()
 
+        if sub == "space":
+            self._enter_orchestration_space()
+            return
+
         if sub == "run":
             if not rest:
                 self._add_message("Usage: /orchestrate run <name|path>", "assistant")
@@ -6667,6 +6753,27 @@ SummaryCard {{
 
         name = "" if sub in ("", "list", "history") else rest
         self._show_orchestration(name=name)
+
+    def _enter_orchestration_space(self) -> None:
+        """Switch the terminal to the orchestrator's own virtual project.
+
+        The front-end owns this because the swap is a *view* act as well as a
+        session act: the conversation, task pane, file tree and status bar all
+        have to be re-pointed at ``~/.ryu/orchestration``. Core does the
+        navigate-and-scaffold; this paints the result.
+        """
+        if self.ryu is None:
+            return
+        ok, message, sess = self.ryu.enter_orchestration_space()
+        if not ok:
+            self.notify(message, severity="error", timeout=5.0)
+            self._add_message(f"Error: {message}", "assistant")
+            return
+        self._project_path = None
+        self._after_session_swap()
+        self._add_message(message, "assistant", session=sess)
+        self._refresh_projects()
+        self.notify("Orchestration space — type to talk to the orchestrator.", timeout=3.0)
 
     def _show_orchestration(self, *, name: str = "", report: Any = None) -> None:
         """Render the orchestration overview and reveal it in the center pane."""
@@ -6986,7 +7093,8 @@ SummaryCard {{
             orch = None
         if orch is None:
             self.notify(
-                "No orchestrator project is open — /projects open <name> one scaffolded with `ryu --meta`.",
+                "No orchestrator open — /orchestrate space loads its own virtual project "
+                "(~/.ryu/orchestration), where it can be addressed.",
                 severity="warning",
                 timeout=5.0,
             )

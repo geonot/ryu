@@ -1,0 +1,11 @@
+title: Scope agents pane to current project
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-25T14:11:42'
+updated_at: '2026-11-25T14:11:42'
+result: ''
+description: Agents pane should only show agents dispatched by the current project,
+  not all agents from all projects. Look at refresh_agents and the fleet/agents snapshot
+  source.

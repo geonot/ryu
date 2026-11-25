@@ -1175,6 +1175,52 @@ class Ryu:
             return False, detail
         return True, f"{message}\n{detail}" if created else detail
 
+    def orchestration_space_root(self) -> Path:
+        """The virtual project the orchestrator lives in.
+
+        Deliberately *outside* every real checkout: coordinating projects is
+        not work on one of them, and parking the orchestrator in whatever
+        folder ryu was launched from meant its tasks, agents and ``.ryu`` were
+        mixed into that project's.
+        """
+        return (Path(os.path.expanduser("~")) / ".ryu" / "orchestration").resolve()
+
+    def enter_orchestration_space(self) -> tuple[bool, str, Any | None]:
+        """Create-if-needed and switch to the orchestration space.
+
+        Returns ``(ok, message, session)``. Scaffolding happens once: a meta
+        project carries its own persona prompt and marker, so later entries are
+        a plain project switch. A space that already has a human-written
+        ``system_prompt.txt`` is refused by ``scaffold`` rather than overwritten
+        — losing a prompt somebody edited is not something a navigation verb
+        may do.
+        """
+        from .fleet import is_meta_project, scaffold
+
+        root = self.orchestration_space_root()
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"Could not create {root}: {exc}", None
+        created = False
+        if not is_meta_project(root):
+            ok, detail = scaffold(root)
+            if not ok:
+                return False, f"Could not scaffold {root}: {detail}", None
+            created = True
+        ok, detail = self.switch_project(str(root))
+        if not ok:
+            return False, detail, None
+        sess = self._session_for_root(root)
+        head = (
+            f"Orchestration space ready at {root} — a virtual project, separate from "
+            "any checkout. Tasks, agents and memory here belong to the orchestrator.\n"
+            f"{detail}"
+            if created
+            else detail
+        )
+        return True, head, sess
+
     def _session_for_root(self, root: str | Path) -> Any | None:
         """The session working in *root*, if one is open here."""
         want = Path(root)
@@ -3859,18 +3905,23 @@ class Ryu:
         if sub in ("history", "log"):
             return self.tool_executor.fleet.summary()
 
+        if sub == "space":
+            ok, message, _sess = self.enter_orchestration_space()
+            return message if ok else f"Error: {message}"
+
         return self._orchestrate_usage(f"Unknown subcommand {sub!r}.")
 
     @staticmethod
     def _orchestrate_usage(body: str) -> str:
         return (
             f"{body}\n\n"
-            "Usage: /orchestrate [run <name> | check <name> | list | show <name> | history]\n"
+            "Usage: /orchestrate [run <name> | check <name> | list | show <name> | history | space]\n"
             "  run      execute a workflow (commands locally, prompts to peers)\n"
             "  check    validate + print the plan, run nothing\n"
             "  list     workflow files under .ryu/workflows\n"
             "  show     the plan of one workflow\n"
-            "  history  the fleet ledger: dispatched work and whether it landed"
+            "  history  the fleet ledger: dispatched work and whether it landed\n"
+            "  space    switch this terminal to the orchestrator's virtual project"
         )
 
     def _cmd_dispatch(self, arg: str, progress_callback=None) -> str:
@@ -5291,14 +5342,20 @@ class Ryu:
         """Formatted background-job completions queued since the last drain.
 
         Kept tiny and defensive: the notice is a convenience, and a failure in
-        it must never break a turn that is otherwise fine.
+        it must never break a turn that is otherwise fine. Scoped to the turn's
+        own session so project A's build result never lands in project B's
+        transcript — service turns for another project run concurrently.
         """
         executor = getattr(self, "tool_executor", None)
         drain = getattr(executor, "job_completion_notice", None)
         if drain is None:
             return ""
         try:
-            return drain()
+            session = getattr(self._state_session, "id", "") or ""
+        except Exception:
+            session = ""
+        try:
+            return drain(None, session)
         except Exception:
             log.debug("job completion notice unavailable", exc_info=True)
             return ""

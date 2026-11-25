@@ -112,6 +112,13 @@ def main() -> int:
     recs: list[dict] = []
     per_arm_preds: dict[str, list[dict]] = {a: [] for a, _ in arms}
 
+    #: Write each record as it lands, not once at the end. A wall-clock timeout
+    #: (the likeliest failure on a slow free model) used to discard every
+    #: completed run with it, which for a budget-limited experiment means the
+    #: spend buys nothing. Appending makes a killed run still analysable.
+    runs_path = outdir / "runs.jsonl"
+    runs_fh = runs_path.open("w")
+
     for arm_name, flags in arms:
         for rep in range(args.repeats):
             for i, inst in enumerate(rows, 1):
@@ -121,6 +128,8 @@ def main() -> int:
                 res, patch = run_instance(inst, root, cache, args.timeout, flags)
                 rec = {"arm": arm_name, "rep": rep, **asdict(res)}
                 recs.append(rec)
+                runs_fh.write(json.dumps(rec) + "\n")
+                runs_fh.flush()
                 per_arm_preds[arm_name].append(
                     {
                         "instance_id": iid,
@@ -133,7 +142,7 @@ def main() -> int:
                     f" {res.wall_s:.0f}s api={res.api_calls}",
                 )
 
-    (outdir / "runs.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+    runs_fh.close()
     for arm_name, preds in per_arm_preds.items():
         p = outdir / f"predictions.{arm_name}.jsonl"
         p.write_text("\n".join(json.dumps(x) for x in preds))

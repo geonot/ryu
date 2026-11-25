@@ -1,0 +1,13 @@
+title: Add virtual orchestration project space + /orchestrate
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-25T14:11:42'
+updated_at: '2026-11-25T14:11:42'
+result: ''
+description: 'Create a separate virtual project rooted at ~/.ryu/orchestration. A
+  /orchestrate command loads that virtual project in the TUI so commands can be submitted
+  there and the user can talk to the orchestrator. Needs: project spec that isn''t
+  a real repo path, session/task/agent scoping to it, UI labelling, and switching
+  back to a normal project.'

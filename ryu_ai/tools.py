@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re as _re
+import select
 import shlex
 import signal
 import subprocess
@@ -146,7 +147,7 @@ class ToolExecutor:
 
     def __init__(self, agent: Ryu) -> None:
         self.agent = agent
-        self.task_mgr = TaskManager(getattr(agent, "project_root", None))
+        self._task_mgr: TaskManager | None = None
         self._lock = threading.Lock()
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -158,6 +159,9 @@ class ToolExecutor:
         #: model to remember to poll ``job(action='status')``.
         self._job_completions: list[dict[str, Any]] = []
         self._job_monitor_thread: threading.Thread | None = None
+        #: Socket shell tasks call (``ryu-notify``) to report their own outcome.
+        #: Started on demand, alongside the monitor.
+        self._notify_server: Any = None
         #: The agent that owns the tool calls executing on THIS thread. Background
         #: jobs record it so their completion notice can be delivered to the
         #: agent that spawned them instead of always to the leader. Thread-local
@@ -232,13 +236,9 @@ class ToolExecutor:
         ``permission_mode: plan`` keeps the old mode — running the new
         project's work under the previous project's permission grant.
 
-        ``sandbox``, ``fleet`` and the sticky cwd already derive on read and
-        need nothing here; these three hold real state.
+        ``sandbox``, ``fleet``, the sticky cwd and the task store already
+        derive on read and need nothing here; these two hold real state.
         """
-        try:
-            self.task_mgr = TaskManager(self.project_root)
-        except Exception:
-            log.debug("could not re-point task manager", exc_info=True)
         try:
             from .permissions import PermissionManager
 
@@ -426,6 +426,27 @@ class ToolExecutor:
         """
         root = getattr(self.agent, "project_root", None)
         return Path(root) if root is not None else Path.cwd()
+
+    @property
+    def task_mgr(self) -> TaskManager:
+        """Task store of the project THIS CALL belongs to, not the terminal's.
+
+        A cached manager rebound on switch was wrong under concurrent turns:
+        a turn pinned to project B rebinds the executor globally, so project
+        A's in-flight ``task_create`` landed in B's store. ``project_root`` is
+        turn-scoped (ContextVar), so deriving per call keeps each turn in its
+        own store and the steady state is still a dict-free attribute read.
+        """
+        root = self.project_root
+        mgr = getattr(self, "_task_mgr", None)
+        if mgr is None or (mgr.root or Path.cwd()) != root:
+            mgr = TaskManager(root)
+            self._task_mgr = mgr
+        return mgr
+
+    @task_mgr.setter
+    def task_mgr(self, value: TaskManager) -> None:
+        self._task_mgr = value
 
     def format_tool_call(self, name: str, inp: dict, full: bool = False) -> str:
         def _trunc(s: str, n: int) -> str:
@@ -1609,6 +1630,7 @@ class ToolExecutor:
                 cwd=run_cwd,
                 start_new_session=True,
                 text=True,
+                env=self._job_env(jid),
             )
         except OSError as e:
             fh.close()
@@ -1631,6 +1653,10 @@ class ToolExecutor:
             "inspected": False,
             #: Agent id that spawned this job, or None for the leader.
             "owner": self.current_job_owner(),
+            #: Session (project) the spawn belonged to, so the completion is
+            #: filed in that project's scrollback rather than whichever one the
+            #: terminal happens to be showing when the process exits.
+            "session": self.current_session_id(),
         }
         with self._lock:
             self._jobs[jid] = record
@@ -1664,14 +1690,131 @@ class ToolExecutor:
             for jid, rec in list(self._jobs.items()):
                 if rec["proc"].poll() is not None:
                     self._jobs.pop(jid, None)
+                    self._close_pidfd(rec)
                     break
             else:
                 return
 
-    #: How often the completion monitor re-checks running jobs. Small enough
-    #: that a result lands in the round that is waiting on it, large enough
-    #: that an idle monitor costs nothing measurable. It exits as soon as no
-    #: job is running, so a session with no background work spawns no thread.
+    #: Ceiling on one blocking wait for a job to exit. The pidfd wakes the
+    #: monitor the instant the kernel reports the exit, so this is only a
+    #: safety net against a lost wakeup — it is not the polling interval it
+    #: replaced.
+    _JOB_WAIT_CEILING = 60.0
+
+    def _job_env(self, jid: str) -> dict[str, str]:
+        """Environment for a background job, so it can report its own outcome.
+
+        ``ryu-notify`` reads these. Absent vars simply mean "not under ryu",
+        which the client handles by exiting quietly.
+        """
+        from .notify import NOTIFY_JOB_ENV, NOTIFY_SOCK_ENV, notify_socket_path
+
+        env = dict(os.environ)
+        data_root = Path(getattr(self.config, "data_root", Path.cwd() / ".ryu"))
+        env[NOTIFY_SOCK_ENV] = str(notify_socket_path(data_root))
+        env[NOTIFY_JOB_ENV] = jid
+        return env
+
+    def _ensure_notify_server(self) -> None:
+        """Serve ``ryu-notify`` so a task can push its own completion.
+
+        Best-effort by design: a lost socket degrades to exit-code-only
+        reporting, which is what every job had before, so no failure here may
+        break spawning.
+        """
+        if self._notify_server is not None:
+            return
+        from .ipc import ControlServer
+        from .notify import notify_socket_path
+
+        data_root = Path(getattr(self.config, "data_root", Path.cwd() / ".ryu"))
+        try:
+            server = ControlServer(notify_socket_path(data_root), self._handle_notify)
+            server.start()
+        except Exception:  # noqa: BLE001 - never block a spawn on this
+            log.debug("notify socket unavailable; jobs report by exit code only", exc_info=True)
+            self._notify_server = False
+            return
+        self._notify_server = server
+
+    def _handle_notify(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Record one self-report from a task (``ryu-notify``).
+
+        Stored on the job record rather than queued directly: the notice for a
+        job is rendered once, when it exits, and a self-report is part of that
+        notice. A report for a job id this session does not know (a stale
+        ``RYU_JOB_ID`` inherited into a subshell, or a job already pruned) is
+        accepted and dropped — the sender cannot do anything about it, and
+        failing would only make ``ryu-notify`` noisy in a build log.
+        """
+        jid = str(payload.get("job_id") or "")[:64]
+        entry = {
+            "status": str(payload.get("status") or "done")[:32],
+            "text": str(payload.get("text") or "")[:2000],
+            "pid": payload.get("pid"),
+        }
+        with self._lock:
+            rec = self._jobs.get(jid)
+            if rec is not None:
+                rec.setdefault("self_reports", []).append(entry)
+                return {"ok": True, "stored": True}
+        return {"ok": True, "stored": False, "reason": "unknown job id"}
+
+    def _job_pidfd(self, rec: dict[str, Any]) -> int | None:
+        """A pollable fd that becomes readable when this job's process exits."""
+        fd = rec.get("pidfd")
+        if fd is not None:
+            return int(fd)
+        try:
+            fd = os.pidfd_open(int(rec["pid"]))
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+        rec["pidfd"] = fd
+        return fd
+
+    def _close_pidfd(self, rec: dict[str, Any]) -> None:
+        fd = rec.pop("pidfd", None)
+        if fd is None:
+            return
+        try:
+            os.close(int(fd))
+        except OSError:
+            pass
+
+    def _wait_for_exit(self, recs: list[dict[str, Any]]) -> None:
+        """Block until at least one of *recs* exits (or the ceiling expires).
+
+        ``select.poll`` on pidfds is what makes completion an event rather than
+        a guess: the kernel wakes this thread on the exit, so there is no
+        interval to tune and an idle monitor costs one blocked thread.
+        """
+        poller = select.poll()
+        registered: list[int] = []
+        for rec in recs:
+            fd = self._job_pidfd(rec)
+            if fd is None:
+                continue
+            try:
+                poller.register(fd, select.POLLIN)
+            except (OSError, ValueError):
+                continue
+            registered.append(fd)
+        if not registered:
+            # No pidfd available (old kernel, or the process was reaped): the
+            # interval fallback is the only way to notice this job at all.
+            time.sleep(self._JOB_POLL_INTERVAL)
+            return
+        try:
+            poller.poll(int(self._JOB_WAIT_CEILING * 1000))
+        finally:
+            for fd in registered:
+                try:
+                    poller.unregister(fd)
+                except (OSError, ValueError, KeyError):
+                    pass
+
+    #: Fallback interval, used only when a pidfd cannot be obtained for a job.
+    #: The monitor no longer wakes on a timer otherwise.
     _JOB_POLL_INTERVAL = 0.25
 
     #: Trailing log lines attached to a completion notice. The point is to hand
@@ -1683,6 +1826,19 @@ class ToolExecutor:
         """Agent id owning tool calls on this thread, or None for the leader."""
         return getattr(self._owner_local, "agent_id", None)
 
+    def current_session_id(self) -> str:
+        """Id of the session this tool call belongs to, or '' when unknown.
+
+        The turn binding (not ``sessions.active``) is the right source: a turn
+        pinned to project A keeps running while the user navigates to B, and
+        the job it spawns must be reported to A.
+        """
+        try:
+            sess = getattr(self.agent, "_state_session", None)
+        except Exception:
+            return ""
+        return str(getattr(sess, "id", "") or "")
+
     def set_job_owner(self, agent_id: str | None) -> None:
         """Declare the agent executing tool calls on the current thread.
 
@@ -1693,7 +1849,8 @@ class ToolExecutor:
         self._owner_local.agent_id = agent_id
 
     def _ensure_job_monitor(self) -> None:
-        """Start the completion monitor if it is not already running."""
+        """Start the completion monitor and notify listener if not already running."""
+        self._ensure_notify_server()
         with self._lock:
             t = self._job_monitor_thread
             if t is not None and t.is_alive():
@@ -1710,8 +1867,19 @@ class ToolExecutor:
         promise is false and the model either polls in a loop or forgets the
         job entirely. Notices are queued here and drained into the conversation
         by the turn loops (see :meth:`job_completion_notice`).
+
+        The wait itself is event-driven: pidfds go into one ``select.poll`` and
+        this thread blocks until the kernel reports an exit. It used to sleep
+        250ms between sweeps, which was the only observable form of polling
+        left in the job path — and it woke for every job every quarter second to
+        ask a question the kernel would have answered unprompted.
         """
         while True:
+            with self._lock:
+                recs = list(self._jobs.values())
+            running = [r for r in recs if not r.get("notified")]
+            if running:
+                self._wait_for_exit(running)
             with self._lock:
                 recs = list(self._jobs.values())
             finished: list[dict[str, Any]] = []
@@ -1738,12 +1906,15 @@ class ToolExecutor:
                         "elapsed": self._elapsed(rec),
                         "log": str(rec["log"]),
                         "owner": rec.get("owner"),
+                        "session": rec.get("session") or "",
                         "text": self._job_completion_text(rec),
                     }
                     for rec in finished
                 ]
                 with self._lock:
                     self._job_completions.extend(entries)
+                for rec in finished:
+                    self._close_pidfd(rec)
             if not busy:
                 with self._lock:
                     # Re-check under the lock: a job can be spawned between the
@@ -1754,10 +1925,15 @@ class ToolExecutor:
                     else:
                         self._job_monitor_thread = None
                         return
-            time.sleep(self._JOB_POLL_INTERVAL)
 
     def _job_completion_text(self, rec: dict[str, Any]) -> str:
-        """One finished job rendered as a result the model can act on."""
+        """One finished job rendered as a result the model can act on.
+
+        A task that called ``ryu-notify`` reports its own outcome, which is
+        richer than an exit code can be — "build ok, 3 warnings" says something
+        ``exit 0`` cannot. The self-report is placed FIRST because it is the
+        headline; the exit code and log tail follow as corroboration.
+        """
         state = f"exit {rec.get('rc')}"
         if rec.get("killed"):
             state += f" (killed by watchdog after {rec.get('timeout')}s)"
@@ -1768,9 +1944,18 @@ class ToolExecutor:
             f"  $ {rec['cmd'][:160]}\n"
             f"  log {rec['log']}"
         )
+        reports = rec.get("self_reports") or []
+        if reports:
+            lines = []
+            for r in reports[-3:]:
+                text = r.get("text") or ""
+                lines.append(f"  [{r.get('status') or 'done'}] {text}" if text else f"  [{r.get('status') or 'done'}]")
+            head += "\n  reported by the task:\n" + "\n".join(lines)
         return head + "\n--- last output ---\n" + self._tail_text(rec["log"], self._JOB_NOTIFY_TAIL_LINES)
 
-    def drain_job_completions(self, owner: str | None = None) -> list[dict[str, Any]]:
+    def drain_job_completions(
+        self, owner: str | None = None, session: str | None = None
+    ) -> list[dict[str, Any]]:
         """Take the finished-job notices queued for *owner* since the last drain.
 
         ``owner`` is the agent id returned by :meth:`current_job_owner`; ``None``
@@ -1778,17 +1963,28 @@ class ToolExecutor:
         a peer's). A notice is only removed for the caller that owns it, which
         is why this filters instead of swapping the whole list.
 
+        ``session`` narrows the lease to one project's conversation. Without it
+        a turn on project A drained project B's completion and filed B's result
+        into A's transcript. Notices with no recorded session (a job spawned
+        before the tagging existed, or by a double) match everyone.
+
         Draining is what marks them the model's to read, so ``inspected`` is set
         here rather than at push time: a notice that is queued but not yet
         delivered must still show up in the per-turn "finished, output unread"
         digest, or a turn that ended before the next tool round would drop it
         silently.
         """
+
+        def _mine(item: dict[str, Any]) -> bool:
+            if item.get("owner") != owner:
+                return False
+            return not session or item.get("session") in (session, "", None)
+
         with self._lock:
-            out = [item for item in self._job_completions if item.get("owner") == owner]
+            out = [item for item in self._job_completions if _mine(item)]
             if out:
                 self._job_completions = [
-                    item for item in self._job_completions if item.get("owner") != owner
+                    item for item in self._job_completions if not _mine(item)
                 ]
             for item in out:
                 rec = self._jobs.get(item["id"])
@@ -1807,15 +2003,17 @@ class ToolExecutor:
                 return list(self._job_completions)
             return [item for item in self._job_completions if item.get("owner") == owner]
 
-    def job_completion_notice(self, owner: str | None = None) -> str:
+    def job_completion_notice(self, owner: str | None = None, session: str | None = None) -> str:
         """Formatted notices for *owner*'s jobs that finished, or "".
 
         Defaults to the calling thread's owner, so a subagent loop and the
         leader loop can both call it with no arguments and each gets its own.
+        *session* scopes it to one project's conversation; pass ``""`` to take
+        everything (what a headless single-project run wants).
         """
         if owner is None:
             owner = self.current_job_owner()
-        done = self.drain_job_completions(owner)
+        done = self.drain_job_completions(owner, session)
         if not done:
             return ""
         return "\n\n".join(item["text"] for item in done)

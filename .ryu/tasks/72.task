@@ -1,0 +1,12 @@
+title: Generate and optimise marketing imagery
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-25T13:03:21'
+updated_at: '2026-11-25T13:34:18'
+result: 6 images generated, 18 webp derivatives at 560/900/1344, LQIPs, size-verified.
+  Closed/open pair does not share framing so used as separate beats.
+description: Generate 6 cinematic photos (hero closed, hero open — matched pair; studio
+  product; venue wide; brass macro; countertop mini), convert to webp at 2 widths,
+  verify file sizes and that the pair shares framing.

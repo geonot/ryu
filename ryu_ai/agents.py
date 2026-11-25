@@ -159,6 +159,17 @@ class SubAgent:
     #: has not read yet. ``agent_list`` surfaces it and ``agent_collect``
     #: returns-and-clears it.
     bg_pending: bool = False
+    #: Messages from peers/leader that arrived while this agent was RUNNING.
+    #: Rendered into the prompt tail on each iteration and drained as it is
+    #: sent. Before this, ``agent_send`` to a busy agent was refused outright:
+    #: the sender had to poll until it went idle or drop the message, which is
+    #: exactly the round trip a push channel exists to remove.
+    inbox: deque = field(default_factory=deque)
+    #: Project root the agent was created for. Agents are dispatched by a
+    #: session, so the pane that lists them has to know which project's work
+    #: this is — a global list showed every project's workers as if they were
+    #: the current one's.
+    project: str = ""
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -399,6 +410,7 @@ class AgentOrchestrator:
                     "model": a.model,
                     "backend": a.backend,
                     "bg_pending": a.bg_pending,
+                    "project": a.project,
                     "updated_at": a.updated_at,
                 }
                 for a in self.agents.values()
@@ -500,6 +512,7 @@ class AgentOrchestrator:
                 leader=leader,
                 model=model,
                 backend=backend,
+                project=str(self._project_root()),
             )
             self.agents[agent_id] = sub
         self._notify("create", sub)
@@ -728,9 +741,17 @@ class AgentOrchestrator:
         if sub is None:
             return f"Error: Unknown agent '{agent_id}'"
         if sub.status is AgentStatus.RUNNING:
+            # Deliver it, do not refuse it. A busy agent is exactly who needs a
+            # correction, and "try again when it finishes" makes the sender
+            # poll a status it cannot see. The message rides the prompt tail on
+            # this agent's next iteration (see ``_system_for``).
+            sender = self._source_label(caller_id) if caller_id else "leader"
+            with self._lock:
+                sub.inbox.append({"from": sender, "text": message[:2000]})
             return (
-                f"Error: Agent {agent_id} is busy (running). Try again after it "
-                "finishes, or post an `advisory` to reach it asynchronously."
+                f"Queued for {agent_id}, which is mid-turn. It arrives in that agent's "
+                "next prompt; no reply is returned here. Use `advisory` for a note "
+                "that needs no response."
             )
         if caller_id:
             sender = self._source_label(caller_id)
@@ -1015,6 +1036,11 @@ class AgentOrchestrator:
             # unchanged either way.
             system = self._system_for(sub)
             resp = send(sub.messages, system=system, tools_override=tools)
+            # The inbox was rendered into the system prompt this request carried,
+            # so it is delivered once the call returns. Cleared here rather than
+            # at render time: a drain before a failed send would lose the message.
+            if sub.inbox:
+                sub.inbox.clear()
             self._record_cost(resp)
             content = resp.get("content", [])
             sub.messages.append({"role": "assistant", "content": content})
@@ -1282,6 +1308,17 @@ class AgentOrchestrator:
         )
         digest = self.advisory_digest(exclude=sub.name[:24])
         digest_block = f"\n\n{digest}" if digest else ""
+        # Messages that arrived while this agent was working. Last, after the
+        # operator instructions, because it is the most time-sensitive thing in
+        # the prompt and the cheapest place to lose it is the middle.
+        inbox_block = ""
+        with self._lock:
+            pending = list(sub.inbox)
+        if pending:
+            lines = ["## Messages while you were working"]
+            for item in pending[-6:]:
+                lines.append(f"- [{item.get('from') or 'peer'}] {item.get('text')}")
+            inbox_block = "\n\n" + "\n".join(lines)
         return (
             f"{role} working under a leader in `{self._project_root()}`.\n"
             "Act with tools rather than describing what could be done; batch independent "
@@ -1296,6 +1333,7 @@ class AgentOrchestrator:
             "--- OPERATOR INSTRUCTIONS ---\n"
             f"{sub.system_prompt}"
             f"{digest_block}"
+            f"{inbox_block}"
         )
 
     def _record_cost(self, resp: dict[str, Any]) -> None:

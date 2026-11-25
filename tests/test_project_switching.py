@@ -345,3 +345,58 @@ def test_switch_rebuilds_the_tool_index_even_when_the_count_matches(ryu, tmp_pat
     after = ryu.tool_executor._tool_def_index
     assert after is not before, "index object must be replaced on switch"
     assert set(after) == {t.get("name") for t in ryu.config.tools if t.get("name")}
+
+
+def test_orchestration_space_is_a_virtual_project_of_its_own(ryu, tmp_path, monkeypatch):
+    """`/orchestrate space` must not park the orchestrator in a real checkout.
+
+    Coordinating projects is not work on one of them, so its tasks, agents and
+    ``.ryu`` get a home under ``~/.ryu/orchestration`` — outside every project —
+    and re-entering it is a plain switch, not a second scaffold.
+    """
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    ok, message, sess = ryu.enter_orchestration_space()
+    assert ok, message
+    space = home / ".ryu" / "orchestration"
+    assert ryu.project_root == space.resolve()
+    assert sess is not None and Path(sess.project_root) == space.resolve()
+    assert (space / ".ryu" / "system_prompt.txt").is_file(), "the persona must be scaffolded"
+    assert ryu.tool_executor.task_mgr.get_tasks_dir() == space.resolve() / ".ryu" / "tasks"
+
+    ok, again, sess2 = ryu.enter_orchestration_space()
+    assert ok and sess2 is sess, f"re-entry must reuse the session: {again}"
+    assert again.startswith("Already on")
+
+
+def test_task_store_follows_the_turn_not_the_visible_project(ryu, tmp_path):
+    """Two concurrent turns must write tasks into their OWN projects.
+
+    The executor cached one ``TaskManager`` and re-pointed it on switch, which
+    is process-wide state: a turn pinned to B rebound it while A's in-flight
+    ``task_create`` was running, so A's task landed in B's store.
+    """
+    alpha = tmp_path / "alpha"
+    ryu.open_project(str(alpha))
+    boot = ryu.sessions.active
+    ryu._pinned_session = boot
+    try:
+        assert ryu.switch_project(str(alpha))[0]
+        # The pinned turn is still on boot, so its task store must be boot's.
+        assert ryu.tool_executor.task_mgr.get_tasks_dir() == Path(boot.project_root or tmp_path).resolve() / ".ryu" / "tasks"
+    finally:
+        ryu._pinned_session = None
+    assert ryu.tool_executor.task_mgr.get_tasks_dir() == alpha.resolve() / ".ryu" / "tasks"
+
+
+def test_orchestration_space_becomes_the_orchestrator_session(ryu, tmp_path, monkeypatch):
+    """Check-ins are addressed to the meta project, so the space must be findable.
+
+    ``orchestrator_session`` scans open sessions for a scaffolded meta project.
+    If `/orchestrate space` produced a session it could not recognise, a stalled
+    project would have nobody to report to and the note would be dropped.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ok, message, _sess = ryu.enter_orchestration_space()
+    assert ok, message
+    assert ryu.orchestrator_session() is not None

@@ -823,3 +823,141 @@ def test_command_runs_while_a_peer_project_is_busy(tui_app, monkeypatch):
             assert ran == ["/credits"], f"a peer's turn blocked this project: {ran}"
 
     _run(scenario())
+
+
+def _seed_tasks(root: Path, task_id: str, title: str) -> None:
+    tasks = root / ".ryu" / "tasks"
+    tasks.mkdir(parents=True, exist_ok=True)
+    (tasks / f"{task_id}.task").write_text(
+        f"title: '{title}'\nstatus: pending\npriority: medium\natomic: false\n"
+        "blocked_by: []\ndescription: 'seeded'\n"
+    )
+
+
+def test_task_panel_follows_the_visible_project_not_the_pinned_turn(tui_app, tmp_path):
+    """Tasks belong to the project on screen; a turn in another one must not swap them.
+
+    The panel read ``ryu.project_root``, which follows the *pinned* turn while
+    one runs — so a build in project A redrew this pane with A's tasks while the
+    user was looking at B. The root is also part of the change signature now, so
+    two projects whose task sets look identical still re-render on a switch.
+    """
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    _seed_tasks(alpha, "1", "alpha task")
+    _seed_tasks(beta, "1", "beta task")
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            panel = app.query_one("#task-panel", tui.TaskPanel)
+            app.ryu.sessions.active.project_root = str(beta)
+            panel._signature = None
+            panel.refresh_tasks()
+            await pilot.pause()
+            assert panel._tasks["1"]["title"] == "beta task"
+
+            # A turn pinned to alpha: the pane must keep describing beta.
+            origin = app.ryu.sessions.active
+            app.ryu._pinned_session = origin
+            try:
+                app.ryu.sessions.active.project_root = str(alpha)
+                app.ryu.sessions.active.project_root = str(beta)
+            finally:
+                app.ryu._pinned_session = None
+            panel._signature = None
+            panel.refresh_tasks()
+            await pilot.pause()
+            assert panel._tasks["1"]["title"] == "beta task"
+
+    _run(scenario())
+
+
+def test_task_panel_rerenders_when_only_the_root_changes(tui_app, tmp_path):
+    """Identical task ids/titles in two projects must still trigger a redraw."""
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    _seed_tasks(alpha, "1", "shared title")
+    _seed_tasks(beta, "1", "shared title")
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            panel = app.query_one("#task-panel", tui.TaskPanel)
+            app.ryu.sessions.active.project_root = str(alpha)
+            panel._signature = None
+            panel.refresh_tasks()
+            await pilot.pause()
+            first = panel._signature
+            app.ryu.sessions.active.project_root = str(beta)
+            panel.refresh_tasks()
+            await pilot.pause()
+            assert panel._signature != first, "the root must be part of the refresh signature"
+
+    _run(scenario())
+
+
+def test_agent_pane_shows_only_the_visible_projects_agents(tui_app):
+    """Dispatched workers belong to the project that dispatched them."""
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            panel = app.query_one("#agent-panel", tui.AgentPanel)
+            root = str(app._project_root())
+            snapshot = [
+                {"id": "a1", "name": "mine", "parent_id": None, "depth": 1, "leader": False,
+                 "status": "running", "iterations": 1, "project": root},
+                {"id": "a2", "name": "theirs", "parent_id": None, "depth": 1, "leader": False,
+                 "status": "running", "iterations": 1, "project": "/somewhere/else"},
+                {"id": "a3", "name": "untagged", "parent_id": None, "depth": 1, "leader": False,
+                 "status": "done", "iterations": 1},
+            ]
+            panel.refresh_agents(snapshot)
+            await pilot.pause()
+            shown = [row.agent_id for row in panel.query_one("#agent-list", tui.ListView).children
+                     if getattr(row, "agent_id", None)]
+            assert shown == ["a1", "a3"], "foreign agents, and untagged ones dropped, is wrong"
+
+            # The last snapshot must be the FILTERED one, or a resize re-adds them.
+            assert [a["id"] for a in panel._last_snapshot] == ["a1", "a3"]
+
+    _run(scenario())
+
+
+def test_finished_job_is_filed_under_the_project_that_spawned_it(tui_app, tmp_path):
+    """A completion notice must land in its own project's transcript.
+
+    The idle tick drained every queued notice into whatever conversation was
+    open, so a build started in project A appeared in project B — the report the
+    user reads as "this project's work finished" described another one.
+    """
+    app = tui_app([])
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            viewer = app.ryu.sessions.active
+            other = app.ryu.new_session(name="elsewhere", project_root=str(tmp_path / "elsewhere"))
+            assert app.ryu.sessions.active is viewer
+
+            queued = [{
+                "id": "job-1",
+                "owner": None,
+                "session": other.id,
+                "text": "[BACKGROUND JOB COMPLETE] job-1 — exit 0, 1s elapsed\n  elsewhere-build",
+            }]
+            app.ryu.tool_executor._job_completions = list(queued)
+            app._check_jobs()
+            await pilot.pause()
+
+            assert not viewer.scrollback, "the notice must not be filed in the visible project"
+            assert any(
+                "elsewhere-build" in (r.get("content") or "") for r in other.scrollback
+            ), "the spawning project's transcript must receive it"
+            assert "job-1" in app._shown_job_notices
+
+    _run(scenario())

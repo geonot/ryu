@@ -1,0 +1,11 @@
+title: Scope tasks pane to the current project
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-25T14:11:42'
+updated_at: '2026-11-25T14:11:42'
+result: ''
+description: Tasks pane shows tasks mixed across projects. It should only show tasks
+  belonging to the currently open/visible project. Look at refresh_tasks and the task
+  store data root used.

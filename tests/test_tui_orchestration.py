@@ -222,3 +222,30 @@ def test_run_renders_the_report(app_env, monkeypatch=None):
 
 def test_view_is_in_the_focus_ring(app_env):
     asyncio.run(_view_is_in_the_focus_ring(app_env))
+
+
+async def _space_switches_the_whole_terminal(app_env):
+    """`/orchestrate space` loads the virtual project, not just a message.
+
+    The point of the space is that you *stay* there and talk to the
+    orchestrator, so the session, the task pane and the file tree all have to
+    move — a toast plus an unchanged terminal is the failure this guards.
+    """
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        before = app.ryu.sessions.active
+        app._handle_orchestrate_command("space")
+        await pilot.pause()
+        space = (Path(app_env).parent / "home" / ".ryu" / "orchestration").resolve()
+        assert app.ryu.sessions.active is not before
+        assert Path(app.ryu.project_root) == space
+        assert Path(app._project_root()) == space
+        assert Path(app.query_one("#nav-tree", tui.NavTree).path).resolve() == space
+        panel = app.query_one("#task-panel", tui.TaskPanel)
+        assert Path(panel._task_root()).resolve() == space
+        assert _current(app) == "conversation", "the space is a conversation, not a view"
+
+
+def test_space_switches_the_whole_terminal(app_env):
+    asyncio.run(_space_switches_the_whole_terminal(app_env))

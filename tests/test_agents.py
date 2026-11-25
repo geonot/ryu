@@ -993,3 +993,53 @@ def test_agent_paths_use_the_project_root_not_the_ambient_cwd(chdir_tmp, tmp_pat
     orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
     assert (project / ".ryu" / "agents" / "a1.yaml").exists()
     assert not (chdir_tmp / ".ryu" / "agents" / "a1.yaml").exists()
+
+
+# --- messages to a running agent land in its prompt tail ----------------------
+
+
+def test_send_to_running_agent_queues_instead_of_refusing(chdir_tmp, monkeypatch):
+    """A correction must reach a busy agent, not "try again when it finishes".
+
+    Refusing the send made the caller poll a status it could not see — the exact
+    round trip a push channel exists to remove. The message is rendered into the
+    agent's prompt tail on its next iteration.
+    """
+    import threading
+
+    leader = _make_leader([])
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    sub = orch.agents["a1"]
+    sub.status = AgentStatus.RUNNING
+
+    out = orch.handle_tool("agent_send", {"agent_id": "a1", "message": "stop and use plan B"})
+    assert not out.startswith("Error"), out
+    assert "mid-turn" in out
+    assert list(sub.inbox)[-1]["text"] == "stop and use plan B"
+
+    # And it is actually rendered where the model will read it.
+    system = orch._system_for(sub)
+    assert "Messages while you were working" in system
+    assert "stop and use plan B" in system
+    assert threading is not None
+
+
+def test_inbox_is_drained_after_the_request_that_carried_it(chdir_tmp):
+    """Delivered once: the message is cleared after the send that rendered it."""
+    leader = _make_leader(
+        [
+            _tool_response("bash", {"command": "ls"}, "t1"),
+            _text_response("done"),
+        ]
+    )
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    sub = orch.agents["a1"]
+    sub.status = AgentStatus.RUNNING
+    orch.handle_tool("agent_send", {"agent_id": "a1", "message": "use plan B"})
+    sub.status = AgentStatus.IDLE
+
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert "done" in out
+    assert not sub.inbox, "the message was delivered and must not be re-sent"

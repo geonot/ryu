@@ -860,8 +860,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:20:21+00:00",
-      "ts_accessed": "2026-11-23T22:20:21+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-25T22:13:52+00:00",
+      "access_count": 2
     },
     "prompt-concision-contract": {
       "key": "prompt-concision-contract",
@@ -998,6 +998,70 @@
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
       "ts_accessed": "2026-11-25T05:39:31+00:00",
+      "access_count": 0
+    },
+    "ryu-agent-thread-context-leak": {
+      "key": "ryu-agent-thread-context-leak",
+      "summary": "Agent/subagent work followed the terminal's project, not the dispatching session: bare threads have an empty contextvars context, so the turn binding was invis\u2026",
+      "data": "Bug (fixed v456): subagent and drive work acted on whichever project the terminal was showing, not the session that dispatched it.\n\nTwo independent causes in ryu_ai/agents.py:\n1. Worker threads were bare `threading.Thread(...)` and `ThreadPoolExecutor.submit(...)`. Both start with an EMPTY contextvars context, so `Ryu._turn()` returned None inside them and every project-scoped read fell back to `sessions.active` \u2014 the orchestrator's project. Fix: `AgentOrchestrator._start_thread` wraps the target in `contextvars.copy_context().run`, and pool dispatch submits `contextvars.copy_context().run` per job (one copy per job \u2014 a Context cannot be entered by two threads at once).\n2. Three ambient `Path.cwd()` reads (`_persist`, `_system_for`, drive transcript path) resolved to the boot directory. Fix: `AgentOrchestrator._project_root()` reads `self.agent.project_root`.\n\nPinned by three tests in tests/test_agents.py: test_agent_threads_inherit_the_turn_context, test_pool_dispatch_inherits_the_turn_context, test_agent_paths_use_the_project_root_not_the_ambient_cwd. All three verified to FAIL against the unfixed code.\n\nGeneral rule: any new thread that does project-scoped work must copy the context. grep for `threading.Thread(` and `ThreadPoolExecutor` before adding project-touching work.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "agents",
+        "contextvars",
+        "cwd",
+        "projects",
+        "threads",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T11:50:10+00:00",
+      "ts_accessed": "2026-11-25T22:13:52+00:00",
+      "access_count": 1
+    },
+    "ryu-slash-commands-per-project": {
+      "key": "ryu-slash-commands-per-project",
+      "summary": "Slash commands shared the turn cancellation group and a global busy flag, so /help said \"a turn is running\" mid-turn and a peer project's turn blocked idle one\u2026",
+      "data": "Shipped v458: `/help` typed in the projects/orchestrator view answered \"A turn is running \u2014 commands are accepted when it finishes.\"\n\nTwo causes:\n1. `_process_slash_command` was `@work(exclusive=True, group=\"turn\")` \u2014 the SAME cancellation group as `_process_message`. Entering it mid-turn would CANCEL the live turn, so a refuse-if-busy gate existed to prevent that. It is now `exclusive=False`.\n2. `_processing` is app-wide (ref-counted across concurrent turns), so a turn in ANY project deferred a command written to an idle one. Deferral is now scoped per project: `sid in self._turns_in_flight or sid in self._commands_in_flight` (new set).\n\nAlso added `Command.needs_turn` (ryu_ai/commands.py, default True; False only for `/help`). No-turn commands are answered INLINE in `_route_slash_command` \u2014 a registry render needs no turn, and it must not go through the turn worker at all. Answering \"a turn is running\" to a question that needs no turn is the anti-pattern; if a command only reads state ryu already holds, declare needs_turn=False.\n\nAnswer to the \"shouldn't each project have a turn worker?\" question: turns were ALREADY concurrent and non-exclusive (v453). Per-project worker GROUPS would be cosmetic \u2014 group membership only matters for cancellation, and nothing cancels turns by group now. The real defects were the exclusive slash-command worker and the global busy flag; both fixed. Do not add per-project groups unless something needs to cancel a specific project's work.\n\nTests: test_help_answers_while_a_turn_is_running, test_command_runs_while_a_peer_project_is_busy (both verified to fail unfixed), and test_other_commands_while_busy_are_refused_not_steered updated to put the session in `_turns_in_flight` rather than only flipping `_processing`.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "tui",
+        "commands",
+        "concurrency",
+        "workers",
+        "textual",
+        "pitfall"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T11:50:10+00:00",
+      "ts_accessed": "2026-11-25T11:50:10+00:00",
+      "access_count": 0
+    },
+    "ryu-project-scoping-v459": {
+      "key": "ryu-project-scoping-v459",
+      "summary": "V459: jobs session-tagged, task store turn-derived, task/agent panes scoped to the VISIBLE project, /orchestrate space = ~/.ryu/orchestration",
+      "data": "V459 made every per-project surface in the TUI actually project-scoped, and added a virtual orchestration project.\n\n1. JOBS ARE SESSION-TAGGED (ryu_ai/tools.py). `_spawn_background` records `\"session\": self.current_session_id()` (reads `agent._state_session`, i.e. the turn binding, NOT `sessions.active`) and the queue entry carries it. `drain_job_completions(owner, session)` / `job_completion_notice(owner, session)` now filter by session too \u2014 entries with no recorded session match everyone (legacy/doubles). Callers: `tui._drain_job_notice` passes `self._current_turn_session().id`, `core._drain_job_notice` passes `self._state_session.id`. `tui._check_jobs` files each notice under its SPAWNING session and shows a toast naming the project when that is not the visible one.\n\n2. TASK STORE IS TURN-DERIVED (ryu_ai/tools.py). `ToolExecutor.task_mgr` is now a PROPERTY that rebuilds when `mgr.root != self.project_root` (turn-scoped ContextVar). The old cached-and-rebound-on-switch manager was process-wide state, so concurrent turn B re-pointed it while turn A's task_create ran. `bind_to_project` no longer touches it. Tests that assign `te.task_mgr = TaskManager()` still work via the setter.\n\n3. TASK PANE (tui.TaskPanel). `_task_root()` = `app._project_root()` (visible session, not the pinned turn) with fallback to `app.ryu.project_root`, then None. The root string is part of the refresh signature \u2014 otherwise two projects with identical task sets never re-render. NOTE: a bare unmounted TaskPanel raises on `self.app`, so the fallback chain must be inside try/except (test_tui_listview_dispatch pins this).\n\n4. AGENT PANE. `SubAgent.project` records `orch._project_root()` at create; `snapshot()` includes it; `AgentPanel._mine()` filters to the visible project and KEEPS untagged agents. `_last_snapshot` stores the FILTERED list or a resize re-adds foreign rows.\n\n5. ORCHESTRATION SPACE. `Ryu.orchestration_space_root()` = `~/.ryu/orchestration`; `Ryu.enter_orchestration_space()` mkdir + scaffold (fleet.scaffold, skips if already a meta project) + switch_project, returns `(ok, message, session)`. Exposed as `/orchestrate space` (aliases enter/home/project) \u2014 TUI intercepts it (`_enter_orchestration_space`) because the swap is a view act too.\n\n6. ToolBlock crash: `update_output` no longer does `collapsible.query_one(ToolOutput)`. A Collapsible composes its children only when IT mounts, so a mounted-but-uncomposed block raised NoMatches. The ToolOutput is held in `self._out_widget` from `compose()`.\n\nPITFALL for future edits: \"visible project\" in the TUI is `app._project_root()`; `ryu.project_root` / `executor.project_root` follow the PINNED turn. Panes must use the former, tools must use the latter.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "projects",
+        "tui",
+        "jobs",
+        "tasks",
+        "agents",
+        "orchestration",
+        "v459"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T22:32:55+00:00",
+      "ts_accessed": "2026-11-25T22:32:55+00:00",
       "access_count": 0
     }
   }

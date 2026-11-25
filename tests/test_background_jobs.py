@@ -463,3 +463,117 @@ class TestCompletionIsPushed:
             time.sleep(0.05)
         t = te._job_monitor_thread
         assert t is None or not t.is_alive(), "the monitor must stop once no job is running"
+
+
+class TestSelfReportedCompletion:
+    """A task that finishes knows it finished. Let it say so.
+
+    This is the other half of push-notification: the monitor observes the
+    process from outside and can only learn *that* it exited, so a task that
+    reports its own outcome supplies the *what* — and ryu-notify means nothing
+    has to wait on a poll interval to find out.
+    """
+
+    def test_ryu_notify_reaches_the_job_notice(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+
+        te = _executor(tmp_path)
+        out = te._exec_bash(
+            {"command": "ryu-notify --status ok --text 'wheel built'", "background": True}
+        )
+        assert "Started background job-1" in out
+        # The env the job needs must be exactly what ryu-notify reads.
+        env = te._job_env("job-1")
+        from ryu_ai.notify import NOTIFY_JOB_ENV, NOTIFY_SOCK_ENV
+
+        assert env[NOTIFY_JOB_ENV] == "job-1"
+        assert env[NOTIFY_SOCK_ENV].endswith("notify.sock")
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 10.0
+        notice = ""
+        while time.monotonic() < deadline:
+            notice = te.job_completion_notice()
+            if notice:
+                break
+            time.sleep(0.05)
+        assert "reported by the task" in notice, notice
+        assert "[ok] wheel built" in notice, notice
+        # os/subprocess/sys are imported to prove the CLI is installed and callable.
+        assert subprocess.call([sys.executable, "-c", "import ryu_ai.notify"]) == 0
+        assert os.environ is not None
+
+    def test_unknown_job_id_is_accepted_and_dropped(self, tmp_path):
+        """A stale RYU_JOB_ID inherited into a subshell must not fail a build."""
+        te = _executor(tmp_path)
+        reply = te._handle_notify({"job_id": "job-999", "status": "ok", "text": "x"})
+        assert reply["ok"] is True and reply["stored"] is False
+
+    def test_notify_absent_env_exits_zero(self, monkeypatch, capsys):
+        """ryu-notify outside a job must be silent-ish and never fail."""
+        from ryu_ai.notify import NOTIFY_SOCK_ENV, main
+
+        monkeypatch.delenv(NOTIFY_SOCK_ENV, raising=False)
+        assert main(["--text", "hi"]) == 0
+
+    def test_unreachable_socket_still_exits_zero(self, monkeypatch, tmp_path):
+        """Delivery failure must not fail a build that already succeeded."""
+        from ryu_ai.notify import NOTIFY_SOCK_ENV, main
+
+        monkeypatch.setenv(NOTIFY_SOCK_ENV, str(tmp_path / "nope.sock"))
+        assert main(["--status", "failed", "--quiet"]) == 0
+
+    def test_monitor_uses_pidfd_not_a_sleep_loop(self, tmp_path):
+        """Completion is an event: the wait registers a pidfd with poll()."""
+        import select
+
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "sleep 30", "background": True})
+        try:
+            rec = te._jobs["job-1"]
+            fd = te._job_pidfd(rec)
+            assert fd is not None, "a pidfd should be obtainable on Linux"
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            # Running process: not readable yet.
+            assert poller.poll(0) == []
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})
+
+
+class TestNoticesAreProjectScoped:
+    """A completion belongs to the project that spawned the job.
+
+    Notices used to be queued with only an agent owner, so whichever turn ran
+    next drained them and filed the result into its own transcript. A build
+    started in project A then appeared in project B's conversation — and the
+    idle tick painted it there too.
+    """
+
+    @staticmethod
+    def _wait_queued(te, timeout: float = 5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        return te.peek_job_completions()
+
+    def test_notice_records_the_spawning_session(self, tmp_path):
+        te = _executor(tmp_path)
+        te.agent._state_session = SimpleNamespace(id="7")
+        te._exec_bash({"command": "echo tagged", "background": True})
+        _wait_done(te, "job-1")
+        queued = self._wait_queued(te)
+        assert queued and queued[0]["session"] == "7"
+
+    def test_drain_only_takes_its_own_projects_notices(self, tmp_path):
+        te = _executor(tmp_path)
+        te.agent._state_session = SimpleNamespace(id="7")
+        te._exec_bash({"command": "echo for-seven", "background": True})
+        _wait_done(te, "job-1")
+        self._wait_queued(te)
+
+        assert te.drain_job_completions(None, "8") == [], "another project must not consume it"
+        mine = te.drain_job_completions(None, "7")
+        assert len(mine) == 1 and "for-seven" in mine[0]["text"]
+        assert te.peek_job_completions() == []

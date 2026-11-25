@@ -57,3 +57,24 @@ def test_short_output_summary_is_content():
     assert isinstance(block._get_summary(), Content)
     block_running = tui.ToolBlock("bash", output=None)
     assert isinstance(block_running._get_summary(), Content)
+
+
+def test_update_output_before_collapsible_composes():
+    """Regression: NoMatches('ToolOutput') on a mounted-but-uncomposed block.
+
+    ``ToolBlock.update_output`` used to fetch the text widget with
+    ``Collapsible.query_one(ToolOutput)``.  A block can be mounted while its
+    inner ``Collapsible`` has not composed its children yet, which raised
+    ``NoMatches: No nodes match 'ToolOutput' on Collapsible(classes='-collapsed')``
+    mid-turn.  ``compose()`` is consumed here without mounting anything.
+    """
+    block = tui.ToolBlock("bash", output=None)
+    list(block.compose())
+    block.update_output("tail of the streamed output")
+    assert str(block._out_widget.text) == "tail of the streamed output"
+    assert "tail of the streamed output" in str(block._out_collapsible.title)
+
+    # A never-composed block stays a no-op beyond updating its stored state.
+    fresh = tui.ToolBlock("bash", output=None)
+    fresh.update_output("still fine")
+    assert fresh.output == "still fine"

@@ -412,7 +412,7 @@ COMMANDS: list[Command] = [
         group="agent",
         summary="Run dependency-ordered workflows across projects",
         handler="_cmd_orchestrate",
-        usage="[run <name> | check <name> | list | show <name> | history]",
+        usage="[run <name> | check <name> | list | show <name> | history | space]",
         aliases=("orch", "workflow", "wf"),
         frontier=True,
         wants_progress=True,
@@ -422,6 +422,11 @@ COMMANDS: list[Command] = [
             Sub("list", "Workflow files under .ryu/workflows", aliases=("ls",)),
             Sub("show", "The plan of one workflow without running it", "show <name>"),
             Sub("history", "The fleet ledger: what was dispatched and what landed", aliases=("log",)),
+            Sub(
+                "space",
+                "Switch to the orchestrator's own virtual project (~/.ryu/orchestration)",
+                aliases=("enter", "home", "project"),
+            ),
         ),
         detail=(
             "A workflow is a DAG of steps, and a step is exactly one of:\n"
@@ -432,6 +437,8 @@ COMMANDS: list[Command] = [
             "  /orchestrate check release   validate + print the plan\n"
             "  /orchestrate run release     execute it\n"
             "  /orchestrate show release    the plan, in execution order\n"
+            "  /orchestrate space           switch to the orchestrator's own\n"
+            "                               virtual project, and talk to it there\n"
             "\n"
             "A step whose dependency did not succeed is SKIPPED, never run. That\n"
             "is what makes dispatch safe: a refused hand-off cannot be followed\n"
