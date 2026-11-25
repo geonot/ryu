@@ -1,4 +1,15 @@
 # Changelog
+- **[452]** (2026-11-25 05:12) --verbose must not echo events into the tty the TUI is painting
+
+Follow-up to [447]. `_apply_modes` ran before `_detach_console_logging`, so
+`enable_verbose` installed a stderr handler and an event echo while stderr was
+still the stream the full-screen UI owns — reintroducing, through a different
+door, exactly the corruption `_detach_console_logging` exists to prevent.
+
+Under the TUI the order is now detach-then-enable, and the echo writes into the
+log-file stream that detach already installed (reused via `_log_sink`, not
+re-opened) instead of stderr. Non-interactive `-x` is unchanged: stderr is
+still the terminal there, and printing to it is correct.
 - **[447]** (2026-11-25 05:11) Fix bare model aliases reaching the wire (the `opus` 404), queue /start mid-turn, drain orchestrator steering, add --verbose
 
 Four verified defects behind `404 Specified model not found: opus`: (1)

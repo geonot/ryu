@@ -7681,7 +7681,7 @@ def main() -> None:
         print(meta_status(args.meta_status))
         raise SystemExit(0)
 
-    def _apply_modes(r) -> None:
+    def _apply_modes(r, *, verbose_stream=None) -> None:
         if args.permission_mode:
             r.config.permission_mode = args.permission_mode
             r.tool_executor.permissions.mode = args.permission_mode
@@ -7693,7 +7693,7 @@ def main() -> None:
         if args.verbose:
             from ryu_ai.debug import enable_verbose
 
-            enable_verbose(r)
+            enable_verbose(r, stream=verbose_stream)
 
     if args.exec_cmd:
         prompt = " ".join(args.exec_cmd)
@@ -7703,9 +7703,26 @@ def main() -> None:
     else:
         app = RyuTUI()
         if app.ryu is not None:
-            _apply_modes(app.ryu)
-        _detach_console_logging(app.ryu)
+            # Detach FIRST: it installs the <data_root>/logs/ryu.log sink, and
+            # verbose needs somewhere to echo that is not the tty the UI owns.
+            # Echoing events to stderr under the TUI would print raw lines into
+            # the painted layout -- the exact corruption this function exists to
+            # prevent, reintroduced through a different door.
+            _detach_console_logging(app.ryu)
+            _apply_modes(app.ryu, verbose_stream=_log_sink())
         app.run()
+
+
+def _log_sink():
+    """The installed log-file stream, if any.
+
+    Reuses the handler ``_detach_console_logging`` already put on the root
+    logger rather than opening a second handle to the same file.
+    """
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.FileHandler):
+            return handler.stream
+    return None
 
 
 def _detach_console_logging(ryu, *, stream=None) -> None:
