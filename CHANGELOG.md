@@ -1,4 +1,49 @@
 # Changelog
+- **[453]** (2026-11-25 05:43) Concurrent project turns: run turns in parallel instead of queueing them
+
+The user rejected the queue: "we want to have the turns running on separate
+threads/processes / async, orchestrator should be able to start projects and
+interact with other projects while turns are processing." A queue is not that
+feature — it is useless exactly when the fleet pane matters, while work is in
+flight. The queueing added in [447]/[449] is now removed.
+
+WHY IT COULD NOT WORK BEFORE. `Ryu` kept one `_pinned_session` slot and
+`_activate_context()` rebound `config`, `api`, `memory`, `conversations`,
+`tracer` and `metadata` INSTANCE-WIDE. A second turn therefore silently
+re-pointed the first one's project mid-flight. That is why turns were
+`@work(exclusive=True, group="turn")` and why everything else had to queue.
+
+WHAT CHANGED (core). A `_TurnState` held in a ContextVar — not
+`threading.local`, because TUI turns are asyncio tasks sharing one thread and a
+thread-local would collide; ContextVar is copied per task and also propagates
+into `asyncio.to_thread`, which is how tool execution is offloaded. It carries
+`owner` so two `Ryu` instances in one process cannot read each other's binding.
+The six project-scoped attributes are now properties reading the turn's
+`ProjectContext`, falling back to the instance default (and to plain
+`_fallback_*` attributes for the doubles tests build with `object.__new__`).
+`_ir_cache` and `_pause_turn_resumes` became per-turn too — they were a real
+race: one turn could hand its system prompt to the other's request.
+
+`send_user_message` now binds a turn when the caller has not, and leaves a
+caller-bound one alone. Headless paths (REPL, `-x`, auto-drive) never bound
+one, so `_pause_turn_resumes` always read 0 and an always-pausing server would
+spin forever.
+
+WHAT CHANGED (TUI). `_TurnContext` in its own ContextVar, `_StreamState`
+buffers keyed by session in `self._streams`, `_process_message(text,
+session=None)` no longer exclusive, and `_set_processing` is ref-counted via
+`_active_turns` — a boolean let the first turn to finish advertise "idle" while
+another was still working. `/start` and `_submit_to_orchestrator` now run their
+turn immediately instead of deferring it.
+
+GUARD. `tests/test_concurrent_turns.py` asserts the two backend calls OVERLAP
+in time, not merely that both succeed, and that each conversation receives only
+its own prompt and reply. Verified: restoring `exclusive=True` fails both
+tests. Known gap — collapsing the per-turn stream buffer to one shared key is
+NOT caught, because these tests assert on conversation state rather than on
+what is rendered mid-stream.
+
+Full tests/ green, ryu-eval green, ruff clean.
 - **[452]** (2026-11-25 05:12) --verbose must not echo events into the tty the TUI is painting
 
 Follow-up to [447]. `_apply_modes` ran before `_detach_console_logging`, so

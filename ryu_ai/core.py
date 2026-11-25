@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import logging
 import os
@@ -356,6 +357,36 @@ _CREDIT_ENDPOINTS: dict[str, dict[str, Any]] = {
 }
 
 
+class _TurnState:
+    """Per-turn binding: which session and project one turn is working on.
+
+    Deliberately *not* ``threading.local``. TUI turns are asyncio tasks, so two
+    concurrent turns share one thread and a thread-local would hand both the
+    same slot -- the exact collision this exists to prevent. ``contextvars`` is
+    copied per task and, unlike a thread-local, also propagates into
+    ``asyncio.to_thread``, so the offloaded tool execution still sees the
+    turn's own project.
+
+    ``owner`` is the ``Ryu`` instance the binding belongs to. One process can
+    hold several (tests, fleet work), and a binding made for one must never be
+    read by another.
+    """
+
+    __slots__ = ("owner", "session", "context", "ir_cache", "pause_resumes")
+
+    def __init__(self, owner: Any) -> None:
+        self.owner = owner
+        self.session: Any | None = None
+        self.context: Any | None = None
+        self.ir_cache: Any | None = None
+        self.pause_resumes: int = 0
+
+
+_TURN_STATE: contextvars.ContextVar[_TurnState | None] = contextvars.ContextVar(
+    "ryu_turn_state", default=None
+)
+
+
 class Ryu:
     def __init__(
         self,
@@ -375,10 +406,11 @@ class Ryu:
             mutator=config_mutator, allow_user_input=allow_user_input
         )
         self._boot_root = str(Path.cwd())
-        #: The global memory tier, created once and reused across project
-        #: switches.  Building a fresh MemoryStore per switch would discard its
-        #: in-memory entries and access counts, and would make every switch pay
-        #: for a re-read of ~/.ryu/memory.json.
+        #: Per-turn binding. ``.session`` is the session a turn works on and
+        #: ``.context`` the project bundle it works in. Held in a ContextVar
+        #: (see ``_TurnState``) rather than on the instance: two turns on
+        #: different projects used to collide on one shared slot, which is why
+        #: only one turn could ever run and everything else had to queue.
         self._global_memory: MemoryStore | None = None
         self._context = self._workspaces.open(self._boot_root, config_path=config_path)
         self._activate_context(self._context)
@@ -440,30 +472,72 @@ class Ryu:
     # -- per-project objects ----------------------------------------------
 
     def _activate_context(self, ctx: ProjectContext) -> None:
-        """Bind this instance to *ctx*: config, backend and every store.
+        """Bind this instance's *default* project to *ctx*.
 
-        Plain attribute assignment rather than properties.  ~160 call sites —
-        including tests — already read ``ryu.config`` / ``ryu.api`` directly, so
-        swapping the attributes *is* the switch and nothing downstream needs to
-        know a project can change.
-
-        Memory is the one exception: it becomes a two-tier hub, because a shared
-        global store and a project store have to be readable through one
-        interface.
+        This used to copy config/api/memory/conversations/tracer/metadata onto
+        the instance. That is what made concurrent turns impossible: one shared
+        slot meant a second turn's project silently became the first turn's
+        project, mid-flight. Those six are now properties that resolve through
+        the thread's bound turn (falling back to the project recorded here), so
+        activating a context is just recording which project is the default —
+        nothing is copied and two threads cannot see each other's choice.
         """
         self._context = ctx
-        self.config = ctx.config
-        self.api = ctx.api
-        self.conversations = ctx.conversations
-        self.tracer = ctx.tracer
-        self.metadata = ctx.metadata
-        # When a project root *is* the home directory, its .ryu and the global
-        # .ryu are the same file. Registering it twice would give two stores
-        # writing one path, so the hub gets a single tier in that case.
-        shares_global = Path(ctx.data_root).resolve() == global_root().resolve()
-        if not shares_global and self._global_memory is None:
-            self._global_memory = MemoryStore(global_root())
-        self.memory = MemoryHub(ctx.memory, None if shares_global else self._global_memory)
+
+    def _turn(self) -> _TurnState | None:
+        """This task's turn binding, when it belongs to this instance.
+
+        ``owner`` is checked because one process can hold several ``Ryu``
+        objects (tests, fleet workers) and a binding made for one must never be
+        read by another.
+        """
+        state = _TURN_STATE.get()
+        return state if state is not None and state.owner is self else None
+
+    def bind_turn(self, session: Any) -> None:
+        """Scope the current task to *session* and its project.
+
+        Called at the start of a turn, cleared in ``finally``. Everything
+        project-scoped resolves through this binding, so a turn on project A
+        keeps reading A's config/backend while a concurrent turn works on B.
+        """
+        state = _TurnState(self)
+        state.session = session
+        state.context = self._context_for_session(session) if session is not None else None
+        _TURN_STATE.set(state)
+
+    def unbind_turn(self) -> None:
+        """Release the current task's turn binding."""
+        _TURN_STATE.set(None)
+
+    # Per-turn ephemerals. These were instance attributes, which is fine while
+    # only one turn can run but is a data race the moment two do: each turn
+    # built its own system prompt and resent it after every tool call, so a
+    # concurrent turn would hand one project's prompt to the other's request.
+
+    @property
+    def _ir_cache(self) -> Any:
+        state = self._turn()
+        return state.ir_cache if state is not None else self.__dict__.get("_ir_cache_fallback")
+
+    @_ir_cache.setter
+    def _ir_cache(self, value: Any) -> None:
+        state = self._turn()
+        if state is not None:
+            state.ir_cache = value
+        else:
+            self.__dict__["_ir_cache_fallback"] = value
+
+    @property
+    def _pause_turn_resumes(self) -> int:
+        state = self._turn()
+        return state.pause_resumes if state is not None else 0
+
+    @_pause_turn_resumes.setter
+    def _pause_turn_resumes(self, value: int) -> None:
+        state = self._turn()
+        if state is not None:
+            state.pause_resumes = value
 
     def _persist_settings(self, **changes: Any) -> str:
         """Write changed settings into this project's ``.ryu/config.yml``.
@@ -587,7 +661,164 @@ class Ryu:
     #: another project mid-turn cannot misroute the reply, the tool calls or
     #: the context eviction into a different conversation. ``None`` outside a
     #: turn, where every accessor follows the live active session as before.
-    _pinned_session: Any | None = None
+    #:
+    #: THREAD-LOCAL, not an instance attribute. Two turns on different projects
+    #: run concurrently (each on its own worker thread), and a single shared
+    #: slot meant the second turn's pin silently re-pointed the first turn's
+    #: state — the reason concurrent turns were impossible and everything had
+    #: to be queued behind one exclusive worker.
+    @property
+    def _pinned_session(self) -> Any | None:
+        state = self._turn()
+        return state.session if state is not None else None
+
+    @_pinned_session.setter
+    def _pinned_session(self, value: Any) -> None:
+        state = self._turn()
+        if state is None:
+            state = _TurnState(self)
+            _TURN_STATE.set(state)
+        state.session = value
+        # Binding a session also scopes the *project* for this turn, so
+        # ``config``/``api``/``memory`` resolve to that project's bundle for the
+        # whole turn without the instance-wide rebinding that made concurrency
+        # unsafe.
+        state.context = self._context_for_session(value) if value is not None else None
+
+    def _scoped_context(self) -> ProjectContext | None:
+        """The project bundle this thread's work belongs to, if any.
+
+        Resolution order: the turn bound to this thread, then the instance's
+        active project. ``None`` only on partially constructed doubles (tests
+        built with ``object.__new__``), which then use their directly-assigned
+        attributes.
+        """
+        local = self._turn()
+        if local is not None:
+            ctx = local.context
+            if ctx is not None:
+                return ctx
+        return getattr(self, "_context", None)
+
+    def _context_for_session(self, sess: Any) -> ProjectContext | None:
+        """The project bundle for *sess*, or ``None`` to inherit the active one.
+
+        ``WorkspaceRegistry`` caches by root, so this is a dict hit for any
+        project already open — it never rebuilds a backend mid-turn.
+        """
+        root = getattr(sess, "project_root", None)
+        if not root:
+            return None
+        try:
+            return self._workspaces.open(root)
+        except Exception:
+            log.debug("could not resolve project bundle for %s", root, exc_info=True)
+            return None
+
+    # -- project-scoped attributes ----------------------------------------
+    #
+    # These read the *turn's* project when one is bound to this thread, and the
+    # instance's active project otherwise. Making them properties is what makes
+    # concurrent turns safe: two threads serving two projects never read or
+    # write the same config/backend/stores, so neither can re-point the other
+    # mid-flight. Before this, ``_activate_context`` rebound them instance-wide
+    # and a second turn silently corrupted the first -- which is why concurrent
+    # turns were impossible and work had to be queued behind one worker.
+
+    def _project_attr(self, name: str) -> Any:
+        ctx = self._scoped_context()
+        if ctx is not None:
+            return getattr(ctx, name, None)
+        return self.__dict__.get(f"_fallback_{name}")
+
+    def _set_project_attr(self, name: str, value: Any) -> None:
+        local = self._turn()
+        ctx = local.context if local is not None else None
+        if ctx is not None:
+            setattr(ctx, name, value)
+            return
+        active = getattr(self, "_context", None)
+        if active is not None:
+            setattr(active, name, value)
+            return
+        # Partially constructed double (tests build these with object.__new__):
+        # keep the value exactly where a plain attribute would have put it.
+        self.__dict__[f"_fallback_{name}"] = value
+
+    @property
+    def config(self) -> Any:
+        return self._project_attr("config")
+
+    @config.setter
+    def config(self, value: Any) -> None:
+        self._set_project_attr("config", value)
+
+    @property
+    def api(self) -> Any:
+        return self._project_attr("api")
+
+    @api.setter
+    def api(self, value: Any) -> None:
+        self._set_project_attr("api", value)
+
+    @property
+    def conversations(self) -> Any:
+        return self._project_attr("conversations")
+
+    @conversations.setter
+    def conversations(self, value: Any) -> None:
+        self._set_project_attr("conversations", value)
+
+    @property
+    def tracer(self) -> Any:
+        return self._project_attr("tracer")
+
+    @tracer.setter
+    def tracer(self, value: Any) -> None:
+        self._set_project_attr("tracer", value)
+
+    @property
+    def metadata(self) -> Any:
+        return self._project_attr("metadata")
+
+    @metadata.setter
+    def metadata(self, value: Any) -> None:
+        self._set_project_attr("metadata", value)
+
+    @property
+    def memory(self) -> Any:
+        """Two-tier memory for the scoped project (project tier over global).
+
+        Built on demand and cached on the project bundle, so a thread serving
+        one project never reads another's store -- and the global tier stays a
+        single shared instance, which is the whole point of it.
+        """
+        ctx = self._scoped_context()
+        if ctx is None:
+            return self.__dict__.get("_fallback_memory")
+        hub = getattr(ctx, "memory_hub", None)
+        if hub is not None:
+            return hub
+        shares_global = Path(ctx.data_root).resolve() == global_root().resolve()
+        if not shares_global and self._global_memory is None:
+            self._global_memory = MemoryStore(global_root())
+        hub = MemoryHub(ctx.memory, None if shares_global else self._global_memory)
+        try:
+            ctx.memory_hub = hub
+        except Exception:
+            log.debug("could not cache memory hub", exc_info=True)
+        return hub
+
+    @memory.setter
+    def memory(self, value: Any) -> None:
+        ctx = self._scoped_context()
+        if ctx is not None:
+            try:
+                ctx.memory_hub = value
+                return
+            except Exception:
+                pass
+        self.__dict__["_fallback_memory"] = value
 
     @property
     def _state_session(self) -> Any:
@@ -4628,7 +4859,34 @@ class Ryu:
         max_tool_calls: int | None = None,
         quiet: bool = False,
     ) -> TurnResult:
-        """Run one user turn to completion, returning a :class:`TurnResult`.
+        """Run one user turn to completion, binding it to the active session.
+
+        Headless callers (the REPL, ``-x``, auto-drive) never bind a turn
+        themselves, so this does it for the duration of the call. Without that,
+        every per-turn value -- the pinned session, the system-prompt snapshot,
+        the pause_turn resume count -- is invisible to the loop, and a server
+        that always pauses would spin forever instead of stopping.
+
+        A turn already bound by the caller (the TUI binds per task so two
+        projects can run at once) is respected and left bound afterwards.
+        """
+        already_bound = self._turn() is not None
+        if not already_bound:
+            self.bind_turn(self.sessions.active)
+        try:
+            return self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
+        finally:
+            if not already_bound:
+                self.unbind_turn()
+
+    def _run_turn(
+        self,
+        text: str,
+        max_turns: int | None = None,
+        max_tool_calls: int | None = None,
+        quiet: bool = False,
+    ) -> TurnResult:
+        """The turn loop itself. See :meth:`send_user_message` for the contract.
 
         ``max_turns`` bounds model round-trips and ``max_tool_calls`` bounds
         total tool executions; either stops the loop cleanly with

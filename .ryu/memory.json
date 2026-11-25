@@ -979,6 +979,26 @@
       "ts_created": "2026-11-25T04:09:31+00:00",
       "ts_accessed": "2026-11-25T04:09:31+00:00",
       "access_count": 0
+    },
+    "concurrent-turns-design": {
+      "key": "concurrent-turns-design",
+      "summary": "Concurrent project turns (core ContextVar + TUI per-turn state); replaces the queue. Read before touching _pinned_session/config/api properties.",
+      "data": "Concurrent turns are now REAL \u2014 turns on different projects run at the same time, on one process, one thread.\n\nWHY THIS EXISTS: the user explicitly rejected queueing. \"why does it queue, we want to have the turns running on separate threads/processes / async, orchestrator should be able to start projects and interact with other projects while turns are processing\". A queue is not the feature; it is useless exactly when the fleet pane matters (while work is in flight).\n\nTHE OLD BLOCKER (fixed, do not reintroduce):\n- `Ryu` had ONE `_pinned_session` slot (a class attribute).\n- `_activate_context()` rebound `config`, `api`, `memory`, `conversations`, `tracer`, `metadata` INSTANCE-WIDE.\nSo a second turn silently re-pointed the first one's project mid-flight. That is *why* turns were `@work(exclusive=True, group=\"turn\")` and why work had to be queued.\n\nTHE MECHANISM NOW:\n- `ryu_ai/core.py`: `_TurnState` + module-level `_TURN_STATE: ContextVar` (NOT threading.local \u2014 TUI turns are asyncio tasks sharing one thread, and thread-local would collide; ContextVar also propagates into `asyncio.to_thread`, which is how tool execution is offloaded). `_TurnState` carries `owner` (the Ryu instance) so two instances in one process cannot read each other's binding.\n- `Ryu.bind_turn(session)` / `unbind_turn()`. `_turn()` checks `owner is self`.\n- `config`, `api`, `conversations`, `tracer`, `metadata`, `memory` are PROPERTIES reading the turn's `ProjectContext`, falling back to `self._context`. `_project_attr`/`_set_project_attr` keep a `_fallback_*` path for tests that build `Ryu` with `object.__new__`.\n- `_ir_cache` and `_pause_turn_resumes` are also per-turn (they were a race: one turn's system prompt could be handed to the other's request).\n- `send_user_message()` binds a turn if none is bound (headless paths: REPL, `-x`, autodrive) and leaves a caller-bound one alone. Without this `_pause_turn_resumes` always read 0 and an always-pausing server would spin forever.\n- `tui.py`: `_TurnContext` + `_TURN_CONTEXT` ContextVar; `_StreamState` buffers keyed by session id in `self._streams`; `_process_message(text, session=None)` is `@work(exclusive=False, group=\"turn\")`. `_set_processing` is ref-counted via `_active_turns` (a bool made the first finisher clear \"busy\" while work continued).\n- `/start` and `_submit_to_orchestrator` now just run their turn immediately instead of queueing.\n\nGUARD: `tests/test_concurrent_turns.py` asserts the two backend calls actually OVERLAP in time (not just that both succeed) and that each conversation gets only its own prompt/reply. A green suite without those lets a self-edit restore serialisation silently.\n\nPITFALLS HIT: `_append_stream` must take the `_StreamState` as an argument, not resolve it inside the callback \u2014 `call_from_thread` lands in a different context, so the ContextVar lookup there is not the turn's. Compat shims were needed for `_stream_text`/`_stream_block`/`_stream_dirty`/`_stream_rendered`/`_pinned_turn_session` because existing tests poke them directly.\n",
+      "kind": "decision",
+      "tags": [
+        "concurrency",
+        "core",
+        "tui",
+        "orchestrator",
+        "contextvars",
+        "architecture"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T05:39:31+00:00",
+      "ts_accessed": "2026-11-25T05:39:31+00:00",
+      "access_count": 0
     }
   }
 }

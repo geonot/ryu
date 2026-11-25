@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import json as _json
 import logging
 import os
@@ -3642,6 +3643,47 @@ class StatusBar(Static):
         self.refresh_bar()
 
 
+class _TurnContext:
+    """One in-flight turn: the session it belongs to and its render state.
+
+    Held in a ContextVar rather than on the app. Turns are asyncio tasks, so
+    two concurrent turns share one thread; a single set of attributes on the
+    app meant the second turn overwrote the first's session pin, stream buffer
+    and "did we already render text" flag. That collision is why turns had to
+    be exclusive and why /start had to queue behind one worker.
+    """
+
+    __slots__ = ("session", "streamed_text", "pause_resumes")
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+        self.streamed_text = False
+        self.pause_resumes = 0
+
+    @property
+    def key(self) -> str:
+        return str(getattr(self.session, "id", "") or "")
+
+
+_TURN_CONTEXT: contextvars.ContextVar[_TurnContext | None] = contextvars.ContextVar(
+    "ryu_tui_turn", default=None
+)
+
+
+@dataclass
+class _StreamState:
+    """Progressive-render buffer for ONE turn's reply.
+
+    Keyed by session so two projects streaming at once never paint into each
+    other's block. The flush timer is app-level and walks every dirty state.
+    """
+
+    block: Any = None
+    text: str = ""
+    rendered: str = ""
+    dirty: bool = False
+
+
 class RyuTUI(App):
     TITLE = ""
     ENABLE_COMMAND_PALETTE = False
@@ -4659,21 +4701,17 @@ class RyuTUI(App):
         self._waiting_for_input = False
         self._input_event: asyncio.Event | None = None
         self._input_response: str = ""
+        #: Concurrent turns in flight. ``_processing`` stays the boolean every
+        #: existing guard reads; the count is what makes /start on a second
+        #: project genuinely parallel instead of waiting for the first.
+        self._active_turns = 0
         self._processing = False
-        #: Session this turn's records and state belong to. Pinned when a turn
-        #: starts so navigating to another project mid-turn cannot misroute the
-        #: reply, the tool output or the streamed text into the wrong
-        #: conversation. ``None`` outside a turn.
-        self._pinned_turn_session: Any | None = None
-        self._stream_block: MessageBlock | None = None
-        self._stream_text: str = ""
-        self._last_stream_had_text: bool = False
+        #: Per-turn stream buffers, keyed by session id.
+        self._streams: dict[str, _StreamState] = {}
         self._steering_queues: dict[str, collections.deque[str]] = {}
-        #: Kickoff prompts from ``/start`` issued while a turn was running.
-        #: The navigation part of /start happens immediately (a running turn is
-        #: pinned to its own session, so a swap cannot misroute it); only the
-        #: turn it would begin has to wait. Refusing outright made the user
-        #: re-issue the command after watching for a turn they could not see.
+        #: Kickoff prompts left over from an older build that queued /start.
+        #: Kept as an empty deque so a restored session or an external caller
+        #: referencing it cannot crash; nothing appends here any more.
         self._queued_starts: collections.deque[str] = collections.deque()
         #: Job ids whose completion notice has already been painted into the
         #: conversation by the idle tick, so it is shown once, not every tick.
@@ -5635,6 +5673,38 @@ SummaryCard {{
             sess.scrollback = []
         return sess.scrollback
 
+    @property
+    def _pinned_turn_session(self) -> Any:
+        """The session the current turn belongs to, or ``None`` outside a turn.
+
+        The turn binding used to be one attribute on the app; it is per-task
+        now so concurrent turns cannot collide. This keeps the old name working
+        as the *current* turn's session, for callers that read or set it
+        directly.
+        """
+        turn = _TURN_CONTEXT.get()
+        return turn.session if turn is not None else None
+
+    @_pinned_turn_session.setter
+    def _pinned_turn_session(self, value: Any) -> None:
+        turn = _TURN_CONTEXT.get()
+        if turn is None:
+            turn = _TurnContext(value)
+            _TURN_CONTEXT.set(turn)
+        else:
+            turn.session = value
+
+    def _current_turn_session(self) -> Any:
+        """The session the calling task's turn belongs to.
+
+        Used to decide whether an incoming message should steer the running
+        turn (same conversation) or start its own (different one).
+        """
+        turn = _TURN_CONTEXT.get()
+        if turn is not None and turn.session is not None:
+            return turn.session
+        return self.ryu.sessions.active
+
     def _record_session(self, session: Any | None = None) -> Any:
         """Session a new scrollback record belongs to.
 
@@ -5644,7 +5714,37 @@ SummaryCard {{
         """
         if session is not None:
             return session
-        return getattr(self, "_pinned_turn_session", None) or self.ryu.sessions.active
+        turn = _TURN_CONTEXT.get()
+        if turn is not None:
+            return turn.session
+        return self.ryu.sessions.active
+
+    def _turn_context(self) -> _TurnContext:
+        """The current turn's context, created on demand outside a turn.
+
+        One accessor for every per-turn read, so a call made outside a turn
+        (an idle repaint, a slash command) gets a context scoped to whatever is
+        active rather than a ``None`` every caller has to guard.
+        """
+        turn = _TURN_CONTEXT.get()
+        if turn is None:
+            turn = _TurnContext(self.ryu.sessions.active if self.ryu else None)
+            _TURN_CONTEXT.set(turn)
+        return turn
+
+    def _stream(self) -> _StreamState:
+        """This turn's render buffer, created on first use.
+
+        Keyed by the turn's session: with two projects streaming at once, one
+        shared buffer painted project B's tokens into project A's block.
+        """
+        turn = _TURN_CONTEXT.get()
+        key = turn.key if turn is not None else ""
+        state = self._streams.get(key)
+        if state is None:
+            state = _StreamState()
+            self._streams[key] = state
+        return state
 
     def _records_for(self, session: Any | None = None) -> list:
         """Scrollback record list for *session* (lazily created)."""
@@ -5678,7 +5778,7 @@ SummaryCard {{
         pane = self._paint_target(session)
         if pane is None:
             return
-        stream = getattr(self, "_stream_block", None)
+        stream = self._stream().block
         mounted = len(pane.children)
         if mounted <= self._MAX_MOUNTED_BLOCKS:
             return
@@ -5711,10 +5811,11 @@ SummaryCard {{
         pane = self._paint_target()
         if pane is not None:
             pane.mount(block)
-        self._stream_block = block
-        self._stream_text = ""
-        self._stream_dirty = False
-        self._stream_rendered = ""
+        state = self._stream()
+        state.block = block
+        state.text = ""
+        state.dirty = False
+        state.rendered = ""
         self._start_stream_timer()
         return block
 
@@ -5783,7 +5884,43 @@ SummaryCard {{
         except Exception:
             pass
 
-    def _append_stream(self, chunk: str) -> None:
+    # Compatibility view of the *current* turn's stream buffer. The buffers are
+    # per-turn now, but "the stream" is singular for any caller outside a turn
+    # (and for the tests), so these read and write the active one.
+
+    @property
+    def _stream_text(self) -> str:
+        return self._stream().text
+
+    @_stream_text.setter
+    def _stream_text(self, value: str) -> None:
+        self._stream().text = value
+
+    @property
+    def _stream_block(self) -> Any:
+        return self._stream().block
+
+    @_stream_block.setter
+    def _stream_block(self, value: Any) -> None:
+        self._stream().block = value
+
+    @property
+    def _stream_dirty(self) -> bool:
+        return self._stream().dirty
+
+    @_stream_dirty.setter
+    def _stream_dirty(self, value: bool) -> None:
+        self._stream().dirty = value
+
+    @property
+    def _stream_rendered(self) -> str:
+        return self._stream().rendered
+
+    @_stream_rendered.setter
+    def _stream_rendered(self, value: str) -> None:
+        self._stream().rendered = value
+
+    def _append_stream(self, chunk: str, state: _StreamState | None = None) -> None:
         """Buffer a token chunk for the active streaming block.
 
         Called from the API worker thread via ``call_from_thread``; safe to
@@ -5803,35 +5940,45 @@ SummaryCard {{
         # outright, silently truncating the start of a reply. Buffering is
         # harmless -- _flush_stream re-checks is_mounted before painting, and
         # _end_stream does the final paint once the widget is live.
-        if getattr(self, "_stream_block", None) is None:
+        state = state if state is not None else self._stream()
+        if state.block is None:
             return
-        self._stream_text += chunk
-        self._stream_dirty = True
+        state.text += chunk
+        state.dirty = True
 
     def _flush_stream(self) -> None:
-        """Paint buffered stream text, at most once per flush interval."""
-        if not getattr(self, "_stream_dirty", False):
+        """Paint every dirty stream, at most once per flush interval.
+
+        Walks all streams rather than one: the timer belongs to the app, but
+        the buffers belong to turns, and two projects can be streaming at once.
+        """
+        if not self._streams:
             return
-        block = getattr(self, "_stream_block", None)
-        if block is None:
-            self._stream_dirty = False
-            return
-        if not block.is_mounted:
-            # Mount has not completed yet. Stay DIRTY and try again next tick --
-            # clearing the flag here would strand everything buffered so far
-            # until the next token happened to arrive (and forever, if that was
-            # the last token).
-            return
-        text = getattr(self, "_stream_text", "")
-        if text == getattr(self, "_stream_rendered", ""):
-            self._stream_dirty = False
-            return
-        self._stream_rendered = text
-        self._stream_dirty = False
-        self._paint_stream(block, text)
+        biggest = 0
+        for state in list(self._streams.values()):
+            if not state.dirty:
+                continue
+            block = state.block
+            if block is None:
+                state.dirty = False
+                continue
+            if not block.is_mounted:
+                # Mount has not completed yet. Stay DIRTY and try again next tick --
+                # clearing the flag here would strand everything buffered so far
+                # until the next token happened to arrive (and forever, if that was
+                # the last token).
+                continue
+            if state.text == state.rendered:
+                state.dirty = False
+                continue
+            state.rendered = state.text
+            state.dirty = False
+            self._paint_stream(block, state.text)
+            biggest = max(biggest, len(state.text))
         # Back off before the NEXT repaint is due: this one just proved how
         # expensive the work is at the current size.
-        self._retune_stream_timer(len(text))
+        if biggest:
+            self._retune_stream_timer(biggest)
 
     @staticmethod
     def _paint_stream(block: MessageBlock, text: str) -> None:
@@ -5862,15 +6009,18 @@ SummaryCard {{
         mandatory: tokens that arrived inside the last flush interval are still
         buffered, so skipping it would silently truncate the reply on screen.
         """
-        self._stop_stream_timer()
-        block = getattr(self, "_stream_block", None)
-        text = getattr(self, "_stream_text", "")
-        if block is not None and block.is_mounted and text and text != getattr(self, "_stream_rendered", ""):
+        state = self._stream()
+        block, text = state.block, state.text
+        if block is not None and block.is_mounted and text and text != state.rendered:
             self._paint_stream(block, text)
-        self._stream_block = None
-        self._stream_text = ""
-        self._stream_rendered = ""
-        self._stream_dirty = False
+        state.block = None
+        state.text = ""
+        state.rendered = ""
+        state.dirty = False
+        # Only stand the timer down once NOTHING is streaming: a second
+        # project's turn is still repainting through this same timer.
+        if not any(s.dirty or s.block is not None for s in self._streams.values()):
+            self._stop_stream_timer()
         if block is None:
             return text
         if not text:
@@ -6070,7 +6220,14 @@ SummaryCard {{
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
     def _set_processing(self, active: bool) -> None:
-        self._processing = active
+        """Mark a turn as started/finished, ref-counted across concurrent turns.
+
+        A boolean was correct while exactly one turn could run. With two
+        projects in flight, the first turn to finish cleared the flag and the
+        UI advertised "idle" while work was still going.
+        """
+        self._active_turns = max(0, self._active_turns + (1 if active else -1))
+        self._processing = self._active_turns > 0
         self._update_status()
         input_widget = self.query_one("#user-input", ChatInput)
         if active:
@@ -6302,59 +6459,13 @@ SummaryCard {{
         if not kickoff:
             self.notify(detail.splitlines()[-1], timeout=3.0)
             return
-        if self._processing:
-            self._queued_starts.append(kickoff)
-            self.notify(
-                f"Queued for {target} — it starts when the current turn finishes.",
-                timeout=4.0,
-            )
-            return
-        self._add_message(kickoff, "user")
+        # Runs CONCURRENTLY with any turn already in flight. The turn binding is
+        # per-task, so this project's tools, context and stream land in its own
+        # conversation while the other turn keeps going. Queueing it was a
+        # workaround for the single-slot state this refactor removed.
+        self._add_message(kickoff, "user", session=self.ryu.sessions.active)
         self._update_status()
         self._process_message(kickoff)
-
-    def _drain_queued_starts(self) -> None:
-        """Begin the next queued ``/start`` kickoff, if any and if idle.
-
-        Called when a turn ends. A turn that itself came from the queue will
-        call this again on finishing, so a backlog drains in order.
-        """
-        if self._processing or not self._queued_starts:
-            return
-        kickoff = self._queued_starts.popleft()
-        self._add_message(kickoff, "user")
-        self._update_status()
-        self._process_message(kickoff)
-
-    def _drain_orchestrator_steering(self) -> None:
-        """Run the orchestrator turn for text queued while a project was busy.
-
-        :meth:`_submit_to_orchestrator` promises "this will be sent to the
-        orchestrator when it finishes" -- and nothing used to send it. The text
-        sat in the orchestrator session's steering queue, which only that
-        session's own turn ever drains, so addressing the orchestrator while a
-        project ran was silently lost. That is the whole point of the pane: the
-        fleet is watched *while* work is in flight.
-
-        Deferred rather than immediate because the turn worker group is
-        exclusive: a second concurrent turn would cancel the running project's.
-        """
-        if self._processing or self.ryu is None:
-            return
-        try:
-            orch = self.ryu.orchestrator_session()
-        except Exception:
-            return
-        if orch is None:
-            return
-        queued = self._take_steering(orch.id)
-        if not queued:
-            return
-        prompt = "\n".join(queued)
-        self._switch_session(orch.id)
-        self._add_message(prompt, "user", session=orch)
-        self._update_status()
-        self._process_message(prompt)
 
     def _next_task_prompt(self) -> str:
         """The first unblocked atomic task in the active project, as a prompt.
@@ -6642,15 +6753,19 @@ SummaryCard {{
 
     def _discard_stream(self) -> None:
         """Tear down a streaming block after an error, without recording it."""
-        self._stop_stream_timer()
-        block = getattr(self, "_stream_block", None)
+        state = self._stream()
+        block = state.block
         if block is not None and block.is_mounted:
             block.remove()
-        self._stream_block = None
-        self._stream_text = ""
-        self._stream_rendered = ""
-        self._stream_dirty = False
-        self._last_stream_had_text = False
+        state.block = None
+        state.text = ""
+        state.rendered = ""
+        state.dirty = False
+        turn = _TURN_CONTEXT.get()
+        if turn is not None:
+            turn.streamed_text = False
+        if not any(s.dirty or s.block is not None for s in self._streams.values()):
+            self._stop_stream_timer()
 
     async def _send_streaming(self, augmented_system: Any) -> dict[str, Any]:
         """Send one request, rendering assistant text as it arrives.
@@ -6661,7 +6776,6 @@ SummaryCard {{
         placeholder block avoids a pointless mount/unmount).
         """
         api = self.ryu.api
-        self._last_stream_had_text = False
         msgs = self.ryu.messages_with_status()
 
         if not getattr(api, "supports_streaming", lambda: False)():
@@ -6671,16 +6785,19 @@ SummaryCard {{
             return await asyncio.to_thread(api.send_message, msgs, augmented_system)
 
         self._begin_stream()
+        state = self._stream()
 
         def on_token(chunk: str) -> None:
-            self.app.call_from_thread(self._append_stream, chunk)
+            # The state object travels with the callback. Resolving it inside
+            # _append_stream would read the ContextVar on whatever thread/context
+            # call_from_thread lands in, which is not the turn's.
+            self.app.call_from_thread(self._append_stream, chunk, state)
 
         try:
             resp = await asyncio.to_thread(api.stream_message, msgs, augmented_system, None, on_token)
         except Exception as exc:
             self._discard_stream()
             # A stream that dies transiently can still be served by the
-            # free-model waterfall, just without progressive rendering. Only
             # take that path when the choke point would actually fail over --
             # otherwise re-raise so the error surfaces unchanged.
             send = getattr(self.ryu, "_send_message", None)
@@ -6689,23 +6806,38 @@ SummaryCard {{
             else:
                 raise
 
-        self._last_stream_had_text = bool(getattr(self, "_stream_text", ""))
+        self._turn_context().streamed_text = bool(state.text)
         self._end_stream()
         return resp
 
-    @work(exclusive=True, group="turn")
-    async def _process_message(self, text: str) -> None:
-        # Pin the conversation this turn belongs to BEFORE anything reads it.
-        # Everything downstream (messages, context eviction, project_root, the
-        # streamed block, tool output) resolves through the pin, so the user
-        # may switch projects mid-turn without the reply landing in — or the
-        # tools running in — a different project.
-        self._pinned_turn_session = self.ryu.sessions.active
-        # Mirror the pin into core, where the messages/context_mgr/project_root
-        # accessors live. Without this a mid-turn switch would make every one of
-        # them follow the *new* project: tool calls would run in the wrong tree
-        # and context eviction would prune the wrong conversation.
-        self.ryu._pinned_session = self._pinned_turn_session
+    #: Worker group for turn execution. Turns are NOT exclusive within this
+    #: group: two projects running at once is the point of the fleet pane, and
+    #: an exclusive group made the second turn cancel the first. State that used
+    #: to be a single slot on the app is now per-turn (see ``_TurnContext``).
+    _TURN_GROUP = "turn"
+
+    @work(exclusive=False, group="turn")
+    async def _process_message(self, text: str, session: Any | None = None) -> None:
+        """Run one turn.
+
+        ``session`` names the conversation the turn belongs to; it defaults to
+        whatever is active. It is passed explicitly when the turn targets a
+        project other than the one on screen (the orchestrator pane), so the
+        reply lands in the right conversation even though the UI is showing
+        another.
+
+        Everything this turn touches -- the pane it paints into, the project
+        its tools run in, its streamed block -- is resolved from a binding made
+        here and released in ``finally``. It used to be one set of attributes on
+        the app, which is why concurrent turns were impossible and /start had
+        to be queued behind a single exclusive worker.
+        """
+        turn = _TurnContext(session or self.ryu.sessions.active)
+        _TURN_CONTEXT.set(turn)
+        # Mirror the pin into core, where messages/context_mgr/project_root
+        # live. Core keeps its own ContextVar (it is used headless too), so
+        # this is the one hand-off between the two.
+        self.ryu.bind_turn(turn.session)
         self._set_processing(True)
         try:
             opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
@@ -6733,10 +6865,9 @@ SummaryCard {{
             except Exception as e:
                 self._discard_stream()
                 self._add_message(f"API error: {str(e)}", "assistant")
-                self._set_processing(False)
                 return
 
-            await self._handle_response(resp, streamed=self._last_stream_had_text)
+            await self._handle_response(resp, streamed=self._turn_context().streamed_text)
         except Exception as e:
             self._add_message(f"Internal error: {str(e)}", "assistant")
         finally:
@@ -6744,12 +6875,10 @@ SummaryCard {{
             # UI starts following the live active session again. If the user
             # navigated away, the finished turn is already recorded in the
             # pinned session's scrollback and replays when they return.
-            self._pinned_turn_session = None
-            self.ryu._pinned_session = None
+            self.ryu.unbind_turn()
+            _TURN_CONTEXT.set(None)
             self._set_processing(False)
             self._note_turn_finished()
-            self._drain_queued_starts()
-            self._drain_orchestrator_steering()
 
     def _note_turn_finished(self) -> None:
         """Record that a project's turn ended, so the loop is visible.
@@ -6804,27 +6933,20 @@ SummaryCard {{
             )
             return
 
-        if self._processing and self._pinned_turn_session is orch:
+        if self._processing and self._current_turn_session() is orch:
             self._steer(text)
             return
-        if self._processing:
-            # A different project's turn is running: this prompt is for the
-            # orchestrator, so it waits rather than being folded into the
-            # unrelated turn as steering.
-            self.notify(
-                "A turn is running — this will be sent to the orchestrator when it finishes.",
-                timeout=4.0,
-            )
-            self._steering_for(orch.id).append(text)
-            self._add_message(f"[steering] {text}", "user", session=orch)
-            return
 
-        # Move the terminal to the orchestrator and run the turn there: the
-        # answer belongs in the orchestrator's conversation, so that is where
-        # the user has to be to read it.
+        # A different project's turn is running and this prompt is for the
+        # orchestrator. It runs NOW, concurrently: the turn binding is
+        # per-task, so the orchestrator's tools, context and streaming land in
+        # its own conversation while the other project keeps working. Queueing
+        # it behind that turn was the single-slot workaround this refactor
+        # removed -- and it made the fleet pane useless exactly when it matters,
+        # while work is in flight.
         self._switch_session(orch.id)
         self._add_message(text, "user", session=orch)
-        self._process_message(text)
+        self._process_message(text, session=orch)
 
     # ── projects: sibling instances, one per project ──────────────────
 
@@ -7302,8 +7424,9 @@ SummaryCard {{
                 return
 
             if stop_reason == "pause_turn":
-                resumes = getattr(self, "_pause_turn_resumes", 0) + 1
-                self._pause_turn_resumes = resumes
+                turn_ctx = self._turn_context()
+                resumes = turn_ctx.pause_resumes + 1
+                turn_ctx.pause_resumes = resumes
                 if resumes > _MAX_PAUSE_TURN_RESUMES:
                     self._add_message(f"[model paused {resumes}x without finishing; stopping]", "assistant")
                     self._update_status()
@@ -7315,13 +7438,13 @@ SummaryCard {{
                 try:
                     resp = await self._send_streaming(self.ryu._build_system_blocks())
                     self.ryu._record_cost(resp)
-                    suppress_text = self._last_stream_had_text
+                    suppress_text = self._turn_context().streamed_text
                 except Exception as e:
                     self._discard_stream()
                     self._add_message(f"API error: {str(e)}", "assistant")
                     return
                 continue
-            self._pause_turn_resumes = 0
+            self._turn_context().pause_resumes = 0
 
             if not tool_uses:
                 break
@@ -7509,7 +7632,7 @@ SummaryCard {{
                 resp = await self._send_streaming(augmented_system)
                 self.ryu._trace_api(resp, time.monotonic() - _t0)
                 self.ryu._record_cost(resp)
-                suppress_text = self._last_stream_had_text
+                suppress_text = self._turn_context().streamed_text
             except Exception as e:
                 self._discard_stream()
                 self._add_message(f"API error: {str(e)}", "assistant")
