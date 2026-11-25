@@ -1,11 +1,16 @@
 title: Verbose logging switch + durable event log for debugging a bad run
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-11-24T21:03:49'
-updated_at: '2026-11-24T21:03:49'
-result: ''
+updated_at: '2026-11-24T21:11:39'
+result: 'Added --verbose/-v: raises the process to DEBUG and echoes the tracer''s
+  events live as [event] lines, wrapped once around tracer.emit so event kinds added
+  later are covered automatically. Both the console handler and the existing .ryu/logs/ryu.log
+  file handler redact via ryu_ai/redact.py. Durable sinks already existed (SessionTracer
+  JSONL under .ryu/trace/, log file under .ryu/logs/) — this is the switch. Verified
+  redaction with a real openrouter key shape. Committed [447].'
 description: 'User: "we need more debug, at least let us start with verbose logging
   option, keep log of events maybe."
 
