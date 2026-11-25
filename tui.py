@@ -1870,6 +1870,12 @@ class TaskPanel(Vertical):
         self._signature = sig
         self._rendered_width = avail
         self._tasks = {t["id"]: t for t in tasks}
+        # The open task belongs to the project this panel was showing. After a
+        # switch its id may mean something else here — or nothing — so a view
+        # still displaying it would describe another project's work. Ids are
+        # per project, so identity has to be re-established, not assumed.
+        if self._open_task_id is not None and self._open_task_id not in self._tasks:
+            self.close_detail()
         try:
             done = sum(1 for t in tasks if t.get("status") == "complete")
             self.query_one(PaneHeader).set_badge(f"{done}/{len(tasks)}" if tasks else "")
@@ -6705,9 +6711,14 @@ SummaryCard {{
                 self.notify(f"{owner.name}: {head}", timeout=5.0)
                 continue
             if tag:
-                # Its project was closed while the job ran. Filing it into the
-                # visible conversation is how a result ends up attributed to
-                # work that has nothing to do with it — a toast is enough.
+                # Its project was closed while the job ran, so nobody will ever
+                # run a turn that could claim the notice. Take it out of the
+                # queue instead of leaving it to accumulate, and report it as a
+                # toast — this conversation is not its owner.
+                try:
+                    executor.drain_job_completions(item.get("owner"), tag)
+                except Exception:
+                    pass
                 head = item["text"].splitlines()[0] if item["text"] else "job finished"
                 self.notify(f"closed session {tag}: {head}", timeout=5.0)
                 continue

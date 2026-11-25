@@ -1183,7 +1183,7 @@ class Ryu:
         folder ryu was launched from meant its tasks, agents and ``.ryu`` were
         mixed into that project's.
         """
-        return (Path(os.path.expanduser("~")) / ".ryu" / "orchestration").resolve()
+        return (Path.home() / ".ryu" / "orchestration").resolve()
 
     def enter_orchestration_space(self) -> tuple[bool, str, Any | None]:
         """Create-if-needed and switch to the orchestration space.
