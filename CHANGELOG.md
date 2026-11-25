@@ -1,4 +1,40 @@
 # Changelog
+- **[445]** (2026-11-25 04:58) task 11-2: eval guard now catches broken eviction, streaming, and failover — 7 -> 11 scenarios, each proven to fail when its subsystem is broken
+
+The deterministic eval harness only drove `Ryu.send_user_message`, so three
+subsystems had no end-to-end guard at all: context eviction, the TUI's
+streaming turn (a separate copy of the tool loop), and free-model failover
+between tool calls. A self-edit could corrupt any of them and ship green.
+
+Added four scenarios (11 total) plus the fixtures to make them hermetic:
+
+- `test_eval_eviction_fires_at_the_advertised_point` pins the 78% trigger from
+  BOTH sides: below it nothing is rewritten, above it usage drops back under
+  the trigger in one shot. Asserting only the above-threshold half would pass
+  an evictor that fires early and wastes cache on every turn.
+- `test_eval_eviction_leaves_coherent_state` asserts the loop survives the
+  rewrite and that the history actually SENT is a legal request: no orphan
+  tool_result, no tool_result for an evicted tool_use, and roles still
+  alternating (excluding the ephemeral status tail, which appends a user turn
+  by design). Dropping an eviction placeholder's assistant acknowledgement
+  produces "user, user" — a hard 400 that the pairing checks cannot see.
+- `test_eval_streamed_turn_matches_blocking_turn` drives the real TUI through
+  `run_test` and compares it to the blocking path on two axes: message history
+  AND what is rendered in the pane. History alone is not enough — the classic
+  streaming bug is text rendered twice, which leaves history identical.
+- `test_eval_free_failover_between_tool_calls` has the waterfall return a tool
+  call then prose, so the fallback must drive the loop itself: the tool it
+  asks for has to execute and its result reach the next request.
+
+Verified by mutation, not by inspection: 10 deliberate breakages, one per
+guarded behaviour, all abort the gate (eviction no-op, trigger never fires,
+trigger fires early, ack turn dropped, pair cut in half, text rendered twice,
+tool_use dropped, failover never triggers, schemas dropped, tool_calls
+dropped). Two earlier survivors in my own first draft were real gaps — the
+streaming scenario only compared history, and the failover one had no tool
+schemas to drop — both fixed rather than explained away.
+
+Suite still runs in ~2.5s; full tests/ passed.
 - **[443]** (2026-11-24 19:05) Prompts: delete the word budgets, give tool knowledge one source, and stop scaffolding a persona that can never improve
 
 Removed the per-template word budgets from `tests/test_prompt_concision.py`.

@@ -16,6 +16,7 @@ import pytest
 from ryu_ai.agents import AgentOrchestrator
 from ryu_ai.context import ContextManager
 from ryu_ai.core import Ryu
+from ryu_ai.freebie.models import RankedFreeModel
 from ryu_ai.memory import MemoryStore
 from ryu_ai.sessions import SessionManager
 from ryu_ai.tools import ToolExecutor
@@ -64,6 +65,91 @@ def eval_ryu(base_config, monkeypatch, chdir_tmp):
     return factory
 
 
+@pytest.fixture
+def eval_tui(eval_ryu, monkeypatch, chdir_tmp):
+    """Factory fixture: eval_tui(responses, backend_cls) -> (RyuTUI, Ryu).
+
+    The streaming path lives in ``tui.py`` (its own copy of the tool loop), so
+    a streamed-vs-blocking comparison has to drive the real TUI to have any
+    guard value.  Hermetic: HOME and the settings file are redirected into the
+    tmp cwd, and the Ryu instance is the same eval harness one.
+    """
+    import tui
+
+    monkeypatch.setenv("HOME", str(chdir_tmp))
+    monkeypatch.setattr(tui, "_SETTINGS_PATH", chdir_tmp / "tui_settings.json")
+
+    def factory(responses: list[dict[str, Any]], backend_cls: type[FakeBackend]) -> tuple[Any, Ryu]:
+        ryu = eval_ryu(responses)
+        api = backend_cls(responses)
+        ryu.api = api
+        ryu.context_mgr.backend = api
+        monkeypatch.setattr(tui, "Ryu", lambda *a, **k: ryu)
+        return tui.RyuTUI(), ryu
+
+    return factory
+
+
+class StoreStub:
+    """A non-empty ranked store: enough for ``_free_failover_available``."""
+
+    def __init__(self) -> None:
+        self.failures: set[str] = set()
+
+    def is_empty(self) -> bool:
+        return False
+
+    def get_ranked(self, tools_required: bool = False):
+        return [RankedFreeModel(id="free/eval-model", composite_score=8.0)]
+
+    def get_all_ranked(self):
+        return [RankedFreeModel(id="free/eval-model", composite_score=8.0)]
+
+    @property
+    def session_failures(self) -> frozenset[str]:
+        return frozenset(self.failures)
+
+    def is_stale(self) -> bool:
+        return False
+
+    def mark_session_failure(self, model_id: str) -> None:
+        self.failures.add(model_id)
+
+    def clear_session_failures(self) -> None:
+        self.failures.clear()
+
+
+class WaterfallStub:
+    """Stands in for ``FreebieClient`` at the freebie module boundary.
+
+    Records every request the waterfall was asked to serve, so a scenario can
+    assert the tool messages actually reached it rather than being dropped
+    somewhere between the 429 and the fallback.  ``responses`` is consumed in
+    order so a single turn can fail over more than once.
+    """
+
+    last: WaterfallStub | None = None
+    responses: list[dict[str, Any]] = []
+
+    #: Every request served across every instance. Each failover round builds a
+    #: fresh client, so per-instance ``calls`` only ever holds one round.
+    all_calls: list[dict[str, Any]] = []
+
+    def __init__(self, api_key: str, *, store=None, tools_required: bool = False, **kw) -> None:
+        self.api_key = api_key
+        self.store = store
+        self.tools_required = tools_required
+        self.calls: list[dict[str, Any]] = []
+        WaterfallStub.last = self
+
+    def complete(self, messages, system=None, *, max_tokens=2048, temperature=0.7, tools=None, stream=False):
+        record = {"messages": messages, "system": system, "tools": tools}
+        self.calls.append(record)
+        WaterfallStub.all_calls.append(record)
+        queue = WaterfallStub.responses
+        return dict(queue.pop(0)) if queue else {"content": "recovered via free model"}
+
+
 def tool_use(_tool: str, _tid: str, **inp) -> dict[str, Any]:
     return {"type": "tool_use", "id": _tid, "name": _tool, "input": inp}
 
@@ -94,6 +180,35 @@ def tool_results_of(ryu: Ryu) -> dict[str, str]:
     return out
 
 
+def history_signature(ryu: Ryu) -> list[tuple[str, tuple[Any, ...]]]:
+    """Role + block shape of the whole conversation, with text bodies intact.
+
+    Used to prove a streamed turn lands on the same state as a blocking one:
+    comparing only tool ids would miss duplicated or dropped assistant text,
+    which is the specific failure streaming introduces.
+    """
+    out: list[tuple[str, tuple[Any, ...]]] = []
+    for msg in ryu.messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            out.append((msg.get("role", ""), ((content,),)))
+            continue
+        blocks: list[Any] = []
+        for block in content:
+            if not isinstance(block, dict):
+                blocks.append(block)
+            elif block.get("type") == "text":
+                blocks.append(("text", block.get("text", "")))
+            elif block.get("type") == "tool_use":
+                blocks.append(("tool_use", block.get("id"), block.get("name")))
+            elif block.get("type") == "tool_result":
+                blocks.append(("tool_result", block.get("tool_use_id")))
+            else:
+                blocks.append((block.get("type"),))
+        out.append((msg.get("role", ""), tuple(blocks)))
+    return out
+
+
 def assert_protocol_valid(ryu: Ryu) -> None:
     """Every tool_use id must have a matching tool_result (API invariant)."""
     use_ids = set()
@@ -111,3 +226,5 @@ def assert_protocol_valid(ryu: Ryu) -> None:
                 result_ids.add(block.get("tool_use_id"))
     orphans = use_ids - result_ids
     assert not orphans, f"orphaned tool_use ids without tool_result: {orphans}"
+    stray = result_ids - use_ids
+    assert not stray, f"tool_result ids with no preceding tool_use: {stray}"
