@@ -2036,10 +2036,21 @@ class ToolExecutor:
 
     #: A result at or below this size is left inline even for a non-persist
     #: tool: the stub would be larger than the text it replaces, and reviving
-    #: it costs a round trip. Measured over 3,766 live calls, 24% exceed 2KB and
-    #: those carry 78% of all result bytes — so gating here loses almost nothing
-    #: and avoids turning small tool results into a fetch loop.
-    _STUB_MIN_BYTES = 2_000
+    #: it costs a round trip.
+    #:
+    #: Raised from 2_000 because 2_000 was measured on the wrong population. The
+    #: old justification ("24% exceed 2KB and carry 78% of all result bytes")
+    #: counted every call, but a result only becomes a fetch candidate if it is
+    #: *just* over the line. Measured over the 500 results actually resident in
+    #: .ryu/out/tool_results: median 3.0KB, 379 of 500 (76%) under 4KB.
+    #:
+    #: The trade is round trips against resident bytes, and they do not price
+    #: alike. Stubbing those 379 cost one fetch_result round trip each — and a
+    #: round trip re-sends the entire conversation, not just the 3KB it was
+    #: fetching. Keeping them inline leaves 58% of the stored bytes resident,
+    #: which is the cheaper side by a wide margin. At 4_000 the stub count drops
+    #: 76%; the 24% that remain are the ones actually worth paging.
+    _STUB_MIN_BYTES = 4_000
 
     #: Prefix on every stub, so a stubbed body can never be mistaken for a real
     #: tool result (notably by the read-residency scan).

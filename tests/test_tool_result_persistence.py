@@ -176,6 +176,44 @@ def test_small_results_are_left_alone(tmp_path):
     assert te._stub_queue == {}
 
 
+def test_results_just_over_the_old_gate_stay_inline(tmp_path):
+    """The churn case: ~3KB bash output must not become stub -> fetch -> stub.
+
+    Measured over the 500 results actually resident in the store: median 3.0KB
+    and 76% under 4KB. Stubbing those cost one fetch round trip each — and a
+    round trip re-sends the whole conversation to reclaim ~2KB, which is why the
+    gate moved to 4KB.
+    """
+    te = _executor(tmp_path)
+    body = "x" * 3_000  # over the previous 2_000 gate, under the new one
+    assert te.prepare_result("bash", {}, "t1", body) == body
+    assert te._stub_queue == {}, "a 3KB result must not be queued for stubbing"
+    assert _results(tmp_path) == [], "and must not be written to the store at all"
+
+
+def test_the_gate_is_above_the_measured_median(tmp_path):
+    """Anchor the constant to the measurement it was derived from.
+
+    Stubbing a result costs a round trip; keeping it costs its bytes. The gate
+    should sit above the population's median so the majority of results — the
+    cheap ones — never enter the stub/fetch loop.
+    """
+    te = _executor(tmp_path)
+    assert te._STUB_MIN_BYTES >= 4_000, "the gate must clear the 3.0KB measured median"
+    median = "m" * 3_027
+    assert te.prepare_result("bash", {}, "t1", median) == median
+
+
+def test_a_result_over_the_gate_is_still_stubbed(tmp_path):
+    """The fix must not disable stubbing — big output still leaves history."""
+    te = _executor(tmp_path)
+    body = "x" * (te._STUB_MIN_BYTES + 500)
+    inline = te.prepare_result("bash", {}, "t1", body)
+    assert inline == body, "the model still sees the full text once"
+    assert "t1" in te._stub_queue
+    assert _results(tmp_path), "and the text is recoverable from the store"
+
+
 def test_oversized_result_is_capped_inline_but_stored_whole(tmp_path):
     """Past the transport limit the model gets a prefix AND a way to page."""
     te = _executor(tmp_path)
