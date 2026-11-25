@@ -1,11 +1,14 @@
 title: Scope tasks pane to the current project
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-11-25T14:11:42'
-updated_at: '2026-11-25T14:11:42'
-result: ''
+updated_at: '2026-11-25T14:35:57'
+result: TaskPanel._task_root() now follows the VISIBLE session (app._project_root()),
+  not the pinned turn, and the root is part of the refresh signature so identical
+  task sets in two projects still re-render. ToolExecutor.task_mgr is turn-derived
+  so a concurrent turn can't write into the wrong project's store.
 description: Tasks pane shows tasks mixed across projects. It should only show tasks
   belonging to the currently open/visible project. Look at refresh_tasks and the task
   store data root used.
