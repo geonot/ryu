@@ -391,3 +391,48 @@ def test_directory_of_a_workflow_step_is_not_the_process_cwd(tmp_path, monkeypat
         _wf({"name": "pwd", "command": _py("import os;print(os.getcwd())")}), cwd=other
     )
     assert str(other) in workflow.run_plan(plan).results["pwd"].detail
+
+
+# ── the orchestration overview ──────────────────────────────────────────
+class _Event:
+    """Stand-in for fleet.LoopEvent (same attribute shape)."""
+
+    def __init__(self, kind, target="", detail="", clock="12:00:00"):
+        self.kind, self.target, self.detail, self.clock = kind, target, detail, clock
+
+
+def test_overview_has_a_loop_section_even_when_empty(tmp_path):
+    """An empty loop must say so rather than omit the section.
+
+    The section is the point of the window: a reader looking for "did the
+    orchestrator pick the work back up?" has to find the answer, including when
+    the answer is "nothing has run yet".
+    """
+    text = workflow.render_overview(tmp_path / ".ryu")
+    assert "loop" in text
+    assert "no turns yet" in text
+
+
+def test_overview_renders_turn_finished_and_new_instructions(tmp_path):
+    events = [
+        _Event("turn_finished", "/p/api", "42 msgs"),
+        _Event("instructions_sent", "/p/api", "add /health"),
+    ]
+    text = workflow.render_overview(tmp_path / ".ryu", loop_events=events)
+    assert "turn finished" in text
+    assert "new instructions" in text
+    assert "api" in text
+    assert "add /health" in text
+
+
+def test_overview_unknown_event_kind_still_renders(tmp_path):
+    """A kind the renderer does not know must not vanish or crash."""
+    text = workflow.render_overview(tmp_path / ".ryu", loop_events=[_Event("something_new", "/p/x", "")])
+    assert "something_new" in text
+
+
+def test_overview_keeps_the_ledger_section(tmp_path):
+    """Adding the loop must not drop the dispatch record."""
+    text = workflow.render_overview(tmp_path / ".ryu", ledger_summary="  2 dispatched, 1 open")
+    assert "ledger" in text
+    assert "2 dispatched" in text

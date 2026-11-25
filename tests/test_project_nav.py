@@ -355,3 +355,31 @@ def test_usage_text_mentions_the_workspace(ryu, tmp_path):
     assert str(tmp_path / "workspace") in ryu._cmd_goto("")
     assert str(tmp_path / "workspace") in ryu._cmd_open("")
     assert str(tmp_path / "workspace") in ryu._cmd_start("")
+
+
+# ── where a check-in lands ──────────────────────────────────────────────
+
+
+def test_orchestrator_session_absent_when_no_meta_project_is_open(ryu):
+    assert ryu.orchestrator_session() is None
+
+
+def test_orchestrator_session_is_found_by_its_marker(ryu, tmp_path):
+    from ryu_ai import fleet
+
+    meta = tmp_path / "fleet"
+    meta.mkdir()
+    ok, detail = fleet.scaffold(meta)
+    assert ok, detail
+    ryu.open_project(str(meta))
+    sess = ryu.orchestrator_session()
+    assert sess is not None
+    assert Path(sess.project_root) == meta.resolve()
+    assert sess is not ryu.sessions.active, "opening must not switch"
+
+
+def test_orchestrator_session_ignores_ordinary_projects(ryu, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    ryu.open_project(str(plain))
+    assert ryu.orchestrator_session() is None

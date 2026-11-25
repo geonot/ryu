@@ -266,3 +266,51 @@ def home_for_ryu(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
     return home
+
+
+# ── ledger: the loop ─────────────────────────────────────────────────────
+def test_loop_events_are_recorded_in_order(ledger):
+    """A finished turn and the instructions that follow it are both events.
+
+    The orchestration window shows this sequence, so the two halves have to be
+    distinguishable records — neither is a dispatch, and idleness cannot tell
+    "finished the work" from "finished a turn".
+    """
+    ledger.note("turn_finished", "/p/api", "42 msgs")
+    ledger.note("instructions_sent", "/p/api", "add /health")
+    events = ledger.events()
+    assert [e.kind for e in events] == ["turn_finished", "instructions_sent"]
+    assert all(e.target == "/p/api" for e in events)
+    assert events[1].detail == "add /health"
+
+
+def test_loop_events_survive_a_new_instance(tmp_path):
+    FleetLedger(tmp_path / ".ryu").note("turn_finished", "/p/api", "")
+    assert [e.kind for e in FleetLedger(tmp_path / ".ryu").events()] == ["turn_finished"]
+
+
+def test_events_are_bounded_and_newest_last(ledger):
+    for i in range(fleet._MAX_EVENTS + 25):
+        ledger.note("turn_finished", "/p/api", str(i))
+    events = ledger.events(limit=fleet._MAX_EVENTS + 100)
+    assert len(events) <= fleet._MAX_EVENTS
+    assert events[-1].detail == str(fleet._MAX_EVENTS + 24), "newest must be last"
+
+
+def test_events_do_not_disturb_the_dispatch_ledger(ledger):
+    ledger.record(target="/p/api", prompt="do it", ok=True)
+    ledger.note("turn_finished", "/p/api", "")
+    assert len(ledger.history()) == 1
+    assert ledger._read()["ledger"], "events must not clobber the dispatch history"
+
+
+def test_a_legacy_ledger_file_without_events_still_reads(tmp_path):
+    import json
+
+    path = tmp_path / ".ryu" / "fleet.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"ledger": [], "queue": []}))
+    ledger = FleetLedger(tmp_path / ".ryu")
+    assert ledger.events() == []
+    ledger.note("turn_finished", "/p", "")
+    assert len(ledger.events()) == 1

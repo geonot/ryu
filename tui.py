@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json as _json
+import logging
 import os
 import sys
 import time
@@ -2245,13 +2246,19 @@ class OrchestrationView(_CopyableMixin):
         name: str = "",
         report: Any = None,
         ledger_summary: str = "",
+        loop_events: list | None = None,
     ) -> None:
         """Render the overview. Preserves scroll unless the focus changed."""
         from ryu_ai.workflow import render_overview
 
         self.workflow_name = name or None
         text = render_overview(
-            data_root, cwd=cwd, name=name, report=report, ledger_summary=ledger_summary
+            data_root,
+            cwd=cwd,
+            name=name,
+            report=report,
+            ledger_summary=ledger_summary,
+            loop_events=loop_events,
         )
         if text == self.text:
             return
@@ -4661,7 +4668,7 @@ class RyuTUI(App):
         self._stream_block: MessageBlock | None = None
         self._stream_text: str = ""
         self._last_stream_had_text: bool = False
-        self._steering_queue: collections.deque[str] = collections.deque()
+        self._steering_queues: dict[str, collections.deque[str]] = {}
         #: Job ids whose completion notice has already been painted into the
         #: conversation by the idle tick, so it is shown once, not every tick.
         self._shown_job_notices: set[str] = set()
@@ -6064,6 +6071,15 @@ SummaryCard {{
             self._steer(text)
             return
 
+        # Typing while the orchestration window is in front is a message to the
+        # orchestrator, not to whichever project happens to be active. The
+        # window says so at the bottom of its own render, and the alternative is
+        # what actually happened: a prompt meant for the orchestrator landed in
+        # an unrelated project's conversation.
+        if self._viewing_orchestration() and not text.startswith("/"):
+            self._submit_to_orchestrator(text)
+            return
+
         if text.startswith("/"):
             from ryu_ai import commands as _cmdreg
 
@@ -6253,6 +6269,12 @@ SummaryCard {{
         Deliberately silent when nothing changed. A check-in that repeats "still
         idle" every few seconds trains people to ignore it, which is worse than
         having none.
+
+        Each note is filed against the session that owns the project it talks
+        about. ``poll_watch`` returns ``(root, message)`` pairs precisely so the
+        caller can do this; dropping the root and painting into the active
+        conversation put a note about project B into project A's transcript,
+        where it reads as a statement about the wrong project.
         """
         if self.ryu is None:
             return
@@ -6260,10 +6282,38 @@ SummaryCard {{
             notes = self.ryu.poll_watch()
         except Exception:
             return
-        for _root, text in notes:
-            self._add_message(f"[check-in] {text}", "assistant")
+        for root, text in notes:
+            self._note_to_project(root, text)
         if notes:
             self._update_status()
+
+    def _note_to_project(self, root: str, text: str) -> None:
+        """Deliver a project check-in to the party that can act on it.
+
+        A check-in says a project stalled, ticked over, or finished. Its audience
+        is the **orchestrator**, which decides what to do about it — not the
+        project itself, whose transcript is the wrong place for "your work has
+        stalled", and emphatically not whichever conversation happened to be
+        on screen. Painting into the active session is what surfaced one note in
+        two unrelated projects at once.
+
+        So: record it durably as a loop event (the orchestration window always
+        shows it), and additionally speak it into the orchestrator's transcript
+        when one is open. With no orchestrator session there is nobody to tell,
+        and saying nothing is correct.
+        """
+        try:
+            self.ryu.tool_executor.fleet.note("check_in", root, text)
+        except Exception:
+            pass
+        try:
+            sess = self.ryu.orchestrator_session()
+        except Exception:
+            sess = None
+        if sess is None:
+            return
+        show = Path(root).name or root
+        self._add_message(f"[check-in] {show}: {text}", "assistant", session=sess)
 
     def _drain_job_notice(self) -> str:
         """Take the background-job completions queued for the leader, or ''.
@@ -6351,16 +6401,22 @@ SummaryCard {{
         except Exception:
             return
         data_root = self.ryu.config.data_root if self.ryu else Path.cwd() / ".ryu"
-        try:
-            summary = self.ryu.tool_executor.fleet.summary() if self.ryu else ""
-        except Exception:
-            summary = ""
+        summary = ""
+        events: list = []
+        if self.ryu is not None:
+            try:
+                ledger = self.ryu.tool_executor.fleet
+                summary = ledger.summary()
+                events = ledger.events()
+            except Exception:
+                summary, events = "", []
         view.show(
             data_root=data_root,
             cwd=self.ryu.project_root if self.ryu else None,
             name=name,
             report=report,
             ledger_summary=summary,
+            loop_events=events,
         )
         self._show_view("orchestration-view")
 
@@ -6577,6 +6633,82 @@ SummaryCard {{
             self._pinned_turn_session = None
             self.ryu._pinned_session = None
             self._set_processing(False)
+            self._note_turn_finished()
+
+    def _note_turn_finished(self) -> None:
+        """Record that a project's turn ended, so the loop is visible.
+
+        This is the transition the orchestration window exists to show: the
+        peer's turn is over and the next decision is the orchestrator's. It is
+        filed as an *event*, never inferred from idleness — a peer goes idle
+        after every turn, including one that only asked a question.
+        """
+        if self.ryu is None:
+            return
+        try:
+            ledger = self.ryu.tool_executor.fleet
+            ledger.note(
+                "turn_finished",
+                str(self.ryu.project_root),
+                f"{len(self.ryu.messages)} msgs — awaiting direction",
+            )
+        except Exception:
+            return
+        if self._viewing_orchestration():
+            self._show_orchestration()
+
+    def _viewing_orchestration(self) -> bool:
+        try:
+            return self.query_one("#center", ContentSwitcher).current == "orchestration-view"
+        except Exception:
+            return False
+
+    def _submit_to_orchestrator(self, text: str) -> None:
+        """Send *text* to the orchestrator session rather than the active project.
+
+        Typing in the orchestration window is addressed to the orchestrator —
+        the window's own footer says so. Routing it to the active project was
+        the bug: a prompt written while looking at the fleet landed in an
+        unrelated project's conversation, which looked like the TUI ignoring
+        the focus.
+
+        If no orchestrator project is open there is nobody to address, so say
+        that instead of silently retargeting the message.
+        """
+        orch = None
+        try:
+            orch = self.ryu.orchestrator_session() if self.ryu else None
+        except Exception:
+            orch = None
+        if orch is None:
+            self.notify(
+                "No orchestrator project is open — /projects open <name> one scaffolded with `ryu --meta`.",
+                severity="warning",
+                timeout=5.0,
+            )
+            return
+
+        if self._processing and self._pinned_turn_session is orch:
+            self._steer(text)
+            return
+        if self._processing:
+            # A different project's turn is running: this prompt is for the
+            # orchestrator, so it waits rather than being folded into the
+            # unrelated turn as steering.
+            self.notify(
+                "A turn is running — this will be sent to the orchestrator when it finishes.",
+                timeout=4.0,
+            )
+            self._steering_for(orch.id).append(text)
+            self._add_message(f"[steering] {text}", "user", session=orch)
+            return
+
+        # Move the terminal to the orchestrator and run the turn there: the
+        # answer belongs in the orchestrator's conversation, so that is where
+        # the user has to be to read it.
+        self._switch_session(orch.id)
+        self._add_message(text, "user", session=orch)
+        self._process_message(text)
 
     # ── projects: sibling instances, one per project ──────────────────
 
@@ -6703,11 +6835,44 @@ SummaryCard {{
 
         Local submits and prompts dispatched from a sibling terminal both land
         here, so a remote prompt renders exactly like one typed in this
-        terminal.  Appending to the queue is what actually delivers it; the
-        ``[steering]`` block is the receipt the user sees.
+        terminal. Appending to the queue is what actually delivers it.
+
+        **Scoped to the session that owns the running turn**, not to whatever
+        the user happens to be looking at. With several projects open in one
+        process those are routinely different — typing while project B works,
+        from project A's conversation, used to file the receipt under A while
+        the text was actually delivered to B's turn. Each "I told it X" then
+        pointed at the wrong transcript, and the reader had no way to tell.
         """
-        self._steering_queue.append(text)
-        self._add_message(f"[steering] {text}", "user")
+        target = self._record_session()
+        sid = getattr(target, "id", None)
+        queue = self._steering_for(sid)
+        queue.append(text)
+        # The receipt goes where the text will be delivered.
+        self._add_message(f"[steering] {text}", "user", session=target)
+
+    def _steering_for(self, session_id: str | None) -> collections.deque[str]:
+        """The steering queue for one session, created on demand."""
+        key = session_id or ""
+        queue = self._steering_queues.get(key)
+        if queue is None:
+            queue = collections.deque()
+            self._steering_queues[key] = queue
+        return queue
+
+    def _take_steering(self, session_id: str | None) -> list[str]:
+        """Drain steering queued for *session_id* only.
+
+        Taking the whole queue delivered steers to whichever turn reached a
+        tool boundary first, so a message meant for a still-running project
+        could be consumed by an unrelated turn in another project.
+        """
+        queue = self._steering_queues.get(session_id or "")
+        if not queue:
+            return []
+        taken = list(queue)
+        queue.clear()
+        return taken
 
     def _dispatch_remote_prompt(self, text: str) -> None:
         """Run a prompt another terminal sent us, as a normal turn."""
@@ -6938,11 +7103,24 @@ SummaryCard {{
             pass
 
     def _report_send(self, name: str, reply: dict[str, Any]) -> None:
-        if reply.get("ok"):
+        ok = bool(reply.get("ok"))
+        if ok:
             state = " (queued as steering — it is mid-turn)" if reply.get("busy") else ""
             self.notify(f"Sent to {name}{state}", timeout=2.5)
         else:
             self.notify(f"{name}: {reply.get('error', 'send failed')}", severity="error", timeout=4.0)
+        # Record both halves of the hand-off. "I gave it new instructions" is
+        # the event that closes the loop, so it belongs next to the turn that
+        # prompted it rather than only in a transient notification.
+        try:
+            ledger = self.ryu.tool_executor.fleet if self.ryu else None
+            if ledger is not None:
+                if ok:
+                    ledger.note("instructions_sent", self._project_path or name, name)
+                else:
+                    ledger.note("dispatch_failed", self._project_path or name, str(reply.get("error", ""))[:60])
+        except Exception:
+            pass
         self._refresh_projects()
 
     def action_toggle_projects(self) -> None:
@@ -7188,10 +7366,8 @@ SummaryCard {{
                 if tu["id"] not in result_ids:
                     tool_results.append({"type": "tool_result", "tool_use_id": tu["id"], "content": "Skipped."})
 
-            if self._steering_queue:
-                steered = []
-                while self._steering_queue:
-                    steered.append(self._steering_queue.popleft())
+            steered = self._take_steering(getattr(self._record_session(), "id", None))
+            if steered:
                 steering_note = "[USER STEERING — injected mid-run]\n" + "\n".join(f"  • {m}" for m in steered)
                 tool_results.append({"type": "text", "text": steering_note})
 
@@ -7386,7 +7562,53 @@ def main() -> None:
         app = RyuTUI()
         if app.ryu is not None:
             _apply_modes(app.ryu)
+        _detach_console_logging(app.ryu)
         app.run()
+
+
+def _detach_console_logging(ryu, *, stream=None) -> None:
+    """Stop log records reaching the terminal while the full-screen UI owns it.
+
+    ``Config.load`` installs ``logging.basicConfig``, which writes to stderr.
+    Under the TUI that stream is the same tty the interface is painting, so a
+    single ``log.warning`` — a tool-set mismatch, a permission fallback, a
+    prodiver quirk — prints a raw timestamped line below the layout and stays
+    there until the next full repaint. It reads as corruption, and it is
+    invisible to anyone not watching the terminal at that moment.
+
+    Records are redirected, not discarded: they go to ``<data_root>/logs/``
+    where they are still diagnosable. The console handler this replaces is the
+    one ``basicConfig`` added to the root logger; handlers other code installed
+    (a test capture, a user's own config) keep working.
+    """
+    root = logging.getLogger()
+    removed = 0
+    for handler in list(root.handlers):
+        if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+            target = getattr(handler, "stream", None)
+            if target is stream or target in (sys.stderr, sys.stdout):
+                root.removeHandler(handler)
+                removed += 1
+    if not removed:
+        return
+
+    path = None
+    data_root = getattr(getattr(ryu, "config", None), "data_root", None)
+    if data_root is not None:
+        try:
+            log_dir = Path(data_root) / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            path = log_dir / "ryu.log"
+            file_handler = logging.FileHandler(path, encoding="utf-8")
+            file_handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S")
+            )
+            root.addHandler(file_handler)
+        except OSError:
+            path = None
+    if path is None:
+        # No writable data root: silence rather than corrupt the UI.
+        root.addHandler(logging.NullHandler())
 
 
 if __name__ == "__main__":

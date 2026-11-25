@@ -1,0 +1,13 @@
+title: Return finished turns to the orchestrator with new instructions
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-24T18:06:55'
+updated_at: '2026-11-24T18:06:55'
+result: ''
+description: 'When a project agent finishes a turn, the orchestrator should receive
+  the turn result and issue new instructions, forming an explicit loop. Record and
+  display transitions in the orchestration window: "agent finished turn", "new instructions
+  provided", etc. Implement in core (turn-completion hook) + tui (orchestration view
+  render) with a durable record. Do not infer completion from idleness.'

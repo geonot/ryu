@@ -226,7 +226,7 @@ def test_steering_message_injected_into_tool_results_turn(tui_app):
                 {"content": [{"type": "text", "text": "acknowledged the steer"}], "stop_reason": "end_turn"},
             ]
         )
-        app._steering_queue.append("actually, stop and use plan B")
+        app._steering_for(app.ryu.sessions.active.id).append("actually, stop and use plan B")
         await _drive(app, "start work")
         ryu = app.ryu
 
@@ -249,7 +249,7 @@ def test_steering_message_injected_into_tool_results_turn(tui_app):
             b["text"] for b in turn["content"] if b.get("type") == "text" and "USER STEERING" in b.get("text", "")
         )
         assert "plan B" in note
-        assert not app._steering_queue, "queue must be drained"
+        assert not app._take_steering(app.ryu.sessions.active.id), "queue must be drained"
         _assert_protocol_valid(ryu)
 
     _run(main())

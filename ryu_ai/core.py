@@ -960,6 +960,24 @@ class Ryu:
                 return sess
         return None
 
+    def orchestrator_session(self) -> Any | None:
+        """The session rooted at a meta (orchestrator) project, if one is open.
+
+        Check-ins about a project's progress are addressed to the orchestrator:
+        it is the party responsible for deciding what happens next, and the
+        project's own transcript is the wrong audience for "your work has
+        stalled" — the peer cannot act on a note about itself.
+        """
+        from .fleet import is_meta_project
+
+        for sess in self.sessions.ordered():
+            try:
+                if is_meta_project(self._session_root(sess)):
+                    return sess
+            except Exception:
+                continue
+        return None
+
     @staticmethod
     def _task_progress(root: str | Path) -> tuple[int, int]:
         """``(complete, total)`` task counts for a project, read from its store."""

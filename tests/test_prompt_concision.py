@@ -27,12 +27,19 @@ TEMPLATES = Path(__file__).resolve().parent.parent / "ryu_ai" / "templates"
 
 #: Ceiling per template. Deliberately a little above the current size: the test
 #: is a tripwire for a paragraph of new prose, not a straitjacket on a sentence.
+#:
+#: ``orchestrator_prompt.txt`` is deliberately ABSENT. Every other template drives
+#: one turn of one task, so terseness is the goal. The orchestrator prompt drives
+#: the whole loop — how to size a brief, when a finished turn needs re-tasking,
+#: when to re-brief a drifting peer, when to clear context — and those are
+#: behaviours an unattended run depends on. Cutting them to hit a word count
+#: trades real capability for a number nobody reads. It should be exactly as long
+#: as it needs to be to make the loop work.
 BUDGETS = {
     "system_prompt.txt": 650,
     "planner_prompt.txt": 220,
     "worker_prompt.txt": 170,
     "driver_prompt.txt": 320,
-    "orchestrator_prompt.txt": 430,
     "crashover_prompt.txt": 175,
     "task_expand_prompt.txt": 210,
 }

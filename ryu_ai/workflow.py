@@ -608,13 +608,15 @@ def render_overview(
     name: str = "",
     report: RunReport | None = None,
     ledger_summary: str = "",
+    loop_events: list | None = None,
 ) -> str:
     """The whole orchestration picture, as one block of terminal text.
 
-    Three sections, in the order an operator reads them: what workflows exist,
-    the plan of the one in focus, and the record of what has been handed out.
-    Kept here rather than in the TUI so the same rendering is unit-testable and
-    so a future CLI can print it without importing Textual.
+    Sections in the order an operator reads them: what workflows exist, the plan
+    of the one in focus, the loop (turns finishing and being re-tasked), and the
+    record of what has been handed out. Kept here rather than in the TUI so the
+    same rendering is unit-testable and a future CLI can print it without
+    importing Textual.
     """
     lines: list[str] = ["⬢  orchestration", "═" * 64, ""]
 
@@ -656,13 +658,45 @@ def render_overview(
         lines.extend(report.render().splitlines())
         lines.append("")
 
+    lines.append("loop")
+    lines.append("─" * 64)
+    if not loop_events:
+        lines.append("  (no turns yet — dispatch work, and each finished turn is listed here)")
+        lines.append("")
+    else:
+        width = max((len(getattr(e, "target", "") or "") for e in loop_events), default=0)
+        for event in loop_events:
+            target = getattr(event, "target", "") or ""
+            shown = Path(target).name if target else ""
+            detail = getattr(event, "detail", "") or ""
+            suffix = f"  {detail}" if detail else ""
+            lines.append(
+                f"  {getattr(event, 'clock', '')}  {_LOOP_LABELS.get(getattr(event, 'kind', ''), getattr(event, 'kind', '')):<18}"
+                f"{shown:<{width}}{suffix}"
+            )
+        lines.append("")
+
     lines.append("ledger")
     lines.append("─" * 64)
     for line in (ledger_summary or "  (no dispatch history)").splitlines():
         lines.append(line if line.startswith("  ") else f"  {line}")
     lines.append("")
-    lines.append("(esc — back to conversation)")
+    lines.append("type to instruct the orchestrator · esc — back to conversation")
     return "\n".join(lines)
+
+
+#: Human labels for loop transitions. The stored kind stays machine-readable
+#: (``turn_finished``) while the window reads as a sentence, which is the point
+#: of showing the loop at all.
+_LOOP_LABELS = {
+    "turn_finished": "turn finished",
+    "instructions_sent": "new instructions",
+    "context_cleared": "context cleared",
+    "check_in": "check-in",
+    "dispatch_sent": "dispatched",
+    "dispatch_failed": "dispatch failed",
+    "marked_done": "settled",
+}
 
 
 def workflow_dir(data_root: Path) -> Path:

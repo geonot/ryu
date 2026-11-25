@@ -40,12 +40,37 @@ from typing import Any
 
 from .locking import LockTimeout, atomic_write_text, file_lock
 
-__all__ = ["Dispatch", "PendingItem", "FleetLedger"]
+__all__ = ["Dispatch", "LoopEvent", "PendingItem", "FleetLedger"]
 
 #: Bound both files. This is a working record, not an archive — an orchestrator
 #: that has dispatched 500 things does not need the first 400 in context.
 _MAX_LEDGER = 300
 _MAX_QUEUE = 100
+_MAX_EVENTS = 200
+
+
+@dataclass
+class LoopEvent:
+    """One transition in the orchestrate → work → report → re-task cycle.
+
+    The ledger records deliveries; this records the *loop*. They are separate
+    because a loop event is not a hand-off: "the peer finished its turn" and
+    "I gave it new instructions" both need to be visible in the orchestration
+    window, and neither is a dispatch.
+
+    Deliberately not derived from task or message counts. A peer going idle
+    after every turn means idleness cannot distinguish "finished the work" from
+    "finished a turn", which is precisely the distinction the loop turns on.
+    """
+
+    kind: str
+    target: str = ""
+    detail: str = ""
+    at: float = field(default_factory=time.time)
+
+    @property
+    def clock(self) -> str:
+        return time.strftime("%H:%M:%S", time.localtime(self.at))
 
 
 @dataclass
@@ -91,17 +116,19 @@ class FleetLedger:
         try:
             raw = json.loads(self._path.read_text())
         except (OSError, json.JSONDecodeError):
-            return {"ledger": [], "queue": []}
+            return {"ledger": [], "queue": [], "events": []}
         if not isinstance(raw, dict):
-            return {"ledger": [], "queue": []}
+            return {"ledger": [], "queue": [], "events": []}
         return {
             "ledger": [e for e in raw.get("ledger") or [] if isinstance(e, dict)],
             "queue": [e for e in raw.get("queue") or [] if isinstance(e, dict)],
+            "events": [e for e in raw.get("events") or [] if isinstance(e, dict)],
         }
 
     def _write(self, data: dict[str, Any]) -> None:
         data["ledger"] = data["ledger"][-_MAX_LEDGER:]
         data["queue"] = data["queue"][-_MAX_QUEUE:]
+        data["events"] = data.get("events", [])[-_MAX_EVENTS:]
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self._path, json.dumps(data, indent=2))
@@ -148,6 +175,29 @@ class FleetLedger:
         for item in raw[-limit:]:
             try:
                 out.append(Dispatch(**{k: item[k] for k in Dispatch.__annotations__ if k in item}))
+            except TypeError:
+                continue
+        return out
+
+    # ── loop events ─────────────────────────────────────────────────────
+
+    def note(self, kind: str, target: str = "", detail: str = "") -> LoopEvent:
+        """Record one loop transition (turn finished, instructions sent, …)."""
+        event = LoopEvent(kind=kind, target=target, detail=detail)
+
+        def _add(data: dict[str, Any]) -> None:
+            data.setdefault("events", []).append(asdict(event))
+
+        self._mutate(_add)
+        return event
+
+    def events(self, limit: int = 12) -> list[LoopEvent]:
+        """Newest last, so a renderer can read top-down like a log."""
+        raw = self._read().get("events") or []
+        out: list[LoopEvent] = []
+        for item in raw[-limit:]:
+            try:
+                out.append(LoopEvent(**{k: item[k] for k in LoopEvent.__annotations__ if k in item}))
             except TypeError:
                 continue
         return out

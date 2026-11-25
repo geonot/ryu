@@ -1,0 +1,14 @@
+title: Rewrite orchestrator prompt for one-shot self-directed turns
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-24T18:06:46'
+updated_at: '2026-11-24T18:06:46'
+result: ''
+description: 'Update ryu_ai/templates/orchestrator_prompt.txt so the orchestrator
+  drives as much self-directed one-shot work per turn as is reasonable: dispatch a
+  complete instruction set, do not drip-feed, clear context when the project agent''s
+  history is stale or bloated, and re-issue direction on turn completion rather than
+  waiting for the human. Keep it terse per the v429 prompt-concision contract (tests/test_prompt_concision.py
+  pins a word ceiling).'

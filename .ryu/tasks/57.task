@@ -1,0 +1,30 @@
+title: Fix watch check-in messages leaking across projects
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-24T18:06:46'
+updated_at: '2026-11-24T18:30:37'
+result: 'Fixed. TUI _check_watches unpacked poll_watch notes as `for _root, text in
+  notes`, discarding the project root, then called _add_message with no session= —
+  which falls back to the active session. So every check-in painted into whatever
+  conversation was on screen, which is why one "no movement" note appeared in both
+  the projects/orchestrator transcript and the ryu project at once.
+
+
+  New _note_to_project() records each note as a durable loop event on the ledger (so
+  the orchestration window always shows it) and speaks it into the ORCHESTRATOR session''s
+  transcript — the party that can act on it — never the project''s own transcript
+  and never the active one. With no orchestrator open it records the event and stays
+  silent rather than painting into an unrelated project.
+
+
+  Added Ryu.orchestrator_session(), which finds the session rooted at a meta project
+  via the fleet.is_meta_project marker. Tests: test_project_nav.py (orchestrator_session
+  absent / found / ignores ordinary projects) and test_projects.py::test_check_in_lands_on_the_orchestrator_not_the_visible_project,
+  which asserts the visible project''s scrollback is untouched.'
+description: 'TUI _check_watches drops the project root from poll_watch notes (for
+  _root, text in notes) and calls _add_message with no session=, so every check-in
+  paints into whatever conversation is currently visible. Fix: resolve the session
+  for the note''s root and pass it, so a check-in about project B never appears in
+  project A''s transcript. Add regression test.'

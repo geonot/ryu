@@ -1,0 +1,13 @@
+title: Fix orchestration-window input routing to the wrong project
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-24T18:06:56'
+updated_at: '2026-11-24T18:06:56'
+result: ''
+description: User reports prompting in the orchestration window but the text showed
+  up in the ryu project conversation instead of the projects/orchestrator project.
+  Investigate input routing when the orchestration view is focused, and route the
+  prompt to the orchestrator session (or refuse with a clear message) rather than
+  dumping it into the active project's conversation.

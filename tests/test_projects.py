@@ -431,7 +431,8 @@ async def _test_escalates_to_steering_while_busy(tui_project, monkeypatch):
         app._dispatch_remote_prompt("also check the docs")
         await pilot.pause()
         assert calls == [], "a second exclusive worker must not be started"
-        assert list(app._steering_queue) == ["also check the docs"]
+        sid = app.ryu.sessions.active.id
+        assert app._take_steering(sid) == ["also check the docs"]
 
 
 def test_projects_pane_is_in_the_focus_ring(tui_project):
@@ -719,3 +720,73 @@ def test_every_fleet_subcommand_is_declared(tui_project):
     # A declared subcommand must not silently render the default fleet list.
     out = ryu._cmd_projects("drop nothing-queued")
     assert "Dropped" in out
+
+
+async def _test_steering_is_scoped_to_the_turns_session(tui_project):
+    """Steering must be delivered to the session whose turn is running.
+
+    With several projects open in one process, typing while project B works used
+    to file the receipt (and drain the queue) against whichever session was
+    visible. A "I told it X" receipt then pointed at the wrong project.
+    """
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        ryu = app.ryu
+        other = tui_project / "other"
+        other.mkdir(exist_ok=True)
+        ok, detail = ryu.open_project(str(other))
+        assert ok, detail
+        active_before = ryu.sessions.active.id
+
+        # Pin the turn to the *other* project, as a mid-turn switch would.
+        other_sess = ryu._session_for_root(other)
+        assert other_sess is not None
+        app._pinned_turn_session = other_sess
+        app._processing = True
+        app._dispatch_remote_prompt("check the other project")
+        await pilot.pause()
+        app._pinned_turn_session = None
+
+        assert app._take_steering(other_sess.id) == ["check the other project"]
+        assert app._take_steering(active_before) == [], "must not leak into the visible session"
+
+
+def test_steering_is_scoped_to_the_turns_session(tui_project):
+    asyncio.run(_test_steering_is_scoped_to_the_turns_session(tui_project))
+
+
+async def _test_check_in_lands_on_the_orchestrator_not_the_visible_project(tui_project):
+    """A check-in about project B must not appear in project A's transcript.
+
+    The reported bug: a "no movement" note turned up in two unrelated
+    conversations at once, because the note was painted into whatever session
+    was active rather than the party responsible for acting on it.
+    """
+    from ryu_ai import fleet
+
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        ryu = app.ryu
+        meta = tui_project / "fleet"
+        meta.mkdir()
+        ok, detail = fleet.scaffold(meta)
+        assert ok, detail
+        ryu.open_project(str(meta))
+        orch = ryu._session_for_root(meta)
+        assert orch is not None
+
+        visible_before = len(ryu.sessions.active.scrollback)
+        app._note_to_project(str(tui_project), "api: no movement — worth a look")
+        await pilot.pause()
+
+        texts = [r.get("content", "") for r in orch.scrollback if r.get("kind") == "message"]
+        assert any("no movement" in t for t in texts), texts
+        assert len(ryu.sessions.active.scrollback) == visible_before, (
+            "the visible project's transcript must be untouched"
+        )
+
+
+def test_check_in_lands_on_the_orchestrator_not_the_visible_project(tui_project):
+    asyncio.run(_test_check_in_lands_on_the_orchestrator_not_the_visible_project(tui_project))
