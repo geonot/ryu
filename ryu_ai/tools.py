@@ -1707,11 +1707,18 @@ class ToolExecutor:
         ``ryu-notify`` reads these. Absent vars simply mean "not under ryu",
         which the client handles by exiting quietly.
         """
-        from .notify import NOTIFY_JOB_ENV, NOTIFY_SOCK_ENV, notify_socket_path
+        from .notify import NOTIFY_JOB_ENV, NOTIFY_SOCK_ENV
 
         env = dict(os.environ)
-        data_root = Path(getattr(self.config, "data_root", Path.cwd() / ".ryu"))
-        env[NOTIFY_SOCK_ENV] = str(notify_socket_path(data_root))
+        # Point at the socket actually being served. The server binds once, in
+        # the project of the first spawn; deriving the path from the current
+        # project instead sent every later project's jobs to a dead socket.
+        self._ensure_notify_server()
+        server = self._notify_server
+        if server:
+            env[NOTIFY_SOCK_ENV] = str(server.sock_path)
+        else:
+            env.pop(NOTIFY_SOCK_ENV, None)
         env[NOTIFY_JOB_ENV] = jid
         return env
 
@@ -1790,6 +1797,9 @@ class ToolExecutor:
         """
         poller = select.poll()
         registered: list[int] = []
+        wake = self._wake_fds()
+        if wake is not None:
+            poller.register(wake[0], select.POLLIN)
         for rec in recs:
             fd = self._job_pidfd(rec)
             if fd is None:
@@ -1812,6 +1822,39 @@ class ToolExecutor:
                     poller.unregister(fd)
                 except (OSError, ValueError, KeyError):
                     pass
+            if wake is not None:
+                try:
+                    while os.read(wake[0], 512):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+
+    def _wake_fds(self) -> tuple[int, int] | None:
+        """Self-pipe that interrupts the monitor's wait when a job is spawned.
+
+        The wait only watches the pidfds that existed when it started, so a job
+        spawned mid-wait would otherwise go unnoticed until another job exited
+        or the ceiling expired — up to a minute late for a quick command.
+        """
+        fds = getattr(self, "_wake_pipe", None)
+        if fds is None:
+            try:
+                r, w = os.pipe()
+                os.set_blocking(r, False)
+                os.set_blocking(w, False)
+            except OSError:
+                return None
+            fds = self._wake_pipe = (r, w)
+        return fds
+
+    def _wake_monitor(self) -> None:
+        fds = self._wake_fds()
+        if fds is None:
+            return
+        try:
+            os.write(fds[1], b"\0")
+        except (BlockingIOError, OSError):
+            pass
 
     #: Fallback interval, used only when a pidfd cannot be obtained for a job.
     #: The monitor no longer wakes on a timer otherwise.
@@ -1854,6 +1897,7 @@ class ToolExecutor:
         with self._lock:
             t = self._job_monitor_thread
             if t is not None and t.is_alive():
+                self._wake_monitor()
                 return
             t = threading.Thread(target=self._job_monitor, daemon=True, name="ryu-job-monitor")
             self._job_monitor_thread = t

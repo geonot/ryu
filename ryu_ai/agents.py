@@ -1034,13 +1034,19 @@ class AgentOrchestrator:
             # only subagents were blind. The digest is length-capped, so the
             # cost is a few hundred tokens, and the stable prefix above it is
             # unchanged either way.
+            with self._lock:
+                rendered = len(sub.inbox)
             system = self._system_for(sub)
             resp = send(sub.messages, system=system, tools_override=tools)
             # The inbox was rendered into the system prompt this request carried,
-            # so it is delivered once the call returns. Cleared here rather than
-            # at render time: a drain before a failed send would lose the message.
-            if sub.inbox:
-                sub.inbox.clear()
+            # so it is delivered once the call returns. Drained here rather than
+            # at render time (a failed send would lose it), and only the messages
+            # counted before rendering: one that arrived during the request was
+            # not in it and must ride the next one.
+            if rendered:
+                with self._lock:
+                    for _ in range(min(rendered, len(sub.inbox))):
+                        sub.inbox.popleft()
             self._record_cost(resp)
             content = resp.get("content", [])
             sub.messages.append({"role": "assistant", "content": content})
@@ -1316,7 +1322,7 @@ class AgentOrchestrator:
             pending = list(sub.inbox)
         if pending:
             lines = ["## Messages while you were working"]
-            for item in pending[-6:]:
+            for item in pending:
                 lines.append(f"- [{item.get('from') or 'peer'}] {item.get('text')}")
             inbox_block = "\n\n" + "\n".join(lines)
         return (

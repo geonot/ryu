@@ -1005,8 +1005,6 @@ def test_send_to_running_agent_queues_instead_of_refusing(chdir_tmp, monkeypatch
     round trip a push channel exists to remove. The message is rendered into the
     agent's prompt tail on its next iteration.
     """
-    import threading
-
     leader = _make_leader([])
     orch = AgentOrchestrator(leader)
     orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
@@ -1022,7 +1020,6 @@ def test_send_to_running_agent_queues_instead_of_refusing(chdir_tmp, monkeypatch
     system = orch._system_for(sub)
     assert "Messages while you were working" in system
     assert "stop and use plan B" in system
-    assert threading is not None
 
 
 def test_inbox_is_drained_after_the_request_that_carried_it(chdir_tmp):
@@ -1043,3 +1040,21 @@ def test_inbox_is_drained_after_the_request_that_carried_it(chdir_tmp):
     out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
     assert "done" in out
     assert not sub.inbox, "the message was delivered and must not be re-sent"
+
+
+def test_inbox_message_arriving_mid_request_is_kept(chdir_tmp):
+    """A message that lands while the request is in flight was not in it."""
+    leader = _make_leader([_text_response("done")])
+    orch = AgentOrchestrator(leader)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    sub = orch.agents["a1"]
+    sub.inbox.append({"from": "leader", "text": "first"})
+    real_send = leader.api.send_message
+
+    def send(*args, **kwargs):
+        sub.inbox.append({"from": "leader", "text": "late"})
+        return real_send(*args, **kwargs)
+
+    leader.api.send_message = send
+    orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "go"}]})
+    assert [m["text"] for m in sub.inbox] == ["late"]

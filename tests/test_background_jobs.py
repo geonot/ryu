@@ -475,10 +475,6 @@ class TestSelfReportedCompletion:
     """
 
     def test_ryu_notify_reaches_the_job_notice(self, tmp_path):
-        import os
-        import subprocess
-        import sys
-
         te = _executor(tmp_path)
         out = te._exec_bash(
             {"command": "ryu-notify --status ok --text 'wheel built'", "background": True}
@@ -500,9 +496,31 @@ class TestSelfReportedCompletion:
             time.sleep(0.05)
         assert "reported by the task" in notice, notice
         assert "[ok] wheel built" in notice, notice
-        # os/subprocess/sys are imported to prove the CLI is installed and callable.
-        assert subprocess.call([sys.executable, "-c", "import ryu_ai.notify"]) == 0
-        assert os.environ is not None
+
+    def test_job_env_names_the_served_socket_after_a_project_switch(self, tmp_path):
+        """The server binds once; a later project's jobs must still reach it."""
+        from ryu_ai.notify import NOTIFY_SOCK_ENV
+
+        te = _executor(tmp_path)
+        first = te._job_env("job-1")[NOTIFY_SOCK_ENV]
+        other = tmp_path / "other" / ".ryu"
+        other.mkdir(parents=True)
+        te.agent.config.data_root = other
+        assert te._job_env("job-2")[NOTIFY_SOCK_ENV] == first == str(te._notify_server.sock_path)
+
+    def test_job_spawned_mid_wait_is_noticed_promptly(self, tmp_path):
+        """A new spawn must interrupt the wait, not sit out the ceiling."""
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "sleep 30", "background": True})
+        try:
+            time.sleep(0.3)
+            te._exec_bash({"command": "echo quick", "background": True})
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not te.peek_job_completions():
+                time.sleep(0.05)
+            assert [c["id"] for c in te.peek_job_completions()] == ["job-2"]
+        finally:
+            te._exec_job({"id": "job-1", "action": "kill"})
 
     def test_unknown_job_id_is_accepted_and_dropped(self, tmp_path):
         """A stale RYU_JOB_ID inherited into a subshell must not fail a build."""

@@ -722,8 +722,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T10:58:31+00:00",
-      "ts_accessed": "2026-11-24T21:14:50+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-25T23:32:56+00:00",
+      "access_count": 3
     },
     "ryu-many-projects-one-terminal-v416": {
       "key": "ryu-many-projects-one-terminal-v416",
@@ -743,8 +743,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T18:37:50+00:00",
-      "ts_accessed": "2026-11-24T21:14:50+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-25T23:32:56+00:00",
+      "access_count": 3
     },
     "ryu-open-goto-start-v421": {
       "key": "ryu-open-goto-start-v421",
@@ -764,8 +764,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T20:52:11+00:00",
-      "ts_accessed": "2026-11-23T20:52:11+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-25T23:32:56+00:00",
+      "access_count": 1
     },
     "testing-run-scoped-not-full-suite": {
       "key": "testing-run-scoped-not-full-suite",
@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-25T05:39:31+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-25T23:32:56+00:00",
+      "access_count": 1
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1018,8 +1018,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T11:50:10+00:00",
-      "ts_accessed": "2026-11-25T22:13:52+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-25T23:32:56+00:00",
+      "access_count": 2
     },
     "ryu-slash-commands-per-project": {
       "key": "ryu-slash-commands-per-project",
@@ -1062,6 +1062,26 @@
       "pinned": false,
       "ts_created": "2026-11-25T22:32:55+00:00",
       "ts_accessed": "2026-11-25T22:32:55+00:00",
+      "access_count": 0
+    },
+    "ryu-v463-review-fixes": {
+      "key": "ryu-v463-review-fixes",
+      "summary": "Review of v455-463 (multi-project/orchestration): 3 real bugs fixed in notify socket env, job monitor wakeup, agent inbox drain. Read before touching ryu-notif\u2026",
+      "data": "Fixed after reviewing [459]-[463]:\n1. tools._job_env derived RYU_NOTIFY_SOCK from the CURRENT project's data_root, but the ControlServer binds once (first spawn's project). After a project switch every job pointed at a dead socket. Now env uses self._notify_server.sock_path (env var dropped when server unavailable).\n2. _wait_for_exit only polled pidfds that existed when the wait began, ceiling 60s: a job spawned mid-wait went unnoticed up to a minute. Added self-pipe (_wake_fds/_wake_monitor), written by _ensure_job_monitor when the monitor is already alive.\n3. agents inbox: sub.inbox.clear() after send dropped messages that arrived DURING the request; _system_for also rendered only the last 6 yet cleared all. Now counts before render, pops exactly that many, renders all.\nAlso: .gitignore /.ryu/*.sock (notify.sock was untracked noise). Tests: test_inbox_message_arriving_mid_request_is_kept, test_job_env_names_the_served_socket_after_a_project_switch, test_job_spawned_mid_wait_is_noticed_promptly \u2014 all verified to fail on the unfixed code.",
+      "kind": "pitfall",
+      "tags": [
+        "ryu",
+        "notify",
+        "jobs",
+        "agents",
+        "review",
+        "v463"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-25T23:39:48+00:00",
+      "ts_accessed": "2026-11-25T23:39:48+00:00",
       "access_count": 0
     }
   }
