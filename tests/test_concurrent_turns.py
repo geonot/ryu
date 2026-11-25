@@ -181,3 +181,40 @@ def test_project_scoped_state_follows_the_turn(two_project_app):
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_prompt_to_idle_project_starts_a_turn_instead_of_steering(two_project_app):
+    """Text for a project that is NOT running must start its own turn.
+
+    ``_processing`` says *someone* is busy, not who. Routing on it alone sent a
+    prompt typed for an idle project into the steering queue of the session it
+    was filed under — a queue no turn existed to drain, so the receipt appeared
+    in the right window and the text was never delivered.
+    """
+
+    async def main():
+        app, sess_a, sess_b, api = two_project_app(delay=0.2)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            wa = app._process_message("alpha-go", session=sess_a)
+            await asyncio.sleep(0.05)
+            assert app._processing, "alpha must be in flight for this test to mean anything"
+            app._switch_session(sess_b.id)
+            app.query_one("#user-input", tui.ChatInput).text = ""
+            await app._route_submitted_text("beta-go")
+            await wa.wait()
+            for _ in range(40):
+                if not app._processing:
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.pause()
+        return app, sess_a, sess_b, api
+
+    app, sess_a, sess_b, api = _run(main())
+
+    b_blob = json.dumps(sess_b.messages)
+    assert "beta-go" in b_blob, f"prompt was never delivered to the idle project: {b_blob}"
+    assert "reply-for-beta" in b_blob, b_blob
+    assert "reply-for-alpha" not in b_blob, b_blob
+    assert "alpha-go" in json.dumps(sess_a.messages)
+    assert app._turns_in_flight == set(), app._turns_in_flight

@@ -673,3 +673,35 @@ def test_tool_set_actually_shrinks_the_surface():
     assert len(cfg.tools) == 10 < full
     cfg.apply_tool_set("max")
     assert len(cfg.tools) == full
+
+
+def test_second_project_gets_default_package_not_front_end_default(tmp_path, monkeypatch):
+    """A project opened AFTER boot must resolve the shipped default package.
+
+    ``default_package`` was applied inside ``Ryu.__init__`` only, so the boot
+    project was correct while every later-opened project kept its raw,
+    untouched model — and the TUI's ``opus`` preset then won, because it is
+    applied to any model still holding the dataclass default. The wire carried
+    ``venice:opus``: an Anthropic alias on a Venice backend.
+    """
+    import tui as tui_mod
+    from ryu_ai.workspace import WorkspaceRegistry
+
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        "log_level: ERROR\ncompat_api_keys:\n  venice: VENICE_ADMIN_KEY_test\n"
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
+
+    app = object.__new__(tui_mod.RyuTUI)
+    app._tui_settings = {}
+    registry = WorkspaceRegistry(mutator=tui_mod.RyuTUI._apply_tui_config_defaults.__get__(app))
+    project = tmp_path / "late-project"
+    project.mkdir()
+
+    ctx = registry.open(project)
+    assert ctx.config.backend == "venice"
+    assert ctx.config.model == "deepseek-v4-1-flash-1017", ctx.config.model
+    assert ctx.api.build_model_id() == "venice:deepseek-v4-1-flash-1017"

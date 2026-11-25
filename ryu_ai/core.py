@@ -453,19 +453,11 @@ class Ryu:
         #: one gives the headroom back instead of keeping the smaller clamp.
         self._base_budget: dict[str, int] | None = None
 
-        # ``default_package`` is a convenience default, not an override.
-        # It used to win over an explicit backend/model in config.yml.
-        user_chose = bool(self.config.explicit & {"backend", "model", "default_package"})
-        if self.config.default_package and not user_chose:
-            pkg = self.config.packages.get(self.config.default_package)
-            if pkg:
-                self._apply_package(pkg)
-                log.info("Loaded default package '%s'", pkg.name)
-            else:
-                log.warning(
-                    "default_package '%s' not found in packages config",
-                    self.config.default_package,
-                )
+        # ``default_package`` is a convenience default, not an override, and it
+        # is resolved by ``Config.apply_default_package`` when the project
+        # bundle is built — before any front-end mutator runs, so a user's
+        # model pick is applied last and wins. Re-applying here would undo it.
+        self.active_package: str | None = self.config.default_package_applied or None
         self._apply_model_limits()
         self._initializing = False
 
@@ -4969,6 +4961,15 @@ class Ryu:
         pending_job = self._drain_job_notice()
         if pending_job:
             opening.append({"type": "text", "text": pending_job})
+        # An effort whose `end` never came pins its files for the rest of the
+        # session. Swept before the prompt is appended so the newest turn is the
+        # work that just finished, and before eviction so the budget sees the
+        # released pins. The notice rides on this message: silently dropping
+        # context the model believed was protected is how it re-reads files it
+        # thought it still had.
+        for closed in self.context_mgr.sweep_efforts(self.messages):
+            opening.append({"type": "text", "text": closed.notice})
+            _emit(closed.notice)
         self.messages.append({"role": "user", "content": opening})
         self.messages, freed = self.context_mgr.auto_evict(self.messages)
         if freed:

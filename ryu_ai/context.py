@@ -88,6 +88,12 @@ class EffortBlock:
                  as pinned without an explicit mark (the "something sweet"
                  default — zero bookkeeping for the agent).
     active:      False once the effort has been completed/closed.
+    idle_turns:  consecutive turns since a file was last read/written under
+                 this effort. Counted by :meth:`ContextManager.sweep_efforts`;
+                 reaching the timeout closes the effort so a forgotten `end`
+                 cannot pin files for the rest of the session.
+    auto_closed: True when the effort was closed by the idle sweep rather than
+                 by an explicit ``end`` — the model is told either way.
     """
 
     name: str
@@ -95,6 +101,27 @@ class EffortBlock:
     pinned_files: set[str] = field(default_factory=set)
     auto_track: bool = True
     active: bool = True
+    idle_turns: int = 0
+    auto_closed: bool = False
+
+    def touch(self) -> None:
+        """Record file activity, restarting the idle countdown."""
+        self.idle_turns = 0
+
+
+@dataclass(frozen=True)
+class EffortAutoClose:
+    """One effort closed by the idle sweep, with the notice to show the model.
+
+    Returned (rather than logged and forgotten) because the point of the sweep
+    is that the model learns its pins were released: a silent close would trade
+    one failure mode (pins nobody remembers) for another (context vanishing
+    without explanation).
+    """
+
+    name: str
+    released: list[str]
+    notice: str
 
 
 @dataclass(frozen=True)
@@ -204,6 +231,13 @@ class ContextManager:
     AUTO_EVICT_TARGET = 0.55
     AUTO_EVICT_MIN_FREE = 8_000
 
+    #: Turns an effort may go without reading/writing one of its files before
+    #: it is auto-closed. Overridable per config (``effort_idle_turns``); 0
+    #: disables the sweep. The pin machinery is only as good as the `end` call
+    #: the model remembers to make, so the default is short — a forgotten
+    #: effort costs a few turns of protection, not the rest of the session.
+    EFFORT_IDLE_TURNS = 3
+
     def __init__(self, config: Config, backend: Backend):
         self.config = config
         self.backend = backend
@@ -252,6 +286,7 @@ class ContextManager:
             start_msg_idx=start_idx,
             pinned_files={self._norm_path(f) for f in (files or [])},
             auto_track=auto_track,
+            idle_turns=0,
         )
         self._efforts.append(effort)
         self._recompute_pins()
@@ -267,6 +302,7 @@ class ContextManager:
             return 0
         before = len(effort.pinned_files)
         effort.pinned_files |= {self._norm_path(f) for f in names_or_paths}
+        effort.touch()
         self._recompute_pins()
         return len(effort.pinned_files) - before
 
@@ -305,6 +341,108 @@ class ContextManager:
                         changed = True
         if changed:
             self._recompute_pins()
+
+    @staticmethod
+    def _efforts_addressed_by(turn: ConversationTurn | None, messages: list[dict[str, Any]]) -> set[str]:
+        """Effort names the agent named in an ``effort`` tool call on *turn*.
+
+        A turn that runs ``effort pin``/``effort status`` without touching a
+        file is still work on that effort, so naming it counts as use. Only the
+        turn's own messages are scanned -- an older call must not keep it alive.
+        """
+        if turn is None:
+            return set()
+        names: set[str] = set()
+        for msg in messages[turn.start_idx : turn.end_idx]:
+            for block in msg.get("content") or []:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                if block.get("name") != "effort":
+                    continue
+                name = (block.get("input") or {}).get("name")
+                if isinstance(name, str) and name:
+                    names.add(name)
+        return names
+
+    def sweep_efforts(self, messages: list[dict[str, Any]]) -> list[EffortAutoClose]:
+        """Auto-close efforts that have gone idle for too many turns.
+
+        Call once per user turn, *before* the new prompt is appended, so the
+        newest indexed turn is the work that just finished. An effort is *in
+        use* when that turn read or wrote one of the files the effort already
+        held pinned, or explicitly addressed it with the ``effort`` tool;
+        anything else ages it by one turn, and at ``effort_idle_turns`` it is
+        closed and its pins released.
+
+        The comparison is against the pin set as it stood *before* this turn,
+        deliberately. ``auto_track`` pins every file read while an effort is
+        open, so asking "did this turn read a pinned file?" after absorption
+        answers yes for any turn that read anything at all — which is the bug
+        the sweep exists to fix, wearing a different hat.
+
+        Returns the closures that happened, each carrying the notice the caller
+        is expected to surface to the model.
+        """
+        if not any(e.active for e in self._efforts):
+            return []
+        timeout = int(getattr(self.config, "effort_idle_turns", self.EFFORT_IDLE_TURNS) or 0)
+        if timeout <= 0:
+            return []
+
+        prior_pins = {id(e): set(e.pinned_files) for e in self._efforts if e.active}
+        self.index_turns(messages)
+        newest = self.turns[-1] if self.turns else None
+        addressed = self._efforts_addressed_by(newest, messages)
+
+        closed: list[EffortAutoClose] = []
+        for effort in self._efforts:
+            if not effort.active:
+                continue
+            held = prior_pins.get(id(effort), set())
+            # Overlap, not "starts after": ``begin`` records the message index
+            # it was called at, which is mid-turn, so the opening turn itself
+            # never starts after its own start index. Requiring that made every
+            # fresh effort burn one idle tick before any work had happened.
+            touched = bool(
+                newest is not None
+                and newest.end_idx > effort.start_msg_idx
+                and (
+                    any(p in held for p in newest.file_paths)
+                    or effort.name in addressed
+                )
+            )
+            if touched:
+                effort.touch()
+                continue
+            effort.idle_turns += 1
+            if effort.idle_turns < timeout:
+                continue
+            effort.active = False
+            effort.auto_closed = True
+            released = sorted(effort.pinned_files)
+            names = ", ".join(Path(p).name for p in released[:5]) or "none"
+            more = f" +{len(released) - 5}" if len(released) > 5 else ""
+            closed.append(
+                EffortAutoClose(
+                    name=effort.name,
+                    released=released,
+                    notice=(
+                        f"[effort] '{effort.name}' auto-closed after {timeout} idle turns "
+                        f"without touching its files. Released {len(released)} pinned "
+                        f"file(s) [{names}{more}] — they are evictable again and may be "
+                        f"summarised away. Reopen with `effort begin` if you still need them."
+                    ),
+                )
+            )
+
+        if closed:
+            self._recompute_pins()
+            log.info(
+                "Auto-closed %d idle effort(s): %s",
+                len(closed),
+                ", ".join(c.name for c in closed),
+            )
+        return closed
 
     def complete_effort(
         self,

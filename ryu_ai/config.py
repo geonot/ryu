@@ -325,10 +325,20 @@ class Config:
     #: Fields explicitly present in user/project config. A default_package
     #: must not override an explicit choice.
     explicit: set[str] = field(default_factory=set)
+    #: Name of the ``default_package`` actually resolved onto this config (see
+    #: :meth:`apply_default_package`). Empty when none applied. Recorded rather
+    #: than re-derived because ``Ryu`` reports it and a *second* application
+    #: would overwrite a front-end's model choice made after the first.
+    default_package_applied: str = ""
     max_tokens: int = 16_000
     max_context_token_count: int = 180_000
     max_response_token_count: int = 16_000
     max_compaction_token_count: int = 8_000
+    #: Turns an open ``effort`` may go without touching any of its files before
+    #: it is auto-closed and its pins released. 0 disables the sweep. Without
+    #: it an effort whose ``end`` the model forgot pinned its files for the rest
+    #: of the session, silently defeating eviction.
+    effort_idle_turns: int = 3
     #: Answer a repeat read with "unchanged since …" or a diff instead of
     #: re-sending bytes that are still in context. Measured waste: ~60% of read
     #: events, ~20% of all context bytes. Set false to send every read in full —
@@ -436,6 +446,41 @@ class Config:
         if f.default is MISSING:
             return False
         return getattr(self, field_name, None) == f.default
+
+    def apply_default_package(self) -> Package | None:
+        """Resolve the shipped ``default_package`` onto this config.
+
+        Applied only when the operator did not choose a backend/model: a key in
+        ``~/.ryu/config.yml`` or a project config always wins. Returns the
+        package applied, or ``None``.
+
+        Idempotent by design. This lives on ``Config`` because it used to be
+        inlined in ``Ryu.__init__`` — so it ran for the boot project only. A
+        project opened later was loaded by the workspace registry, then had a
+        front-end default (the TUI's ``opus``) stamped on top of it, and the
+        venice default never got a look in: the wire carried ``venice:opus``.
+        Now the registry applies it before the mutator runs, and every later
+        caller is a no-op — a second application would undo the very front-end
+        choice the ordering exists to respect.
+        """
+        if self.default_package_applied:
+            return None
+        if not self.default_package:
+            return None
+        if self.explicit & {"backend", "model", "default_package"}:
+            return None
+        pkg = self.packages.get(self.default_package)
+        if pkg is None:
+            log.warning("default_package '%s' not found in packages config", self.default_package)
+            return None
+        if pkg.backend:
+            self.backend = pkg.backend
+        if pkg.model:
+            self.model = pkg.model
+        if pkg.tool_set:
+            self.apply_tool_set(pkg.tool_set)
+        self.default_package_applied = pkg.name
+        return pkg
 
     def apply_tool_set(self, name: str | None = None) -> list[str]:
         """Filter ``self.tools`` down to the named tool set.

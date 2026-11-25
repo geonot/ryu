@@ -146,6 +146,12 @@ class WorkspaceRegistry:
 
         resolved = Path(key)
         cfg = Config.load(config_path or config_path_for(resolved))
+        # The shipped default package has to be resolved before the mutator: a
+        # front-end default (the TUI's ``opus``) is applied to an *untouched*
+        # model, and without this a project opened after boot got ``opus``
+        # stamped on a venice backend -- ``venice:opus`` on the wire. Boot did
+        # it inside ``Ryu.__init__``; later opens did not.
+        cfg.apply_default_package()
         if self._mutator is not None:
             self._mutator(cfg)
         # ``.ryu`` is the project's unless the project config said otherwise.

@@ -528,3 +528,112 @@ def test_auto_evict_targets_oldest_contiguous_span(base_config, fake_backend):
     assert evicted, "expected some evictions"
     assert evicted == list(range(evicted[0], evicted[0] + len(evicted)))
     assert evicted[0] == 1
+
+
+def _idle_turn(i):
+    return [_user(f"unrelated {i}"), _assistant_text("ack")]
+
+
+def test_idle_effort_auto_closes_and_releases_pins(base_config, fake_backend):
+    """An effort whose `end` never comes must not pin files forever."""
+    base_config.effort_idle_turns = 2
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2], files=["alpha.py"])
+    mgr.index_turns(msgs)
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert mgr.score_turn(read_turn) == 1.0
+
+    # One idle turn is not yet enough.
+    assert mgr.sweep_efforts(msgs) == []
+    assert [e.name for e in mgr.active_efforts()] == ["feature-x"]
+
+    msgs = msgs + _idle_turn(0)
+    closed = mgr.sweep_efforts(msgs)
+    assert [c.name for c in closed] == ["feature-x"]
+    assert mgr._efforts[0].auto_closed is True
+    # The model is told, and told what was released.
+    assert "auto-closed" in closed[0].notice
+    assert "alpha.py" in closed[0].notice
+    assert any("alpha.py" in p for p in closed[0].released)
+
+    # Pins are gone: the scoped read is evictable again.
+    assert mgr.active_efforts() == []
+    mgr.index_turns(msgs)
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert mgr.score_turn(read_turn) < 1.0
+
+
+def test_actively_used_effort_is_never_auto_closed(base_config, fake_backend):
+    """Reading a pinned file each turn keeps the effort open indefinitely."""
+    base_config.effort_idle_turns = 1
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2], files=["alpha.py"])
+
+    for i in range(5):
+        msgs = msgs + [
+            _user(f"re-read {i}"),
+            _read(f"r{i}", "alpha.py"),
+            _tool_result(f"r{i}", "alpha contents still"),
+        ]
+        assert mgr.sweep_efforts(msgs) == [], f"closed under an active effort on sweep {i}"
+
+    assert [e.name for e in mgr.active_efforts()] == ["feature-x"]
+    mgr.index_turns(msgs)
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert mgr.score_turn(read_turn) == 1.0
+
+
+def test_effort_sweep_disabled_at_zero(base_config, fake_backend):
+    base_config.effort_idle_turns = 0
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2], files=["alpha.py"])
+    for i in range(10):
+        msgs = msgs + _idle_turn(i)
+        assert mgr.sweep_efforts(msgs) == []
+    assert [e.name for e in mgr.active_efforts()] == ["feature-x"]
+
+
+def test_unrelated_reads_do_not_keep_effort_alive(base_config, fake_backend):
+    """auto_track pins every file read while open — that must not count as use.
+
+    Absorption adds the new path to the pin set, so comparing against the pins
+    *after* absorption makes every turn look like work on the effort and the
+    sweep never fires. The countdown has to key off the files it already held.
+    """
+    base_config.effort_idle_turns = 2
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    mgr.begin_effort("feature-x", messages=msgs[:2], files=["alpha.py"])
+    mgr.index_turns(msgs)
+
+    msgs = msgs + [
+        _user("read something else"),
+        _read("other", "gamma.py"),
+        _tool_result("other", "unrelated contents"),
+    ]
+    assert mgr.sweep_efforts(msgs) == []
+    msgs = msgs + _idle_turn(0)
+    closed = mgr.sweep_efforts(msgs)
+    assert [c.name for c in closed] == ["feature-x"], "an unrelated read kept the effort alive"
+
+
+def test_effort_opened_mid_turn_is_not_aged_by_that_turn(base_config, fake_backend):
+    """`begin` runs mid-turn, so start_msg_idx lands *inside* the current turn.
+
+    Requiring the newest turn to start at or after the effort's index made a
+    freshly opened effort invisible for one turn: it aged on work that was
+    literally the effort's own opening.
+    """
+    base_config.effort_idle_turns = 2
+    mgr = _mgr(base_config, fake_backend)
+    msgs = _build_effort_convo()
+    turn = [_user("read alpha for the new effort"), _read("r9", "alpha.py")]
+    mid_turn = msgs + turn  # 2 of the turn's 3 messages: the tool_result is still coming
+    mgr.begin_effort("feature-x", messages=mid_turn, files=["alpha.py"])
+    full = mid_turn + [_tool_result("r9", "alpha contents")]
+
+    assert mgr.sweep_efforts(full) == []
+    assert mgr._efforts[0].idle_turns == 0, "its own opening turn aged the effort"

@@ -1,4 +1,53 @@
 # Changelog
+- **[454]** (2026-11-25 06:34) task 11-3: Effort auto-close, plus two bugs behind a fresh run coming up as `opus` and swallowing a prompt — Effort auto-close (task 11-3). An effort whose `end` was never called pinned its files for the rest of the session. `ContextManager.sweep_efforts` ages each open effort one turn per turn and closes it at `effort_idle_turns` (default 3, 0 disables), releasing pins and returning an `EffortAutoClose` carrying the notice shown to the model — never a silent close. Wired before the prompt is appended in both turn loops (core._run_turn, tui._process_message). Two traps found by testing: auto_track pins every read so the countdown must compare against the pins as they stood BEFORE the turn (otherwise any read resets it and the sweep is the original bug wearing a hat), and begin_effort records a mid-turn index so the opening turn must be matched by span overlap (end_idx >) not start_idx >=. NEW RUN CAME UP AS `opus`: default_package was applied in Ryu.__init__ only, so every project opened later kept its raw model and the TUI's `opus` preset won — the wire carried `venice:opus`. Moved to Config.apply_default_package, called by WorkspaceRegistry.open before the front-end mutator (user pick still wins) and idempotent via default_package_applied. PROMPT TO A FRESH PROJECT BECAME STEERING: _processing says someone is busy, not who; a prompt for an idle project went into that project's steering queue where no turn existed to drain it. _turns_in_flight tracks the sessions that own a turn; a submit steers only for one of those, otherwise it starts its own turn. Same fix in _dispatch_remote_prompt. Guards: 6 new tests across test_context/test_toolsets/test_concurrent_turns, each verified to fail against the unfixed code. Full tests/ green, ruff clean.
+- **[454]** (2026-11-25) Effort auto-close, plus the two bugs that made a fresh run come up as `opus` and swallow a prompt
+
+EFFORT AUTO-CLOSE (task 11-3). An effort whose `end` was never called pinned its
+files for the rest of the session: the pin machinery protected context exactly
+until the model forgot to close something, after which it protected the wrong
+thing. `ContextManager.sweep_efforts` now ages each open effort one turn per
+turn and closes it at `effort_idle_turns` (default 3, 0 disables), releasing its
+pins and returning an `EffortAutoClose` carrying the notice the model is shown —
+the close is never silent. Called before the prompt is appended in both turn
+loops (`core._run_turn`, `tui._process_message`), so the newest indexed turn is
+the work that just finished.
+
+Two traps, both found by testing the fix rather than by reading it:
+(1) `auto_track` pins every file read while an effort is open, so comparing a
+turn against the pins *after* absorption answers "in use" for any turn that read
+anything at all — the bug the sweep exists to fix, wearing a different hat. The
+countdown compares against the pin set as it stood before the turn.
+(2) `begin_effort` records the message index it was called at, which is mid-turn,
+so the opening turn never starts at or after its own index; requiring that aged
+every fresh effort by one tick. The check is span overlap (`end_idx >`), not
+`start_idx >=`.
+
+NEW RUN CAME UP AS `opus`. `default_package` was applied inside `Ryu.__init__`
+only, so the boot project was right while every project opened later kept its
+raw untouched model — and the TUI's `opus` preset then won, because it is
+applied to any model still holding the dataclass default. The wire carried
+`venice:opus`: an Anthropic alias on a Venice backend. Resolution moved to
+`Config.apply_default_package`, called by `WorkspaceRegistry.open` *before* the
+front-end mutator (so a user's model pick still wins) and idempotent via
+`default_package_applied` — a second application would undo that pick.
+
+PROMPT TO A FRESH PROJECT BECAME STEERING. `_processing` says someone is busy,
+not who. A prompt typed for an idle project while another worked went into the
+idle project's steering queue, where no turn existed to drain it: the receipt
+appeared in the right window and the text was never sent. `_turns_in_flight`
+tracks the sessions that actually own a turn; a submit steers only for one of
+those and starts its own turn otherwise. `_dispatch_remote_prompt` had the same
+misroute.
+
+GUARDS. `test_context.py`: idle effort auto-closes with its pins released and a
+notice naming them; an effort re-read every turn is never closed; unrelated
+reads do not keep it alive; the opening turn does not age a fresh effort; 0
+disables the sweep. `test_toolsets.py`: a project opened after boot resolves
+`venice:deepseek-v4-1-flash-1017`. `test_concurrent_turns.py`: a prompt to an
+idle project is delivered to that project, not steered elsewhere. Each was
+verified to FAIL against the unfixed code (reverted-guard runs), except the
+notice/release asserts which restate the new contract.
+
 - **[453]** (2026-11-25 05:43) Concurrent project turns: run turns in parallel instead of queueing them
 
 The user rejected the queue: "we want to have the turns running on separate

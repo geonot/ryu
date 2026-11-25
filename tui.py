@@ -4706,6 +4706,13 @@ class RyuTUI(App):
         #: project genuinely parallel instead of waiting for the first.
         self._active_turns = 0
         self._processing = False
+        #: Session ids with a turn in flight right now. ``_TURN_CONTEXT`` is a
+        #: ContextVar, so the UI thread cannot ask another task which session it
+        #: is working on — and ``_processing`` alone says *someone* is busy, not
+        #: who. Without this, a prompt typed for an idle project while another
+        #: project worked was steered into a queue nothing ever drained: the
+        #: receipt appeared in the right window and the text was never sent.
+        self._turns_in_flight: set[str] = set()
         #: Per-turn stream buffers, keyed by session id.
         self._streams: dict[str, _StreamState] = {}
         self._steering_queues: dict[str, collections.deque[str]] = {}
@@ -6286,7 +6293,14 @@ SummaryCard {{
             self._submit_to_orchestrator(text)
             return
 
-        if self._processing:
+        # Steering is for the conversation that is actually working. Text for a
+        # *different*, idle project starts its own turn — turns are per-task now,
+        # so that runs concurrently instead of queueing. Checking
+        # ``_processing`` alone sent the prompt to the idle project's steering
+        # queue, where it sat until that project was next asked something.
+        sess = self.ryu.sessions.active
+        sid = str(getattr(sess, "id", ""))
+        if self._processing and (not self._turns_in_flight or sid in self._turns_in_flight):
             self._steer(text)
             return
 
@@ -6838,6 +6852,7 @@ SummaryCard {{
         # live. Core keeps its own ContextVar (it is used headless too), so
         # this is the one hand-off between the two.
         self.ryu.bind_turn(turn.session)
+        self._turns_in_flight.add(turn.key)
         self._set_processing(True)
         try:
             opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
@@ -6848,6 +6863,14 @@ SummaryCard {{
             pending_job = self._drain_job_notice()
             if pending_job:
                 opening.append({"type": "text", "text": pending_job})
+            # An effort whose `end` never came pins its files for the rest of
+            # the session. Swept before this prompt is appended so the newest
+            # indexed turn is the work that just finished. The notice rides on
+            # this message: silently dropping context the model believed was
+            # protected is how it re-reads files it thought it still had.
+            for closed in self.ryu.context_mgr.sweep_efforts(self.ryu.messages):
+                opening.append({"type": "text", "text": closed.notice})
+                self._add_message(closed.notice, "assistant")
             self.ryu.messages.append({"role": "user", "content": opening})
 
             self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
@@ -6877,6 +6900,7 @@ SummaryCard {{
             # pinned session's scrollback and replays when they return.
             self.ryu.unbind_turn()
             _TURN_CONTEXT.set(None)
+            self._turns_in_flight.discard(turn.key)
             self._set_processing(False)
             self._note_turn_finished()
 
@@ -7117,9 +7141,12 @@ SummaryCard {{
         if self.ryu is None:
             return
         self._show_view("conversation")
-        if self._processing:
-            # A turn is in flight: fold it into that turn as steering input
-            # rather than dropping it or racing a second exclusive worker.
+        sess = self.ryu.sessions.active
+        sid = str(getattr(sess, "id", ""))
+        if self._processing and (not self._turns_in_flight or sid in self._turns_in_flight):
+            # The conversation being addressed is the one working: fold it in as
+            # steering. A turn running in a *different* project must not take
+            # this prompt -- that is the same misroute as a local submit.
             self._steer(text)
             return
         self._add_message(text, "user")
