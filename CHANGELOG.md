@@ -1,4 +1,5 @@
 # Changelog
+- **[471]** (2026-11-26 09:04) Add /build /test /run /lint slash commands, project auto-detection, and multi-facet subprojects
 - **[465]** (2026-11-26 00:11) Background jobs push their result as a turn (no polling; job blocks labelled); /orchestrate is one verb: switch to the orchestrator and send it the rest
 - **[464]** (2026-11-25 23:42) Review fixes for multi-project/orchestration: notify socket follows the served path across project switches, job monitor wakes on new spawns, agent inbox keeps messages that arrive mid-request; ignore .ryu/*.sock
 - **[463]** (2026-11-25 22:41) Project-scoping polish: close a task view that the new project doesn't own, drain orphaned job notices from closed projects, and resolve the orchestration space via Path.home
