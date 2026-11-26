@@ -1,11 +1,15 @@
 title: Distill tools.json & prompts + full verification
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-25T23:48:55'
-updated_at: '2026-11-25T23:48:55'
-result: ''
+updated_at: '2026-11-26T02:42:01'
+result: Distilled tools.json descriptions (32,296 -> 20,037 chars, -38%, preserving
+  all schema/behavior details including fetch_result(id=...)), updated stale guidance
+  in ryu_ai/project_init.py (git mutations, subproject target, async=true, sequence
+  branching, fetch_result, bash scope), fixed ruff lint finding in tests/test_fleet.py,
+  and verified full pytest suite & ruff lint.
 description: Distill & tighten tools.json descriptions without losing detail, update
   stale guidance in project_init.py / system_prompt.txt / orchestrator_prompt.txt,
   ensure fetch_result(id=...) is clearly documented, and verify full test suite +

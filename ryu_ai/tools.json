@@ -1,36 +1,36 @@
 [
   {
     "name": "task_create",
-    "description": "Create a new task or subtask. Tasks are stored in .ryu/tasks/ as YAML files with hierarchical IDs (e.g., '1', '1-2', '1-2-3'). Use for breaking down complex work into manageable pieces.",
+    "description": "Create a task or subtask in .ryu/tasks/ (YAML, hierarchical IDs like '1', '1-2') for multi-step work.",
     "input_schema": {
       "type": "object",
       "properties": {
         "task_id": {
           "type": "string",
-          "description": "Hierarchical task ID (e.g., '1', '2-1', '3-2-1'). Use 'auto' for next available ID, or 'PARENT-auto' for next subtask of PARENT."
+          "description": "Hierarchical ID ('1', '2-1'), 'auto' (next top-level), or 'PARENT-auto' (next subtask)."
         },
         "title": {
           "type": "string",
-          "description": "Short title for the task (max 80 chars)"
+          "description": "Short task title (max 80 chars)."
         },
         "description": {
           "type": "string",
-          "description": "Detailed description of what needs to be done and definition of done"
+          "description": "Requirements and definition of done."
         },
         "atomic": {
           "type": "boolean",
-          "description": "True if this task can be completed in one response chain (leaf node). Default: false"
+          "description": "True for leaf tasks completable in one chain. Default: false."
         },
         "priority": {
           "type": "string",
-          "description": "Task priority: 'high', 'medium', or 'low'. Default: 'medium'"
+          "description": "'high', 'medium' (default), or 'low'."
         },
         "blocked_by": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "List of task IDs that must be completed before this task can start"
+          "description": "Task IDs that must complete before this task can start."
         }
       },
       "required": [
@@ -183,24 +183,24 @@
   },
   {
     "name": "focus_task",
-    "description": "Reset context and focus on a specific task. Clears conversation history, then loads the task description, relevant file contents, and project metadata into a fresh context optimized for that task. Use when switching between tasks or when context is bloated with irrelevant information.",
+    "description": "Clear conversation history and reload a fresh context focused on one task (description, optional files, project metadata).",
     "input_schema": {
       "type": "object",
       "properties": {
         "task_id": {
           "type": "string",
-          "description": "Task ID to focus on (e.g., '1', '2-3')"
+          "description": "Task ID to focus on (e.g. '1', '2-3')."
         },
         "include_files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Optional list of file paths to include in the focused context"
+          "description": "Optional file paths to preload."
         },
         "additional_context": {
           "type": "string",
-          "description": "Optional additional context or instructions to include"
+          "description": "Optional extra instructions/context."
         }
       },
       "required": [
@@ -210,21 +210,21 @@
   },
   {
     "name": "set_system",
-    "description": "Generate and set a custom system prompt for non-coding projects. Use when the project/task is outside the specialty of coding (e.g., writing, research, analysis, creative work). Makes an LLM call to create a world-class, project-specific prompt based on project metadata and task context, saves it to .ryu/system_prompt.txt, and activates it.",
+    "description": "Generate and activate a custom system prompt (.ryu/system_prompt.txt) for non-coding domains (writing, research, analysis, etc.).",
     "input_schema": {
       "type": "object",
       "properties": {
         "project_description": {
           "type": "string",
-          "description": "Brief description of the project and its goals"
+          "description": "Project overview and goals."
         },
         "task_description": {
           "type": "string",
-          "description": "Description of the current task or focus area"
+          "description": "Current task or focus area."
         },
         "domain": {
           "type": "string",
-          "description": "The domain/field (e.g., 'creative writing', 'academic research', 'business analysis', 'legal review')"
+          "description": "Domain/field (e.g. 'creative writing', 'academic research', 'business analysis')."
         }
       },
       "required": [
@@ -326,29 +326,29 @@
   },
   {
     "name": "bash",
-    "description": "Execute a shell command and return stdout/stderr. The working directory PERSISTS across calls: a bare `cd <dir>` sets it, and a leading `cd <dir> && ...` is remembered. When it changes, the result is prefixed with `[cwd: <path>]` — so you can see where you are and do NOT need to re-state the directory on every call. Prefer a dedicated tool where one exists (test, lint, search_files, git, multi_file_read); reach for bash for what none covers: git mutations, package managers, running programs, one-off system commands.",
+    "description": "Run a shell command and return stdout/stderr. Working directory persists across calls (`cd <dir>` or `cwd` updates it; changes emit `[cwd: <path>]`). Prefer dedicated tools (multi_file_read/edit, search_files, git, test, lint, build, run); use bash for package managers, pipelines, running programs, and one-off system commands.",
     "input_schema": {
       "type": "object",
       "properties": {
         "command": {
           "type": "string",
-          "description": "Shell command to run"
+          "description": "Shell command to run."
         },
         "cwd": {
           "type": "string",
-          "description": "Optional working directory for this command. Also becomes the persistent cwd for later calls. Defaults to the persistent cwd."
+          "description": "Working directory for this and subsequent calls (defaults to persistent cwd)."
         },
         "background": {
           "type": "boolean",
-          "description": "Run detached and return a job id IMMEDIATELY instead of waiting. Use for anything long: full test suites, builds, migrations, servers, downloads. Its result is PUSHED to you automatically when it exits — do not poll, and never `sleep` to wait. Call the `job` tool only to read it early, see all jobs, or stop one. Output is captured to a log you can read incrementally."
+          "description": "Run detached and return a job id immediately. Completion is pushed automatically — never poll or `sleep`; use `job` only to read logs early, list, or kill."
         },
         "timeout": {
           "type": "integer",
-          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds, the usual unit mix-up). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever the command printed before the kill. With background=true it becomes a watchdog that kills the job rather than a limit on the turn."
+          "description": "Wall-clock limit in seconds (>=10000 read as ms; max 3600; default: shell_timeout). Partial output is returned on expiry; with background=true, acts as a job watchdog."
         },
         "persist": {
           "type": "boolean",
-          "description": "Keep this result in the conversation for the rest of the session. Default false: the full output is returned to you now, saved under .ryu/out/tool_results/, and replaced by a short id stub once you have seen it — call fetch_result with that id to read it again. Pass true when you will cite the middle of this output repeatedly."
+          "description": "Keep full output in context. Default false: full output is shown once, saved to .ryu/out/tool_results/, then replaced by a `[ryu:result <id>]` stub readable via `fetch_result(id=...)`."
         }
       },
       "required": [
@@ -358,21 +358,21 @@
   },
   {
     "name": "job",
-    "description": "Inspect or stop background jobs (started by bash(background=true) or any tool called with async=true). Completions are pushed automatically, so never poll — use this to read early, list all jobs, or kill/cancel one. action='list' shows every job; 'status'/'logs' show state, exit code, result_id (for fetch_result), and log tail; 'kill' stops it.",
+    "description": "Inspect or stop background jobs (from `bash(background=true)` or any tool with `async=true`). Completions push automatically — never poll. `list` shows all jobs; `status`/`logs` show state, exit code, `result_id` (for `fetch_result`), and log tail; `kill` stops it.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "'list' (default when no id given) | 'status' (default when an id is given) | 'logs' | 'kill'"
+          "description": "'list' (default if no id) | 'status' (default with id) | 'logs' | 'kill'."
         },
         "id": {
           "type": "string",
-          "description": "Job id, e.g. 'job-3'. Required for status/logs/kill."
+          "description": "Job id (e.g. 'job-3'). Required for status/logs/kill."
         },
         "lines": {
           "type": "integer",
-          "description": "How many trailing log lines to show. Default 40, max 2000."
+          "description": "Trailing log lines to return. Default: 40 (max 2000)."
         }
       },
       "required": []
@@ -380,21 +380,21 @@
   },
   {
     "name": "build",
-    "description": "Run the project's build command (from .ryu/config.yml, project_type preset, or auto-detection). Supports optional subproject `target` and extra `args`.",
+    "description": "Run the project's build command (config, preset, or auto-detected). Supports subproject `target` and extra `args`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "target": {
           "type": "string",
-          "description": "Optional subproject name or relative path for multi-part/monorepo projects (e.g. 'frontend', 'backend')."
+          "description": "Optional subproject name or relative path (e.g. 'frontend', 'backend')."
         },
         "args": {
           "type": "string",
-          "description": "Optional extra arguments to append (e.g. '--release', '--features foo')"
+          "description": "Extra arguments to append (e.g. '--release', '--features foo')."
         },
         "timeout": {
           "type": "integer",
-          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever was printed before the kill."
+          "description": "Wall-clock limit in seconds (>=10000 read as ms; max 3600; default: shell_timeout)."
         }
       },
       "required": []
@@ -402,21 +402,21 @@
   },
   {
     "name": "run",
-    "description": "Run the project's run command (from .ryu/config.yml, project_type preset, or auto-detection). Supports optional subproject `target` and extra `args`.",
+    "description": "Run the project's run command (config, preset, or auto-detected). Supports subproject `target` and extra `args`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "target": {
           "type": "string",
-          "description": "Optional subproject name or relative path for multi-part/monorepo projects (e.g. 'server', 'cli')."
+          "description": "Optional subproject name or relative path (e.g. 'server', 'cli')."
         },
         "args": {
           "type": "string",
-          "description": "Optional extra arguments to append (e.g. '--port 8080', '-- --help')"
+          "description": "Extra arguments to append (e.g. '--port 8080', '-- --help')."
         },
         "timeout": {
           "type": "integer",
-          "description": "Optional wall-clock limit in SECONDS for this call (values >=10000 are read as milliseconds). Capped at 3600. Default: the project shell timeout. On expiry you still get whatever was printed before the kill."
+          "description": "Wall-clock limit in seconds (>=10000 read as ms; max 3600; default: shell_timeout)."
         }
       },
       "required": []
@@ -424,29 +424,29 @@
   },
   {
     "name": "test",
-    "description": "Run the project's test command and return a SUMMARY: pass/fail counts, failed test IDs with assertion messages, and the first failure's traceback. Prefer this over `bash pytest ... | grep/tail`. Passing paths in `args` SCOPES the run (replaces configured selector). Supports optional subproject `target` and `verbose=true` for raw output.",
+    "description": "Run the project's test command and return a summary (pass/fail counts, failed IDs + assertions, first traceback). Prefer over `bash pytest ...`. Paths in `args` replace the default selector; supports subproject `target` and `verbose=true`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "target": {
           "type": "string",
-          "description": "Optional subproject name or relative path for multi-part/monorepo projects."
+          "description": "Optional subproject name or relative path."
         },
         "args": {
           "type": "string",
-          "description": "Optional extra arguments. Paths given here replace the configured selector (e.g. 'tests/test_x.py -q' runs only that file); other flags are appended (e.g. '-k test_name', '-x', '--no-capture')."
+          "description": "Extra args: paths replace the configured selector (e.g. 'tests/test_x.py -q'); flags append (e.g. '-k name', '-x')."
         },
         "timeout": {
           "type": "integer",
-          "description": "Optional wall-clock limit in SECONDS (values >=10000 read as milliseconds), capped at 3600. Default: the project shell timeout. On expiry the summary reports what had run so far."
+          "description": "Wall-clock limit in seconds (>=10000 read as ms; max 3600; default: shell_timeout)."
         },
         "verbose": {
           "type": "boolean",
-          "description": "Return the raw, untruncated command output instead of the summary. Default: false"
+          "description": "Return raw output instead of summary. Default: false."
         },
         "max_failures": {
           "type": "integer",
-          "description": "Max failed tests to list individually before summarising the rest. Default: 10"
+          "description": "Max failed tests listed individually. Default: 10."
         }
       },
       "required": []
@@ -454,25 +454,25 @@
   },
   {
     "name": "lint",
-    "description": "Run the project's linter and return a SUMMARY: findings grouped by rule with counts and file locations, plus worst offenders. Supports optional subproject `target` and `fix=true` to auto-fix first. Prefer this over `bash ruff check . | tail -20`.",
+    "description": "Run the project's linter and return a grouped summary by rule, count, and file locations. Supports subproject `target` and `fix=true`. Prefer over `bash ruff check ...`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "target": {
           "type": "string",
-          "description": "Optional subproject name or relative path for multi-part/monorepo projects."
+          "description": "Optional subproject name or relative path."
         },
         "paths": {
           "type": "string",
-          "description": "Optional space-separated paths to lint (default: whole project)"
+          "description": "Space-separated paths to lint (default: whole project)."
         },
         "fix": {
           "type": "boolean",
-          "description": "Apply the linter's safe auto-fixes first, then report what remains. Default: false"
+          "description": "Apply safe auto-fixes first, then report remaining findings. Default: false."
         },
         "max_findings": {
           "type": "integer",
-          "description": "Max individual findings to list before summarizing the tail. Default: 25"
+          "description": "Max individual findings listed. Default: 25."
         }
       },
       "required": []
@@ -629,21 +629,21 @@
   },
   {
     "name": "file_overview",
-    "description": "Generate a compact structural overview of a file or directory without reading the full content into context. For Python files uses AST to list imports, classes, methods with line ranges. For JS/TS uses regex pattern matching. For data files shows top-level keys. For directories shows a tree with file sizes, line counts, and optional Python class/function hints. Prefer this over full file reads when you only need to understand structure.",
+    "description": "Compact structural overview of a file (Python AST imports/classes/methods with line ranges, JS/TS symbols, data top-level keys) or directory tree (sizes, line counts, optional structure hints). Prefer over reading whole files just to orient.",
     "input_schema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Path to the file or directory to overview."
+          "description": "File or directory path."
         },
         "depth": {
           "type": "integer",
-          "description": "For directories: how many levels deep to recurse (default: 2)."
+          "description": "Directory recursion depth. Default: 2."
         },
         "include_structure": {
           "type": "boolean",
-          "description": "For directories: include Python class/function hints per file (default: true)."
+          "description": "Include Python class/function hints for directories. Default: true."
         }
       },
       "required": [
@@ -653,13 +653,13 @@
   },
   {
     "name": "evict_file",
-    "description": "Evict all conversation turns containing reads of a specific file from context. Use after you are done editing a file and no longer need its content in context. Frees tokens and keeps context focused. The file path is matched against turn metadata.",
+    "description": "Evict all conversation turns that read a given file path (matched via turn metadata) to free context once done editing.",
     "input_schema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Path to the file whose read-turns should be evicted."
+          "description": "File path whose read-turns to evict."
         }
       },
       "required": [
@@ -669,28 +669,28 @@
   },
   {
     "name": "effort",
-    "description": "Scope file context to a unit of work. Open an effort before a focused task ('begin'); every file you read while it is open is auto-pinned and protected from eviction so you always have what you need to succeed. Close it when done ('end') and the file context that only this effort needed is evicted automatically — unless the conversation still depends on it (a later open effort needs the same file, or it is in the protected tail). An effort left open while you work on something else is auto-closed after a few idle turns and you are told when that happens, so a forgotten 'end' cannot pin files forever. Use 'pin' to mark extra files as required, 'status' to inspect open efforts. This is the elegant, low-overhead way to keep exactly the context you need and no more.",
+    "description": "Scope file context to a unit of work. `begin` auto-pins files read while open (protecting them from eviction); `end` closes and auto-evicts files only this effort needed. Idle efforts auto-close after a few turns. Use `pin` to add files and `status` to list open efforts.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "Operation: 'begin' (open an effort), 'end' (close it and evict scoped file context), 'pin' (mark files required for the current/named effort), or 'status' (list open efforts)."
+          "description": "'begin' | 'end' | 'pin' | 'status'."
         },
         "name": {
           "type": "string",
-          "description": "Effort name/label (e.g. a task id or feature name). For 'begin' it names the effort; for 'end'/'pin' it selects which open effort (defaults to the most recent)."
+          "description": "Effort label (names 'begin'; selects target for 'end'/'pin', default: most recent)."
         },
         "files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "File paths to pin up front ('begin') or to add ('pin')."
+          "description": "File paths to pin ('begin' or 'pin')."
         },
         "auto_track": {
           "type": "boolean",
-          "description": "For 'begin': auto-pin any file read while the effort is open. Default true."
+          "description": "For 'begin': auto-pin files read while open. Default: true."
         }
       },
       "required": [
@@ -700,20 +700,20 @@
   },
   {
     "name": "context_evict",
-    "description": "Selectively evict conversation turns to free context space. Preferred over compact when only some turns are stale (e.g. old file reads, failed tool calls). Evicted turns are replaced with compact placeholders preserving conversation flow. Use context_status first to identify candidates.",
+    "description": "Selectively evict stale conversation turns (replacing them with short placeholders). Prefer over `compact` when only some turns are stale; inspect candidates with `context_status` first.",
     "input_schema": {
       "type": "object",
       "properties": {
         "strategy": {
           "type": "string",
-          "description": "Eviction strategy: 'auto' (evict lowest-priority turns to ~55% usage, default), 'aggressive' (evict to ~40% usage), 'ultra' (emergency: evict to ~30% usage), 'manual' (evict specified turn_ids)."
+          "description": "'auto' (~55%, default) | 'aggressive' (~40%) | 'ultra' (~30%) | 'manual' (use turn_ids)."
         },
         "turn_ids": {
           "type": "array",
           "items": {
             "type": "integer"
           },
-          "description": "Turn IDs to evict (from context_status output). Required when strategy is 'manual'."
+          "description": "Turn IDs from `context_status` (required for 'manual')."
         }
       },
       "required": []
@@ -817,47 +817,47 @@
   },
   {
     "name": "search_files",
-    "description": "Search for a string, regex pattern, or symbol (function/class name) across project files. Faster, cleaner, and cheaper than bash grep. Use output_mode to control the shape: 'content' (matching lines with context), 'files' (just paths + match counts — use this when you only need to know where), or 'count' (totals per file).",
+    "description": "Search project files by literal string, regex, or Python symbol definition. Faster and cheaper than bash grep. Use `output_mode='files'` or `'count'` when you only need locations or totals.",
     "input_schema": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "The search query: literal string, regex pattern, or symbol name"
+          "description": "Literal string, regex pattern, or symbol name."
         },
         "mode": {
           "type": "string",
-          "description": "Search mode: 'literal' (default), 'regex', or 'symbol' (finds class/function definitions in .py files)"
+          "description": "'literal' (default) | 'regex' | 'symbol' (Python class/def)."
         },
         "output_mode": {
           "type": "string",
-          "description": "'content' (default: matching lines + context), 'files' (paths + match counts only), or 'count' (total and per-file counts). Use 'files'/'count' when you do not need the lines themselves — it is far cheaper in context."
+          "description": "'content' (default: lines + context) | 'files' (paths + match counts) | 'count' (totals)."
         },
         "path": {
           "type": "string",
-          "description": "Root directory or file to search. Default: '.' (project root)"
+          "description": "Root file or directory. Default: '.'."
         },
         "paths": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Search several files and/or directories in one call, in the order given (e.g. ['ryu_ai/tools.py', 'tests/']). Use this instead of `grep PAT a.py b.py`; files named by more than one entry are searched once."
+          "description": "Multiple files/directories to search in order (deduplicated)."
         },
         "extensions": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "File extensions to include, e.g. ['py', 'ts']. Omit for all text files."
+          "description": "Extensions to include, e.g. ['py', 'ts'] (omit for all text files)."
         },
         "max_results": {
           "type": "integer",
-          "description": "Maximum number of matching lines to return. Default: 50"
+          "description": "Max matching lines. Default: 50."
         },
         "context_lines": {
           "type": "integer",
-          "description": "Lines of context to show around each match. Default: 2"
+          "description": "Context lines around each match. Default: 2."
         }
       },
       "required": [
@@ -867,13 +867,13 @@
   },
   {
     "name": "tool_help",
-    "description": "Introspect the available tools. Call with no arguments to list every tool with a one-line description; call with 'name' to get the full schema (arguments, types, which are required) of a single tool. Use to recall exact usage before a tricky call instead of guessing argument names.",
+    "description": "Introspect available tools: omit `name` for a one-line list of all tools, or pass `name` for its full parameter schema.",
     "input_schema": {
       "type": "object",
       "properties": {
         "name": {
           "type": "string",
-          "description": "Optional tool name to get the full schema for. Omit to list all tools."
+          "description": "Tool name to inspect (omit to list all)."
         }
       },
       "required": []
@@ -881,13 +881,13 @@
   },
   {
     "name": "fetch_result",
-    "description": "Read back a tool result that was elided from the conversation. High-volume tool output (bash, search_files, job, ...) is returned to you in full, then replaced by a short stub naming an id like '[ryu:result a1b2c3d4e5f60718]'. Call this with that id to get the full text again — for example to re-check the middle of a build log from ten turns ago without re-running it. File reads and structure overviews are kept in context by default and do not need this.",
+    "description": "Read back full output of an elided tool result by id (e.g. `fetch_result(id='a1b2c3d4e5f60718')` from a `[ryu:result <id>]` stub or `job` status `result_id`) instead of re-running the command.",
     "input_schema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
-          "description": "The result id named in a stub, e.g. 'a1b2c3d4e5f60718'. A unique prefix is accepted."
+          "description": "Result id (or unique prefix) from `[ryu:result <id>]` or `job` status."
         }
       },
       "required": [
@@ -897,21 +897,21 @@
   },
   {
     "name": "apply_patch",
-    "description": "Apply a unified-diff (git diff / diff -u) patch to one or more files in a single call. More robust than str_replace for large, multi-hunk, or multi-file edits: it matches on surrounding context lines and reports exactly which hunks failed instead of silently corrupting a file. Supports creating and deleting files. Use dry_run first to verify a patch applies before committing to it.",
+    "description": "Apply a unified diff (`git diff`/`diff -u`) across one or more files, including creates and deletes. Reports exact failed hunks without partial corruption. Use `dry_run=true` first to verify.",
     "input_schema": {
       "type": "object",
       "properties": {
         "patch": {
           "type": "string",
-          "description": "The unified-diff text, including ---/+++ headers and @@ hunk markers. git-style 'a/' 'b/' prefixes are auto-detected (-p1)."
+          "description": "Unified-diff text with `---`/`+++` headers and `@@` hunks (git `a/` `b/` auto-detected)."
         },
         "strip": {
           "type": "integer",
-          "description": "Path strip level (the -pN value). Auto-detected from headers when omitted (1 for git-style a/ b/ prefixes, else 0)."
+          "description": "Path strip level (`-pN`; auto-detected when omitted)."
         },
         "dry_run": {
           "type": "boolean",
-          "description": "If true, only check whether the patch applies cleanly without modifying any files. Default: false."
+          "description": "Verify patch applies cleanly without writing files. Default: false."
         }
       },
       "required": [
@@ -946,13 +946,13 @@
   },
   {
     "name": "memory",
-    "description": "Write and manage persistent memories (survive context resets and restarts). Each memory has a KEY, a one-line SUMMARY, and full DATA. Memories are NOT injected into the prompt: browse key+summary with memory_list, read full data with memory_get. Write a summary that tells a future reader whether they need to open the entry.",
+    "description": "Write/manage persistent memories (KEY, one-line SUMMARY, full DATA). Not auto-injected — browse with `memory_list`, read full data with `memory_get`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear' (deletes ALL memories; a backup file is written first)"
+          "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear' (backs up first)."
         },
         "key": {
           "type": "string",
@@ -960,15 +960,15 @@
         },
         "summary": {
           "type": "string",
-          "description": "For 'set': one line, <=160 chars, saying what the memory is and when it matters. Derived from the first line of data if omitted."
+          "description": "For 'set': one line (<=160 chars) explaining what it is and when it matters (defaults to first line of data)."
         },
         "data": {
           "type": "string",
-          "description": "For 'set': the full memory content. No length limit."
+          "description": "For 'set': full memory content."
         },
         "kind": {
           "type": "string",
-          "description": "For 'set': decision | pitfall | convention | glossary | preference | fact | summary | todo. Affects ordering in memory_list."
+          "description": "For 'set': decision | pitfall | convention | glossary | preference | fact | summary | todo."
         },
         "tags": {
           "type": "array",
@@ -976,16 +976,16 @@
             "type": "string"
           },
           "coerce": "csv-array",
-          "description": "For 'set': tags for filtering (a comma-separated string is accepted and split)."
+          "description": "For 'set': filter tags (comma-separated string also accepted)."
         },
         "confidence": {
           "type": "number",
-          "description": "For 'set': confidence in [0,1]. Default 0.9."
+          "description": "For 'set': confidence in [0,1]. Default: 0.9."
         },
         "scope": {
           "type": "string",
           "enum": ["project", "global"],
-          "description": "Which memory store. 'project' (default) is this repo's .ryu/memory.json — true only here. 'global' is ~/.ryu/memory.json — cross-cutting facts worth carrying between projects (machine quirks, user preferences). Reads search both; project entries shadow global ones with the same key."
+          "description": "'project' (default, .ryu/memory.json) or 'global' (~/.ryu/memory.json). Reads search both; project shadows global."
         }
       },
       "required": [
@@ -995,25 +995,25 @@
   },
   {
     "name": "memory_list",
-    "description": "List memories as KEY — SUMMARY lines (never the full data). With 'query', returns only relevant memories ranked by relevance; otherwise all memories ordered by importance (pinned first). Use this to find what you know, then memory_get to read it.",
+    "description": "List memories as `KEY — SUMMARY` lines (ranked by relevance if `query` given, else importance with pinned first). Follow up with `memory_get`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Optional relevance query over keys, summaries, data and tags."
+          "description": "Relevance query over keys, summaries, data, and tags."
         },
         "kind": {
           "type": "string",
-          "description": "Optional filter by kind."
+          "description": "Filter by kind."
         },
         "tag": {
           "type": "string",
-          "description": "Optional filter by tag."
+          "description": "Filter by tag."
         },
         "limit": {
           "type": "integer",
-          "description": "Optional maximum number of entries to return."
+          "description": "Max entries to return."
         }
       },
       "required": []
@@ -1062,45 +1062,45 @@
   },
   {
     "name": "image_generate",
-    "description": "Generate images from a text prompt and save them to disk. Routes to Venice, Google Gemini, or OpenRouter — pick one with `provider`, or let `auto` choose by model id, then config `image_provider`, then the session backend, then whichever key exists. Returns the file paths. Use this instead of scripting an API call through bash: it handles each vendor's differing wire format (Venice returns base64 JSON, Gemini returns inline data parts, OpenRouter returns a data URI in the message), decodes it, and writes real image files. Costs real credit per image — check pricing before generating batches.",
+    "description": "Generate images via Venice, Google Gemini, or OpenRouter and save to disk (returns file paths). Handles vendor wire formats automatically — prefer over curl/httpx via bash. Paid per image.",
     "input_schema": {
       "type": "object",
       "properties": {
         "prompt": {
           "type": "string",
-          "description": "What to draw. Be specific about subject, style, lighting, and composition — image models reward concrete nouns and penalise abstract instructions."
+          "description": "Concrete subject, style, lighting, and composition."
         },
         "provider": {
           "type": "string",
-          "description": "auto (default) | venice | google | openrouter. `auto` infers from the model id (a 'vendor/model' id means OpenRouter, a 'gemini-*' id means Google) before falling back to config. Naming a provider that has no key is an error, not a silent fallback — a silent switch would bill the wrong account."
+          "description": "auto (default) | venice | google | openrouter. `auto` infers from model id ('vendor/model' -> OpenRouter, 'gemini-*' -> Google) then config. Explicit provider without a key errors rather than falling back."
         },
         "model": {
           "type": "string",
-          "description": "Model id for the chosen provider. Defaults: venice-sd35, gemini-2.5-flash-image, google/gemini-2.5-flash-image. Venice offers ~50 (nano-banana-pro, flux-2-pro, seedream-v5-pro, qwen-image-3-pro, ideogram-v4-5, recraft-v4-pro, …)."
+          "description": "Provider model id. Defaults: venice-sd35, gemini-2.5-flash-image, google/gemini-2.5-flash-image (Venice also supports nano-banana-pro, flux-2-pro, seedream-v5-pro, etc.)."
         },
         "size": {
           "type": "string",
-          "description": "square | portrait | landscape | tall | wide, or explicit 'WxH' (e.g. '1216x832'). Omit for the largest square the model accepts — Venice bills per generation, not per pixel, so a smaller default buys nothing; models with a ceiling (1280 on the SDXL family) are capped automatically. Gemini gets the nearest aspect ratio; Venice gets exact pixels."
+          "description": "square | portrait | landscape | tall | wide, or 'WxH' (e.g. '1216x832'). Default: largest supported square (Venice exact px; Gemini nearest aspect ratio)."
         },
         "count": {
           "type": "integer",
-          "description": "How many images, 1-4. Default 1. On Venice this is `variants` in one request; Gemini and OpenRouter are called once per image, so cost scales linearly."
+          "description": "Number of images (1-4, default 1). Venice uses one request; Gemini/OpenRouter call once per image."
         },
         "negative_prompt": {
           "type": "string",
-          "description": "What to avoid (Venice only; ignored by the other two, which take no negative prompt)."
+          "description": "What to avoid (Venice only)."
         },
         "seed": {
           "type": "integer",
-          "description": "Seed for reproducible output (Venice only). Reuse a seed with the same prompt to iterate on one composition."
+          "description": "Seed for reproducible output (Venice only)."
         },
         "path": {
           "type": "string",
-          "description": "Where to write. Omit for <data_root>/images/<timestamp>-<prompt-slug>.png. A value with a file suffix is taken as an exact filename (single image only); anything else is a directory."
+          "description": "Output file path (single image) or directory. Default: <data_root>/images/<timestamp>-<slug>.png."
         },
         "timeout": {
           "type": "number",
-          "description": "Per-request timeout in seconds. Default 300 — image generation is far slower than a chat completion."
+          "description": "Per-request timeout in seconds. Default: 300."
         }
       },
       "required": [
@@ -1110,37 +1110,37 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent with custom system instructions, OR instantiate a named template (see agent_templates). Workers run autonomously with their own context and a restricted toolset (file read/edit, bash, search, build/run/test) and may recurse up to a depth limit. Pass leader:true for a LEADER-TIER coordinator: broad toolset (task management, memory, observability, and delegation below the depth cap), meant to plan+synthesize rather than do grunt work. With template, name/system_prompt/leader are seeded from the template and any explicit field overrides it. Pass task to create AND dispatch in one call — the agent runs the task immediately and its report is returned, so there is no window where an agent exists but was never assigned work. Returns the new agent's ID (plus its report when task is given).",
+    "description": "Create a subagent from custom instructions or a named template (`agent_templates`). Workers get a restricted coding toolset; `leader:true` creates a coordinator with task/memory/delegation tools. Pass `task` to create and run immediately (blocking; returns ID + report).",
     "input_schema": {
       "type": "object",
       "properties": {
         "name": {
           "type": "string",
-          "description": "Short descriptive name for the agent (e.g., 'test-writer', 'refactor-auth'). Optional when template is given."
+          "description": "Short name (e.g. 'test-writer'). Optional with `template`."
         },
         "system_prompt": {
           "type": "string",
-          "description": "System instructions defining the agent's role, expertise, constraints, and output expectations. Optional when template is given."
+          "description": "Role, constraints, and output format. Optional with `template`."
         },
         "template": {
           "type": "string",
-          "description": "Name of a predefined agent template to instantiate (e.g., 'code-reviewer', 'test-writer', 'bug-hunter', 'coordinator'). List with agent_templates."
+          "description": "Predefined template name (e.g. 'code-reviewer', 'test-writer', 'bug-hunter', 'coordinator')."
         },
         "task": {
           "type": "string",
-          "description": "Optional task to run on the new agent immediately, in this same call — equivalent to agent_create followed by agent_dispatch to it, but without the intermediate turn. The agent's report is returned along with its ID. Omit to create the agent idle and dispatch to it later. This call blocks until the task finishes (same contract as agent_dispatch), so use drive_start for work that should run in the background."
+          "description": "Optional task to run immediately (blocks until done, returning ID + report; use `drive_start` for background autonomous work)."
         },
         "leader": {
           "type": "boolean",
-          "description": "If true, create a leader-tier coordinator (broad toolset, plans+synthesizes, delegates below the depth cap). Default false (a restricted worker), or the template's tier when template is given."
+          "description": "True for leader-tier coordinator; default false (or template's tier)."
         },
         "model": {
           "type": "string",
-          "description": "Optional model override for this agent's own requests. Omit to inherit the leader's model. Use a profile alias ('coder', 'v4.1-flash', 'reasoning') or a raw model id. Lets one dispatch put a cheap model on mechanical subtasks and a strong one on the reasoning-heavy subtask, or run a critic on a different model family than the one that wrote the code."
+          "description": "Optional model override (profile alias like 'coder'/'reasoning' or raw model id). Default: inherit leader's model."
         },
         "backend": {
           "type": "string",
-          "description": "Optional backend override, only meaningful with `model` (or to use another backend's default model). One of: openai, google, openrouter, venice, anthropic. Omit to inherit the leader's backend. Requests from this agent bill against that backend's credentials, and they are NOT covered by free-model failover — a named model is never silently swapped."
+          "description": "Optional backend override (openai | google | openrouter | venice | anthropic; no free-model failover). Default: inherit."
         }
       },
       "required": []
@@ -1148,7 +1148,7 @@
   },
   {
     "name": "agent_templates",
-    "description": "List the available templated agents: built-in specialist roles (code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, coordinator) plus any user (~/.ryu/agent_templates/*.yml) or project (.ryu/agent_templates/*.yml) templates. Shows name, tier, source, and description for each.",
+    "description": "List available agent templates (built-in roles plus ~/.ryu and .ryu/agent_templates/*.yml) with name, tier, source, and description.",
     "input_schema": {
       "type": "object",
       "properties": {},
@@ -1157,17 +1157,17 @@
   },
   {
     "name": "agent_run_template",
-    "description": "One-shot templated dispatch: instantiate a named agent template and immediately run a task on it, returning the agent's final report. Equivalent to agent_create {template} + agent_dispatch, in one call. The agent persists afterwards for follow-ups via agent_send.",
+    "description": "Instantiate a named template and run a task immediately (blocking); agent persists for follow-ups via `agent_send`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "template": {
           "type": "string",
-          "description": "Template name (see agent_templates)"
+          "description": "Template name (see `agent_templates`)."
         },
         "task": {
           "type": "string",
-          "description": "The task/instructions to run, with full context and definition of done"
+          "description": "Task instructions with full context and definition of done."
         }
       },
       "required": [
@@ -1178,7 +1178,7 @@
   },
   {
     "name": "agent_dispatch",
-    "description": "Dispatch one or more tasks to existing subagents. Multiple dispatches run in PARALLEL threads. By default blocks until ALL complete, then returns every agent's final report so you can review, clarify (agent_send), re-dispatch, or synthesize. Pass background:true to return IMMEDIATELY with handles and keep working — each worker posts an advisory when it finishes (you see it on a later turn), and you collect reports with agent_collect. Use blocking dispatch when you need the result to think next; use background for fan-out while you continue.",
+    "description": "Dispatch tasks to existing subagents (runs in parallel threads). Blocks by default and returns all reports; pass `background:true` to return immediately (workers post advisories on completion; collect via `agent_collect`).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1189,11 +1189,11 @@
             "properties": {
               "agent_id": {
                 "type": "string",
-                "description": "ID of the agent to run (from agent_create)"
+                "description": "Agent ID (from `agent_create`)."
               },
               "task": {
                 "type": "string",
-                "description": "The task/instructions for this agent, with full context and definition of done"
+                "description": "Task instructions with context and definition of done."
               }
             },
             "required": [
@@ -1201,15 +1201,15 @@
               "task"
             ]
           },
-          "description": "Tasks to run, one per agent. Different agents run concurrently."
+          "description": "Tasks to run, one per agent."
         },
         "parallel": {
           "type": "boolean",
-          "description": "Run dispatches concurrently (default: true). Set false to force sequential execution."
+          "description": "Run concurrently (default: true). False for sequential."
         },
         "background": {
           "type": "boolean",
-          "description": "Return immediately and run the dispatches in background threads (default: false). You keep working; sample progress with agent_list, and when a worker finishes it posts an advisory you will see on your next turn. Collect the reports with agent_collect. Do NOT sit in a loop calling agent_collect — keep doing useful work and check back."
+          "description": "Return immediately and run in background (default: false). Check `agent_list`, collect finished reports with `agent_collect` (don't tight-poll)."
         }
       },
       "required": [
@@ -1219,17 +1219,17 @@
   },
   {
     "name": "agent_send",
-    "description": "Send a follow-up message to an existing subagent, continuing its conversation (it keeps full memory of prior work). Use to clarify results, request fixes, or assign related follow-up work. Blocks until the agent finishes responding.",
+    "description": "Send a blocking follow-up message to an existing subagent, preserving its conversation history.",
     "input_schema": {
       "type": "object",
       "properties": {
         "agent_id": {
           "type": "string",
-          "description": "ID of the agent to message"
+          "description": "Agent ID."
         },
         "message": {
           "type": "string",
-          "description": "The message/instructions to send"
+          "description": "Follow-up message/instructions."
         }
       },
       "required": [
@@ -1240,7 +1240,7 @@
   },
   {
     "name": "agent_list",
-    "description": "List all subagents with their ID, depth, status (idle/running/done/error), name, and parent.",
+    "description": "List all subagents with ID, depth, status, name, and parent.",
     "input_schema": {
       "type": "object",
       "properties": {},
@@ -1249,13 +1249,13 @@
   },
   {
     "name": "agent_get",
-    "description": "Get a subagent's full transcript: system instructions, conversation, tool calls, and final result. Use to inspect what an agent actually did.",
+    "description": "Read a subagent's full transcript (system prompt, conversation, tool calls, final result).",
     "input_schema": {
       "type": "object",
       "properties": {
         "agent_id": {
           "type": "string",
-          "description": "ID of the agent to inspect"
+          "description": "Agent ID to inspect."
         }
       },
       "required": [
@@ -1265,13 +1265,13 @@
   },
   {
     "name": "agent_collect",
-    "description": "Return the reports of background dispatches (started with agent_dispatch {background: true}) and clear them so they are not returned twice. Omit agent_id to collect every finished child. Reports that are not ready yet are reported as still running, with their ids. Use this after you see a completion advisory or notice a worker is done — do not poll in a tight loop.",
+    "description": "Collect and clear completed reports from `agent_dispatch(background=true)`. Omit `agent_id` for all finished workers (running ones are noted). Don't tight-poll.",
     "input_schema": {
       "type": "object",
       "properties": {
         "agent_id": {
           "type": "string",
-          "description": "Optional id of a specific agent whose report to collect. Omit to collect all finished background reports."
+          "description": "Optional specific agent ID; omit for all finished reports."
         }
       },
       "required": []
@@ -1279,13 +1279,13 @@
   },
   {
     "name": "advisory",
-    "description": "Post (or read) a short shared advisory so all active agents and the human stay aware of each other's activity in the SAME source tree. Post before churny/destructive actions — rebuilding, clearing caches, mass-editing files, long iterations — so peers don't misread the resulting weirdness as breakage. Call with no text to read the current board. Advisories are token-bounded and auto-expire from a small ring buffer, so they are cheap to use liberally.",
+    "description": "Post or read short shared advisories across agents in the same source tree (e.g. before rebuilds, cache clears, mass edits). Omit `text` to read the board; entries auto-expire.",
     "input_schema": {
       "type": "object",
       "properties": {
         "text": {
           "type": "string",
-          "description": "The advisory message (e.g. 'rebuilding the package, expect import churn for ~1 min'). Omit to read the current advisory board instead of posting."
+          "description": "Advisory message to post; omit to read the current board."
         }
       },
       "required": []
@@ -1293,17 +1293,17 @@
   },
   {
     "name": "drive_start",
-    "description": "Spawn a SUPERVISED background auto-drive unit toward a goal and return immediately with a drive id. The unit runs a Driver agent that autonomously directs a tool-capable Worker agent (the /drive model) in its own thread, so you (the leader) keep working without blocking. The Driver pushes interim reports up to you (read them with drive_status) and the loop ends on goal-achieved/unreachable or a round cap. Use for long-running, self-supervising objectives you want to fire-and-monitor rather than babysit, or to run several independent goals concurrently. Poll with drive_status, terminate/collect with drive_close.",
+    "description": "Spawn a background supervised Driver<->Worker loop toward a goal; returns a drive id immediately. Driver pushes interim reports (`drive_status`) and stops on achieved/unreachable/max_rounds. Close/collect with `drive_close`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "goal": {
           "type": "string",
-          "description": "The goal the Driver must achieve by directing the Worker. Be concrete and verifiable."
+          "description": "Concrete, verifiable goal for the Driver/Worker unit."
         },
         "max_rounds": {
           "type": "integer",
-          "description": "Max Driver<->Worker round-trips before the unit times out. Default 40."
+          "description": "Max Driver<->Worker round-trips. Default: 40."
         }
       },
       "required": [
@@ -1313,17 +1313,17 @@
   },
   {
     "name": "drive_status",
-    "description": "Check a supervised drive unit: its status (running/achieved/unreachable/max_rounds/failed/closed), round count, reports the Driver pushed up to you, and the latest driver message. Omit drive_id to list all units. Pass wait:N to block up to N seconds (capped) for the unit to finish before returning.",
+    "description": "Inspect a drive unit's status, round count, pushed reports, and latest driver message (omit `drive_id` to list all). Pass `wait` seconds (max 60) to wait for completion.",
     "input_schema": {
       "type": "object",
       "properties": {
         "drive_id": {
           "type": "string",
-          "description": "ID of the drive unit (from drive_start). Omit to list all units."
+          "description": "Drive unit ID (omit to list all)."
         },
         "wait": {
           "type": "number",
-          "description": "Optional seconds to block waiting for completion (capped at 60). Omit for an instant snapshot."
+          "description": "Seconds to wait for completion (max 60); omit for instant snapshot."
         }
       },
       "required": []
@@ -1331,13 +1331,13 @@
   },
   {
     "name": "drive_close",
-    "description": "Close out a supervised drive unit: stops reporting it as live, joins briefly to collect a final state, and returns its final status, pushed reports, and final driver message. Use when you have what you need or want to abandon a unit.",
+    "description": "Stop and close a drive unit, returning its final status, reports, and driver message.",
     "input_schema": {
       "type": "object",
       "properties": {
         "drive_id": {
           "type": "string",
-          "description": "ID of the drive unit to close (from drive_start)."
+          "description": "Drive unit ID to close."
         }
       },
       "required": [
@@ -1347,29 +1347,29 @@
   },
   {
     "name": "update_metadata",
-    "description": "Set, list, or delete durable PROJECT-LEVEL metadata (identity, stack, conventions, goals, hard constraints). Unlike `memory`, metadata is injected into the `## Project Metadata` section of EVERY prompt, so it costs a small fixed amount of context each turn — keep values short and stable, and use `memory` for anything bulky. Prefer this for facts the whole session must respect (e.g. 'no breaking API changes', 'tests live in tests/').",
+    "description": "Set, list, or delete short project-level metadata injected into every prompt (`## Project Metadata`). Keep values terse (stack, constraints, conventions); use `memory` for bulky notes.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "Operation: 'set' (default), 'list', or 'delete'."
+          "description": "'set' (default) | 'list' | 'delete'."
         },
         "key": {
           "type": "string",
-          "description": "Metadata key, e.g. 'stack', 'convention-tests', 'constraint-no-breaking-api'. Required for set/delete."
+          "description": "Metadata key (e.g. 'stack', 'constraint-no-breaking-api'). Required for set/delete."
         },
         "value": {
           "type": "string",
-          "description": "Value for 'set'. Keep it short — it is injected into every prompt."
+          "description": "Short value for 'set' (injected every turn)."
         },
         "category": {
           "type": "string",
-          "description": "Optional grouping: identity | stack | constraint | convention | goal | note."
+          "description": "identity | stack | constraint | convention | goal | note."
         },
         "confidence": {
           "type": "number",
-          "description": "Optional confidence in [0,1]. Low-confidence values render with a (~0.5) marker; stale ones with a stale flag."
+          "description": "Optional confidence in [0,1]."
         }
       },
       "required": [
@@ -1379,48 +1379,48 @@
   },
   {
     "name": "projects",
-    "description": "Fleet control across sibling ryu terminals (one process per project). Actions: list (default — live fleet state + dispatch ledger), local (projects open in this process), open (open a project locally), status (one peer), transcript (read peer messages), dispatch (send prompt to one or many peers; busy peer folds as steering; refuses self), task (write a task directly into a peer's .ryu/tasks without switching), queue/pending/drop/deliver (park, inspect, discard, or flush work for offline peers), history (dispatch ledger), mark (close an open dispatch).",
+    "description": "Control sibling ryu terminals (one process per project). Actions: `list` (default), `local`, `open`, `status`, `transcript`, `dispatch` (one or many peers; busy peer folds as steering), `task` (write directly to peer's .ryu/tasks), `queue`/`pending`/`drop`/`deliver` (offline work), `history`, `mark` (close open dispatch).",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "list (default) | local | open | status | transcript | dispatch | task | queue | pending | drop | deliver | history | mark"
+          "description": "list (default) | local | open | status | transcript | dispatch | task | queue | pending | drop | deliver | history | mark."
         },
         "project": {
           "type": "string",
-          "description": "Target project path or name from action='list'. Filters 'pending', targets 'open'/'drop'/'task', or marks that project's newest open dispatch."
+          "description": "Target project path or name (from `list`)."
         },
         "projects": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Targets for action='dispatch' (fan-out; one receipt per project)."
+          "description": "Target list for `dispatch` fan-out."
         },
         "prompt": {
           "type": "string",
-          "description": "Instruction for dispatch or queue (also accepted as title fallback for action='task')."
+          "description": "Instruction for `dispatch`/`queue` (or title fallback for `task`)."
         },
         "title": {
           "type": "string",
-          "description": "Task title for action='task'."
+          "description": "Task title for `task`."
         },
         "description": {
           "type": "string",
-          "description": "Optional task description for action='task'."
+          "description": "Optional task description for `task`."
         },
         "queue_on_failure": {
           "type": "boolean",
-          "description": "For dispatch: park the prompt in the queue if target is unreachable."
+          "description": "For `dispatch`: queue prompt if target is unreachable."
         },
         "index": {
           "type": "integer",
-          "description": "For mark: 1-based index from newest open dispatch. Omit to mark by project."
+          "description": "For `mark`: 1-based index from newest open dispatch (omit to match by `project`)."
         },
         "limit": {
           "type": "integer",
-          "description": "Messages to return for transcript (default 40)."
+          "description": "Max messages for `transcript` (default: 40)."
         }
       },
       "required": []
@@ -1428,18 +1428,18 @@
   },
   {
     "name": "orchestrate",
-    "description": "Run dependency-ordered workflows across projects. A workflow is a DAG whose steps are EITHER a local command (argv, no shell) OR a prompt handed to another ryu terminal. A step whose dependency did not succeed is skipped, never run, so downstream work cannot build on a dispatch that never landed. Actions: list, check, show, run, history.",
+    "description": "Run dependency-ordered DAG workflows across projects (local argv commands or peer prompts; downstream steps skip if a dependency fails). Actions: `list`, `check`, `show`, `run`, `history`.",
     "input_schema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
           "enum": ["list", "check", "show", "run", "history"],
-          "description": "list/check/show/history are read-only. 'run' executes the workflow: it runs local commands and spawns a turn in each target project. Default: list."
+          "description": "list/check/show/history (read-only) or 'run' (executes workflow). Default: list."
         },
         "workflow": {
           "type": "string",
-          "description": "Workflow name (looked up in .ryu/workflows) or a path to a YAML workflow file. Required for check, show and run."
+          "description": "Workflow name (.ryu/workflows) or YAML path (required for check/show/run)."
         }
       },
       "required": []

@@ -201,8 +201,8 @@ def test_scaffold_config_inherits_the_model(tmp_path):
 
 def test_orchestrator_project_auto_selects_orchestrator_toolset(tmp_path, home_for_ryu, monkeypatch):
     """An orchestrator project auto-activates the orchestrator toolset and keeps it over default_package."""
-    from ryu_ai.config import Config
     from ryu_ai import toolsets
+    from ryu_ai.config import Config
 
     fleet.scaffold(tmp_path)
     # Also verify fallback when legacy config only has project_type: orchestrator (no tool_set line).

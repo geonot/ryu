@@ -48,8 +48,9 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("git",),
-        "Inspect history and diffs with `git` (status, diff, log, show, blame) — it caps output and "
-        "summarises status, unlike `bash git ... | head`. Commit with `save`.",
+        "Use `git` for inspection (status, diff, log, show, blame) and standard mutations (add, commit, "
+        "checkout, switch, branch, stash, pull, fetch, push, merge, rebase, restore, reset) — it bounds "
+        "output, summarises status, and enforces safety guardrails. Use `save` for version-bumped commits.",
     ),
     (
         ("multi_file_edit",),
@@ -68,16 +69,16 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("test",),
-        "Run tests with `test` (configured command; pass extra args like `-k name`) — not bash.",
+        "Run tests with `test` (configured command; optional `target` for subprojects, extra `args` like `-k name`) — not bash.",
     ),
-    (("build",), "Build with `build`, not bash."),
-    (("lint",), "Lint with `lint` (grouped summary, optional `fix`) — not raw linter output through bash."),
-    (("save",), "Commit finished work with `save`, not `git commit` through bash."),
+    (("build",), "Build with `build` (optional `target` for subprojects), not bash."),
+    (("lint",), "Lint with `lint` (grouped summary, optional `target` and `fix`) — not raw linter output through bash."),
+    (("save",), "Commit version-bumped work with `save`; use `git` for normal staging/branch/commit flows, not bash."),
     (
         ("bash", "job"),
-        "Start long or timeout-prone work with `bash(background=true)` — it returns a job id "
-        "immediately — then poll it with `job` (`list`/`status`/`logs`/`kill`). Never `sleep` to "
-        "wait for it, and do not re-run it: its output is in the job log.",
+        "Start long or timeout-prone work with `bash(background=true)` or pass `async=true` on any tool call "
+        "— returns a job id immediately — then inspect/stop with `job` (`list`/`status`/`logs`/`kill`). "
+        "Completions are pushed automatically; never `sleep` to wait or re-run it.",
     ),
     (
         ("image_generate",),
@@ -96,12 +97,13 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("sequence",),
-        "Use `sequence` to chain dependent steps; issue independent tool calls in parallel in one turn.",
+        "Use `sequence` to chain dependent or conditional branching steps (guards, success/failure branches, switch); "
+        "issue independent tool calls in parallel in one turn.",
     ),
-    (("run",), "Run the project with `run` (configured command), not bash."),
+    (("run",), "Run the project with `run` (configured command; optional `target`), not bash."),
     (
         ("fetch_result",),
-        "Re-read elided tool output with `fetch_result` and its id instead of re-running the command.",
+        "Re-read elided tool output with `fetch_result` (`id` from the `[ryu:result <id>]` stub) instead of re-running the command.",
     ),
 ]
 
@@ -123,9 +125,8 @@ def tool_guidance(tool_names: set[str] | list[str]) -> str:
         lines.append("Dedicated tools are faster, cheaper in context, and audited. Use them:")
         lines += [f"- {r}" for r in rules]
         lines.append(
-            "- Reserve `bash` for what no dedicated tool covers: git inspection, package managers, "
-            "running programs, one-off system commands. Do not prefix commands with `cd` — the working "
-            "directory persists."
+            "- Reserve `bash` for what no dedicated tool covers: package managers, running arbitrary programs, "
+            "pipelines, and one-off system commands. Do not prefix commands with `cd` — the working directory persists."
         )
         lines.append("")
     for label, group in _GROUP_LINES:
