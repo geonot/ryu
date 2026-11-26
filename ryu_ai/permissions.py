@@ -48,6 +48,7 @@ Persistent policy lives in ``<data_root>/permissions.yml``::
 from __future__ import annotations
 
 import logging
+import shlex
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,14 +132,146 @@ TOOL_CAPABILITIES: dict[str, str] = {
 
 _EDIT_TOOL_READ_COMMANDS = frozenset({"view"})
 
+GIT_READ_SUBCOMMANDS: frozenset[str] = frozenset(
+    {"status", "diff", "log", "show", "blame", "describe", "rev-parse", "shortlog"}
+)
+GIT_HYBRID_SUBCOMMANDS: frozenset[str] = frozenset({"branch", "stash", "remote", "tag"})
+GIT_WRITE_SUBCOMMANDS: frozenset[str] = frozenset(
+    {
+        "add",
+        "commit",
+        "checkout",
+        "switch",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "restore",
+        "reset",
+        "pull",
+        "fetch",
+        "push",
+        "mv",
+        "rm",
+        "revert",
+        "clean",
+    }
+)
+GIT_ALL_SUBCOMMANDS: frozenset[str] = (
+    GIT_READ_SUBCOMMANDS | GIT_HYBRID_SUBCOMMANDS | GIT_WRITE_SUBCOMMANDS
+)
+
+_GIT_BRANCH_MUTATING_FLAGS = frozenset(
+    {
+        "-d",
+        "-D",
+        "--delete",
+        "-m",
+        "-M",
+        "--move",
+        "-c",
+        "-C",
+        "--copy",
+        "-f",
+        "--force",
+        "-u",
+        "--set-upstream-to",
+        "--unset-upstream",
+        "--edit-description",
+        "--create-reflog",
+    }
+)
+_GIT_BRANCH_VALUE_FLAGS = frozenset(
+    {
+        "--merged",
+        "--no-merged",
+        "--contains",
+        "--no-contains",
+        "--points-at",
+        "--sort",
+        "--format",
+        "--abbrev",
+        "--color",
+        "--column",
+    }
+)
+
+
+def is_git_readonly(inp: dict | None) -> bool:
+    """Return True iff a ``git`` tool call is purely read-only inspection."""
+    if inp is None or not isinstance(inp, dict):
+        return True
+    sub = str(inp.get("subcommand") or "").strip().lower()
+    if not sub:
+        return True
+    if sub in GIT_WRITE_SUBCOMMANDS:
+        return False
+    raw_args = str(inp.get("args") or "").strip()
+    try:
+        tokens = shlex.split(raw_args) if raw_args else []
+    except ValueError:
+        return False
+    if sub in GIT_READ_SUBCOMMANDS:
+        if sub == "diff" and any(t == "--output" or t.startswith("--output=") for t in tokens):
+            return False
+        return True
+    if sub not in GIT_HYBRID_SUBCOMMANDS:
+        return False
+    if inp.get("message") or inp.get("files"):
+        return False
+    if sub == "stash":
+        return bool(tokens) and tokens[0] in ("list", "show")
+    if sub == "remote":
+        if not tokens:
+            return True
+        if all(t in ("-v", "--verbose") for t in tokens):
+            return True
+        non_flags = [t for t in tokens if not t.startswith("-")]
+        return bool(non_flags) and non_flags[0] in ("show", "get-url")
+    if sub == "tag":
+        if not tokens:
+            return True
+        has_list_or_verify = any(t in ("-l", "--list", "-v", "--verify") for t in tokens)
+        has_mutating = any(
+            t in ("-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "--local-user", "-f", "--force", "-m", "--message")
+            or t.startswith(("--message=", "--local-user="))
+            for t in tokens
+        )
+        return has_list_or_verify and not has_mutating
+    if sub == "branch":
+        if not tokens:
+            return True
+        for t in tokens:
+            if t in _GIT_BRANCH_MUTATING_FLAGS or t.startswith(("--set-upstream-to=",)):
+                return False
+            if t.startswith("-") and not t.startswith("--") and any(c in t[1:] for c in "dDmMcCfu"):
+                return False
+        if any(t in ("-l", "--list") for t in tokens):
+            return True
+        skip_next = False
+        for t in tokens:
+            if skip_next:
+                skip_next = False
+                continue
+            if t in _GIT_BRANCH_VALUE_FLAGS:
+                skip_next = True
+                continue
+            if t.startswith("-"):
+                continue
+            return False
+        return True
+    return False
+
 
 def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = None) -> str:
     """Resolve the capability of a tool call.
 
     Input-sensitive: ``str_replace_based_edit_tool`` with ``command: view``
-    is a read. Plugin tools may declare ``capability`` in their definition;
-    unknown tools default to ``exec`` (fail conservative).
+    is a read, and ``git`` is ``read`` for inspection subcommands and ``exec``
+    for mutating subcommands. Plugin tools may declare ``capability`` in their
+    definition; unknown tools default to ``exec`` (fail conservative).
     """
+    if name == "git" and inp is not None:
+        return "read" if is_git_readonly(inp) else "exec"
     if name == "projects" and inp is not None:
         # Reading the fleet is inspection. Dispatch/deliver start turns in peer
         # processes (spawn); queue/drop/mark/task/open mutate fleet/task state.
@@ -178,6 +311,17 @@ def _summarize_call(name: str, inp: dict) -> str:
     """One-line human description of a tool call for the approval prompt."""
     if name == "bash":
         return (inp.get("command") or "")[:200]
+    if name == "git":
+        sub = str(inp.get("subcommand") or "").strip()
+        parts = [f"git {sub}".strip()]
+        if inp.get("args"):
+            parts.append(str(inp["args"]).strip())
+        if inp.get("message"):
+            parts.append(f"-m {str(inp['message'])[:60]!r}")
+        if inp.get("files"):
+            fl = inp["files"] if isinstance(inp["files"], list) else [inp["files"]]
+            parts.append(" ".join(str(x) for x in fl[:5]))
+        return " ".join(parts)[:200]
     if name in ("build", "run", "test"):
         extra = inp.get("args") or ""
         return f"{name} {extra}".strip()

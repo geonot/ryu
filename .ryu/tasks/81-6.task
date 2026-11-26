@@ -1,11 +1,14 @@
 title: Tool-driven Git operations, guardrails & bug fixes
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-25T23:48:55'
-updated_at: '2026-11-25T23:48:55'
-result: ''
+updated_at: '2026-11-26T02:29:26'
+result: Fixed _exec_git bugs (shlex.split args, --porcelain=v1 --branch status summary,
+  cwd=self.project_root), expanded git tool with structured mutations (message/files
+  params), destructive-op guardrails, input-sensitive read/exec permissions (is_git_readonly),
+  and PARALLEL_SAFE guard; added tests/test_git_tool.py and updated test_tool_refinements.py.
 description: Fix _exec_git bugs (shlex.split args, porcelain git status, cwd=self.project_root);
   expand git tool to support mutations (add, commit, checkout, switch, branch, stash,
   pull, fetch, push, merge, rebase, cherry-pick, restore, reset, mv, rm) with structured

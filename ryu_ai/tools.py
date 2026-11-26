@@ -539,6 +539,16 @@ class ToolExecutor:
                 + (" --fix" if i.get("fix") else "")
                 + (f": {_trunc(i.get('paths', ''), 50)}" if i.get("paths") else "")
             ),
+            "git": lambda i: (
+                f"git: {i.get('subcommand', '')}"
+                + (f" {_trunc(str(i.get('args', '')), 50)}" if i.get("args") else "")
+                + (f" -m {_trunc(str(i.get('message', '')), 40)!r}" if i.get("message") else "")
+                + (
+                    f" ({len(i['files'])} file(s))"
+                    if isinstance(i.get("files"), list) and i["files"]
+                    else ""
+                )
+            ).strip(),
             "str_replace_based_edit_tool": _fmt_edit,
             "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
             "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
@@ -994,6 +1004,15 @@ class ToolExecutor:
             self._audit_log(name, inp, result)
             return result
 
+    def _is_parallel_safe(self, resolved: Any, tu_inp: Any) -> bool:
+        if resolved not in self.PARALLEL_SAFE:
+            return False
+        if resolved == "git":
+            from .permissions import is_git_readonly
+
+            return is_git_readonly(tu_inp if isinstance(tu_inp, dict) else {})
+        return True
+
     def prefetch_readonly(self, tool_uses: list[dict[str, Any]]) -> None:
         """Warm the cache for a run of independent read-only calls.
 
@@ -1009,7 +1028,8 @@ class ToolExecutor:
         Only a leading run of eligible calls is prefetched, and only when no
         permission prompt could block: in gated mode a read tool never needs
         approval, but ``get_user_input`` is excluded outright (it is read-capable
-        yet blocks on the user). Anything not prefetched executes normally.
+        yet blocks on the user). Mutating ``git`` calls are likewise excluded.
+        Anything not prefetched executes normally.
         """
         run: list[dict[str, Any]] = []
         for tu in tool_uses:
@@ -1018,7 +1038,7 @@ class ToolExecutor:
             if isinstance(tu_inp, dict) and tu_inp.get("async"):
                 break
             resolved = self._TOOL_ALIASES.get(name, name) if isinstance(name, str) else name
-            if resolved in self.PARALLEL_SAFE:
+            if self._is_parallel_safe(resolved, tu_inp):
                 run.append(tu)
             else:
                 break
@@ -3040,48 +3060,133 @@ class ToolExecutor:
     _LINT_CODE_LINE_RE = _re.compile(r"^(?P<rule>[A-Z]{1,5}\d{2,4})\s*(?:\[\*\])?\s*(?P<msg>.*)$")
     _LINT_SUMMARY_RE = _re.compile(r"Found (\d+) (?:error|issue|problem|warning|finding)")
 
-    _GIT_SUBCOMMANDS: frozenset[str] = frozenset(
-        {"status", "diff", "log", "show", "blame", "branch", "stash", "remote", "tag", "describe", "rev-parse", "shortlog"}
+    _GIT_MESSAGE_SUBCOMMANDS: frozenset[str] = frozenset({"commit", "tag", "stash", "merge"})
+    _GIT_STATUS_FORMAT_FLAGS: frozenset[str] = frozenset(
+        {"--porcelain", "--short", "-s", "--long", "-z", "--ignored"}
+    )
+    _GIT_EXTRA_DANGEROUS_PATTERNS: tuple[str, ...] = (
+        r"\bgit\s+clean\b.*\s-[^\s]*f",
+        r"\bgit\s+clean\b.*--force\b",
+        r"\bgit\s+reset\b.*--hard\b",
+        r"\bgit\s+branch\b.*\s-D\b",
+        r"\bgit\s+stash\s+(?:drop|clear)\b",
+        r"\bgit\s+checkout\b(?:\s+[^\s]+)*\s+\.\s*$",
+        r"\bgit\s+restore\b(?:\s+[^\s]+)*\s+\.\s*$",
     )
 
     def _exec_git(self, inp: dict) -> str:
-        """Read-only git inspection with structured, bounded output.
+        """Git inspection and structured mutation operations with guardrails.
 
-        Follows the ``lint`` precedent: a specialist earns its slot iff it is
-        atomic and does strictly more than the shell equivalent. Recorded
-        ``bash`` git calls are mostly ``git diff``/``log``/``status`` piped
-        through ``head``/``tail`` because the raw output is unbounded — the
-        model was hand-rolling truncation. This caps and shapes the output.
-
-        Deliberately read-only: mutating git (commit, push, checkout) stays in
-        ``bash`` where the permission model already classes it ``exec``. ``save``
-        owns committing. Rejecting writes here means the tool cannot be used to
-        smuggle a mutation past that gate.
+        Read-only subcommands (status, diff, log, show, blame, describe,
+        rev-parse, shortlog, and inspection forms of branch/stash/remote/tag)
+        run with capability ``read``. Mutating subcommands (add, commit,
+        checkout, switch, branch, stash, pull, fetch, push, merge, rebase,
+        cherry-pick, restore, reset, mv, rm, revert, clean) are gated as
+        ``exec`` by ``permissions.capability_of`` and checked against
+        destructive-command guardrails.
         """
+        from .permissions import GIT_ALL_SUBCOMMANDS
+
         sub = str(inp.get("subcommand", "") or "").strip().lower()
         if not sub:
-            return "Error: 'subcommand' is required (e.g. status, diff, log)."
-        if sub not in self._GIT_SUBCOMMANDS:
-            near = difflib.get_close_matches(sub, sorted(self._GIT_SUBCOMMANDS), n=1, cutoff=0.5)
+            return "Error: 'subcommand' is required (e.g. status, diff, log, add, commit)."
+        if sub not in GIT_ALL_SUBCOMMANDS:
+            near = difflib.get_close_matches(sub, sorted(GIT_ALL_SUBCOMMANDS), n=1, cutoff=0.5)
             hint = f" Did you mean '{near[0]}'?" if near else ""
             return (
                 f"Error: unsupported git subcommand '{sub}'.{hint} "
-                f"Read-only options: {', '.join(sorted(self._GIT_SUBCOMMANDS))}. "
-                f"Use bash for mutations (commit/push/checkout)."
+                f"Supported: {', '.join(sorted(GIT_ALL_SUBCOMMANDS))}."
             )
+
         extra = str(inp.get("args", "") or "").strip()
         if _re.search(r"[;&|`$><]|\$\(|&&|\|\|", extra):
             return "Error: 'args' must not contain shell metacharacters; pass plain git arguments."
+        try:
+            parsed_args = shlex.split(extra) if extra else []
+        except ValueError as exc:
+            return f"Error: invalid quoting in 'args': {exc}"
+
+        message = inp.get("message")
+        if message is not None and str(message) != "":
+            if sub not in self._GIT_MESSAGE_SUBCOMMANDS:
+                return (
+                    f"Error: 'message' is only supported for "
+                    f"{', '.join(sorted(self._GIT_MESSAGE_SUBCOMMANDS))}, not '{sub}'."
+                )
+            message_str = str(message)
+        else:
+            message_str = None
+
+        raw_files = inp.get("files")
+        file_list: list[str] = []
+        if raw_files is not None:
+            if isinstance(raw_files, str):
+                raw_files = [raw_files]
+            if not isinstance(raw_files, list) or not all(
+                isinstance(f, str) and f.strip() for f in raw_files
+            ):
+                return "Error: 'files' must be a list of non-empty file path strings."
+            file_list = [f.strip() for f in raw_files]
+
         try:
             max_lines = int(inp.get("max_lines", 120) or 120)
         except (TypeError, ValueError):
             max_lines = 120
         max_lines = max(1, min(max_lines, 2000))
 
-        cmd = ["git", sub, *([extra] if extra else [])]
+        use_porcelain_summary = False
+        cmd: list[str] = ["git", sub]
+        if sub == "status":
+            explicit_fmt = any(
+                t in self._GIT_STATUS_FORMAT_FLAGS
+                or t.startswith(("--porcelain=", "--ignored="))
+                for t in parsed_args
+            )
+            if not explicit_fmt:
+                cmd.extend(["--porcelain=v1", "--branch"])
+                use_porcelain_summary = True
+
+        if sub == "stash" and (message_str is not None or file_list):
+            if not parsed_args or parsed_args[0].startswith("-"):
+                cmd.append("push")
+
+        cmd.extend(parsed_args)
+
+        # Check destructive-op guardrails BEFORE attaching free-form -m message
+        # text so a commit message mentioning "git reset --hard" never trips it.
+        check_parts = list(cmd)
+        if file_list:
+            if "--" not in parsed_args and sub != "mv":
+                check_parts.append("--")
+            check_parts.extend(file_list)
+        check_str = " ".join(check_parts)
+
+        danger_warning = ""
+        danger_mode = self.config.dangerous_commands
+        if danger_mode != "allow":
+            for pattern in (*DANGEROUS_COMMAND_PATTERNS, *self._GIT_EXTRA_DANGEROUS_PATTERNS):
+                if _re.search(pattern, check_str):
+                    warning = f"WARNING: Dangerous git operation detected (matched: {pattern}): {check_str}"
+                    log.warning(warning)
+                    if danger_mode == "block":
+                        return f"Error: Command blocked by safety guardrail.\n{warning}"
+                    danger_warning = warning + "\n"
+                    break
+
+        if message_str is not None:
+            cmd.extend(["-m", message_str])
+        if file_list:
+            if "--" not in parsed_args and sub != "mv":
+                cmd.append("--")
+            cmd.extend(file_list)
+
         try:
             r = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=self.config.shell_timeout
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.config.shell_timeout,
+                cwd=str(self.project_root),
             )
         except FileNotFoundError:
             return "Error: git is not installed."
@@ -3090,19 +3195,24 @@ class ToolExecutor:
         out = (r.stdout or "").rstrip()
         err = (r.stderr or "").rstrip()
         if r.returncode != 0 and not out:
-            return f"Error: git {sub} failed (exit {r.returncode}):\n{err[:2000]}"
+            return f"{danger_warning}Error: git {sub} failed (exit {r.returncode}):\n{err[:2000]}"
 
         lines = out.splitlines()
-        if sub == "status":
+        if sub == "status" and use_porcelain_summary:
             out = self._summarise_git_status(lines)
+            lines = out.splitlines()
         if len(lines) > max_lines:
             shown = "\n".join(lines[:max_lines])
             out = f"{shown}\n… [{len(lines) - max_lines} more lines — raise max_lines or narrow args]"
         if r.returncode != 0:
             out += f"\n[Exit code: {r.returncode}]"
-        if err and r.returncode != 0:
-            out += f"\n--- stderr ---\n{err[:1000]}"
-        return out.strip() if out.strip() else f"[git {sub}: no output]"
+        if err and (r.returncode != 0 or not out.strip()):
+            if out.strip():
+                out += f"\n--- stderr ---\n{err[:1000]}"
+            else:
+                out = err[:2000]
+        body = out.strip() if out.strip() else f"[git {sub}: ok]"
+        return f"{danger_warning}{body}"
 
     @staticmethod
     def _summarise_git_status(lines: list[str]) -> str:
@@ -3110,7 +3220,8 @@ class ToolExecutor:
 
         A repo mid-refactor can emit hundreds of untracked paths; the model
         almost always wants the counts and the changed-file set, not every
-        ``??`` line. Long form is preserved when the tree is clean or tiny.
+        ``??`` line. Accepts both ``--porcelain=v1 --branch`` (``## main``)
+        and long-form ``On branch main`` headers.
         """
         staged: list[str] = []
         unstaged: list[str] = []
@@ -3118,6 +3229,15 @@ class ToolExecutor:
         branch = ""
         for raw in lines:
             line = raw.rstrip()
+            if line.startswith("## "):
+                header = line[3:].strip()
+                if header.startswith("No commits yet on "):
+                    branch = header[len("No commits yet on ") :]
+                elif header.startswith("Initial commit on "):
+                    branch = header[len("Initial commit on ") :]
+                else:
+                    branch = header
+                continue
             if line.startswith("On branch "):
                 branch = line[len("On branch ") :]
                 continue

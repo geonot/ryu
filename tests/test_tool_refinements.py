@@ -253,10 +253,10 @@ class TestParallelPrefetch:
 
 
 class TestGitTool:
-    def test_mutation_subcommand_rejected(self, tmp_path):
+    def test_unsupported_subcommand_rejected(self, tmp_path):
         te = _executor(tmp_path)
-        out = te._exec_git({"subcommand": "commit"})
-        assert out.startswith("Error") and "bash" in out
+        out = te._exec_git({"subcommand": "submoduel"})
+        assert out.startswith("Error") and "unsupported git subcommand" in out
 
     def test_metacharacters_rejected(self, tmp_path):
         te = _executor(tmp_path)
@@ -269,3 +269,12 @@ class TestGitTool:
         out = te._summarise_git_status(lines)
         assert "Untracked: 3 file(s)" in out
         assert "tracked.py" in out
+
+    def test_status_summary_handles_porcelain_branch_header(self, tmp_path):
+        te = _executor(tmp_path)
+        lines = ["## main...origin/main", "?? a", "?? b", "A  new.py", " M tracked.py"]
+        out = te._summarise_git_status(lines)
+        assert "On branch main...origin/main" in out
+        assert "Staged (1):" in out and "A new.py" in out
+        assert "Modified, unstaged (1):" in out and "M tracked.py" in out
+        assert "Untracked: 2 file(s)" in out

@@ -480,21 +480,32 @@
   },
   {
     "name": "git",
-    "description": "Read-only git inspection with bounded, summarised output: status, diff, log, show, blame, branch, stash list, remote, tag, describe, rev-parse, shortlog. Prefer this over `bash git ... | head` — it caps the output and collapses `status` into a counted summary. Mutations (commit, push, checkout, reset) are rejected; use `bash` for those, and `save` to commit.",
+    "description": "Git inspection and structured mutations with bounded output and destructive-op guardrails. Read-only: status (collapsed summary), diff, log, show, blame, describe, rev-parse, shortlog, plus listing forms of branch/stash/remote/tag. Mutations (gated as exec): add, commit, checkout, switch, branch, stash, pull, fetch, push, merge, rebase, cherry-pick, restore, reset, mv, rm, revert, clean. Prefer this over `bash git ...`; use `save` for version-bumped release commits.",
     "input_schema": {
       "type": "object",
       "properties": {
         "subcommand": {
           "type": "string",
-          "description": "One of: status, diff, log, show, blame, branch, stash, remote, tag, describe, rev-parse, shortlog."
+          "description": "Git subcommand: status, diff, log, show, blame, branch, stash, remote, tag, describe, rev-parse, shortlog, add, commit, checkout, switch, merge, rebase, cherry-pick, restore, reset, pull, fetch, push, mv, rm, revert, clean."
         },
         "args": {
           "type": "string",
-          "description": "Extra arguments passed to git verbatim, e.g. '--stat HEAD~3' or '-p ryu_ai/tools.py'. No shell metacharacters."
+          "description": "Flags/arguments parsed with shlex.split, e.g. '--stat HEAD~3' or '-b feat/x'. No shell metacharacters."
+        },
+        "message": {
+          "type": "string",
+          "description": "Commit/tag/stash/merge message (passed as `-m <message>`; safe with any characters)."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "File paths for add/diff/log/restore/checkout/reset/rm/mv/commit/stash."
         },
         "max_lines": {
           "type": "integer",
-          "description": "Cap on output lines before truncation. Default: 120"
+          "description": "Cap on output lines before truncation. Default: 120 (max 2000)."
         }
       },
       "required": [
