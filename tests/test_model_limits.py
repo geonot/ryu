@@ -184,6 +184,7 @@ def _ryu_with_limits(tmp_path, monkeypatch, model="deepseek-v4-1-flash-1017"):
         )
     )
     monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    monkeypatch.chdir(tmp_path)
     return Ryu(allow_user_input=False)
 
 

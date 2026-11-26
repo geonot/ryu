@@ -238,25 +238,6 @@ def test_rollback_reports_an_failed_reinstall_honestly(repo, monkeypatch):
     assert "still broken" in msg
 
 
-def test_upgrade_rolls_back_on_a_broken_install(repo, monkeypatch):
-    """`upgrade` shares the guard, so a self-edit cannot slip in through it."""
-    te = _executor(repo, monkeypatch)
-    _break_the_tree(repo)
-    monkeypatch.setattr(ToolExecutor, "_run_eval_guard", staticmethod(lambda: ""))
-    monkeypatch.setattr(
-        ToolExecutor,
-        "_pip_install_editable",
-        classmethod(lambda cls, *a, **k: "pip install -e . failed (exit 1):\nERROR: nope"),
-    )
-
-    out = te.exec_tool({"name": "upgrade", "input": {"message": "upgrade into a wall"}})
-
-    assert "did not verify" in out, out
-    assert "ERROR: nope" in out
-    assert not (repo / "wip.txt").exists(), "upgrade must roll back too"
-    assert (repo / "VERSION").read_text().strip() == "10"
-
-
 # ---------------------------------------------------------------------------
 # The authoring model is pinned in commit metadata
 # ---------------------------------------------------------------------------
@@ -264,9 +245,11 @@ def test_upgrade_rolls_back_on_a_broken_install(repo, monkeypatch):
 
 def test_commit_records_the_authoring_model_and_backend(repo, monkeypatch):
     te = _executor(repo, monkeypatch, model="deepseek-v4-1-flash-1017", backend="venice")
+    monkeypatch.setattr(ToolExecutor, "_pip_install_editable", classmethod(lambda cls, *a, **k: ""))
     (repo / "f.txt").write_text("changed\n")
 
-    te.exec_tool({"name": "save", "input": {"message": "pinned trailer"}})
+    out = te.exec_tool({"name": "finish", "input": {"message": "pinned trailer"}})
+    assert "__FINISH__" in out, out
 
     body = _git(repo, "log", "-1", "--format=%B")
     assert "Authored-By: deepseek-v4-1-flash-1017" in body, body
@@ -281,14 +264,15 @@ def test_trailer_follows_the_model_that_actually_ran(repo, monkeypatch):
     This is the non-determinism gap -- several models drive this repo and the
     history used to record no author at all.
     """
+    monkeypatch.setattr(ToolExecutor, "_pip_install_editable", classmethod(lambda cls, *a, **k: ""))
     (repo / "f.txt").write_text("one\n")
     te_a = _executor(repo, monkeypatch, model="model-alpha", backend="venice")
-    te_a.exec_tool({"name": "save", "input": {"message": "by alpha"}})
+    te_a.exec_tool({"name": "finish", "input": {"message": "by alpha"}})
     first = _git(repo, "log", "-1", "--format=%B")
 
     (repo / "f.txt").write_text("two\n")
     te_b = _executor(repo, monkeypatch, model="model-beta", backend="openrouter")
-    te_b.exec_tool({"name": "save", "input": {"message": "by beta"}})
+    te_b.exec_tool({"name": "finish", "input": {"message": "by beta"}})
     second = _git(repo, "log", "-1", "--format=%B")
 
     assert "Authored-By: model-alpha" in first and "Authored-By: model-beta" not in first
@@ -315,9 +299,10 @@ def test_probe_detects_a_shadowed_install(tmp_path):
 def test_no_trailer_when_the_model_is_unknown(repo, monkeypatch):
     """An empty trailer would be metadata that lies; omit it instead."""
     te = _executor(repo, monkeypatch, model="")
+    monkeypatch.setattr(ToolExecutor, "_pip_install_editable", classmethod(lambda cls, *a, **k: ""))
     (repo / "f.txt").write_text("changed\n")
 
-    te.exec_tool({"name": "save", "input": {"message": "no model known"}})
+    te.exec_tool({"name": "finish", "input": {"message": "no model known"}})
 
     body = _git(repo, "log", "-1", "--format=%B")
     assert "Authored-By" not in body, body

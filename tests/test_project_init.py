@@ -27,7 +27,7 @@ def test_guidance_only_names_active_tools():
 def test_guidance_for_coding_set_steers_off_bash():
     sel, _ = resolve("coding", _registry())
     g = pi.tool_guidance({t["name"] for t in sel})
-    for name in ("multi_file_read", "search_files", "str_replace_based_edit_tool", "multi_file_edit", "test"):
+    for name in ("multi_file_read", "search_files", "multi_file_edit", "test"):
         assert f"`{name}`" in g
     assert "Reserve `bash`" in g
 
@@ -340,7 +340,7 @@ def test_stock_prompt_has_no_duplicate_tool_bullets():
     assert "Never `sed -i`, `echo >`, heredocs" not in text
     assert "No `cd` prefixes; the working directory persists" not in text
     # And the generator still says both, so nothing was lost with the deletion.
-    g = pi.tool_guidance({"str_replace_based_edit_tool", "bash", "multi_file_read", "search_files"})
+    g = pi.tool_guidance({"multi_file_edit", "bash", "multi_file_read", "search_files"})
     assert "sed -i" in g
 
 

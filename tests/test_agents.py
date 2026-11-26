@@ -358,21 +358,15 @@ def test_release_clears_only_that_owners_claims(chdir_tmp):
     assert any("a2:beta" in c for c in reg.claim("a3:gamma", ["src/z.py"]))
 
 
-def test_write_paths_of_editor_tool():
-    assert _write_paths_of("str_replace_based_edit_tool", {"command": "str_replace", "path": "a.py"}) == ["a.py"]
-    assert _write_paths_of("str_replace_based_edit_tool", {"command": "create", "path": "new.py"}) == ["new.py"]
-    assert _write_paths_of("str_replace_based_edit_tool", {"command": "view", "path": "a.py"}) == []
-    assert _write_paths_of("str_replace_based_edit_tool", {"command": "create"}) == []
-
-
 def test_write_paths_of_multi_file_edit_dedupes_and_sorts():
     inp = {"edits": [{"path": "b.py"}, {"path": "a.py"}, {"path": "b.py"}, {"old_str": "x"}]}
     assert _write_paths_of("multi_file_edit", inp) == ["a.py", "b.py"]
 
 
-def test_write_paths_of_apply_patch():
-    patch = "--- a/pkg/mod.py\n+++ b/pkg/mod.py\n@@ -1 +1 @@\n-old\n+new\n"
-    assert _write_paths_of("apply_patch", {"patch": patch}) == ["pkg/mod.py"]
+def test_write_paths_of_multi_file_edit_commands():
+    assert _write_paths_of("multi_file_edit", {"edits": [{"command": "create", "path": "new.py", "file_text": "x"}]}) == ["new.py"]
+    assert _write_paths_of("multi_file_edit", {"edits": [{"command": "undo", "path": "a.py"}]}) == ["a.py"]
+    assert _write_paths_of("multi_file_edit", {"edits": [{"command": "create"}]}) == []
 
 
 def test_write_paths_of_read_only_tools_return_nothing():
@@ -570,10 +564,10 @@ def test_create_with_task_reports_worker_error(chdir_tmp):
 
 
 def test_run_template_still_dispatches_after_refactor(chdir_tmp):
-    """Regression: _t_run_template now shares _create_agent instead of diffing."""
+    """Regression: agent_create(template=..., task=...) runs built-in templates."""
     leader = _make_leader([_text_response("templated report")])
     orch = AgentOrchestrator(leader)
-    out = orch.handle_tool("agent_run_template", {"template": "test-writer", "task": "write tests"})
+    out = orch.handle_tool("agent_create", {"template": "test-writer", "task": "write tests"})
     assert "templated report" in out
     assert orch.agents["a1"].name == "test-writer"
     assert orch.agents["a1"].status is AgentStatus.DONE
@@ -582,7 +576,7 @@ def test_run_template_still_dispatches_after_refactor(chdir_tmp):
 def test_run_template_unknown_template_registers_nothing(chdir_tmp):
     leader = _make_leader([])
     orch = AgentOrchestrator(leader)
-    out = orch.handle_tool("agent_run_template", {"template": "nope", "task": "x"})
+    out = orch.handle_tool("agent_create", {"template": "nope", "task": "x"})
     assert out.startswith("Error: unknown template")
     assert not orch.agents
 

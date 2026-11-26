@@ -51,10 +51,10 @@ def test_plugin_declared_capability_respected():
     assert capability_of("x", tool_def={"capability": "root"}) == "exec"
 
 
-def test_edit_tool_view_is_read_but_mutations_are_write():
-    assert capability_of("str_replace_based_edit_tool", {"command": "view"}) == "read"
-    assert capability_of("str_replace_based_edit_tool", {"command": "create"}) == "write"
-    assert capability_of("str_replace_based_edit_tool", {"command": "str_replace"}) == "write"
+def test_edit_and_read_capabilities():
+    assert capability_of("multi_file_read", {"files": []}) == "read"
+    assert capability_of("multi_file_edit", {"edits": []}) == "write"
+    assert capability_of("finish", {"message": "x"}) == "exec"
 
 
 def test_yolo_allows_everything_without_approver():
@@ -119,10 +119,10 @@ def test_gated_session_grant_covers_command_token():
 
 def test_gated_session_grant_covers_tool_name():
     pm = PermissionManager(mode="gated", approver=lambda r: "allow_session")
-    assert pm.gate("apply_patch", {"patch": "x"}) is None
-    assert "apply_patch" in pm.session_grants
+    assert pm.gate("multi_file_edit", {"edits": []}) is None
+    assert "multi_file_edit" in pm.session_grants
     pm.approver = None
-    assert pm.gate("apply_patch", {"patch": "y"}) is None
+    assert pm.gate("multi_file_edit", {"edits": []}) is None
 
 
 def test_approver_exception_maps_to_deny():
@@ -140,11 +140,11 @@ def test_invalid_mode_falls_back_to_yolo():
 
 def test_policy_file_mode_and_allowlists(tmp_path):
     (tmp_path / "permissions.yml").write_text(
-        "mode: gated\nallow_tools:\n  - apply_patch\nallow_commands:\n  - git status\n  - pytest\n"
+        "mode: gated\nallow_tools:\n  - multi_file_edit\nallow_commands:\n  - git status\n  - pytest\n"
     )
     pm = PermissionManager.from_config(SimpleNamespace(permission_mode="yolo", data_root=tmp_path))
     assert pm.mode == "gated"
-    assert pm.gate("apply_patch", {"patch": "x"}) is None
+    assert pm.gate("multi_file_edit", {"edits": []}) is None
     assert pm.gate("bash", {"command": "git status --short"}) is None
     assert pm.gate("bash", {"command": "pytest -x"}) is None
     assert pm.gate("bash", {"command": "git push --force"}) is not None
@@ -158,12 +158,12 @@ def test_malformed_policy_degrades(tmp_path):
 
 def test_persist_round_trips(tmp_path):
     pm = PermissionManager(mode="gated", data_root=tmp_path)
-    pm.session_grants = {"pytest", "apply_patch"}
+    pm.session_grants = {"pytest", "multi_file_edit"}
     msg = pm.persist()
     assert "permissions.yml" in msg
     pm2 = PermissionManager.from_config(SimpleNamespace(permission_mode="yolo", data_root=tmp_path))
     assert pm2.mode == "gated"
-    assert "apply_patch" in pm2.allow_tools
+    assert "multi_file_edit" in pm2.allow_tools
     assert "pytest" in pm2.allow_commands
 
 

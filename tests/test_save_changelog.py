@@ -48,15 +48,43 @@ def _dirty(path):
     return [ln for ln in out if "audit.log" not in ln]
 
 
-def test_save_leaves_the_tree_clean(repo):
+def test_finish_leaves_the_tree_clean(repo):
     te, p = repo
-    assert te.exec_tool({"name": "save", "input": {"message": "first"}}).startswith("Saved")
-    assert _dirty(p) == [], f"tree dirty after save: {_dirty(p)}"
+    out = te.exec_tool({"name": "finish", "input": {"message": "first"}})
+    assert "__FINISH__" in out, out
+    assert _dirty(p) == [], f"tree dirty after finish: {_dirty(p)}"
 
 
 def test_changelog_entry_lands_in_the_same_commit(repo):
     te, p = repo
-    te.exec_tool({"name": "save", "input": {"message": "entry text"}})
+    out = te.exec_tool({"name": "finish", "input": {"message": "entry text"}})
+    assert "__FINISH__" in out, out
     files = _git(p, "show", "--name-only", "--pretty=", "HEAD").stdout
     assert "CHANGELOG.md" in files, files
     assert "entry text" in (p / "CHANGELOG.md").read_text()
+
+
+def test_finish_without_version_file_makes_plain_commit(tmp_path, monkeypatch):
+    """Outside versioned projects, `finish` commits without requiring VERSION."""
+    monkeypatch.chdir(tmp_path)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "a@b.c")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "app.py").write_text("x = 1\n")
+    _git(tmp_path, "add", "--all")
+    _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "app.py").write_text("x = 2\n")
+
+    agent = SimpleNamespace(
+        config=SimpleNamespace(tools=[], data_root=tmp_path),
+        api=None,
+        messages=[],
+        context_mgr=None,
+        _undo_history={},
+    )
+    te = ToolExecutor(agent)
+    out = te.exec_tool({"name": "finish", "input": {"message": "plain project commit"}})
+    assert "__FINISH__" in out, out
+    assert not (tmp_path / "VERSION").exists()
+    assert _git(tmp_path, "log", "-1", "--format=%s").stdout.strip() == "plain project commit"
+    assert _dirty(tmp_path) == []

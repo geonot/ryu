@@ -2,19 +2,14 @@
 
 1. Pre-dispatch argument validation (missing/unknown/wrong-type args).
 2. Did-you-mean suggestions for unknown tool names.
-3. sequence step-output templating ({{stepN}} / {{stepN.field}}).
-4. tool_help introspection (list + single-tool schema).
-5. apply_patch (dry-run + real apply + failure reporting).
+3. sequence step-output templating ({{stepN}} / {{stepN.field}}) and branching.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from ryu_ai.tools import ToolExecutor
 
@@ -370,73 +365,3 @@ class TestSequenceBranching:
         )
         te.exec_tool({"name": "deploy_flow", "input": {"target": "bad"}})
         assert log == ["bad", "rollback"]
-
-
-class TestToolHelp:
-    def test_list_all(self, tmp_path):
-        te = _make_executor(tmp_path)
-        out = te.exec_tool({"name": "tool_help", "input": {}})
-        assert "tools available" in out
-        assert "search_files" in out
-        assert "apply_patch" in out
-
-    def test_single_tool_schema(self, tmp_path):
-        te = _make_executor(tmp_path)
-        out = te.exec_tool({"name": "tool_help", "input": {"name": "task_create"}})
-        assert "task_create" in out
-        assert "title" in out and "[required]" in out
-
-    def test_unknown_tool_help_suggests(self, tmp_path):
-        te = _make_executor(tmp_path)
-        out = te.exec_tool({"name": "tool_help", "input": {"name": "task_creat"}})
-        assert out.startswith("Error")
-        assert "task_create" in out
-
-
-def _git_available() -> bool:
-    try:
-        subprocess.run(["git", "--version"], capture_output=True, timeout=10)
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
-
-
-@pytest.mark.skipif(not _git_available(), reason="git not installed")
-class TestApplyPatch:
-    def _init_repo(self, tmp_path: Path):
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-        return tmp_path
-
-    def test_apply_modifies_file(self, tmp_path, monkeypatch):
-        repo = self._init_repo(tmp_path)
-        (repo / "f.txt").write_text("line1\nline2\nline3\n")
-        monkeypatch.chdir(repo)
-        te = _make_executor(repo)
-        patch = "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+LINE_TWO\n line3\n"
-        out = te.exec_tool({"name": "apply_patch", "input": {"patch": patch}})
-        assert "applied cleanly" in out
-        assert (repo / "f.txt").read_text() == "line1\nLINE_TWO\nline3\n"
-
-    def test_dry_run_does_not_modify(self, tmp_path, monkeypatch):
-        repo = self._init_repo(tmp_path)
-        (repo / "f.txt").write_text("a\nb\n")
-        monkeypatch.chdir(repo)
-        te = _make_executor(repo)
-        patch = "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
-        out = te.exec_tool({"name": "apply_patch", "input": {"patch": patch, "dry_run": True}})
-        assert "would apply" in out
-        assert (repo / "f.txt").read_text() == "a\nb\n"
-
-    def test_bad_patch_reports_error(self, tmp_path, monkeypatch):
-        repo = self._init_repo(tmp_path)
-        (repo / "f.txt").write_text("a\nb\n")
-        monkeypatch.chdir(repo)
-        te = _make_executor(repo)
-        patch = "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n NOPE\n-WRONG\n+X\n"
-        out = te.exec_tool({"name": "apply_patch", "input": {"patch": patch}})
-        assert out.startswith("Error")
-
-    def test_missing_patch(self, tmp_path):
-        te = _make_executor(tmp_path)
-        out = te.exec_tool({"name": "apply_patch", "input": {}})
-        assert out.startswith("Error")

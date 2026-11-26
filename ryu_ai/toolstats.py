@@ -63,7 +63,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "phrases": ("ruff ", "flake8", "eslint", "mypy ", "pylint", "clippy"),
     },
     "commit": {
-        "tool": "save",
+        "tool": "finish",
         "heads": set(),
         "phrases": ("git commit",),
     },
@@ -75,7 +75,7 @@ _REGRET_INTENT: dict[str, str] = {
     "file_overview": "list",
     "test": "test",
     "lint": "lint",
-    "save": "commit",
+    "finish": "commit",
 }
 
 

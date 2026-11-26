@@ -135,11 +135,11 @@ def test_every_builtin_set_references_real_tools():
 
 
 def test_base_is_shell_plus_file_reads_and_writes():
-    """The base toolchain is exactly: shell, multifile/overview reads, and the
-    two write tools, plus save so work can be committed. It must NOT carry
-    search, context control, or project tools."""
+    """The base toolchain is exactly: shell, multifile/overview reads, edit,
+    and finish so work can be committed. It must NOT carry search, context
+    control, or project tools."""
     members = toolsets.expand(toolsets.BASE)
-    assert {"bash", "multi_file_read", "file_overview", "multi_file_edit", "str_replace_based_edit_tool"} <= members
+    assert {"bash", "multi_file_read", "file_overview", "multi_file_edit", "finish"} <= members
     assert "search_files" not in members
     assert "clear_context" not in members
     assert "build" not in members
@@ -162,12 +162,12 @@ def test_sets_are_ordered_by_capability():
 
 
 def test_minimal_is_selected_by_session_breadth_not_call_volume():
-    """`save` (15th by calls, 7th by breadth) must be in; the audit's core
-    finding is that call-volume ranking is the wrong selector."""
+    """`finish` must be in; the audit's core finding is that call-volume
+    ranking is the wrong selector."""
     members = toolsets.expand(toolsets.MINIMAL)
-    assert "save" in members
+    assert "finish" in members
     assert "file_overview" in members
-    assert {"bash", "str_replace_based_edit_tool", "multi_file_edit"} <= members
+    assert {"bash", "multi_file_read", "multi_file_edit"} <= members
 
 
 def test_minimal_is_actually_small():
@@ -177,14 +177,14 @@ def test_minimal_is_actually_small():
 def test_kit_is_min_plus_the_tools_that_finish_work():
     """kit = base/extended-min + search, memory, task tracking, sequence.
     It must NOT drag in build/run/test/lint (bypassed via bash per audit),
-    agents, drives, or harness self-modification."""
+    agents, drives, or fleet orchestration."""
     members = toolsets.expand(toolsets.KIT)
     assert toolsets.expand(toolsets.MINIMAL) <= members
     for n in ("search_files", "memory", "sequence", "task_create", "task_list",
-              "task_get", "task_update", "task_complete"):
+              "task_get", "task_update", "task_complete", "finish"):
         assert n in members, f"kit is missing {n}"
-    # self-mod + orchestration must stay out of a lean kit.
-    assert not ({"upgrade", "finish", "agent_create", "drive_start"} & members)
+    # project commands + orchestration must stay out of a lean kit.
+    assert not ({"build", "test", "agent_create", "drive_start", "projects", "orchestrate"} & members)
 
 
 def test_kit_slots_between_min_and_coding():
@@ -211,29 +211,28 @@ def test_sets_form_a_strict_ladder():
         prev = cur
 
 
-def test_self_modification_tools_are_confined_to_meta_and_up():
-    """`upgrade`/`finish` reinstall the package — meaningless on a project that
-    is not ryu, and destructive to reach for by accident."""
-    for name in ["min", "coding", "standard", "orchestrator"]:
+def test_orchestration_tools_are_excluded_from_coding_and_below():
+    """Subagent, drive, fleet, and workflow tools stay out of single-agent sets."""
+    orch_tools = toolsets.GROUPS["agents"] | toolsets.GROUPS["drives"] | toolsets.GROUPS["projects"] | toolsets.GROUPS["workflows"]
+    for name in ["base", "min", "kit", "coding", "standard", "meta"]:
         members = _names(toolsets.resolve(name, TOOLS)[0])
-        assert "upgrade" not in members, f"{name} exposes upgrade"
-        assert "finish" not in members, f"{name} exposes finish"
-    for name in ["meta", "complete", "max"]:
+        assert not (orch_tools & members), f"{name} exposes orchestration tools: {orch_tools & members}"
+    for name in ["orchestrator", "complete", "max"]:
         members = _names(toolsets.resolve(name, TOOLS)[0])
-        assert {"upgrade", "finish"} <= members, f"{name} is missing upgrade/finish"
+        assert orch_tools <= members, f"{name} is missing orchestration tools: {orch_tools - members}"
 
 
-def test_save_is_available_everywhere_even_though_upgrade_is_not():
-    """Splitting +vcs must not cost the ability to commit."""
+def test_finish_is_available_everywhere_in_ladder():
+    """Every actionable rung on the ladder keeps `finish` so work can be committed."""
     for name in LADDER:
-        assert "save" in _names(toolsets.resolve(name, TOOLS)[0]), name
+        assert "finish" in _names(toolsets.resolve(name, TOOLS)[0]), name
 
 
 def test_complete_is_curated_not_max():
     """A preset identical to `max` would not justify existing."""
     complete = _names(toolsets.resolve("complete", TOOLS)[0])
     assert complete < ALL_NAMES
-    assert not ({"set_system", "get_user_input"} & complete)
+    assert "get_user_input" not in complete
 
 
 def test_every_set_is_meaningfully_smaller_than_max():
@@ -256,7 +255,7 @@ def test_every_set_is_meaningfully_smaller_than_max():
         ("all", "max"),
         ("full", "max"),
         ("read-only", "readonly"),
-        ("default", "standard"),
+        ("default", "coding"),
         ("leader", "orchestrator"),
         ("std", "standard"),
         ("ryu", "meta"),
@@ -357,12 +356,15 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def test_config_defaults_to_max(tmp_path, monkeypatch):
+def test_config_defaults_to_coding(tmp_path, monkeypatch):
     _write(tmp_path / "home" / ".ryu" / "config.yml", "log_level: ERROR\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     cfg = Config.load(project_config_path=tmp_path / "absent.yml")
-    assert cfg.tool_set == "max"
-    assert len(cfg.tools) == len(cfg.all_tools) == len(TOOLS)
+    assert cfg.tool_set == "coding"
+    names = {t["name"] for t in cfg.tools}
+    assert names == toolsets.expand(toolsets.CODING)
+    assert len(cfg.all_tools) == len(TOOLS)
+    assert not ({"agent_create", "drive_start", "projects", "orchestrate"} & names)
 
 
 def test_config_applies_tool_set_from_yaml(tmp_path, monkeypatch):
@@ -474,6 +476,7 @@ def test_default_package_applies_on_construction(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
 
     ryu = Ryu(allow_user_input=False)
@@ -668,9 +671,10 @@ def test_cli_exposes_tool_set_flag():
 def test_tool_set_actually_shrinks_the_surface():
     """The flag must FILTER, not just parse. min is the arm that matters."""
     cfg = Config.load()
+    cfg.apply_tool_set("max")
     full = len(cfg.tools)
     assert not cfg.apply_tool_set("min")
-    assert len(cfg.tools) == 10 < full
+    assert len(cfg.tools) == len(toolsets.expand(toolsets.MINIMAL)) < full
     cfg.apply_tool_set("max")
     assert len(cfg.tools) == full
 

@@ -110,19 +110,35 @@ class TestSearchOutputModes:
 
 
 class TestReplaceAll:
-    def test_replace_all_succeeds_where_unique_fails(self, tmp_path):
+    def test_multi_file_edit_undo_restores_previous_content(self, tmp_path):
         te = _executor(tmp_path)
         f = tmp_path / "f.txt"
-        f.write_text("dup\ndup\n")
-        out = te._exec_edit_tool(
-            {"command": "str_replace", "path": str(f), "old_str": "dup", "new_str": "x"}
+        f.write_text("original\n")
+        out = te.exec_tool(
+            {
+                "name": "multi_file_edit",
+                "input": {"edits": [{"path": str(f), "old_str": "original", "new_str": "modified"}]},
+            }
         )
-        assert out.startswith("Error") and "appears 2 times" in out and "replace_all" in out
-        out2 = te._exec_edit_tool(
-            {"command": "str_replace", "path": str(f), "old_str": "dup", "new_str": "x", "replace_all": True}
+        assert "OK" in out
+        assert f.read_text() == "modified\n"
+
+        out_undo = te.exec_tool(
+            {
+                "name": "multi_file_edit",
+                "input": {"edits": [{"path": str(f), "command": "undo"}]},
+            }
         )
-        assert "Successfully" in out2
-        assert f.read_text() == "x\nx\n"
+        assert "UNDONE" in out_undo
+        assert f.read_text() == "original\n"
+
+        out_empty = te.exec_tool(
+            {
+                "name": "multi_file_edit",
+                "input": {"edits": [{"path": str(f), "command": "undo_edit"}]},
+            }
+        )
+        assert "No undo history" in out_empty
 
     def test_multi_file_edit_replace_all(self, tmp_path):
         te = _executor(tmp_path)

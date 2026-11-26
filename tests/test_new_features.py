@@ -1,9 +1,9 @@
-"""Tests for the 6 new agent features:
+"""Tests for agent features:
 1. /retry command
 2. search_files tool
-3. task_notes tool
+3. task auto-efforts, notes, and file pinning
 4. memory tool + MemoryStore
-5. checkpoint tool
+5. context_evict(files=...) and live_status_lines
 """
 
 from __future__ import annotations
@@ -92,37 +92,127 @@ def _make_effort_executor(tmp_path: Path):
     te._session_tool_errors = 0
     te._session_tool_total = 0
     te._last_error_call = None
+    from ryu_ai.permissions import PermissionManager
+    from ryu_ai.sandbox import SandboxPolicy
+
+    te.permissions = PermissionManager(mode="yolo")
+    te.sandbox = SandboxPolicy(mode="off")
     return te, cm
 
 
-class TestEffortTool:
-    def test_begin_requires_name(self, tmp_path):
-        te, _ = _make_effort_executor(tmp_path)
-        out = te._exec_effort({"action": "begin"})
-        assert out.startswith("Error")
+def _read_turn(path: str, payload_size: int = 8000):
+    """Build a user/assistant/tool_result turn reading *path*."""
+    return [
+        {"role": "user", "content": [{"type": "text", "text": f"read {path}"}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": f"tu_{path}", "name": "multi_file_read", "input": {"files": [{"path": path}]}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": f"tu_{path}", "content": "x" * payload_size}],
+        },
+        {"role": "assistant", "content": [{"type": "text", "text": f"read {path}"}]},
+    ]
 
-    def test_begin_and_status(self, tmp_path):
-        te, cm = _make_effort_executor(tmp_path)
-        te._exec_effort({"action": "begin", "name": "feat", "files": ["a.py"]})
-        assert len(cm.active_efforts()) == 1
-        status = te._exec_effort({"action": "status"})
-        assert "feat" in status
 
-    def test_pin_adds_files(self, tmp_path):
+class TestTaskAutoEfforts:
+    def test_task_create_auto_opens_effort_with_files_and_auto_track(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         te, cm = _make_effort_executor(tmp_path)
-        te._exec_effort({"action": "begin", "name": "feat"})
-        out = te._exec_effort({"action": "pin", "files": ["x.py", "y.py"]})
-        assert "Pinned 2" in out
+        out = te._exec_task_create(
+            {
+                "task_id": "1",
+                "title": "Feat",
+                "description": "Implement feat",
+                "files": ["a.py"],
+                "auto_track": False,
+            }
+        )
+        assert "Task created: 1" in out
+        assert "task:1" in out
+        assert "pre-pinned 1 file(s)" in out
+        assert "manual pin only" in out
+        efforts = cm.active_efforts()
+        assert len(efforts) == 1
+        assert efforts[0].name == "task:1"
+        assert efforts[0].auto_track is False
+        assert any(p.endswith("a.py") for p in efforts[0].pinned_files)
 
-    def test_end_closes_effort(self, tmp_path):
+    def test_task_update_pins_files_and_appends_note(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         te, cm = _make_effort_executor(tmp_path)
-        te._exec_effort({"action": "begin", "name": "feat"})
-        te._exec_effort({"action": "end", "name": "feat"})
+        te._exec_task_create({"task_id": "1", "title": "Feat", "description": "desc"})
+        out = te._exec_task_update(
+            {
+                "task_id": "1",
+                "pin_files": ["x.py", "y.py"],
+                "note": "Important finding",
+            }
+        )
+        assert "pinned 2 file(s)" in out
+        assert "note" in out
+        pinned = cm.active_efforts()[0].pinned_files
+        assert any(p.endswith("x.py") for p in pinned) and any(p.endswith("y.py") for p in pinned)
+
+        notes_path = tmp_path / ".ryu" / "tasks" / "1.notes"
+        assert notes_path.exists()
+        entry = json.loads(notes_path.read_text().strip())
+        assert entry["note"] == "Important finding"
+
+        got = te._exec_task_get({"task_id": "1"})
+        assert "Important finding" in got
+
+    def test_task_complete_closes_effort_and_reports_freed_tokens(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        te, cm = _make_effort_executor(tmp_path)
+        te.agent.project_root = tmp_path
+        te._exec_task_create(
+            {"task_id": "1", "title": "Feat", "description": "desc", "files": ["old.py"], "auto_track": False}
+        )
+        # Turn 0 is always protected, and the last PROTECTED_TAIL (4) turns are protected.
+        # Put old.py at turn 1 so it is eligible for eviction once task:1 closes.
+        for name in ("intro.py", "old.py", "t2.py", "t3.py", "t4.py", "t5.py"):
+            te.agent.messages.extend(_read_turn(name, payload_size=4000))
+
+        out = te._exec_task_complete({"task_id": "1", "result": "finished"})
         assert cm.active_efforts() == []
+        assert "Context: freed ~" in out
+        assert "tokens" in out
 
-    def test_unknown_action(self, tmp_path):
-        te, _ = _make_effort_executor(tmp_path)
-        assert te._exec_effort({"action": "frobnicate"}).startswith("Error")
+
+class TestContextEvictFilesAndLiveStatus:
+    def test_context_evict_files_evicts_matching_turns(self, tmp_path):
+        te, cm = _make_effort_executor(tmp_path)
+        for name in ("intro.py", "target.py", "keep1.py", "keep2.py", "keep3.py", "keep4.py"):
+            te.agent.messages.extend(_read_turn(name, payload_size=6000))
+
+        out = te._exec_context_evict({"files": ["target.py"]})
+        assert "Evicted turns containing [target.py]" in out
+        assert "freed ~" in out
+
+        # Second call finds nothing more to evict for target.py.
+        out2 = te._exec_context_evict({"files": ["target.py"]})
+        assert "No evictable turns found" in out2
+
+    def test_live_status_lines_shows_pinned_always_and_evictable_at_55_pct(self, tmp_path):
+        te, cm = _make_effort_executor(tmp_path)
+        cm.begin_effort("task:7", messages=te.agent.messages, files=["core.py", "tools.py"], auto_track=False)
+
+        # Low usage (< 55%): pinned context shown, evictable turns omitted.
+        low_lines = cm.live_status_lines(te.agent.messages)
+        assert any("Pinned context:" in ln and "task:7" in ln and "core.py" in ln for ln in low_lines)
+        assert not any("Evictable turns" in ln for ln in low_lines)
+
+        # High usage (>= 55%): both pinned context and evictable turn breakdown appear.
+        cm.config.max_context_token_count = 16_000
+        cm.config.max_response_token_count = 4_000  # usable = 12,000
+        for name in ("intro.py", "big1.py", "big2.py", "big3.py", "big4.py", "big5.py"):
+            te.agent.messages.extend(_read_turn(name, payload_size=8000))
+
+        high_lines = cm.live_status_lines(te.agent.messages)
+        assert any("Pinned context:" in ln and "task:7" in ln for ln in high_lines)
+        assert any("Evictable turns (context_evict turn_ids/files):" in ln and "big1.py" in ln for ln in high_lines)
 
 
 class TestFormatToolCall:
@@ -327,78 +417,6 @@ class TestSearchFiles:
         assert "a.py" in lines[1] and "b.py" in lines[2]
 
 
-class TestTaskNotes:
-    def _make_task(self, tmp_path: Path, task_id: str = "1") -> Path:
-        tasks_dir = tmp_path / ".ryu" / "tasks"
-        tasks_dir.mkdir(parents=True, exist_ok=True)
-        import yaml
-
-        task_data = {
-            "title": "Test Task",
-            "status": "pending",
-            "atomic": True,
-            "priority": "medium",
-            "blocked_by": [],
-            "description": "desc",
-            "result": "",
-            "created_at": "",
-            "updated_at": "",
-        }
-        (tasks_dir / f"{task_id}.task").write_text(yaml.dump(task_data))
-        return tasks_dir
-
-    def test_add_note(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        self._make_task(tmp_path)
-        result = te._exec_task_notes({"action": "add", "task_id": "1", "note": "Important finding"})
-        assert "Note added" in result
-        notes_path = tmp_path / ".ryu" / "tasks" / "1.notes"
-        assert notes_path.exists()
-        entry = json.loads(notes_path.read_text().strip())
-        assert entry["note"] == "Important finding"
-
-    def test_list_notes(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        self._make_task(tmp_path)
-        te._exec_task_notes({"action": "add", "task_id": "1", "note": "First note"})
-        te._exec_task_notes({"action": "add", "task_id": "1", "note": "Second note"})
-        result = te._exec_task_notes({"action": "list", "task_id": "1"})
-        assert "First note" in result
-        assert "Second note" in result
-        assert "2 total" in result
-
-    def test_clear_notes(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        self._make_task(tmp_path)
-        te._exec_task_notes({"action": "add", "task_id": "1", "note": "To be cleared"})
-        result = te._exec_task_notes({"action": "clear", "task_id": "1"})
-        assert "cleared" in result
-        assert not (tmp_path / ".ryu" / "tasks" / "1.notes").exists()
-
-    def test_list_empty(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        self._make_task(tmp_path)
-        result = te._exec_task_notes({"action": "list", "task_id": "1"})
-        assert "No notes" in result
-
-    def test_add_requires_note_text(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        self._make_task(tmp_path)
-        result = te._exec_task_notes({"action": "add", "task_id": "1"})
-        assert result.startswith("Error")
-
-    def test_nonexistent_task(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        te = _make_tool_executor(tmp_path)
-        result = te._exec_task_notes({"action": "list", "task_id": "999"})
-        assert result.startswith("Error")
-
-
 class TestMemoryStore:
     def test_set_and_get(self, tmp_path):
         from ryu_ai.memory import MemoryStore
@@ -541,70 +559,3 @@ class TestMemoryTool:
     def test_unknown_action_is_error(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         assert te._exec_memory({"action": "fly"}).startswith("Error")
-
-
-class TestCheckpoint:
-    def test_save_and_list(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        te.agent.messages = [{"role": "user", "content": "hi"}]
-        te.agent.session_cost = 0.01
-
-        result = te._exec_checkpoint({"action": "save", "name": "snap1"})
-        assert "snap1" in result
-        assert "1 messages" in result
-
-        list_result = te._exec_checkpoint({"action": "list"})
-        assert "snap1" in list_result
-        assert "1 msgs" in list_result
-
-    def test_restore_loads_messages(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        original_msgs = [{"role": "user", "content": "hello"}]
-        te.agent.messages = original_msgs.copy()
-        te._exec_checkpoint({"action": "save", "name": "restore_test"})
-
-        te.agent.messages = []
-        assert te.agent.messages == []
-
-        result = te._exec_checkpoint({"action": "restore", "name": "restore_test"})
-        assert "restored" in result
-        assert te.agent.messages == original_msgs
-
-    def test_restore_nonexistent_is_error(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        result = te._exec_checkpoint({"action": "restore", "name": "ghost"})
-        assert result.startswith("Error")
-
-    def test_delete_removes_checkpoint(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        te.agent.messages = []
-        te._exec_checkpoint({"action": "save", "name": "to_delete"})
-        result = te._exec_checkpoint({"action": "delete", "name": "to_delete"})
-        assert "deleted" in result
-        cp_path = tmp_path / "checkpoints" / "to_delete.json"
-        assert not cp_path.exists()
-
-    def test_save_auto_generates_name(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        te.agent.messages = []
-        result = te._exec_checkpoint({"action": "save"})
-        assert "Checkpoint saved" in result
-
-    def test_list_empty(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        result = te._exec_checkpoint({"action": "list"})
-        assert "No checkpoints" in result
-
-    def test_unknown_action_is_error(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        result = te._exec_checkpoint({"action": "fly"})
-        assert result.startswith("Error")
-
-    def test_checkpoint_persists_to_disk(self, tmp_path):
-        te = _make_tool_executor(tmp_path)
-        te.agent.messages = [{"role": "user", "content": "persisted"}]
-        te._exec_checkpoint({"action": "save", "name": "disk_test"})
-        cp_path = tmp_path / "checkpoints" / "disk_test.json"
-        assert cp_path.exists()
-        data = json.loads(cp_path.read_text())
-        assert data["messages"] == [{"role": "user", "content": "persisted"}]
