@@ -111,7 +111,6 @@ class ToolExecutor:
         "ls": "file_overview",
         "tree": "file_overview",
         "list_dir": "file_overview",
-        "patch": "apply_patch",
         "shell": "bash",
         "exec": "bash",
         "run_command": "bash",
@@ -124,12 +123,10 @@ class ToolExecutor:
             "file_overview",
             "search_files",
             "git",
-            "context_status",
             "memory_list",
             "memory_get",
             "task_list",
             "task_get",
-            "tool_help",
             "agent_list",
             "agent_get",
             "drive_status",
@@ -153,7 +150,6 @@ class ToolExecutor:
             "finish",
             "get_user_input",
             "set_system",
-            "upgrade",
         }
     )
 
@@ -287,9 +283,6 @@ class ToolExecutor:
             "task_update": self._exec_task_update,
             "task_delete": self._exec_task_delete,
             "task_complete": self._exec_task_complete,
-            "task_next": lambda inp: self._exec_task_next(),
-            "task_expand": self._exec_task_expand,
-            "focus_task": self._exec_focus_task,
             "bash": self._exec_bash,
             "job": self._exec_job,
             "build": lambda inp: self._exec_project_cmd("build", inp),
@@ -300,35 +293,23 @@ class ToolExecutor:
             "file_overview": self._exec_file_overview,
             "multi_file_read": self._exec_multi_file_read,
             "multi_file_edit": self._exec_multi_file_edit,
-            "evict_file": self._exec_evict_file,
-            "effort": self._exec_effort,
-            "str_replace_based_edit_tool": self._exec_edit_tool,
-            "save": self._exec_save,
-            "context_status": lambda inp: self.context_mgr.get_context_report(self.messages),
             "context_evict": self._exec_context_evict,
             "clear_context": self._exec_clear_context,
             "get_user_input": self._exec_get_user_input,
             "compact": self._exec_compact,
             "sequence": self._exec_sequence,
-            "upgrade": self._exec_upgrade,
             "set_system": self._exec_set_system,
             "finish": self._exec_finish,
             "search_files": self._exec_search_files,
-            "tool_help": self._exec_tool_help,
             "fetch_result": self._exec_fetch_result,
-            "apply_patch": self._exec_apply_patch,
-            "task_notes": self._exec_task_notes,
             "memory": self._exec_memory,
             "memory_list": self._exec_memory_list,
             "memory_get": self._exec_memory_get,
             "update_metadata": self._exec_update_metadata,
             "projects": self._exec_projects,
             "orchestrate": self._exec_orchestrate,
-            "checkpoint": self._exec_checkpoint,
             "image_generate": self._exec_image_generate,
             "agent_create": lambda inp: self._exec_agent_tool("agent_create", inp),
-            "agent_templates": lambda inp: self._exec_agent_tool("agent_templates", inp),
-            "agent_run_template": lambda inp: self._exec_agent_tool("agent_run_template", inp),
             "agent_dispatch": lambda inp: self._exec_agent_tool("agent_dispatch", inp),
             "agent_collect": lambda inp: self._exec_agent_tool("agent_collect", inp),
             "agent_send": lambda inp: self._exec_agent_tool("agent_send", inp),
@@ -479,22 +460,6 @@ class ToolExecutor:
             all_m = " (all)" if inp.get("show_all", False) else ""
             return f"task_list: {pid if pid else '(top)'}{all_m}"
 
-        def _fmt_edit(inp: dict) -> str:
-            subcmd = inp.get("command", "")
-            path = inp.get("path", "")
-            if subcmd == "view":
-                vr = inp.get("view_range")
-                return f"view {path} [{vr[0]}:{vr[1]}]" if vr else f"view {path}"
-            elif subcmd == "create":
-                return f"create {path}"
-            elif subcmd == "str_replace":
-                return f"str_replace {path}"
-            elif subcmd == "insert":
-                return f"insert {path}:{inp.get('insert_line', 0)}"
-            elif subcmd == "undo_edit":
-                return f"undo_edit {path}"
-            return f"edit:{subcmd} {path}"
-
         def _fmt_sequence(inp: dict) -> str:
             parts = []
             for s in inp.get("steps", []):
@@ -504,6 +469,14 @@ class ToolExecutor:
                     parts.append("?")
             return f"sequence: {' -> '.join(parts)}"
 
+        def _fmt_context_evict(inp: dict) -> str:
+            files = inp.get("files") or []
+            if files:
+                preview = ", ".join(Path(str(f)).name for f in files[:3])
+                more = f" +{len(files) - 3}" if len(files) > 3 else ""
+                return f"context_evict: files [{preview}{more}]"
+            return f"context_evict: {inp.get('strategy', 'auto')} {inp.get('turn_ids', '')}".rstrip()
+
         _FORMATTERS: dict[str, Any] = {
             "task_create": _fmt_task_create,
             "task_list": _fmt_task_list,
@@ -511,9 +484,6 @@ class ToolExecutor:
             "task_update": lambda i: f"task_update: {i.get('task_id', '')}",
             "task_delete": lambda i: f"task_delete: {i.get('task_id', '')}",
             "task_complete": lambda i: f"task_complete: {i.get('task_id', '')}",
-            "task_next": lambda i: "task_next",
-            "task_expand": lambda i: f"task_expand: {i.get('task_id', '')}",
-            "focus_task": lambda i: f"focus_task: {i.get('task_id', '')}",
             "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
             "job": lambda i: (
                 f"job: {i.get('action') or ('status' if i.get('id') else 'list')} {i.get('id', '')}".rstrip()
@@ -549,28 +519,20 @@ class ToolExecutor:
                     else ""
                 )
             ).strip(),
-            "str_replace_based_edit_tool": _fmt_edit,
             "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
             "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
             "multi_file_edit": lambda i: f"multi_file_edit: {len(i.get('edits', []))} edits",
-            "evict_file": lambda i: f"evict_file: {_trunc(i.get('path', ''), 50)}",
-            "effort": lambda i: f"effort: {i.get('action', '')} {_trunc(i.get('name', ''), 40)}",
-            "save": lambda i: f"save: {_trunc(i.get('message', ''), 50)}",
-            "upgrade": lambda i: f"upgrade: {_trunc(i.get('message', ''), 50)}",
             "clear_context": lambda i: "clear_context",
-            "context_status": lambda i: "context_status",
-            "context_evict": lambda i: f"context_evict: {i.get('strategy', 'manual')} {i.get('turn_ids', '')}",
+            "context_evict": _fmt_context_evict,
             "get_user_input": lambda i: f"get_user_input: {_trunc(i.get('prompt', ''), 50)}",
             "compact": lambda i: f"compact: {_trunc(i.get('summary', ''), 50)}",
             "sequence": _fmt_sequence,
             "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
             "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
             "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
-            "task_notes": lambda i: f"task_notes: {i.get('action', '')} {i.get('task_id', '')}",
             "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
             "memory_list": lambda i: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
             "memory_get": lambda i: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
-            "checkpoint": lambda i: f"checkpoint: {i.get('action', '')} {i.get('name', '')}",
             "image_generate": lambda i: (
                 f"image_generate: {_trunc(i.get('prompt', ''), 60)}"
                 f" [{i.get('provider') or 'auto'}"
@@ -1090,7 +1052,23 @@ class ToolExecutor:
                 if not (tasks_dir / f"{blocker_id}.task").exists():
                     return f"Error: Blocker task {blocker_id} does not exist"
         path = tm.write_task_file(task_id, title, description, atomic, "pending", "", priority, blocked_by)
-        return f"Task created: {task_id} - {title} [{priority}]\nPath: {path}"
+        files = inp.get("files") or []
+        auto_track = inp.get("auto_track", True)
+        ctx_line = ""
+        if self.context_mgr is not None:
+            try:
+                self.context_mgr.begin_effort(
+                    f"task:{task_id}",
+                    messages=self.messages,
+                    files=files,
+                    auto_track=bool(auto_track),
+                )
+                pinned_note = f", pre-pinned {len(files)} file(s)" if files else ""
+                mode = "auto-tracking reads" if auto_track else "manual pin only"
+                ctx_line = f"\nContext scope: task:{task_id} ({mode}{pinned_note})"
+            except Exception:
+                pass
+        return f"Task created: {task_id} - {title} [{priority}]\nPath: {path}{ctx_line}"
 
     def _exec_task_list(self, inp: dict) -> str:
         tm = self.task_mgr
@@ -1290,6 +1268,33 @@ class ToolExecutor:
             changes.append("priority")
         if "blocked_by" in inp:
             changes.append("blocked_by")
+
+        pin_files = inp.get("pin_files") or []
+        if pin_files and self.context_mgr is not None:
+            try:
+                effort_name = f"task:{task_id}"
+                added = self.context_mgr.pin_files(pin_files, name=effort_name)
+                if added == 0 and not any(e.name == effort_name for e in self.context_mgr.active_efforts()):
+                    self.context_mgr.begin_effort(effort_name, messages=self.messages, files=pin_files)
+                    added = len(pin_files)
+                if added:
+                    changes.append(f"pinned {added} file(s)")
+            except Exception:
+                pass
+
+        note = (inp.get("note") or "").strip()
+        if note:
+            import json as _json
+
+            notes_path = tasks_dir / f"{task_id}.notes"
+            entry = {
+                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "note": note,
+            }
+            with open(notes_path, "a") as f:
+                f.write(_json.dumps(entry) + "\n")
+            changes.append("note")
+
         return f"Task {task_id} updated: {', '.join(changes) if changes else 'no changes'}"
 
     def _exec_task_delete(self, inp: dict) -> str:
@@ -1350,13 +1355,18 @@ class ToolExecutor:
         )
         tm.update_parent_status(task_id)
 
-        try:
-            self.messages, _freed = self.context_mgr.complete_effort(
-                self.messages,
-                name=f"task:{task_id}",
-            )
-        except Exception:
-            pass
+        context_line = ""
+        if self.context_mgr is not None:
+            try:
+                self.messages, freed = self.context_mgr.complete_effort(
+                    self.messages,
+                    name=f"task:{task_id}",
+                )
+                if freed:
+                    usage = self.context_mgr.context_usage(self.messages)
+                    context_line = f"\nContext: freed ~{freed:,} tokens (now {usage.short()})"
+            except Exception:
+                pass
 
         cwd = self.project_root.resolve()
         repo_dir = self._repo_root()
@@ -1385,7 +1395,7 @@ class ToolExecutor:
         except RuntimeError:
             pass
 
-        summary = self._build_task_summary(task_id, task, result, new_version, commit_line)
+        summary = self._build_task_summary(task_id, task, result, new_version, commit_line + context_line)
         return _control(f"__TASK_DONE__:{summary}", _action().TASK_DONE, summary)
 
     def _build_task_summary(
@@ -1423,63 +1433,6 @@ class ToolExecutor:
     def _auto_commit_task(self, task_id: str, title: str) -> str:
         """Legacy helper kept for any external callers; now a no-op."""
         return ""
-
-    def _exec_task_next(self) -> str:
-        task = self.task_mgr.find_next_atomic_task()
-        if not task:
-            return "No pending atomic tasks found. Use task_list to see all tasks."
-        lines = [
-            f"Next task: {task['id']}",
-            f"Title: {task.get('title', 'Untitled')}",
-            f"Priority: {task.get('priority', 'medium')}",
-            f"Atomic: {task.get('atomic', False)}",
-            f"\nDescription:\n{task.get('description', '')}",
-        ]
-        return "\n".join(lines)
-
-    def _exec_task_expand(self, inp: dict) -> str:
-        tm = self.task_mgr
-        task_id = inp.get("task_id", "")
-        if not task_id:
-            return "Error: No task_id provided"
-        if not tm.validate_task_id(task_id):
-            return f"Error: Invalid task ID format: {task_id}"
-        tasks_dir = tm.get_tasks_dir()
-        path = tasks_dir / f"{task_id}.task"
-        if not path.exists():
-            return f"Error: Task {task_id} not found"
-        task = tm.parse_task_file(path)
-        if task.get("atomic"):
-            return f"Error: Task {task_id} is atomic. Set atomic=false first to expand it."
-        children = tm.get_child_tasks(task_id)
-        if children:
-            return f"Error: Task {task_id} already has {len(children)} subtasks."
-        return self.agent._expand_task_with_ai(task)
-
-    def _exec_focus_task(self, inp: dict) -> str:
-        tm = self.task_mgr
-        task_id = inp.get("task_id", "")
-        if not task_id:
-            return "Error: No task_id provided"
-        if not tm.validate_task_id(task_id):
-            return f"Error: Invalid task ID format: {task_id}"
-        tasks_dir = tm.get_tasks_dir()
-        path = tasks_dir / f"{task_id}.task"
-        if not path.exists():
-            return f"Error: Task {task_id} not found"
-        task = tm.parse_task_file(path)
-        include_files = inp.get("include_files") or []
-        additional_context = inp.get("additional_context", "")
-        out = self.agent._focus_on_task(task, include_files, additional_context)
-        try:
-            self.context_mgr.begin_effort(
-                f"task:{task_id}",
-                messages=self.messages,
-                files=include_files,
-            )
-        except Exception:
-            pass
-        return out
 
     _shell_cwd: str | None = None
     #: Project root the sticky cwd was captured under. Kept so a session switch
@@ -3757,9 +3710,21 @@ class ToolExecutor:
                 results.append(f"Edit {i + 1} ({ep}): INSERTED at line {idx}")
                 continue
 
+            if op in ("undo", "undo_edit"):
+                hist = self._undo_history.get(str(ep))
+                if not hist:
+                    results.append(f"Edit {i + 1} ({ep}): Error: No undo history for '{ep}'")
+                    if not continue_on_error:
+                        break
+                    continue
+                prev = hist.pop()
+                ep.write_text(prev)
+                results.append(f"Edit {i + 1} ({ep}): UNDONE")
+                continue
+
             if op != "str_replace":
                 results.append(
-                    f"Edit {i + 1} ({ep}): Error: unknown edit command {op!r} (use str_replace, create, or insert)"
+                    f"Edit {i + 1} ({ep}): Error: unknown edit command {op!r} (use str_replace, create, insert, or undo)"
                 )
                 if not continue_on_error:
                     break
@@ -3803,150 +3768,6 @@ class ToolExecutor:
             results.append(f"Edit {i + 1} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {i + 1} ({ep}): OK")
         return "\n".join(results)
 
-    def _exec_evict_file(self, inp: dict) -> str:
-        path = inp.get("path", "")
-        if not path:
-            return "Error: No path provided"
-        self.messages, freed = self.context_mgr.evict_file(self.messages, path)
-        if freed:
-            usage = self.context_mgr.context_usage(self.messages)
-            return (
-                f"Evicted all turns containing '{Path(path).name}', "
-                f"freed ~{freed:,} tokens. Context now {usage.short()}."
-            )
-        return f"No evictable turns found containing '{Path(path).name}'."
-
-    def _exec_effort(self, inp: dict) -> str:
-        action = (inp.get("action") or "").strip().lower()
-        name = inp.get("name") or ""
-        files = inp.get("files") or []
-        cm = self.context_mgr
-
-        if action == "begin":
-            if not name:
-                return "Error: 'name' is required to begin an effort."
-            auto_track = inp.get("auto_track", True)
-            cm.begin_effort(name, messages=self.messages, files=files, auto_track=bool(auto_track))
-            pinned = f", pre-pinned {len(files)} file(s)" if files else ""
-            mode = "auto-tracking reads" if auto_track else "manual pin only"
-            return f"Effort '{name}' opened ({mode}{pinned}). File context will be protected until you end it."
-
-        if action == "pin":
-            added = cm.pin_files(files, name=name or None)
-            if added == 0:
-                if not cm.active_efforts():
-                    return "Error: no open effort to pin to. Use effort begin first."
-                return "No new files pinned (already pinned or none provided)."
-            return f"Pinned {added} additional file(s) to effort '{name or cm.active_efforts()[-1].name}'."
-
-        if action == "end":
-            target = name or (cm.active_efforts()[-1].name if cm.active_efforts() else "")
-            if not target:
-                return "Error: no open effort to end."
-            self.messages, freed = cm.complete_effort(self.messages, name=name or None)
-            if freed:
-                usage = cm.context_usage(self.messages)
-                return (
-                    f"Effort '{target}' completed — released scoped file context, "
-                    f"freed ~{freed:,} tokens. Context now {usage.short()}."
-                )
-            return (
-                f"Effort '{target}' completed — no file context evicted "
-                f"(still needed by the conversation or another open effort)."
-            )
-
-        if action == "status":
-            active = cm.active_efforts()
-            if not active:
-                return "No open efforts."
-            lines = ["Open efforts:"]
-            for e in active:
-                files_str = ", ".join(Path(p).name for p in sorted(e.pinned_files)[:5])
-                more = f" +{len(e.pinned_files) - 5}" if len(e.pinned_files) > 5 else ""
-                lines.append(f"  {e.name}: {len(e.pinned_files)} file(s) pinned [{files_str}{more}]")
-            return "\n".join(lines)
-
-        return f"Error: unknown effort action '{action}'. Use begin | pin | end | status."
-
-    def _exec_edit_tool(self, inp: dict) -> str:
-        cmd = inp.get("command", "")
-        path = inp.get("path", "")
-        if cmd == "view":
-            p = Path(path).expanduser()
-            if not p.exists():
-                return f"Error: '{p}' does not exist"
-            if p.is_dir():
-                return f"Error: '{p}' is a directory. Use file_overview for directories."
-            content = p.read_text()
-            view_range = inp.get("view_range")
-            if view_range and len(view_range) == 2:
-                lines = content.splitlines()
-                start = max(1, view_range[0]) - 1
-                end = min(len(lines), view_range[1])
-                numbered = [f"{i + start + 1:>6}\t{line}" for i, line in enumerate(lines[start:end])]
-                return "\n".join(numbered)
-            return content
-        elif cmd == "create":
-            p = Path(path).expanduser()
-            p.parent.mkdir(parents=True, exist_ok=True)
-            text = inp.get("file_text", "")
-            if p.exists():
-                if str(p) not in self._undo_history:
-                    self._undo_history[str(p)] = []
-                self._undo_history[str(p)].append(p.read_text())
-            p.write_text(text)
-            line_count = len(text.splitlines())
-            return f"File created: {p} ({line_count} lines)"
-        elif cmd == "str_replace":
-            p = Path(path).expanduser()
-            if not p.exists():
-                return f"Error: File '{p}' does not exist"
-            content = p.read_text()
-            old = inp.get("old_str", "")
-            new = inp.get("new_str", "")
-            replace_all = bool(inp.get("replace_all", False))
-            count = content.count(old)
-            if count == 0:
-                return "Error: String not found in file"
-            if count > 1 and not replace_all:
-                return (
-                    f"Error: String appears {count} times. "
-                    f"Set replace_all=true to change all {count}, or include more "
-                    f"surrounding context to make old_str unique."
-                )
-            if str(p) not in self._undo_history:
-                self._undo_history[str(p)] = []
-            self._undo_history[str(p)].append(content)
-            new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
-            p.write_text(new_content)
-            verb = f"all {count} occurrences" if replace_all else "string"
-            return f"Successfully replaced {verb} in {p}"
-        elif cmd == "insert":
-            p = Path(path).expanduser()
-            if not p.exists():
-                return f"Error: File '{p}' does not exist"
-            original = p.read_text()
-            lines = original.splitlines(keepends=True)
-            idx = max(0, min(len(lines), int(inp.get("insert_line", 0))))
-            if str(p) not in self._undo_history:
-                self._undo_history[str(p)] = []
-            self._undo_history[str(p)].append(original)
-            new_str = inp.get("new_str", "")
-            if not new_str.endswith("\n"):
-                new_str += "\n"
-            lines.insert(idx, new_str)
-            p.write_text("".join(lines))
-            return f"Successfully inserted text at line {idx} in {p}"
-        elif cmd == "undo_edit":
-            p = Path(path).expanduser()
-            if str(p) not in self._undo_history or not self._undo_history[str(p)]:
-                return f"Error: No undo history for '{p}'"
-            prev = self._undo_history[str(p)].pop()
-            p.write_text(prev)
-            return f"Successfully undid last edit to {p}"
-        else:
-            return f"Error: Unknown editor command '{cmd}'"
-
     def _get_git_head(self, cwd: Path) -> str | None:
         """Return current HEAD commit hash, or None if unavailable."""
         try:
@@ -3988,31 +3809,40 @@ class ToolExecutor:
             trailer += f"\nAuthored-Backend: {backend}"
         return trailer
 
-    def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int, str]:
-        """Increment VERSION, stage all changes, and commit.
+    def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int | None, str]:
+        """Stage all changes and commit, bumping VERSION when present.
 
-        Returns ``(version, commit_message)`` on success; raises on git failure.
-
-        ``changelog=True`` writes the CHANGELOG entry *before* staging, so it
-        lands in the same commit. Callers used to append it after the commit
-        returned, which left the tree permanently dirty: the next save then
-        committed an entry describing a version two commits back.
-
-        Improvement #12: Duplicate-commit guard — if there is nothing staged
-        after ``git add --all`` (clean working tree), the commit is skipped and
-        the *current* version number is returned without incrementing.
+        When *version_file* exists, increments its integer version, formats the
+        commit message as ``[{version}] {msg}``, and (when ``changelog=True``
+        and ``CHANGELOG.md`` exists) prepends a changelog entry in the same
+        commit. When no VERSION file exists, commits directly with *msg* and
+        returns ``(None, msg)`` without creating a VERSION file.
         """
-        try:
-            version = int(version_file.read_text().strip())
-        except (FileNotFoundError, ValueError):
-            version = 0
-        version += 1
-        version_file.write_text(str(version) + "\n")
-        commit_msg = f"[{version}] {msg}"
-        if changelog:
-            self._append_changelog(cwd, version, msg)
+        version: int | None = None
+        orig_version_text: str | None = None
+        orig_changelog_text: str | None = None
+        changelog_file = cwd / "CHANGELOG.md"
+
+        if version_file.exists():
+            orig_version_text = version_file.read_text()
+            try:
+                version = int(orig_version_text.strip()) + 1
+            except ValueError:
+                version = 1
+            version_file.write_text(str(version) + "\n")
+            commit_msg = f"[{version}] {msg}"
+            if changelog and changelog_file.exists():
+                orig_changelog_text = changelog_file.read_text()
+                self._append_changelog(cwd, version, msg)
+        else:
+            commit_msg = msg
+
         result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         if result.returncode != 0:
+            if orig_version_text is not None:
+                version_file.write_text(orig_version_text)
+            if orig_changelog_text is not None:
+                changelog_file.write_text(orig_changelog_text)
             raise RuntimeError(f"git add failed: {result.stderr}")
         status = subprocess.run(
             ["git", "diff", "--cached", "--quiet"],
@@ -4021,8 +3851,10 @@ class ToolExecutor:
             text=True,
         )
         if status.returncode == 0:
-            version -= 1
-            version_file.write_text(str(version) + "\n")
+            if orig_version_text is not None:
+                version_file.write_text(orig_version_text)
+            if orig_changelog_text is not None:
+                changelog_file.write_text(orig_changelog_text)
             raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
         result = subprocess.run(
             ["git", "commit", "-m", commit_msg + self._authoring_trailer()], cwd=cwd, capture_output=True, text=True
@@ -4031,18 +3863,16 @@ class ToolExecutor:
             raise RuntimeError(f"git commit failed: {result.stderr}")
         return version, commit_msg
 
-    def _exec_save(self, inp: dict) -> str:
-        msg = inp.get("message", "")
-        if not msg:
-            return "Error: No message provided"
-        cwd = self.project_root.resolve()
-        try:
-            version, commit_msg = self._git_save(cwd, cwd / "VERSION", msg, changelog=True)
-        except RuntimeError as e:
-            return str(e)
-        return f"Saved: {commit_msg}"
-
     def _exec_context_evict(self, inp: dict) -> str:
+        files = inp.get("files") or []
+        if files:
+            self.messages, freed = self.context_mgr.evict_files(self.messages, files)
+            names = ", ".join(Path(str(f)).name for f in files)
+            if freed:
+                usage = self.context_mgr.context_usage(self.messages)
+                return f"Evicted turns containing [{names}], freed ~{freed:,} tokens. Context now {usage.short()}."
+            return f"No evictable turns found containing [{names}]."
+
         strategy = inp.get("strategy", "auto")
         turn_ids = inp.get("turn_ids") or []
 
@@ -4075,7 +3905,7 @@ class ToolExecutor:
             return "No turns eligible for eviction (already minimal)."
         else:
             if not turn_ids:
-                return "Error: turn_ids required for manual eviction. Use context_status to see turn IDs."
+                return "Error: turn_ids required for manual eviction. Check '## Live Status' for evictable turn IDs."
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
             self.messages, freed = self.context_mgr.evict_specific(self.messages, turn_ids)
             if freed:
@@ -4497,96 +4327,6 @@ class ToolExecutor:
         finally:
             self._owner_local.sequence_depth = cur_depth
 
-    def _exec_tool_help(self, inp: dict) -> str:
-        """Introspect available tools and their schemas on demand.
-
-        Without a name: list every tool with a one-line description.
-        With a name: full schema (args, types, required, defaults).
-        Lets the agent recall precise usage without bloating every prompt.
-        """
-        name = inp.get("name", "").strip()
-        tools = [t for t in self.config.tools if t.get("name")]
-        if not name:
-            lines = [f"{len(tools)} tools available:"]
-            for t in sorted(tools, key=lambda d: d["name"]):
-                desc = (t.get("description") or "").strip().split("\n")[0]
-                if len(desc) > 90:
-                    desc = desc[:87] + "..."
-                lines.append(f"  • {t['name']}: {desc}")
-            lines.append("\nCall tool_help with a 'name' for the full schema of one tool.")
-            return "\n".join(lines)
-
-        tool_def = self._get_tool_def(name)
-        if tool_def is None:
-            suggestions = self._did_you_mean(name)
-            hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
-            return f"Error: no tool named '{name}'.{hint}"
-
-        schema = tool_def.get("input_schema") or {}
-        props = schema.get("properties") or {}
-        required = set(schema.get("required") or [])
-        out = [f"### {name}", "", (tool_def.get("description") or "").strip(), "", "Arguments:"]
-        if not props:
-            out.append("  (none)")
-        for arg, spec in props.items():
-            spec = spec if isinstance(spec, dict) else {}
-            jtype = spec.get("type", "any")
-            req = " [required]" if arg in required else ""
-            adesc = (spec.get("description") or "").strip()
-            out.append(f"  - {arg} ({jtype}){req}: {adesc}")
-        return "\n".join(out)
-
-    def _exec_apply_patch(self, inp: dict) -> str:
-        """Apply a unified-diff patch to one or more files.
-
-        Accepts standard ``diff`` / ``git diff`` output (with ---/+++ headers
-        and @@ hunks). More robust than str_replace for large multi-hunk
-        edits because it matches on context lines and reports which hunks
-        failed rather than silently corrupting a file. Applies via the
-        system ``patch`` tool when available, falling back to ``git apply``.
-        """
-        patch = inp.get("patch", "")
-        if not patch:
-            return "Error: No patch provided"
-        if not patch.endswith("\n"):
-            patch += "\n"
-        strip = inp.get("strip")
-        if strip is None:
-            strip = 1 if _re.search(r"^--- a/|^\+\+\+ b/", patch, _re.MULTILINE) else 0
-        dry_run = bool(inp.get("dry_run", False))
-
-        attempts = [
-            (
-                ["git", "apply", f"-p{strip}", "--whitespace=nowarn"] + (["--check"] if dry_run else []) + ["-"],
-                "git apply",
-            ),
-            (["patch", f"-p{strip}", "--no-backup-if-mismatch"] + (["--dry-run"] if dry_run else []), "patch"),
-        ]
-        errors = []
-        for cmd, label in attempts:
-            try:
-                result = subprocess.run(
-                    cmd,
-                    input=patch,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.config.shell_timeout,
-                )
-            except FileNotFoundError:
-                errors.append(f"{label}: not installed")
-                continue
-            except subprocess.TimeoutExpired:
-                return f"Error: '{label}' timed out applying patch"
-            if result.returncode == 0:
-                verb = "would apply" if dry_run else "applied"
-                files = sorted(set(_re.findall(r"^\+\+\+ [ab/]*(.+)$", patch, _re.MULTILINE)))
-                flist = ", ".join(f.split("\t")[0] for f in files) if files else "(unknown files)"
-                return f"Patch {verb} cleanly via {label} (-p{strip}). Files: {flist}"
-            errors.append(
-                f"{label} failed (exit {result.returncode}): {(result.stderr or result.stdout).strip()[:600]}"
-            )
-        return "Error: patch did not apply.\n" + "\n".join(errors)
-
     @staticmethod
     def _repo_root() -> Path:
         """Directory of the ryu checkout this executor is running from.
@@ -4918,26 +4658,6 @@ print(json.dumps(info))
             )
         return ""
 
-    def _exec_upgrade(self, inp: dict) -> str:
-        msg = inp.get("message", "")
-        if not msg:
-            return "Error: No message provided"
-        repo_dir = self._repo_root()
-        eval_err = self._run_eval_guard()
-        if eval_err:
-            return eval_err
-        rollback_tag = self._tag_pre_upgrade(repo_dir)
-        try:
-            version, commit_msg = self._git_save(repo_dir, repo_dir / "VERSION", msg)
-        except RuntimeError as e:
-            return str(e)
-
-        install_err = self._install_and_verify(repo_dir, rollback_tag)
-        if install_err:
-            return f"Saved [{version}] but the install did not verify — aborting upgrade.\n{install_err}"
-        tag_note = f" (rollback tag: {rollback_tag})" if rollback_tag else ""
-        return f"Upgraded: {commit_msg}\npip install -e . successful, installed package verified ✓{tag_note}"
-
     def _exec_set_system(self, inp: dict) -> str:
         project_desc = inp.get("project_description", "")
         task_desc = inp.get("task_description", "")
@@ -5004,17 +4724,19 @@ print(json.dumps(info))
             # standing with a rollback hint nobody was obliged to follow.
             install_err = self._install_and_verify(repo_dir, rollback_tag)
             if install_err:
-                return f"Saved [{version}] but the install did not verify — finish aborted.\n{install_err}"
+                ver_tag = f" [{version}]" if version is not None else ""
+                return f"Saved{ver_tag} but the install did not verify — finish aborted.\n{install_err}"
             pip_status = "pip install -e . ✓ (installed package verified)"
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
 
-    def _build_finish_summary(self, msg: str, version: int, commit_msg: str, pip_status: str, cwd: Path) -> str:
+    def _build_finish_summary(self, msg: str, version: int | None, commit_msg: str, pip_status: str, cwd: Path) -> str:
         """Compose the completion summary card displayed in the TUI."""
+        header = f"✓ Finished  v{version}" if version is not None else "✓ Finished"
         lines = [
             "─" * 52,
-            f"✓ Finished  v{version}",
+            header,
             "─" * 52,
             f"  {msg}",
             "",
@@ -5309,63 +5031,6 @@ print(json.dumps(info))
         if total_matches >= max_results:
             output += f"\n\n[Capped at {max_results} results — use max_results to increase]"
         return output
-
-    def _exec_task_notes(self, inp: dict) -> str:
-        import json as _json
-
-        action = inp.get("action", "")
-        task_id = inp.get("task_id", "")
-        if not action:
-            return "Error: action is required ('add', 'list', or 'clear')"
-        if not task_id:
-            return "Error: task_id is required"
-        if not self.task_mgr.validate_task_id(task_id):
-            return f"Error: Invalid task ID format: {task_id}"
-        tasks_dir = self.task_mgr.get_tasks_dir()
-        task_path = tasks_dir / f"{task_id}.task"
-        if not task_path.exists():
-            return f"Error: Task {task_id} not found"
-
-        notes_path = tasks_dir / f"{task_id}.notes"
-
-        if action == "add":
-            note = inp.get("note", "").strip()
-            if not note:
-                return "Error: note text is required for 'add'"
-            entry = {
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "note": note,
-            }
-            with open(notes_path, "a") as f:
-                f.write(_json.dumps(entry) + "\n")
-            return f"Note added to task {task_id}."
-
-        elif action == "list":
-            if not notes_path.exists():
-                return f"No notes for task {task_id}."
-            entries = []
-            for line in notes_path.read_text().splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entries.append(_json.loads(line))
-                except _json.JSONDecodeError:
-                    pass
-            if not entries:
-                return f"No notes for task {task_id}."
-            lines = [f"Notes for task {task_id} ({len(entries)} total):"]
-            for e in entries:
-                lines.append(f"  [{e.get('ts', '?')}] {e.get('note', '')}")
-            return "\n".join(lines)
-
-        elif action == "clear":
-            if notes_path.exists():
-                notes_path.unlink()
-                return f"Notes cleared for task {task_id}."
-            return f"No notes to clear for task {task_id}."
-
-        return f"Error: Unknown action {action!r}. Use 'add', 'list', or 'clear'."
 
     def _exec_memory(self, inp: dict) -> str:
         """Write/manage memories. Reads go through memory_list / memory_get.
@@ -5811,79 +5476,3 @@ print(json.dumps(info))
         if result.text:
             lines.append(f"  Model said: {self.truncate_output(result.text, 300)}")
         return "\n".join(lines)
-
-    def _exec_checkpoint(self, inp: dict) -> str:
-        import json as _json
-
-        action = inp.get("action", "")
-        name = inp.get("name", "")
-        checkpoints_dir = self.agent.config.data_root / "checkpoints"
-        checkpoints_dir.mkdir(parents=True, exist_ok=True)
-
-        if action == "save":
-            if not name:
-                name = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            safe_name = _re.sub(r"[^\w\-]", "_", name)
-            cp_path = checkpoints_dir / f"{safe_name}.json"
-            snapshot = {
-                "name": safe_name,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "message_count": len(self.messages),
-                "session_cost": self.agent.session_cost,
-                "messages": self.messages,
-            }
-            cp_path.write_text(_json.dumps(snapshot, indent=2))
-            return (
-                f"Checkpoint saved: {safe_name!r}\n"
-                f"  {len(self.messages)} messages, "
-                f"${self.agent.session_cost:.4f} session cost\n"
-                f"  → {cp_path}"
-            )
-
-        elif action == "list":
-            files = sorted(checkpoints_dir.glob("*.json"))
-            if not files:
-                return "No checkpoints saved."
-            lines = [f"Checkpoints ({len(files)}):"]
-            for f in files:
-                try:
-                    data = _json.loads(f.read_text())
-                    ts = data.get("ts", "?")
-                    mc = data.get("message_count", "?")
-                    cost = data.get("session_cost", 0)
-                    lines.append(f"  {f.stem}  [{ts}]  {mc} msgs  ${cost:.4f}")
-                except Exception:
-                    lines.append(f"  {f.stem}  [unreadable]")
-            return "\n".join(lines)
-
-        elif action == "restore":
-            if not name:
-                return "Error: name is required for 'restore'"
-            safe_name = _re.sub(r"[^\w\-]", "_", name)
-            cp_path = checkpoints_dir / f"{safe_name}.json"
-            if not cp_path.exists():
-                return f"Error: Checkpoint {name!r} not found."
-            try:
-                data = _json.loads(cp_path.read_text())
-            except Exception as e:
-                return f"Error reading checkpoint: {e}"
-            self.messages = data.get("messages", [])
-            mc = len(self.messages)
-            ts = data.get("ts", "?")
-            return (
-                f"Checkpoint {safe_name!r} restored.\n"
-                f"  {mc} messages loaded (saved {ts})\n"
-                f"  Conversation state reset to checkpoint."
-            )
-
-        elif action == "delete":
-            if not name:
-                return "Error: name is required for 'delete'"
-            safe_name = _re.sub(r"[^\w\-]", "_", name)
-            cp_path = checkpoints_dir / f"{safe_name}.json"
-            if not cp_path.exists():
-                return f"Error: Checkpoint {name!r} not found."
-            cp_path.unlink()
-            return f"Checkpoint {safe_name!r} deleted."
-
-        return f"Error: Unknown action {action!r}. Use 'save', 'list', 'restore', or 'delete'."

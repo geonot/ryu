@@ -1,7 +1,7 @@
 [
   {
     "name": "task_create",
-    "description": "Create a task or subtask in .ryu/tasks/ (YAML, hierarchical IDs like '1', '1-2') for multi-step work.",
+    "description": "Create a task or subtask in .ryu/tasks/ (YAML, hierarchical IDs like '1', '1-2'). Automatically opens a task-scoped context block that protects files read while working on the task until `task_complete` releases them.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -31,6 +31,17 @@
             "type": "string"
           },
           "description": "Task IDs that must complete before this task can start."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional file paths to pre-pin for this task's context."
+        },
+        "auto_track": {
+          "type": "boolean",
+          "description": "Auto-pin files read while this task is open so they stay protected from eviction. Default: true."
         }
       },
       "required": [
@@ -79,7 +90,7 @@
   },
   {
     "name": "task_update",
-    "description": "Update an existing task's title, description, priority, atomic flag, or blocked_by dependencies.",
+    "description": "Update an existing task's title, description, priority, atomic flag, blocked_by dependencies, pin_files (context pinning), or append a persistent note.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -109,6 +120,17 @@
             "type": "string"
           },
           "description": "New list of blocking task IDs (optional, replaces existing)"
+        },
+        "pin_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "File paths to pin to this task's context (reopens pinning if auto-closed)."
+        },
+        "note": {
+          "type": "string",
+          "description": "Append a timestamped persistent note to the task (surfaced in task_get)."
         }
       },
       "required": [
@@ -138,7 +160,7 @@
   },
   {
     "name": "task_complete",
-    "description": "Mark a task as complete. Fails if task has incomplete subtasks or is blocked by incomplete tasks. Parent tasks auto-complete when all children are done.",
+    "description": "Mark a task as complete, release its task-scoped file context (evicting turns only this task needed), and commit changes. Fails if task has incomplete subtasks or is blocked. Parent tasks auto-complete when all children are done.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -149,58 +171,6 @@
         "result": {
           "type": "string",
           "description": "Brief summary of what was accomplished"
-        }
-      },
-      "required": [
-        "task_id"
-      ]
-    }
-  },
-  {
-    "name": "task_next",
-    "description": "Get the next pending atomic task to work on. Considers priority (high > medium > low) and skips blocked tasks. Traverses depth-first.",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    }
-  },
-  {
-    "name": "task_expand",
-    "description": "Use AI to decompose a non-atomic task into 3-7 atomic subtasks. The task must not be atomic and must have no existing subtasks.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "type": "string",
-          "description": "Task ID to expand into subtasks"
-        }
-      },
-      "required": [
-        "task_id"
-      ]
-    }
-  },
-  {
-    "name": "focus_task",
-    "description": "Clear conversation history and reload a fresh context focused on one task (description, optional files, project metadata).",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "type": "string",
-          "description": "Task ID to focus on (e.g. '1', '2-3')."
-        },
-        "include_files": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Optional file paths to preload."
-        },
-        "additional_context": {
-          "type": "string",
-          "description": "Optional extra instructions/context."
         }
       },
       "required": [
@@ -270,23 +240,23 @@
   },
   {
     "name": "multi_file_edit",
-    "description": "Primary file editor for one or many edits across one or many files in a single call. Supports exact replacement (`old_str` + `new_str`, optional `replace_all`), file creation (`file_text` or `command: 'create'`), and line insertion (`insert_line` + `new_str` or `command: 'insert'`). Applied in order; stops on first error unless `continue_on_error` is true. Never rewrite files via bash (`sed -i`, `awk`, `echo >`, heredocs, or `python -c`).",
+    "description": "Primary file editor for one or many edits across one or many files in a single call. Supports exact replacement (`old_str` + `new_str`, optional `replace_all`), file creation (`file_text` or `command: 'create'`), line insertion (`insert_line` + `new_str` or `command: 'insert'`), and undoing the last edit to a file (`command: 'undo'`). Applied in order; stops on first error unless `continue_on_error` is true. Never rewrite files via bash (`sed -i`, `awk`, `echo >`, heredocs, or `python -c`).",
     "input_schema": {
       "type": "object",
       "properties": {
         "edits": {
           "type": "array",
-          "description": "Array of edit operations (str_replace, create, or insert)",
+          "description": "Array of edit operations (str_replace, create, insert, or undo)",
           "items": {
             "type": "object",
             "properties": {
               "path": {
                 "type": "string",
-                "description": "File path to edit or create"
+                "description": "File path to edit, create, or undo"
               },
               "command": {
                 "type": "string",
-                "description": "Optional operation: 'str_replace' (default), 'create', or 'insert' (auto-inferred when file_text or insert_line is provided)"
+                "description": "Optional operation: 'str_replace' (default), 'create', 'insert', or 'undo' (auto-inferred when file_text or insert_line is provided)"
               },
               "old_str": {
                 "type": "string",
@@ -480,7 +450,7 @@
   },
   {
     "name": "git",
-    "description": "Git inspection and structured mutations with bounded output and destructive-op guardrails. Read-only: status (collapsed summary), diff, log, show, blame, describe, rev-parse, shortlog, plus listing forms of branch/stash/remote/tag. Mutations (gated as exec): add, commit, checkout, switch, branch, stash, pull, fetch, push, merge, rebase, cherry-pick, restore, reset, mv, rm, revert, clean. Prefer this over `bash git ...`; use `save` for version-bumped release commits.",
+    "description": "Git inspection and structured mutations with bounded output and destructive-op guardrails. Read-only: status (collapsed summary), diff, log, show, blame, describe, rev-parse, shortlog, plus listing forms of branch/stash/remote/tag. Mutations (gated as exec): add, commit, checkout, switch, branch, stash, pull, fetch, push, merge, rebase, cherry-pick, restore, reset, mv, rm, revert, clean. Prefer this over `bash git ...`; use `finish` to commit and complete work.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -510,70 +480,6 @@
       },
       "required": [
         "subcommand"
-      ]
-    }
-  },
-  {
-    "name": "str_replace_based_edit_tool",
-    "description": "Legacy single-file editor (view, create, str_replace, insert, undo_edit). Prefer `multi_file_read` for reading and `multi_file_edit` for all edits/creates/inserts (even single-file); keep this for `undo_edit`.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "command": {
-          "type": "string",
-          "description": "One of: view, create, str_replace, insert, undo_edit"
-        },
-        "path": {
-          "type": "string",
-          "description": "File path"
-        },
-        "file_text": {
-          "type": "string",
-          "description": "Full file text for create"
-        },
-        "old_str": {
-          "type": "string",
-          "description": "String to replace (must be unique unless replace_all is set)"
-        },
-        "new_str": {
-          "type": "string",
-          "description": "Replacement string"
-        },
-        "replace_all": {
-          "type": "boolean",
-          "description": "For str_replace: replace every occurrence of old_str instead of requiring it to be unique. Default: false"
-        },
-        "insert_line": {
-          "type": "integer",
-          "description": "Line number to insert at (0-based)"
-        },
-        "view_range": {
-          "type": "array",
-          "items": {
-            "type": "integer"
-          },
-          "description": "Optional [start,end] line range (1-indexed)"
-        }
-      },
-      "required": [
-        "command",
-        "path"
-      ]
-    }
-  },
-  {
-    "name": "save",
-    "description": "Save current work: increments VERSION file, runs git add --all && git commit -m '[version] message'",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "message": {
-          "type": "string",
-          "description": "Commit message describing the changes"
-        }
-      },
-      "required": [
-        "message"
       ]
     }
   },
@@ -619,15 +525,6 @@
     }
   },
   {
-    "name": "context_status",
-    "description": "Show a breakdown of conversation context by turn: token usage, priority scores, and categories. Use to understand what is consuming context and identify eviction candidates before resorting to full compaction.",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    }
-  },
-  {
     "name": "file_overview",
     "description": "Compact structural overview of a file (Python AST imports/classes/methods with line ranges, JS/TS symbols, data top-level keys) or directory tree (sizes, line counts, optional structure hints). Prefer over reading whole files just to orient.",
     "input_schema": {
@@ -652,58 +549,18 @@
     }
   },
   {
-    "name": "evict_file",
-    "description": "Evict all conversation turns that read a given file path (matched via turn metadata) to free context once done editing.",
+    "name": "context_evict",
+    "description": "Selectively evict stale conversation turns or file reads (replacing them with short placeholders). Prefer over `compact` when only some turns/files are stale; see `## Live Status` for evictable turn IDs when context is high.",
     "input_schema": {
       "type": "object",
       "properties": {
-        "path": {
-          "type": "string",
-          "description": "File path whose read-turns to evict."
-        }
-      },
-      "required": [
-        "path"
-      ]
-    }
-  },
-  {
-    "name": "effort",
-    "description": "Scope file context to a unit of work. `begin` auto-pins files read while open (protecting them from eviction); `end` closes and auto-evicts files only this effort needed. Idle efforts auto-close after a few turns. Use `pin` to add files and `status` to list open efforts.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "type": "string",
-          "description": "'begin' | 'end' | 'pin' | 'status'."
-        },
-        "name": {
-          "type": "string",
-          "description": "Effort label (names 'begin'; selects target for 'end'/'pin', default: most recent)."
-        },
         "files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "File paths to pin ('begin' or 'pin')."
+          "description": "File paths whose read-turns to evict directly (bypasses strategy)."
         },
-        "auto_track": {
-          "type": "boolean",
-          "description": "For 'begin': auto-pin files read while open. Default: true."
-        }
-      },
-      "required": [
-        "action"
-      ]
-    }
-  },
-  {
-    "name": "context_evict",
-    "description": "Selectively evict stale conversation turns (replacing them with short placeholders). Prefer over `compact` when only some turns are stale; inspect candidates with `context_status` first.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
         "strategy": {
           "type": "string",
           "description": "'auto' (~55%, default) | 'aggressive' (~40%) | 'ultra' (~30%) | 'manual' (use turn_ids)."
@@ -713,7 +570,7 @@
           "items": {
             "type": "integer"
           },
-          "description": "Turn IDs from `context_status` (required for 'manual')."
+          "description": "Turn IDs from `## Live Status` (required for 'manual')."
         }
       },
       "required": []
@@ -784,24 +641,8 @@
     }
   },
   {
-    "name": "upgrade",
-    "description": "Save and install: increments VERSION, commits changes with message, then runs pip install -e . to reinstall the package. Use after making changes to ryu itself.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "message": {
-          "type": "string",
-          "description": "Commit message describing the changes"
-        }
-      },
-      "required": [
-        "message"
-      ]
-    }
-  },
-  {
     "name": "finish",
-    "description": "Complete ryu task: runs ruff lint + smoke test, then saves, commits, pip install -e ., and displays a completion summary. Context and scrollback are preserved. Use when done making changes to ryu itself.",
+    "description": "Complete work: stages and commits changes (bumping VERSION and CHANGELOG.md when present; on ryu itself also runs ruff lint, smoke/eval guards, and verified `pip install -e .`), then displays a completion summary. Context and scrollback are preserved.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -866,20 +707,6 @@
     }
   },
   {
-    "name": "tool_help",
-    "description": "Introspect available tools: omit `name` for a one-line list of all tools, or pass `name` for its full parameter schema.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "Tool name to inspect (omit to list all)."
-        }
-      },
-      "required": []
-    }
-  },
-  {
     "name": "fetch_result",
     "description": "Read back full output of an elided tool result by id (e.g. `fetch_result(id='a1b2c3d4e5f60718')` from a `[ryu:result <id>]` stub or `job` status `result_id`) instead of re-running the command.",
     "input_schema": {
@@ -892,55 +719,6 @@
       },
       "required": [
         "id"
-      ]
-    }
-  },
-  {
-    "name": "apply_patch",
-    "description": "Apply a unified diff (`git diff`/`diff -u`) across one or more files, including creates and deletes. Reports exact failed hunks without partial corruption. Use `dry_run=true` first to verify.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "patch": {
-          "type": "string",
-          "description": "Unified-diff text with `---`/`+++` headers and `@@` hunks (git `a/` `b/` auto-detected)."
-        },
-        "strip": {
-          "type": "integer",
-          "description": "Path strip level (`-pN`; auto-detected when omitted)."
-        },
-        "dry_run": {
-          "type": "boolean",
-          "description": "Verify patch applies cleanly without writing files. Default: false."
-        }
-      },
-      "required": [
-        "patch"
-      ]
-    }
-  },
-  {
-    "name": "task_notes",
-    "description": "Add, list, or clear persistent timestamped notes attached to a task. Notes survive context clears and are surfaced in task_get.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "type": "string",
-          "description": "Operation: 'add', 'list', or 'clear'"
-        },
-        "task_id": {
-          "type": "string",
-          "description": "Task ID to attach notes to (e.g., '1', '2-3')"
-        },
-        "note": {
-          "type": "string",
-          "description": "Note text (required for 'add')"
-        }
-      },
-      "required": [
-        "action",
-        "task_id"
       ]
     }
   },
@@ -1041,26 +819,6 @@
     }
   },
   {
-    "name": "checkpoint",
-    "description": "Save or restore a named snapshot of the current conversation. Checkpoints persist to disk and survive process restarts. Use to create recovery points before risky operations.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "action": {
-          "type": "string",
-          "description": "Operation: 'save', 'list', 'restore', or 'delete'"
-        },
-        "name": {
-          "type": "string",
-          "description": "Checkpoint name. Auto-generated from timestamp if omitted on save."
-        }
-      },
-      "required": [
-        "action"
-      ]
-    }
-  },
-  {
     "name": "image_generate",
     "description": "Generate images via Venice, Google Gemini, or OpenRouter and save to disk (returns file paths). Handles vendor wire formats automatically — prefer over curl/httpx via bash. Paid per image.",
     "input_schema": {
@@ -1110,7 +868,7 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent from custom instructions or a named template (`agent_templates`). Workers get a restricted coding toolset; `leader:true` creates a coordinator with task/memory/delegation tools. Pass `task` to create and run immediately (blocking; returns ID + report).",
+    "description": "Create a subagent from custom instructions or a named template (built-ins: code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, fleet-orchestrator, coordinator; plus custom ~/.ryu and .ryu/agent_templates/*.yml). Workers get a restricted coding toolset; `leader:true` creates a coordinator with task/memory/delegation tools. Pass `task` to create and run immediately (blocking; returns ID + report).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1124,7 +882,7 @@
         },
         "template": {
           "type": "string",
-          "description": "Predefined template name (e.g. 'code-reviewer', 'test-writer', 'bug-hunter', 'coordinator')."
+          "description": "Template name (code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, fleet-orchestrator, coordinator, or custom YAML)."
         },
         "task": {
           "type": "string",
@@ -1144,36 +902,6 @@
         }
       },
       "required": []
-    }
-  },
-  {
-    "name": "agent_templates",
-    "description": "List available agent templates (built-in roles plus ~/.ryu and .ryu/agent_templates/*.yml) with name, tier, source, and description.",
-    "input_schema": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    }
-  },
-  {
-    "name": "agent_run_template",
-    "description": "Instantiate a named template and run a task immediately (blocking); agent persists for follow-ups via `agent_send`.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "template": {
-          "type": "string",
-          "description": "Template name (see `agent_templates`)."
-        },
-        "task": {
-          "type": "string",
-          "description": "Task instructions with full context and definition of done."
-        }
-      },
-      "required": [
-        "template",
-        "task"
-      ]
     }
   },
   {
