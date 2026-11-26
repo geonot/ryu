@@ -288,6 +288,44 @@ class TestSearchFiles:
         result = te._exec_search_files({"query": "needle", "path": str(tmp_path)})
         assert "No matches" in result or ".git" not in result
 
+    def test_prunes_skip_dirs_without_descending(self, tmp_path, monkeypatch):
+        import os
+
+        te = _make_tool_executor(tmp_path)
+        for skipped in (".git", "node_modules", "venv", "site-packages"):
+            d = tmp_path / skipped / "deep"
+            d.mkdir(parents=True)
+            (d / "hit.py").write_text("needle\n")
+        (tmp_path / "src.py").write_text("needle\n")
+
+        visited: list[Path] = []
+        real_scandir = os.scandir
+
+        def spy_scandir(path):
+            visited.append(Path(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", spy_scandir)
+        result = te._exec_search_files({"query": "needle", "path": str(tmp_path)})
+        assert "src.py" in result
+        assert "Found 1 match" in result
+        visited_names = {p.name for p in visited}
+        assert not (visited_names & {".git", "node_modules", "venv", "site-packages", "deep"})
+
+    def test_skips_binary_files_and_supports_files_count_modes(self, tmp_path):
+        te = _make_tool_executor(tmp_path)
+        (tmp_path / "blob.unknown").write_bytes(b"\x00\x01needle\x00")
+        (tmp_path / "a.py").write_text("needle\nneedle\n")
+        (tmp_path / "b.py").write_text("needle\n")
+
+        out_files = te._exec_search_files({"query": "needle", "path": str(tmp_path), "output_mode": "files"})
+        assert "Found 3 match(es) in 2 file(s)" in out_files
+        assert "blob.unknown" not in out_files
+
+        out_count = te._exec_search_files({"query": "needle", "path": str(tmp_path), "output_mode": "count"})
+        lines = out_count.splitlines()
+        assert "a.py" in lines[1] and "b.py" in lines[2]
+
 
 class TestTaskNotes:
     def _make_task(self, tmp_path: Path, task_id: str = "1") -> Path:

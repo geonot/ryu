@@ -4915,6 +4915,8 @@ print(json.dumps(info))
     _SKIP_DIRS: frozenset[str] = frozenset(
         {
             ".git",
+            ".hg",
+            ".svn",
             "__pycache__",
             ".venv",
             "venv",
@@ -4922,8 +4924,20 @@ print(json.dumps(info))
             ".ryu",
             ".mypy_cache",
             ".pytest_cache",
+            ".ruff_cache",
+            ".tox",
+            ".nox",
+            ".eggs",
+            ".benchmarks",
+            ".cache",
+            ".next",
+            ".nuxt",
+            ".svelte-kit",
             "dist",
             "build",
+            "target",
+            "site-packages",
+            "htmlcov",
         }
     )
     _BINARY_EXTENSIONS: frozenset[str] = frozenset(
@@ -4990,7 +5004,8 @@ print(json.dumps(info))
         if extensions:
             extensions = [e.lstrip(".").lower() for e in extensions]
         max_results: int = int(inp.get("max_results") or 50)
-        context_lines: int = int(inp.get("context_lines") or 2)
+        raw_ctx = inp.get("context_lines")
+        context_lines: int = 2 if raw_ctx is None else max(0, int(raw_ctx))
 
         try:
             if mode == "literal":
@@ -5005,6 +5020,14 @@ print(json.dumps(info))
         except _re.error as exc:
             return f"Error: Invalid regex — {exc}"
 
+        ext_set = frozenset(extensions) if extensions else None
+        skip_dirs = self._SKIP_DIRS
+        binary_exts = self._BINARY_EXTENSIONS
+        lit_bytes_lower = query.lower().encode("ascii") if mode == "literal" and query.isascii() else None
+        sym_bytes = query.encode("utf-8") if mode == "symbol" else None
+        need_content = output_mode == "content"
+        proj_root_resolved: Path | None = None
+
         results: list[str] = []
         file_hits: list[tuple[str, int]] = []
         total_matches = 0
@@ -5012,91 +5035,133 @@ print(json.dumps(info))
         MAX_CHARS = 8000
         MAX_FILE_BYTES = self._MAX_FILE_BYTES
 
-        def _walk(root: Path) -> list[Path]:
-            files: list[Path] = []
+        def _iter_files(root: Path):
             if root.is_file():
-                files.append(root)
-                return files
-            for item in sorted(root.rglob("*")):
-                if any(part in self._SKIP_DIRS or part.endswith(".egg-info") for part in item.parts):
+                yield root, None
+                return
+            stack: list[Path] = [root]
+            while stack:
+                cur = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        entries = list(it)
+                except OSError:
                     continue
-                if not item.is_file():
-                    continue
-                ext = item.suffix.lstrip(".").lower()
-                if ext in self._BINARY_EXTENSIONS:
-                    continue
-                if extensions and ext not in extensions:
-                    continue
-                files.append(item)
-            return files
+                dirs: list[Path] = []
+                files: list[tuple[Path, os.DirEntry]] = []
+                for entry in entries:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if name not in skip_dirs and not name.endswith(".egg-info"):
+                                dirs.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=True):
+                            dot = name.rfind(".")
+                            ext = name[dot + 1 :].lower() if dot != -1 else ""
+                            if ext in binary_exts:
+                                continue
+                            if ext_set and ext not in ext_set:
+                                continue
+                            files.append((Path(entry.path), entry))
+                    except OSError:
+                        continue
+                files.sort(key=lambda pair: pair[0].name)
+                yield from files
+                dirs.sort(key=lambda p: p.name, reverse=True)
+                stack.extend(dirs)
 
-        candidates: list[tuple[Path, Path]] = []
-        seen_files: set[str] = set()
-        for root in search_roots:
-            for fpath in _walk(root):
-                key = str(fpath.resolve())
-                if key in seen_files:
-                    continue
-                seen_files.add(key)
-                candidates.append((fpath, root))
-
-        def _display(fpath: Path, root: Path) -> str:
+        def _display(fpath: Path, root: Path, root_is_file: bool) -> str:
             """Name a hit the way the caller would recognise it.
 
             When the caller searched a bare file, ``relative_to`` yields '.' and
             every hit prints under an identical ``── . ──`` header — the file
             naming is lost, which defeats ``grep a.py b.py``.
             """
-            if root.is_file():
+            nonlocal proj_root_resolved
+            if root_is_file:
                 try:
-                    return str(fpath.resolve().relative_to(self.project_root.resolve()))
+                    if proj_root_resolved is None:
+                        proj_root_resolved = self.project_root.resolve()
+                    return str(fpath.resolve().relative_to(proj_root_resolved))
                 except (ValueError, OSError):
                     return str(fpath)
             return str(fpath.relative_to(root)) if fpath.is_relative_to(root) else str(fpath)
 
-        for fpath, search_path in candidates:
-            if output_chars >= MAX_CHARS:
+        seen_files: set[tuple[int, int]] = set()
+        stop = False
+        for search_path in search_roots:
+            if stop:
                 break
-            try:
-                file_size = fpath.stat().st_size
-            except OSError:
-                continue
-            if file_size > MAX_FILE_BYTES:
-                rel = _display(fpath, search_path)
-                results.append(f"\n── {rel} ── [skipped: {file_size:,} bytes > {MAX_FILE_BYTES:,} byte limit]")
-                output_chars += 60
-                continue
-            try:
-                text = fpath.read_text(errors="replace")
-            except OSError:
-                continue
-            lines_list = text.splitlines()
-            file_matches: list[str] = []
-            file_count = 0
-            for lineno, line in enumerate(lines_list, 1):
-                if pattern.search(line):
-                    total_matches += 1
-                    file_count += 1
-                    ctx_start = max(0, lineno - 1 - context_lines)
-                    ctx_end = min(len(lines_list), lineno + context_lines)
-                    block_lines = []
-                    for ci in range(ctx_start, ctx_end):
-                        marker = ">" if ci == lineno - 1 else " "
-                        block_lines.append(f"  {marker} {ci + 1:4d} │ {lines_list[ci]}")
-                    file_matches.append("\n".join(block_lines))
-                    if total_matches >= max_results:
-                        break
-            if file_matches:
-                rel = _display(fpath, search_path)
-                file_hits.append((str(rel), file_count))
-                header = f"\n── {rel} ──"
-                block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)
-                output_chars += len(block)
-                results.append(block)
-            if total_matches >= max_results:
-                break
+            root_is_file = search_path.is_file()
+            for fpath, entry in _iter_files(search_path):
+                if need_content and output_chars >= MAX_CHARS:
+                    stop = True
+                    break
+                try:
+                    st = entry.stat(follow_symlinks=True) if entry is not None else fpath.stat()
+                except OSError:
+                    continue
+                file_key = (st.st_dev, st.st_ino)
+                if file_key in seen_files:
+                    continue
+                seen_files.add(file_key)
+                file_size = st.st_size
+                if file_size == 0:
+                    continue
+                if file_size > MAX_FILE_BYTES:
+                    if need_content:
+                        rel = _display(fpath, search_path, root_is_file)
+                        results.append(
+                            f"\n── {rel} ── [skipped: {file_size:,} bytes > {MAX_FILE_BYTES:,} byte limit]"
+                        )
+                        output_chars += 60
+                    continue
+                try:
+                    with open(fpath, "rb") as fh:
+                        raw = fh.read()
+                except OSError:
+                    continue
+                if b"\x00" in raw[:4096]:
+                    continue
+                if lit_bytes_lower is not None:
+                    if lit_bytes_lower not in raw.lower():
+                        continue
+                elif sym_bytes is not None:
+                    if sym_bytes not in raw:
+                        continue
+                text = raw.decode("utf-8", errors="replace")
+                if not pattern.search(text):
+                    continue
+                lines_list = text.splitlines()
+                file_matches: list[str] = []
+                file_count = 0
+                for lineno, line in enumerate(lines_list, 1):
+                    if pattern.search(line):
+                        total_matches += 1
+                        file_count += 1
+                        if need_content:
+                            ctx_start = max(0, lineno - 1 - context_lines)
+                            ctx_end = min(len(lines_list), lineno + context_lines)
+                            block_lines = []
+                            for ci in range(ctx_start, ctx_end):
+                                marker = ">" if ci == lineno - 1 else " "
+                                block_lines.append(f"  {marker} {ci + 1:4d} │ {lines_list[ci]}")
+                            file_matches.append("\n".join(block_lines))
+                        if total_matches >= max_results:
+                            break
+                if file_count:
+                    rel = _display(fpath, search_path, root_is_file)
+                    file_hits.append((str(rel), file_count))
+                    if need_content:
+                        header = f"\n── {rel} ──"
+                        block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)
+                        output_chars += len(block)
+                        results.append(block)
+                if total_matches >= max_results:
+                    stop = True
+                    break
 
-        if not results:
+        if not file_hits and not results:
             return f"No matches found for {query!r} (mode={mode})."
 
         if output_mode == "files":
