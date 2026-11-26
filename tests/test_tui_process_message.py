@@ -734,33 +734,6 @@ def test_other_commands_while_busy_are_refused_not_steered(tui_app):
     _run(scenario())
 
 
-def test_orchestration_text_reaches_the_orchestrator_during_a_peer_turn(tui_app, monkeypatch):
-    """Typing into the orchestration window while a *peer* works must not steer.
-
-    The busier path is the likelier one: the orchestrator is being written to
-    precisely when its fleet is busy. Checking ``_processing`` first meant those
-    messages were folded into whichever project's turn happened to be running.
-    """
-    app = tui_app([])
-    sent = []
-
-    async def scenario():
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            monkeypatch.setattr(app, "_viewing_orchestration", lambda: True)
-            monkeypatch.setattr(app, "_submit_to_orchestrator", lambda text: sent.append(text))
-            app._processing = True
-            try:
-                await app._route_submitted_text("check on the fleet")
-            finally:
-                app._processing = False
-            await pilot.pause()
-            assert sent == ["check on the fleet"], sent
-            assert not app._take_steering(app.ryu.sessions.active.id)
-
-    _run(scenario())
-
-
 # ---------------------------------------------------------------------------
 # Commands are per-project, and a no-turn command is never deferred.
 # ---------------------------------------------------------------------------
@@ -928,36 +901,44 @@ def test_agent_pane_shows_only_the_visible_projects_agents(tui_app):
     _run(scenario())
 
 
-def test_finished_job_is_filed_under_the_project_that_spawned_it(tui_app, tmp_path):
-    """A completion notice must land in its own project's transcript.
+def test_finished_job_starts_a_turn_in_the_project_that_spawned_it(tui_app, tmp_path, monkeypatch):
+    """A completion is pushed: it lands in its own project and wakes that project.
 
-    The idle tick drained every queued notice into whatever conversation was
-    open, so a build started in project A appeared in project B — the report the
-    user reads as "this project's work finished" described another one.
+    Filed in the visible project, it described another project's work; left for
+    "the next turn", it made the model poll `job` to find out. It must go to the
+    spawning session's transcript AND start a turn there.
     """
     app = tui_app([])
 
     async def scenario():
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
+            started = []
+            monkeypatch.setattr(app, "_process_message", lambda text, session=None: started.append((text, session)))
             viewer = app.ryu.sessions.active
             other = app.ryu.new_session(name="elsewhere", project_root=str(tmp_path / "elsewhere"))
             assert app.ryu.sessions.active is viewer
-
-            queued = [{
+            app.ryu.tool_executor._job_completions = [{
                 "id": "job-1",
                 "owner": None,
                 "session": other.id,
                 "text": "[BACKGROUND JOB COMPLETE] job-1 — exit 0, 1s elapsed\n  elsewhere-build",
             }]
-            app.ryu.tool_executor._job_completions = list(queued)
             app._check_jobs()
             await pilot.pause()
 
             assert not viewer.scrollback, "the notice must not be filed in the visible project"
-            assert any(
-                "elsewhere-build" in (r.get("content") or "") for r in other.scrollback
-            ), "the spawning project's transcript must receive it"
-            assert "job-1" in app._shown_job_notices
+            assert any("elsewhere-build" in (r.get("content") or "") for r in other.scrollback)
+            assert len(started) == 1 and started[0][1] is other and "job-1" in started[0][0]
+            assert app.ryu.tool_executor.peek_job_completions() == [], "delivered exactly once"
+
+            # A session with a turn in flight drains it itself at the next tool round.
+            app.ryu.tool_executor._job_completions = [{
+                "id": "job-2", "owner": None, "session": other.id, "text": "job-2 done",
+            }]
+            app._turns_in_flight.add(str(other.id))
+            app._check_jobs()
+            assert len(started) == 1
+            assert app.ryu.tool_executor.peek_job_completions(), "left for the running turn"
 
     _run(scenario())

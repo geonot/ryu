@@ -3838,91 +3838,17 @@ class Ryu:
             wf.record_dispatches(plan, report, ledger)
         return path, report
 
-    def _cmd_orchestrate(self, arg: str = "", progress_callback=None) -> str:
-        """``/orchestrate`` — run dependency-ordered workflows across projects.
+    def _cmd_orchestrate(self, arg: str = "") -> str:
+        """``/orchestrate [message]`` — switch to the orchestrator's own project.
 
-        Five verbs over the engine in :mod:`ryu_ai.workflow`: ``list`` the
-        workflow files, ``check``/``show`` a plan without running it, ``run``
-        it, and ``history`` for the durable ledger of what was dispatched.
-
-        Bare ``/orchestrate`` lists, following the registry rule that a bare
-        command reports state rather than mutating it.
+        The TUI intercepts this to also send *message* as a turn; headless,
+        the switch happens and the message is run by the caller's next send.
         """
-        from . import commands as cmdreg
-        from . import workflow as wf
-
-        cmd = cmdreg.get("orchestrate")
-        if cmd is None:  # pragma: no cover - registry is static
-            return "The /orchestrate command is not registered — this is a ryu bug."
-        sub, rest = cmdreg.resolve_sub(cmd, arg)
-        rest = rest.strip()
-        data_root = self.config.data_root
-        cwd = self.project_root
-
-        def _progress(msg: str) -> None:
-            if progress_callback:
-                progress_callback(msg)
-
-        if sub in ("", "list"):
-            found = wf.list_workflows(data_root)
-            if not found:
-                return self._orchestrate_usage(
-                    f"no workflows in {wf.workflow_dir(data_root)}.\n"
-                    "Add a .yaml file there with a `steps:` list of command or project+prompt steps."
-                )
-            width = max(len(name) for name, _ in found)
-            lines = [f"Workflows in {wf.workflow_dir(data_root)}:"]
-            for name, path in found:
-                try:
-                    plan = wf.load_workflow(path, cwd=cwd)
-                    desc = f"{len(plan)} step(s)"
-                except wf.WorkflowError as exc:
-                    desc = f"invalid — {exc}"
-                lines.append(f"  {name:<{width}}  {desc}")
-            lines.append("\nRun one with `/orchestrate run <name>`, inspect with `check <name>`.")
-            return "\n".join(lines)
-
-        if sub in ("check", "show"):
-            if not rest:
-                return "Usage: /orchestrate check <name|path>"
-            try:
-                path = wf.resolve_workflow_file(data_root, rest)
-                plan = wf.load_workflow(path, cwd=cwd)
-            except wf.WorkflowError as exc:
-                return f"Error: {exc}"
-            return wf.render_plan(plan, source=path.name)
-
-        if sub == "run":
-            if not rest:
-                return "Usage: /orchestrate run <name|path>"
-            _progress(f"Running workflow {rest}…")
-            try:
-                path, report = self.execute_workflow(rest)
-            except wf.WorkflowError as exc:
-                return f"Error: {exc}"
-            return f"Workflow {path.name}:\n{report.render()}"
-
-        if sub in ("history", "log"):
-            return self.tool_executor.fleet.summary()
-
-        if sub == "space":
-            ok, message, _sess = self.enter_orchestration_space()
-            return message if ok else f"Error: {message}"
-
-        return self._orchestrate_usage(f"Unknown subcommand {sub!r}.")
-
-    @staticmethod
-    def _orchestrate_usage(body: str) -> str:
-        return (
-            f"{body}\n\n"
-            "Usage: /orchestrate [run <name> | check <name> | list | show <name> | history | space]\n"
-            "  run      execute a workflow (commands locally, prompts to peers)\n"
-            "  check    validate + print the plan, run nothing\n"
-            "  list     workflow files under .ryu/workflows\n"
-            "  show     the plan of one workflow\n"
-            "  history  the fleet ledger: dispatched work and whether it landed\n"
-            "  space    switch this terminal to the orchestrator's virtual project"
-        )
+        ok, message, _sess = self.enter_orchestration_space()
+        if not ok:
+            return f"Error: {message}"
+        text = (arg or "").strip()
+        return f"{message}\nSend your message to the orchestrator: {text}" if text else message
 
     def _cmd_dispatch(self, arg: str, progress_callback=None) -> str:
         """``/dispatch <template> <task>`` — one-shot templated agent run."""

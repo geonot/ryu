@@ -494,6 +494,9 @@ class ToolExecutor:
             "task_expand": lambda i: f"task_expand: {i.get('task_id', '')}",
             "focus_task": lambda i: f"focus_task: {i.get('task_id', '')}",
             "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
+            "job": lambda i: (
+                f"job: {i.get('action') or ('status' if i.get('id') else 'list')} {i.get('id', '')}".rstrip()
+            ),
             "build": lambda i: f"build: {_trunc(i.get('args', ''), 60)}",
             "run": lambda i: f"run: {_trunc(i.get('args', ''), 60)}",
             "test": lambda i: f"test: {_trunc(i.get('args', ''), 60)}",
@@ -1678,10 +1681,25 @@ class ToolExecutor:
         return (
             f"{notice}Started background {jid}{limit}: {cmd[:120]}\n"
             f"  pid {proc.pid}, cwd {record['cwd']}\n"
-            f"  Its completion is pushed to you automatically when it exits — you do\n"
-            f"  NOT need to poll. job(action='status', id='{jid}') reads it early if\n"
-            f"  you want; action='logs' for more, 'kill' to stop it.\n"
-            f"  Do not sleep to wait for it; keep working."
+            f"  {self._job_push_hint()}\n"
+            f"  job(action='kill', id='{jid}') stops it."
+        )
+
+    #: Set by a front-end that starts a turn when a job finishes (the TUI).
+    #: Headless runs leave it False: there, the notice rides the next request.
+    job_wakeup: bool = False
+
+    def _job_push_hint(self) -> str:
+        """How a job's result reaches the model — the reason it must not poll."""
+        if self.job_wakeup:
+            return (
+                "Its result is pushed to you when it exits, as a new message even if your "
+                "turn has ended. Do not poll it with `job` and do not sleep: keep working, "
+                "or end your turn if nothing else needs doing."
+            )
+        return (
+            "Its result is pushed into your next request when it exits. Do not poll it "
+            "with `job` and do not sleep: keep working."
         )
 
     def _prune_jobs(self) -> None:
@@ -2172,7 +2190,7 @@ class ToolExecutor:
                 + _group(running, lambda r: f"{r['id']} {self._elapsed(r)}")
                 + ")"
             )
-            hint = " — job(action='status') reports one early; do not re-run them."
+            hint = " — results are pushed when they exit; do not poll or re-run them."
         if unread:
             bits.append(
                 f"{len(unread)} finished, result on its way ("
@@ -2241,7 +2259,7 @@ class ToolExecutor:
                 f"  cwd {record['cwd']}  log {record['log']}"
             )
             if rc is None:
-                head += "\n  Still running — do not sleep on it; continue other work and check back."
+                head += f"\n  Still running. {self._job_push_hint()}"
             return head + "\n--- log tail ---\n" + self._tail_text(record["log"], tail_lines)
 
         return f"Error: unknown job action {action!r}. Use list | status | logs | kill."

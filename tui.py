@@ -124,9 +124,8 @@ projects
   /open <name|path>   open a project here, stay on the current one
   /goto <name|path>   switch to it — open or CREATE it if ryu does not know it
   /start <name> [goal]  /goto, write the goal as a task, run it, keep tabs on it
-  /orchestrate space   switch to the orchestrator's own virtual project
-                       (~/.ryu/orchestration) — its own tasks, agents and
-                       memory, separate from every checkout
+  /orchestrate [msg]   switch to the orchestrator (~/.ryu/orchestration, its own
+                       tasks, agents and memory) and send it msg, if given
   unknown names are created under the workspace dir (config workspace_dir,
   else $RYU_WORKSPACE, else ~/projects); a path needs its parent to exist.
   one terminal holds many project folders. alt+o opens another; selection:
@@ -2280,52 +2279,6 @@ class ProjectView(Vertical):
             pass
 
 
-class OrchestrationView(_CopyableMixin):
-    """Center-pane view of the workflow fleet: files, plan, last run, ledger.
-
-    Four sections stacked in reading order. It is read-only on purpose — it is
-    the *record* of orchestration, not a control surface; running a workflow
-    from here would need a permission gate and a progress channel that belong
-    in the conversation, where `/orchestrate run` already puts them.
-
-    Like :class:`TaskView`, it renders full text rather than being squeezed
-    into the ~34-cell right column, and inherits Ctrl+C copy.
-    """
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__("", read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
-        self.workflow_name: str | None = None
-
-    def show(
-        self,
-        *,
-        data_root: Path,
-        cwd: Path | None = None,
-        name: str = "",
-        report: Any = None,
-        ledger_summary: str = "",
-        loop_events: list | None = None,
-    ) -> None:
-        """Render the overview. Preserves scroll unless the focus changed."""
-        from ryu_ai.workflow import render_overview
-
-        self.workflow_name = name or None
-        text = render_overview(
-            data_root,
-            cwd=cwd,
-            name=name,
-            report=report,
-            ledger_summary=ledger_summary,
-            loop_events=loop_events,
-        )
-        if text == self.text:
-            return
-        scroll_y = self.scroll_y if self.workflow_name == name else 0
-        self.load_text(text)
-        if self.workflow_name == name:
-            self.scroll_to(y=scroll_y, animate=False)
-
-
 class TaskView(_CopyableMixin):
     """Read-only center-pane view of a single task.
 
@@ -4330,11 +4283,6 @@ class RyuTUI(App):
         height: 1fr;
     }
 
-    OrchestrationView {
-        height: 1fr;
-        padding: 0 1;
-    }
-
     #project-header {
         height: auto;
         max-height: 4;
@@ -4783,7 +4731,6 @@ class RyuTUI(App):
         self._queued_starts: collections.deque[str] = collections.deque()
         #: Job ids whose completion notice has already been painted into the
         #: conversation by the idle tick, so it is shown once, not every tick.
-        self._shown_job_notices: set[str] = set()
         self._collapsed_panes: dict[str, bool] = {
             "files-panel": False,
             "task-panel": False,
@@ -4916,7 +4863,6 @@ class RyuTUI(App):
                 yield AgentTranscript(id="agent-view")
                 yield TaskView(id="task-view")
                 yield ProjectView(id="project-view")
-                yield OrchestrationView(id="orchestration-view")
                 # NOT mounted here. 104 widgets that are never shown still sit
                 # in every widget's event-dispatch walk and layout pass, which
                 # measured ~26% of the per-keystroke cost (117ms -> 87ms with it
@@ -4952,6 +4898,7 @@ class RyuTUI(App):
         # thing blocking the next step, so it should appear within a second or
         # so of the process exiting.
         self.set_interval(1.0, self._check_jobs)
+        self.ryu.tool_executor.job_wakeup = True
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
         self._start_registry()
@@ -5064,8 +5011,6 @@ class RyuTUI(App):
             self.query_one("#editor", FileEditorPanel)._focus_current()
         elif view == "task-view":
             self.call_after_refresh(lambda: self._safe_focus("#task-view"))
-        elif view == "orchestration-view":
-            self.call_after_refresh(lambda: self._safe_focus("#orchestration-view"))
         elif view == "settings-view":
             try:
                 self.query_one("#settings-view", SettingsView).sync_from(self._tui_settings, self)
@@ -5106,7 +5051,7 @@ class RyuTUI(App):
                 area = editor.current_area()
                 if area is not None and area.focusable:
                     ring.append(area)
-        elif current in ("task-view", "agent-view", "settings-view", "orchestration-view"):
+        elif current in ("task-view", "agent-view", "settings-view"):
             _add(f"#{current}")
         elif current == "project-view":
             _add("#project-prompt")
@@ -6343,17 +6288,6 @@ SummaryCard {{
             await self._route_slash_command(text)
             return
 
-        # Typing while the orchestration window is in front is a message to the
-        # orchestrator, not to whichever project happens to be active. This has
-        # to be checked before the processing short-circuit: otherwise every
-        # prompt written to the orchestrator during a peer's turn was steered
-        # into the *project's* turn instead, and the orchestrator never saw it.
-        # ``_submit_to_orchestrator`` already handles the busy cases (steer its
-        # own turn, queue behind someone else's).
-        if self._viewing_orchestration():
-            self._submit_to_orchestrator(text)
-            return
-
         # Steering is for the conversation that is actually working. Text for a
         # *different*, idle project starts its own turn — turns are per-task now,
         # so that runs concurrently instead of queueing. Checking
@@ -6664,66 +6598,48 @@ SummaryCard {{
             return ""
         if not done:
             return ""
-        # The idle tick may already have painted these for the human; keep the
-        # set in step so a delivered notice is not shown twice.
-        for item in done:
-            self._shown_job_notices.add(item.get("id"))
         return "\n\n".join(item["text"] for item in done)
 
     def _check_jobs(self) -> None:
-        """Timer tick: show a background job's result once it finishes.
+        """Timer tick: hand a finished job's result to the project that spawned it.
 
-        PEEKS rather than drains. Draining here would consume the notice before
-        the model ever sees it — the turn loop (:meth:`_drain_job_notice`) is
-        what hands it to the model, and it must still be queued when the next
-        turn starts. This only makes it visible to the human in the meantime,
-        which is why a running turn is skipped: it is about to deliver it
-        itself.
-
-        Each notice is filed under the session that SPAWNED the job, not the
-        one on screen: a build started in project A used to be painted into
-        project B's transcript when you had navigated away. If that session is
-        not the visible one, the human gets a toast naming the project instead —
-        the text is already in A's scrollback, waiting for the switch.
+        A completion is an event, not something to poll for. If the spawning
+        session has a turn in flight, that turn drains it at its next tool
+        round; otherwise the result STARTS a turn there, so the model reacts to
+        it without anyone asking — the reason it is told never to call `job` to
+        wait. Subagent-owned jobs are left to the subagent's own loop.
         """
-        if self.ryu is None or self._processing:
+        if self.ryu is None:
             return
         executor = getattr(self.ryu, "tool_executor", None)
         peek = getattr(executor, "peek_job_completions", None)
         if peek is None:
             return
         try:
-            queued = peek()
+            queued = [item for item in peek() if item.get("owner") is None]
         except Exception:
             return
-        fresh = [item for item in queued if item.get("id") not in self._shown_job_notices]
-        if not fresh:
-            return
-        for item in fresh:
-            self._shown_job_notices.add(item.get("id"))
-            tag = str(item.get("session") or "")
-            owner = self._session_by_id(tag)
-            if owner is not None:
-                self._add_message(item["text"], "assistant", session=owner)
-                if owner is self.ryu.sessions.active:
-                    continue
-                head = item["text"].splitlines()[0] if item["text"] else "job finished"
-                self.notify(f"{owner.name}: {head}", timeout=5.0)
+        tags = {str(item.get("session") or "") for item in queued}
+        for tag in tags:
+            owner = self._session_by_id(tag) if tag else self.ryu.sessions.active
+            if owner is None:
+                # Its project was closed while the job ran; no turn can ever
+                # claim it, so take it out of the queue and say so once.
+                done = executor.drain_job_completions(None, tag)
+                for item in done:
+                    head = item["text"].splitlines()[0] if item["text"] else "job finished"
+                    self.notify(f"closed session {tag}: {head}", timeout=5.0)
                 continue
-            if tag:
-                # Its project was closed while the job ran, so nobody will ever
-                # run a turn that could claim the notice. Take it out of the
-                # queue instead of leaving it to accumulate, and report it as a
-                # toast — this conversation is not its owner.
-                try:
-                    executor.drain_job_completions(item.get("owner"), tag)
-                except Exception:
-                    pass
-                head = item["text"].splitlines()[0] if item["text"] else "job finished"
-                self.notify(f"closed session {tag}: {head}", timeout=5.0)
+            if str(owner.id) in self._turns_in_flight:
                 continue
-            self._add_message(item["text"], "assistant")
-        self._update_status()
+            done = executor.drain_job_completions(None, str(owner.id))
+            if not done:
+                continue
+            text = "\n\n".join(item["text"] for item in done)
+            self._add_message(text, "assistant", session=owner)
+            if owner is not self.ryu.sessions.active:
+                self.notify(f"{owner.name}: {text.splitlines()[0]}", timeout=5.0)
+            self._process_message(text, session=owner)
 
     def _session_by_id(self, session_id: Any) -> Any | None:
         """The session with this id, or None when it is unknown/closed."""
@@ -6735,43 +6651,12 @@ SummaryCard {{
             return None
 
     def _handle_orchestrate_command(self, arg: str) -> None:
-        """Front-end `/orchestrate` handler: render the fleet in the center pane.
+        """Front-end `/orchestrate [message]`: go to the orchestrator, then talk to it.
 
-        `list`/`check`/`show`/`history` and the bare command open
-        :class:`OrchestrationView`, which is the whole point of the pane — the
-        plan is long and belongs beside the conversation, not dumped into it.
-        `run` executes off the UI thread (command steps shell out) and then
-        echoes the report to the conversation as the durable audit trail while
-        opening the view with the result.
-        """
-        from ryu_ai import commands as _cmdreg
-
-        cmd = _cmdreg.get("orchestrate")
-        sub, rest = _cmdreg.resolve_sub(cmd, arg) if cmd is not None else ("", arg)
-        rest = rest.strip()
-
-        if sub == "space":
-            self._enter_orchestration_space()
-            return
-
-        if sub == "run":
-            if not rest:
-                self._add_message("Usage: /orchestrate run <name|path>", "assistant")
-                return
-            self.notify(f"Running workflow {rest}…", timeout=2.0)
-            self._run_workflow_async(rest)
-            return
-
-        name = "" if sub in ("", "list", "history") else rest
-        self._show_orchestration(name=name)
-
-    def _enter_orchestration_space(self) -> None:
-        """Switch the terminal to the orchestrator's own virtual project.
-
-        The front-end owns this because the swap is a *view* act as well as a
-        session act: the conversation, task pane, file tree and status bar all
-        have to be re-pointed at ``~/.ryu/orchestration``. Core does the
-        navigate-and-scaffold; this paints the result.
+        One verb, no subcommands. The orchestrator lives in its own virtual
+        project (``~/.ryu/orchestration``); switching there is a view act as
+        well as a session act, so the front-end drives it. Trailing text is the
+        first message to the orchestrator and starts (or steers) its turn.
         """
         if self.ryu is None:
             return
@@ -6782,53 +6667,17 @@ SummaryCard {{
             return
         self._project_path = None
         self._after_session_swap()
-        self._add_message(message, "assistant", session=sess)
         self._refresh_projects()
-        self.notify("Orchestration space — type to talk to the orchestrator.", timeout=3.0)
-
-    def _show_orchestration(self, *, name: str = "", report: Any = None) -> None:
-        """Render the orchestration overview and reveal it in the center pane."""
-        try:
-            view = self.query_one("#orchestration-view", OrchestrationView)
-        except Exception:
+        text = arg.strip()
+        if not text:
+            self._add_message(message, "assistant", session=sess)
             return
-        data_root = self.ryu.config.data_root if self.ryu else Path.cwd() / ".ryu"
-        summary = ""
-        events: list = []
-        if self.ryu is not None:
-            try:
-                ledger = self.ryu.tool_executor.fleet
-                summary = ledger.summary()
-                events = ledger.events()
-            except Exception:
-                summary, events = "", []
-        view.show(
-            data_root=data_root,
-            cwd=self.ryu.project_root if self.ryu else None,
-            name=name,
-            report=report,
-            ledger_summary=summary,
-            loop_events=events,
-        )
-        self._show_view("orchestration-view")
-
-    @work(thread=True, group="workflow-run")
-    def _run_workflow_async(self, name: str) -> None:
-        """Run a workflow off the UI thread; command steps shell out and block."""
-        try:
-            path, report = self.ryu.execute_workflow(name)
-        except Exception as exc:
-            message = str(exc)
-            self.call_from_thread(self._add_message, f"Error: {message}", "assistant")
+        if str(sess.id) in self._turns_in_flight:
+            self._steer(text)
             return
-        self.call_from_thread(self._finish_workflow_run, path.name, report)
-
-    def _finish_workflow_run(self, name: str, report: Any) -> None:
-        self._add_message(f"Workflow {name}:\n{report.render()}", "assistant")
+        self._add_message(text, "user", session=sess)
         self._update_status()
-        self._show_orchestration(name=name, report=report)
-        state = "succeeded" if report.ok else "finished with failures"
-        self.notify(f"Workflow {name} {state}", timeout=3.0)
+        self._process_message(text, session=sess)
 
     def _handle_session_command(self, text: str) -> None:
         """Front-end `/session` handler: list / new / switch / close / rename.
@@ -7076,55 +6925,6 @@ SummaryCard {{
             )
         except Exception:
             return
-        if self._viewing_orchestration():
-            self._show_orchestration()
-
-    def _viewing_orchestration(self) -> bool:
-        try:
-            return self.query_one("#center", ContentSwitcher).current == "orchestration-view"
-        except Exception:
-            return False
-
-    def _submit_to_orchestrator(self, text: str) -> None:
-        """Send *text* to the orchestrator session rather than the active project.
-
-        Typing in the orchestration window is addressed to the orchestrator —
-        the window's own footer says so. Routing it to the active project was
-        the bug: a prompt written while looking at the fleet landed in an
-        unrelated project's conversation, which looked like the TUI ignoring
-        the focus.
-
-        If no orchestrator project is open there is nobody to address, so say
-        that instead of silently retargeting the message.
-        """
-        orch = None
-        try:
-            orch = self.ryu.orchestrator_session() if self.ryu else None
-        except Exception:
-            orch = None
-        if orch is None:
-            self.notify(
-                "No orchestrator open — /orchestrate space loads its own virtual project "
-                "(~/.ryu/orchestration), where it can be addressed.",
-                severity="warning",
-                timeout=5.0,
-            )
-            return
-
-        if self._processing and self._current_turn_session() is orch:
-            self._steer(text)
-            return
-
-        # A different project's turn is running and this prompt is for the
-        # orchestrator. It runs NOW, concurrently: the turn binding is
-        # per-task, so the orchestrator's tools, context and streaming land in
-        # its own conversation while the other project keeps working. Queueing
-        # it behind that turn was the single-slot workaround this refactor
-        # removed -- and it made the fleet pane useless exactly when it matters,
-        # while work is in flight.
-        self._switch_session(orch.id)
-        self._add_message(text, "user", session=orch)
-        self._process_message(text, session=orch)
 
     # ── projects: sibling instances, one per project ──────────────────
 

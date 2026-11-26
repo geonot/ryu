@@ -59,7 +59,6 @@ __all__ = [
     "parse_workflow",
     "record_dispatches",
     "render_plan",
-    "render_overview",
     "resolve_workflow_file",
     "run_plan",
     "workflow_dir",
@@ -599,104 +598,6 @@ def record_dispatches(plan: Plan, report: RunReport, ledger: Any) -> int:
         except Exception:  # keep recording the remaining steps
             continue
     return written
-
-
-def render_overview(
-    data_root: Path,
-    *,
-    cwd: Path | None = None,
-    name: str = "",
-    report: RunReport | None = None,
-    ledger_summary: str = "",
-    loop_events: list | None = None,
-) -> str:
-    """The whole orchestration picture, as one block of terminal text.
-
-    Sections in the order an operator reads them: what workflows exist, the plan
-    of the one in focus, the loop (turns finishing and being re-tasked), and the
-    record of what has been handed out. Kept here rather than in the TUI so the
-    same rendering is unit-testable and a future CLI can print it without
-    importing Textual.
-    """
-    lines: list[str] = ["⬢  orchestration", "═" * 64, ""]
-
-    found = list_workflows(data_root)
-    lines.append("workflows")
-    lines.append("─" * 64)
-    if not found:
-        lines.append(f"  none in {workflow_dir(data_root)}")
-        lines.append("  add a .yaml file there with a `steps:` list")
-    else:
-        width = max(len(n) for n, _ in found)
-        for wname, path in found:
-            try:
-                plan = load_workflow(path, cwd=cwd)
-                desc = f"{len(plan)} step(s)"
-            except WorkflowError as exc:
-                desc = f"invalid — {exc}"
-            marker = "▸ " if wname == name else "  "
-            lines.append(f"  {marker}{wname:<{width}}  {desc}")
-    lines.append("")
-
-    if name:
-        lines.append(f"plan · {name}")
-        lines.append("─" * 64)
-        try:
-            plan = load_workflow(resolve_workflow_file(data_root, name), cwd=cwd)
-        except WorkflowError as exc:
-            lines.append(f"  error: {exc}")
-        else:
-            for row in describe_plan(plan):
-                deps = f"  after {', '.join(row['depends_on'])}" if row["depends_on"] else ""
-                retries = f"  retries={row['retries']}" if row["retries"] else ""
-                lines.append(f"  {row['name']:<16} {row['kind']:<9}{deps}{retries}")
-        lines.append("")
-
-    if report is not None:
-        lines.append("last run")
-        lines.append("─" * 64)
-        lines.extend(report.render().splitlines())
-        lines.append("")
-
-    lines.append("loop")
-    lines.append("─" * 64)
-    if not loop_events:
-        lines.append("  (no turns yet — dispatch work, and each finished turn is listed here)")
-        lines.append("")
-    else:
-        width = max((len(getattr(e, "target", "") or "") for e in loop_events), default=0)
-        for event in loop_events:
-            target = getattr(event, "target", "") or ""
-            shown = Path(target).name if target else ""
-            detail = getattr(event, "detail", "") or ""
-            suffix = f"  {detail}" if detail else ""
-            lines.append(
-                f"  {getattr(event, 'clock', '')}  {_LOOP_LABELS.get(getattr(event, 'kind', ''), getattr(event, 'kind', '')):<18}"
-                f"{shown:<{width}}{suffix}"
-            )
-        lines.append("")
-
-    lines.append("ledger")
-    lines.append("─" * 64)
-    for line in (ledger_summary or "  (no dispatch history)").splitlines():
-        lines.append(line if line.startswith("  ") else f"  {line}")
-    lines.append("")
-    lines.append("type to instruct the orchestrator · esc — back to conversation")
-    return "\n".join(lines)
-
-
-#: Human labels for loop transitions. The stored kind stays machine-readable
-#: (``turn_finished``) while the window reads as a sentence, which is the point
-#: of showing the loop at all.
-_LOOP_LABELS = {
-    "turn_finished": "turn finished",
-    "instructions_sent": "new instructions",
-    "context_cleared": "context cleared",
-    "check_in": "check-in",
-    "dispatch_sent": "dispatched",
-    "dispatch_failed": "dispatch failed",
-    "marked_done": "settled",
-}
 
 
 def workflow_dir(data_root: Path) -> Path:

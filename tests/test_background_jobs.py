@@ -445,8 +445,8 @@ class TestCompletionIsPushed:
         te = _executor(tmp_path)
         out = te._exec_bash({"command": "sleep 10", "background": True})
         try:
-            assert "NOT need to poll" in out
-            assert "Poll with job" not in out
+            assert "Do not poll" in out
+            assert "status" not in out, "the spawn message must not invite a status check"
         finally:
             te._exec_job({"id": "job-1", "action": "kill"})
 

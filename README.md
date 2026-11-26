@@ -673,7 +673,7 @@ Three conventions hold everywhere:
 | `/trace` | system | Record and inspect raw request/response envelopes |
 | `/danger` | system | Dangerous-shell-command policy (`allow` \| `warn` \| `block`) |
 | `/toolset` | system | Show or switch the tool set; `groups` lists composable groups (aliases `/tools`, `/toolsets`) |
-| `/orchestrate` | agent | Dependency-ordered workflows across projects: `run`, `check`, `list`, `show`, `history` (aliases `/orch`, `/workflow`, `/wf`) |
+| `/orchestrate [message]` | agent | Switch to the orchestrator's own project (`~/.ryu/orchestration`) and send it *message*, if given (alias `/orch`) |
 | `/reload` | system | Reinstall from source and restart in place |
 | `/help` | system | Grouped command help; `/help <topic>` for detail |
 
@@ -793,13 +793,9 @@ steps:
     retries: 1
 ```
 
-```
-/orchestrate check release    # validate + print the plan, run nothing
-/orchestrate run release      # execute it
-/orchestrate list             # workflow files under .ryu/workflows
-/orchestrate show release     # the plan, in execution order
-/orchestrate history          # what was dispatched and whether it landed
-```
+Ask the orchestrator to list, check or run a workflow: switch to it with
+`/orchestrate` (or `/orchestrate run the release workflow`) and it drives the
+`orchestrate` tool.
 
 A step is **exactly one** of `command` (an argv list, run without a shell — no
 quoting rules, no injection surface) or `project` + `prompt`. Optional keys:
@@ -816,8 +812,7 @@ not downstream of it.
 alphabetically (Kahn's algorithm over a heap), so `check` and `run` agree and a
 plan is diffable across runs.
 
-`run` from the prompt line opens the orchestration pane (files, plan, last run,
-ledger) and executes command steps off the UI thread. Every dispatch step's
+Every dispatch step's
 receipt is written to the fleet ledger, so `history` still answers "did that
 land?" after the peer terminal has exited. The model reaches the same engine
 through the `orchestrate` tool (`list`/`check`/`show`/`run`/`history`);
