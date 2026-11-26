@@ -595,3 +595,132 @@ class TestNoticesAreProjectScoped:
         mine = te.drain_job_completions(None, "7")
         assert len(mine) == 1 and "for-seven" in mine[0]["text"]
         assert te.peek_job_completions() == []
+
+
+class TestUniversalAsyncTools:
+    """Any normal tool can run asynchronously via ``async=True``."""
+
+    def test_validate_args_accepts_async_bool_and_rejects_bad_type(self, tmp_path):
+        te = _executor(tmp_path)
+        assert te._validate_args("file_overview", TOOL_DEFS["file_overview"], {"path": ".", "async": True}) is None
+        err = te._validate_args("file_overview", TOOL_DEFS["file_overview"], {"path": ".", "async": "yes"})
+        assert err is not None and "boolean" in err
+
+    def test_async_tool_runs_in_background_and_pushes_result_with_id(self, tmp_path):
+        te = _executor(tmp_path)
+        (tmp_path / "sample.py").write_text("def hello():\n    return 'world-marker'\n")
+        te.agent._state_session = SimpleNamespace(id="42")
+        te.set_job_owner("w1")
+
+        out = te.exec_tool({
+            "name": "search_files",
+            "input": {"query": "world-marker", "path": str(tmp_path), "async": True},
+        })
+        assert "Started background job-1" in out
+        assert "tool search_files" in out
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions("w1"):
+            time.sleep(0.05)
+
+        mine = te.drain_job_completions("w1", "42")
+        assert len(mine) == 1
+        assert mine[0]["kind"] == "tool"
+        assert mine[0]["rc"] == 0
+        assert "world-marker" in mine[0]["text"]
+        rid = mine[0]["result_id"]
+        assert rid and f"fetch_result(id='{rid}')" in mine[0]["text"]
+
+        fetched = te._exec_fetch_result({"id": rid})
+        assert "world-marker" in fetched
+
+    def test_async_bash_maps_to_background_job(self, tmp_path):
+        te = _executor(tmp_path)
+        out = te.exec_tool({"name": "bash", "input": {"command": "echo via-async", "async": True}})
+        assert "Started background job-1" in out
+        assert te._jobs["job-1"]["kind"] == "bash"
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        assert "via-async" in te.job_completion_notice()
+
+    def test_async_agent_dispatch_forwards_background_true(self, tmp_path):
+        te = _executor(tmp_path)
+        seen = {}
+
+        class _Orch:
+            def handle_tool(self, name, inp, caller_id=None):
+                seen["name"] = name
+                seen["inp"] = dict(inp)
+                return "dispatched"
+
+        te.agent.orchestrator = _Orch()
+        out = te.exec_tool({
+            "name": "agent_dispatch",
+            "input": {"dispatches": [{"agent_id": "a1", "task": "hi"}], "async": True},
+        })
+        assert out == "dispatched"
+        assert seen["name"] == "agent_dispatch"
+        assert seen["inp"]["background"] is True
+        assert "async" not in seen["inp"]
+
+    def test_sync_only_tools_reject_async(self, tmp_path):
+        te = _executor(tmp_path)
+        cases = [
+            ("job", {"action": "list", "async": True}),
+            ("clear_context", {"async": True}),
+            ("compact", {"summary": "x", "async": True}),
+            ("finish", {"message": "x", "async": True}),
+        ]
+        for name, inp in cases:
+            out = te.exec_tool({"name": name, "input": inp})
+            assert out.startswith("Error") and "asynchronously" in out, f"{name}: {out}"
+
+    def test_job_tool_unifies_bash_and_tool_jobs(self, tmp_path):
+        import threading
+
+        te = _executor(tmp_path)
+        gate = threading.Event()
+        te._handlers["slow_probe"] = lambda inp: (gate.wait(5), "probe-done")[1]
+
+        te.exec_tool({"name": "bash", "input": {"command": "sleep 10", "background": True}})
+        te.exec_tool({"name": "slow_probe", "input": {"async": True}})
+        try:
+            listing = te._exec_job({"action": "list"})
+            assert "job-1" in listing and "bash" in listing
+            assert "job-2" in listing and "tool" in listing
+            status_line = te._jobs_status_line()
+            assert "2 running" in status_line
+
+            # Cancel the tool job cleanly via job(action='kill')
+            killed = te._exec_job({"id": "job-2", "action": "kill"})
+            assert "terminated" in killed
+            assert te._jobs["job-2"]["cancel_event"].is_set()
+        finally:
+            gate.set()
+            te._exec_job({"id": "job-1", "action": "kill"})
+
+    def test_auto_notify_fires_without_noise_and_preserves_exit_code(self, tmp_path):
+        te = _executor(tmp_path)
+        te._exec_bash({"command": "echo fail-msg; exit 7", "background": True})
+        _wait_done(te, "job-1")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        rec = te._jobs["job-1"]
+        assert rec.get("auto_notified") is True, "wrapped bash job should auto-notify on exit"
+        notice = te.job_completion_notice()
+        assert "exit 7" in notice
+        assert "fail-msg" in notice
+        assert "reported by the task" not in notice, "auto-notify must not duplicate explicit self-reports"
+
+    def test_prefetch_skips_async_calls(self, tmp_path):
+        te = _executor(tmp_path)
+        calls = [
+            {"id": "1", "name": "file_overview", "input": {"path": str(tmp_path), "async": True}},
+            {"id": "2", "name": "file_overview", "input": {"path": str(tmp_path)}},
+        ]
+        te.prefetch_readonly(calls)
+        assert te._prefetch == {}
+

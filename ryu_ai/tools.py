@@ -10,6 +10,7 @@ import os
 import re as _re
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -141,6 +142,20 @@ class ToolExecutor:
     on the user (``get_user_input`` is deliberately excluded despite its ``read``
     capability). Order of *results* is preserved regardless of completion order.
     """
+
+    #: Tools that mutate live loop state or require interactive control and
+    #: therefore must execute synchronously.
+    _SYNC_ONLY_TOOLS: frozenset[str] = frozenset(
+        {
+            "job",
+            "clear_context",
+            "compact",
+            "finish",
+            "get_user_input",
+            "set_system",
+            "upgrade",
+        }
+    )
 
     _lock: threading.Lock = threading.Lock()
     _prefetch: dict[str, str] = {}
@@ -558,9 +573,10 @@ class ToolExecutor:
         }
 
         formatter = _FORMATTERS.get(name)
-        if formatter:
-            return formatter(inp)
-        return f"{name}"
+        formatted = formatter(inp) if formatter else f"{name}"
+        if inp.get("async"):
+            formatted += " [async]"
+        return formatted
 
     @staticmethod
     def truncate_output(text: str, max_len: int) -> str:
@@ -744,7 +760,7 @@ class ToolExecutor:
             )
 
         if props and schema.get("additionalProperties") is not True:
-            allowed = set(props) | {"previous_result"}
+            allowed = set(props) | {"previous_result", "async"}
             unknown = [k for k in inp if k not in allowed]
             if unknown:
                 hints = difflib.get_close_matches(unknown[0], list(props), n=1, cutoff=0.5)
@@ -755,6 +771,13 @@ class ToolExecutor:
                 )
 
         for key, val in inp.items():
+            if key == "async" and key not in props:
+                if not self._type_ok(val, "boolean"):
+                    return (
+                        f"Error: tool '{name}' argument 'async' should be boolean, "
+                        f"got {type(val).__name__}."
+                    )
+                continue
             spec = props.get(key)
             if not isinstance(spec, dict):
                 continue
@@ -871,8 +894,37 @@ class ToolExecutor:
             self._audit_log(name, inp, denial)
             return denial
 
+        want_async = bool(inp.get("async"))
+        schema_props = ((tool_def or {}).get("input_schema") or {}).get("properties") or {}
+        call_inp = (
+            {k: v for k, v in inp.items() if k != "async"}
+            if "async" in inp and "async" not in schema_props
+            else inp
+        )
+
+        if want_async:
+            if name in self._SYNC_ONLY_TOOLS:
+                result = f"Error: tool '{name}' cannot run asynchronously."
+                self._session_tool_errors += 1
+                self._last_error_call = (name, dict(inp))
+                self._audit_log(name, inp, result)
+                return result
+            if name == "bash":
+                call_inp = dict(call_inp)
+                call_inp["background"] = True
+            elif name == "agent_dispatch":
+                call_inp = dict(call_inp)
+                call_inp.setdefault("background", True)
+            else:
+                result = self._spawn_tool_job(name, dict(call_inp), tool_def)
+                if isinstance(result, str) and result.startswith("Error"):
+                    self._session_tool_errors += 1
+                    self._last_error_call = (name, dict(inp))
+                self._audit_log(name, inp, result)
+                return result
+
         if tool_def and "composed" in tool_def:
-            result = self._exec_composed_tool(tool_def, inp)
+            result = self._exec_composed_tool(tool_def, call_inp)
             if isinstance(result, str) and result.startswith("Error"):
                 self._session_tool_errors += 1
             self._audit_log(name, inp, result)
@@ -883,7 +935,7 @@ class ToolExecutor:
             if handler is None:
                 result = f"Error: Unknown tool '{name}'"
             else:
-                result = handler(inp)
+                result = handler(call_inp)
                 if name in (getattr(self.config, "plugin_handlers", None) or {}):
                     result = self._upgrade_legacy_signal(result)
 
@@ -926,6 +978,9 @@ class ToolExecutor:
         run: list[dict[str, Any]] = []
         for tu in tool_uses:
             name = tu.get("name")
+            tu_inp = tu.get("input") or {}
+            if isinstance(tu_inp, dict) and tu_inp.get("async"):
+                break
             resolved = self._TOOL_ALIASES.get(name, name) if isinstance(name, str) else name
             if resolved in self.PARALLEL_SAFE:
                 run.append(tu)
@@ -1584,6 +1639,155 @@ class ToolExecutor:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    @staticmethod
+    def _wrap_auto_notify(exec_cmd: str) -> str:
+        """Wrap a detached shell command so it notifies the session on exit.
+
+        Preserves the exact exit code of *exec_cmd*, never writes anything to
+        the job's log, and stays silent when no notify socket is configured.
+        """
+        notify_bin = shutil.which("ryu-notify")
+        notify_cmd = (
+            shlex.quote(notify_bin)
+            if notify_bin
+            else f"{shlex.quote(sys.executable)} -m ryu_ai.notify"
+        )
+        return (
+            f"(\n{exec_cmd}\n)\n"
+            "__ryu_rc=$?\n"
+            'if [ -n "${RYU_NOTIFY_SOCK:-}" ]; then\n'
+            '  if [ "$__ryu_rc" -eq 0 ]; then __ryu_st=ok; else __ryu_st=failed; fi\n'
+            f'  {notify_cmd} --auto --quiet --status "$__ryu_st" --text "exit $__ryu_rc" >/dev/null 2>&1 || true\n'
+            "fi\n"
+            'exit "$__ryu_rc"\n'
+        )
+
+    @staticmethod
+    def _job_rc(rec: dict[str, Any]) -> int | None:
+        """Exit code if the job has finished, or None if still running."""
+        if rec.get("kind") == "tool":
+            return rec.get("rc") if rec.get("done") else None
+        proc = rec.get("proc")
+        if proc is None:
+            return rec.get("rc")
+        try:
+            return proc.poll()
+        except Exception:
+            return rec.get("rc")
+
+    def _spawn_tool_job(
+        self,
+        name: str,
+        inp: dict[str, Any],
+        tool_def: dict[str, Any] | None,
+    ) -> str:
+        """Run any tool asynchronously in a background thread and push completion."""
+        with self._lock:
+            self._job_seq += 1
+            jid = f"job-{self._job_seq}"
+        log_path = self._job_dir() / f"{jid}.log"
+        try:
+            log_path.write_text("")
+        except OSError as e:
+            return f"Error: cannot create job log '{log_path}': {e}"
+
+        owner = self.current_job_owner()
+        session = self.current_session_id()
+        label = self.format_tool_call(name, inp)
+        timeout = self._parse_timeout_raw(inp.get("timeout"))
+        cancel_event = threading.Event()
+        record: dict[str, Any] = {
+            "id": jid,
+            "kind": "tool",
+            "tool": name,
+            "cmd": label,
+            "cwd": str(self._shell_cwd or self.project_root),
+            "pid": None,
+            "proc": None,
+            "log": log_path,
+            "started": time.monotonic(),
+            "timeout": timeout,
+            "killed": False,
+            "inspected": False,
+            "done": False,
+            "rc": None,
+            "notified": False,
+            "result_id": None,
+            "result_path": None,
+            "cancel_event": cancel_event,
+            "owner": owner,
+            "session": session,
+        }
+        with self._lock:
+            self._jobs[jid] = record
+            self._prune_jobs()
+
+        def _worker() -> None:
+            self.set_job_owner(owner)
+            try:
+                if tool_def and "composed" in tool_def:
+                    out = self._exec_composed_tool(tool_def, inp)
+                else:
+                    handler = self._handlers.get(name)
+                    if handler is None:
+                        out = f"Error: Unknown tool '{name}'"
+                    else:
+                        out = handler(inp)
+                        if name in (getattr(self.config, "plugin_handlers", None) or {}):
+                            out = self._upgrade_legacy_signal(out)
+                text = str(out) if out is not None else ""
+                rc = 1 if text.startswith("Error") else 0
+            except subprocess.TimeoutExpired:
+                text = "Error: Command timed out"
+                rc = 1
+            except Exception as exc:
+                text = f"Error executing tool {name}: {exc}"
+                rc = 1
+
+            try:
+                log_path.write_text(text)
+            except OSError:
+                pass
+
+            rid: str | None = None
+            rpath: str | None = None
+            if text:
+                rid, rpath = self.persist_result(text, name)
+
+            with self._lock:
+                if record.get("killed") or record.get("notified"):
+                    record["done"] = True
+                    return
+                record["done"] = True
+                record["rc"] = rc
+                record["result_id"] = rid
+                record["result_path"] = rpath
+                record["notified"] = True
+                entry = {
+                    "id": jid,
+                    "kind": "tool",
+                    "tool": name,
+                    "cmd": label,
+                    "rc": rc,
+                    "elapsed": self._elapsed(record),
+                    "log": str(log_path),
+                    "result_id": rid,
+                    "owner": owner,
+                    "session": session,
+                    "text": self._job_completion_text(record),
+                }
+                self._job_completions.append(entry)
+
+        thread = threading.Thread(target=_worker, daemon=True, name=f"ryu-{jid}-{name}")
+        record["thread"] = thread
+        thread.start()
+        return (
+            f"Started background {jid} (tool {name}): {label[:120]}\n"
+            f"  log {log_path}\n"
+            f"  {self._job_push_hint()}\n"
+            f"  job(action='kill', id='{jid}') cancels it."
+        )
+
     def _spawn_background(
         self,
         cmd: str,
@@ -1624,9 +1828,10 @@ class ToolExecutor:
             fh = open(log_path, "w")
         except OSError as e:
             return f"Error: cannot create job log '{log_path}': {e}"
+        wrapped_cmd = self._wrap_auto_notify(exec_cmd)
         try:
             proc = subprocess.Popen(
-                exec_cmd,
+                wrapped_cmd,
                 shell=True,
                 stdout=fh,
                 stderr=subprocess.STDOUT,
@@ -1645,6 +1850,7 @@ class ToolExecutor:
         timeout = self._parse_timeout_raw(timeout_raw)
         record: dict[str, Any] = {
             "id": jid,
+            "kind": "bash",
             "cmd": cmd,
             "cwd": str(run_cwd or self.project_root),
             "pid": proc.pid,
@@ -1706,7 +1912,7 @@ class ToolExecutor:
         """Forget the oldest FINISHED jobs once the table exceeds its bound."""
         while len(self._jobs) > self._MAX_JOBS:
             for jid, rec in list(self._jobs.items()):
-                if rec["proc"].poll() is not None:
+                if self._job_rc(rec) is not None:
                     self._jobs.pop(jid, None)
                     self._close_pidfd(rec)
                     break
@@ -1776,12 +1982,16 @@ class ToolExecutor:
         entry = {
             "status": str(payload.get("status") or "done")[:32],
             "text": str(payload.get("text") or "")[:2000],
+            "auto": bool(payload.get("auto", False)),
             "pid": payload.get("pid"),
         }
         with self._lock:
             rec = self._jobs.get(jid)
             if rec is not None:
                 rec.setdefault("self_reports", []).append(entry)
+                if entry["auto"]:
+                    rec["auto_notified"] = True
+                self._wake_monitor()
                 return {"ok": True, "stored": True}
         return {"ok": True, "stored": False, "reason": "unknown job id"}
 
@@ -1939,7 +2149,9 @@ class ToolExecutor:
         while True:
             with self._lock:
                 recs = list(self._jobs.values())
-            running = [r for r in recs if not r.get("notified")]
+            running = [
+                r for r in recs if r.get("kind", "bash") != "tool" and not r.get("notified")
+            ]
             if running:
                 self._wait_for_exit(running)
             with self._lock:
@@ -1947,10 +2159,9 @@ class ToolExecutor:
             finished: list[dict[str, Any]] = []
             busy = False
             for rec in recs:
-                try:
-                    rc = rec["proc"].poll()
-                except Exception:
+                if rec.get("kind") == "tool":
                     continue
+                rc = self._job_rc(rec)
                 if rc is None:
                     busy = True
                     continue
@@ -1960,19 +2171,30 @@ class ToolExecutor:
                 rec["rc"] = rc
                 finished.append(rec)
             if finished:
-                entries = [
-                    {
-                        "id": rec["id"],
-                        "cmd": rec["cmd"],
-                        "rc": rec["rc"],
-                        "elapsed": self._elapsed(rec),
-                        "log": str(rec["log"]),
-                        "owner": rec.get("owner"),
-                        "session": rec.get("session") or "",
-                        "text": self._job_completion_text(rec),
-                    }
-                    for rec in finished
-                ]
+                entries = []
+                for rec in finished:
+                    try:
+                        log_text = rec["log"].read_text(errors="replace")
+                    except OSError:
+                        log_text = ""
+                    if log_text and len(log_text) > self._STUB_MIN_BYTES:
+                        rid, rpath = self.persist_result(log_text, "bash")
+                        rec["result_id"] = rid
+                        rec["result_path"] = rpath
+                    entries.append(
+                        {
+                            "id": rec["id"],
+                            "kind": "bash",
+                            "cmd": rec["cmd"],
+                            "rc": rec["rc"],
+                            "elapsed": self._elapsed(rec),
+                            "log": str(rec["log"]),
+                            "result_id": rec.get("result_id"),
+                            "owner": rec.get("owner"),
+                            "session": rec.get("session") or "",
+                            "text": self._job_completion_text(rec),
+                        }
+                    )
                 with self._lock:
                     self._job_completions.extend(entries)
                 for rec in finished:
@@ -1982,7 +2204,10 @@ class ToolExecutor:
                     # Re-check under the lock: a job can be spawned between the
                     # snapshot above and here, and exiting would leave it
                     # unwatched forever.
-                    if any(r["proc"].poll() is None for r in self._jobs.values()):
+                    if any(
+                        r.get("kind", "bash") != "tool" and self._job_rc(r) is None
+                        for r in self._jobs.values()
+                    ):
                         busy = True
                     else:
                         self._job_monitor_thread = None
@@ -1998,20 +2223,36 @@ class ToolExecutor:
         """
         state = f"exit {rec.get('rc')}"
         if rec.get("killed"):
-            state += f" (killed by watchdog after {rec.get('timeout')}s)"
+            if rec.get("timeout"):
+                state += f" (killed by watchdog after {rec.get('timeout')}s)"
+            else:
+                state += " (terminated)"
         owner = rec.get("owner")
         by = f", started by agent {owner}" if owner else ""
+        kind = rec.get("kind", "bash")
+        cmd_line = (
+            f"  tool {rec['cmd'][:160]}"
+            if kind == "tool"
+            else f"  $ {rec['cmd'][:160]}"
+        )
         head = (
             f"[BACKGROUND JOB COMPLETE] {rec['id']} — {state}, {self._elapsed(rec)} elapsed{by}\n"
-            f"  $ {rec['cmd'][:160]}\n"
+            f"{cmd_line}\n"
             f"  log {rec['log']}"
         )
-        reports = rec.get("self_reports") or []
+        rid = rec.get("result_id")
+        if rid:
+            head += f"\n  result_id {rid} (call fetch_result(id='{rid}') for full output)"
+        reports = [r for r in (rec.get("self_reports") or []) if not r.get("auto")]
         if reports:
             lines = []
             for r in reports[-3:]:
                 text = r.get("text") or ""
-                lines.append(f"  [{r.get('status') or 'done'}] {text}" if text else f"  [{r.get('status') or 'done'}]")
+                lines.append(
+                    f"  [{r.get('status') or 'done'}] {text}"
+                    if text
+                    else f"  [{r.get('status') or 'done'}]"
+                )
             head += "\n  reported by the task:\n" + "\n".join(lines)
         return head + "\n--- last output ---\n" + self._tail_text(rec["log"], self._JOB_NOTIFY_TAIL_LINES)
 
@@ -2107,7 +2348,18 @@ class ToolExecutor:
 
     @staticmethod
     def _kill_job(record: dict[str, Any]) -> bool:
-        """Terminate a job's whole process group. False if already done."""
+        """Terminate a job (process group for bash, cancel flag for tool). False if already done."""
+        if record.get("kind") == "tool":
+            if record.get("done"):
+                return False
+            record["killed"] = True
+            ev = record.get("cancel_event")
+            if ev is not None:
+                ev.set()
+            record["done"] = True
+            record["rc"] = -15
+            record["notified"] = True
+            return True
         proc = record["proc"]
         if proc.poll() is not None:
             return False
@@ -2166,10 +2418,7 @@ class ToolExecutor:
         running: list[dict[str, Any]] = []
         unread: list[dict[str, Any]] = []
         for rec in recs:
-            try:
-                rc = rec["proc"].poll()
-            except Exception:
-                continue
+            rc = self._job_rc(rec)
             if rc is None:
                 running.append(rec)
             elif not rec.get("inspected"):
@@ -2194,14 +2443,14 @@ class ToolExecutor:
         if unread:
             bits.append(
                 f"{len(unread)} finished, result on its way ("
-                + _group(unread, lambda r: f"{r['id']} exit {r['proc'].poll()}")
+                + _group(unread, lambda r: f"{r['id']} exit {self._job_rc(r)}")
                 + ")"
             )
             hint = hint or " — no need to poll; the result is delivered to you."
         return "Background jobs: " + "; ".join(bits) + hint
 
     def _exec_job(self, inp: dict) -> str:
-        """Inspect or stop a background job started by ``bash(background=true)``."""
+        """Inspect or stop a background job (``bash(background=true)`` or any tool with ``async=true``)."""
         action = str(inp.get("action", "") or "").strip().lower()
         jid = str(inp.get("id", "") or "").strip()
         try:
@@ -2215,14 +2464,15 @@ class ToolExecutor:
 
         if action == "list":
             if not self._jobs:
-                return "No background jobs. Start one with bash(command=..., background=true)."
+                return "No background jobs. Start one with bash(command=..., background=true) or pass async=true to any tool."
             rows = ["Background jobs:"]
             for rec in self._jobs.values():
-                rc = rec["proc"].poll()
+                rc = self._job_rc(rec)
+                kind = rec.get("kind", "bash")
                 state = "running" if rc is None else f"finished(exit {rc})"
                 if rec.get("killed"):
-                    state += " killed-by-watchdog"
-                rows.append(f"  {rec['id']:<8} {state:<26} {self._elapsed(rec):>8}  {rec['cmd'][:70]}")
+                    state += " killed-by-watchdog" if rec.get("timeout") else " terminated"
+                rows.append(f"  {rec['id']:<8} {kind:<5} {state:<26} {self._elapsed(rec):>8}  {rec['cmd'][:70]}")
             return "\n".join(rows)
 
         if not jid:
@@ -2234,16 +2484,16 @@ class ToolExecutor:
             return f"Error: no job '{jid}'.{hint} Use action='list' to see running jobs."
 
         if action == "kill":
-            rc = record["proc"].poll()
+            rc = self._job_rc(record)
             if rc is None and self._kill_job(record):
                 record["inspected"] = True
                 return f"Job {jid}: terminated."
-            rc = record["proc"].poll()
+            rc = self._job_rc(record)
             record["inspected"] = True
             return f"Job {jid}: already finished (exit {rc}); nothing to kill."
 
         if action in ("status", "logs"):
-            rc = record["proc"].poll()
+            rc = self._job_rc(record)
             # Only a FINISHED job counts as inspected. Polling one that is still
             # running hands over nothing to read, and clearing the flag there
             # would silence the "finished, output unread" notice forever — the
@@ -2252,12 +2502,23 @@ class ToolExecutor:
                 record["inspected"] = True
             state = "running" if rc is None else f"finished, exit {rc}"
             if record.get("killed"):
-                state += " (killed by watchdog after " f"{record['timeout']}s)"
+                if record.get("timeout"):
+                    state += f" (killed by watchdog after {record['timeout']}s)"
+                else:
+                    state += " (terminated)"
+            kind = record.get("kind", "bash")
+            cmd_line = (
+                f"  tool {record['cmd'][:160]}"
+                if kind == "tool"
+                else f"  $ {record['cmd'][:160]}"
+            )
             head = (
                 f"Job {jid}: {state}, {self._elapsed(record)} elapsed\n"
-                f"  $ {record['cmd'][:160]}\n"
+                f"{cmd_line}\n"
                 f"  cwd {record['cwd']}  log {record['log']}"
             )
+            if record.get("result_id"):
+                head += f"\n  result_id {record['result_id']} (call fetch_result(id='{record['result_id']}'))"
             if rc is None:
                 head += f"\n  Still running. {self._job_push_hint()}"
             return head + "\n--- log tail ---\n" + self._tail_text(record["log"], tail_lines)

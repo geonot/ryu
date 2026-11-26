@@ -348,7 +348,7 @@
   },
   {
     "name": "job",
-    "description": "Inspect or stop background jobs started by bash(background=true). A job's completion is delivered to you automatically, so you never need to poll for it — use this to read one early, list everything, or kill a runaway. action='list' shows every job and whether it is still running; 'status'/'logs' return the state, exit code and log tail for one job; 'kill' terminates its whole process group.",
+    "description": "Inspect or stop background jobs (started by bash(background=true) or any tool called with async=true). Completions are pushed automatically, so never poll — use this to read early, list all jobs, or kill/cancel one. action='list' shows every job; 'status'/'logs' show state, exit code, result_id (for fetch_result), and log tail; 'kill' stops it.",
     "input_schema": {
       "type": "object",
       "properties": {

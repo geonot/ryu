@@ -74,6 +74,7 @@ def send_notification(
     job_id: str = "",
     status: str = "",
     text: str = "",
+    auto: bool = False,
     timeout: float = 2.0,
 ) -> bool:
     """Post one notification. Returns False instead of raising, always.
@@ -89,6 +90,7 @@ def send_notification(
         "job_id": str(job_id or "")[:64],
         "status": str(status or "")[:32],
         "text": str(text or "")[:MAX_TEXT],
+        "auto": bool(auto),
         "pid": os.getpid(),
     }
     try:
@@ -126,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         help=f"socket path (default: ${NOTIFY_SOCK_ENV}, set by ryu)",
     )
     ap.add_argument("--quiet", action="store_true", help="never print anything")
+    ap.add_argument("--auto", action="store_true", help="mark notification as harness-generated")
     args = ap.parse_args(argv)
 
     sock = args.sock or os.environ.get(NOTIFY_SOCK_ENV, "")
@@ -138,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
     job = args.job or os.environ.get(NOTIFY_JOB_ENV, "")
-    ok = send_notification(sock, job_id=job, status=args.status, text=args.text)
+    ok = send_notification(sock, job_id=job, status=args.status, text=args.text, auto=args.auto)
     if not args.quiet:
         if ok:
             print(json.dumps({"ok": True, "job": job, "status": args.status}))
@@ -149,3 +152,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
