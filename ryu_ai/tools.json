@@ -380,10 +380,14 @@
   },
   {
     "name": "build",
-    "description": "Run the project's configured build command (from .ryu/config.yml build_command or project_type preset). Appends optional extra args.",
+    "description": "Run the project's build command (from .ryu/config.yml, project_type preset, or auto-detection). Supports optional subproject `target` and extra `args`.",
     "input_schema": {
       "type": "object",
       "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional subproject name or relative path for multi-part/monorepo projects (e.g. 'frontend', 'backend')."
+        },
         "args": {
           "type": "string",
           "description": "Optional extra arguments to append (e.g. '--release', '--features foo')"
@@ -398,10 +402,14 @@
   },
   {
     "name": "run",
-    "description": "Run the project's configured run command (from .ryu/config.yml run_command or project_type preset). Appends optional extra args.",
+    "description": "Run the project's run command (from .ryu/config.yml, project_type preset, or auto-detection). Supports optional subproject `target` and extra `args`.",
     "input_schema": {
       "type": "object",
       "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional subproject name or relative path for multi-part/monorepo projects (e.g. 'server', 'cli')."
+        },
         "args": {
           "type": "string",
           "description": "Optional extra arguments to append (e.g. '--port 8080', '-- --help')"
@@ -416,10 +424,14 @@
   },
   {
     "name": "test",
-    "description": "Run the project's configured test command and return a SUMMARY: pass/fail counts, the failed test IDs with their assertion messages, and the first failure's traceback — not the full multi-thousand-line log. Prefer this over `bash pytest ... | grep/tail`; it does the parsing for you. Passing paths in `args` SCOPES the run: the configured selector (`tests/`, `.`) is replaced, not unioned, so `args='tests/test_x.py -q'` runs one file. Pass verbose=true for the raw output.",
+    "description": "Run the project's test command and return a SUMMARY: pass/fail counts, failed test IDs with assertion messages, and the first failure's traceback. Prefer this over `bash pytest ... | grep/tail`. Passing paths in `args` SCOPES the run (replaces configured selector). Supports optional subproject `target` and `verbose=true` for raw output.",
     "input_schema": {
       "type": "object",
       "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional subproject name or relative path for multi-part/monorepo projects."
+        },
         "args": {
           "type": "string",
           "description": "Optional extra arguments. Paths given here replace the configured selector (e.g. 'tests/test_x.py -q' runs only that file); other flags are appended (e.g. '-k test_name', '-x', '--no-capture')."
@@ -442,10 +454,14 @@
   },
   {
     "name": "lint",
-    "description": "Run the project's configured linter and return a SUMMARY: findings grouped by rule with counts and file locations, plus the worst offenders, instead of raw output you have to page through. Optionally auto-fix first (fix=true) and report what was fixed vs what remains. Prefer this over `bash ruff check . | tail -20` — it does the grouping and truncation for you.",
+    "description": "Run the project's linter and return a SUMMARY: findings grouped by rule with counts and file locations, plus worst offenders. Supports optional subproject `target` and `fix=true` to auto-fix first. Prefer this over `bash ruff check . | tail -20`.",
     "input_schema": {
       "type": "object",
       "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional subproject name or relative path for multi-part/monorepo projects."
+        },
         "paths": {
           "type": "string",
           "description": "Optional space-separated paths to lint (default: whole project)"

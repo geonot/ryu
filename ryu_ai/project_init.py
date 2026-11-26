@@ -53,13 +53,14 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("multi_file_edit",),
-        "Edit, create, or insert into one or many files with `multi_file_edit` (supports `str_replace`, "
-        "`file_text`/`create`, `insert_line`/`insert`, `replace_all`) — NEVER use `sed -i`, `awk`, "
+        "Edit, create, or insert into one or many files with `multi_file_edit` (supports str_replace, "
+        "create, insert, replace_all) — NEVER use `sed -i`, `awk`, "
         "`echo >`, heredocs, or ad-hoc `python -c` through bash to rewrite files.",
     ),
     (
         ("str_replace_based_edit_tool",),
-        "Use `str_replace_based_edit_tool` only for `undo_edit` (prefer `multi_file_read` and `multi_file_edit` for all reads and edits).",
+        "Use `str_replace_based_edit_tool` only for undo (prefer `multi_file_read` and `multi_file_edit` "
+        "for reads and edits) — never `sed -i`, `echo >`, or heredocs through bash.",
     ),
     (
         ("apply_patch",),

@@ -518,11 +518,24 @@ class ToolExecutor:
             "job": lambda i: (
                 f"job: {i.get('action') or ('status' if i.get('id') else 'list')} {i.get('id', '')}".rstrip()
             ),
-            "build": lambda i: f"build: {_trunc(i.get('args', ''), 60)}",
-            "run": lambda i: f"run: {_trunc(i.get('args', ''), 60)}",
-            "test": lambda i: f"test: {_trunc(i.get('args', ''), 60)}",
+            "build": lambda i: (
+                "build"
+                + (f"[{i.get('target')}]" if i.get("target") else "")
+                + f": {_trunc(i.get('args', ''), 60)}"
+            ),
+            "run": lambda i: (
+                "run"
+                + (f"[{i.get('target')}]" if i.get("target") else "")
+                + f": {_trunc(i.get('args', ''), 60)}"
+            ),
+            "test": lambda i: (
+                "test"
+                + (f"[{i.get('target')}]" if i.get("target") else "")
+                + f": {_trunc(i.get('args', ''), 60)}"
+            ),
             "lint": lambda i: (
                 "lint"
+                + (f"[{i.get('target')}]" if i.get("target") else "")
                 + (" --fix" if i.get("fix") else "")
                 + (f": {_trunc(i.get('paths', ''), 50)}" if i.get("paths") else "")
             ),
@@ -2778,20 +2791,53 @@ class ToolExecutor:
             out = f"{prefix}[Exit code: {result.returncode}]"
         return out.strip() or f"[Exit code: {result.returncode}]"
 
+    def _resolve_project_target(self, inp: dict) -> tuple[dict[str, str], Path, str | None]:
+        """Resolve ``(effective_commands, work_dir, error)`` for root or a subproject target."""
+        target = str(inp.get("target", "") or "").strip()
+        root = self.project_root
+        resolver = getattr(self.config, "resolve_commands", None)
+        if callable(resolver):
+            try:
+                cmds, work_dir, _ptype = resolver(target=target, project_root=root)
+            except KeyError:
+                get_subs = getattr(self.config, "get_subprojects", None)
+                subs = get_subs(root) if callable(get_subs) else {}
+                avail = ", ".join(sorted(subs)) if subs else "(none)"
+                return (
+                    {},
+                    root,
+                    f"Error: Unknown subproject target '{target}'. Available targets: {avail}.",
+                )
+            if not work_dir.is_dir():
+                return {}, work_dir, f"Error: Subproject directory does not exist: {work_dir}"
+            return cmds, work_dir, None
+        if target:
+            return {}, root, f"Error: Unknown subproject target '{target}'. Available targets: (none)."
+        return self.config.get_effective_commands(), root, None
+
     def _exec_project_cmd(self, cmd_name: str, inp: dict) -> str:
-        cmds = self.config.get_effective_commands()
+        cmds, work_dir, err = self._resolve_project_target(inp)
+        if err:
+            return err
         base_cmd = cmds.get(cmd_name, "")
         if not base_cmd:
+            target = str(inp.get("target", "") or "").strip()
+            scope = f" for target '{target}'" if target else ""
             return (
-                f"Error: No '{cmd_name}' command configured. "
+                f"Error: No '{cmd_name}' command configured{scope}. "
                 f"Set '{cmd_name}_command' in .ryu/config.yml or set 'project_type' for preset defaults."
             )
-        extra_args = inp.get("args", "").strip()
+        extra_args = str(inp.get("args", "") or "").strip()
         full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
         timeout = self._call_timeout(inp)
         try:
             result = subprocess.run(
-                full_cmd, shell=True, capture_output=True, text=True, timeout=timeout
+                full_cmd,
+                shell=True,
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
             return self._timeout_output(exc, timeout, f"'{cmd_name}' command: {full_cmd}\n")
@@ -2820,19 +2866,28 @@ class ToolExecutor:
         shell equivalent on an axis the model can perceive (SUMMARY). Raw
         output stays one flag away via ``verbose``.
         """
-        cmds = self.config.get_effective_commands()
+        cmds, work_dir, err = self._resolve_project_target(inp)
+        if err:
+            return err
         base_cmd = cmds.get("test", "")
         if not base_cmd:
+            target = str(inp.get("target", "") or "").strip()
+            scope = f" for target '{target}'" if target else ""
             return (
-                "Error: No 'test' command configured. "
+                f"Error: No 'test' command configured{scope}. "
                 "Set 'test_command' in .ryu/config.yml or set 'project_type' for preset defaults."
             )
         extra_args = str(inp.get("args", "") or "").strip()
-        full_cmd = self._build_test_command(base_cmd, extra_args)
+        full_cmd = self._build_test_command(base_cmd, extra_args, work_dir=work_dir)
         timeout = self._call_timeout(inp)
         try:
             result = subprocess.run(
-                full_cmd, shell=True, capture_output=True, text=True, timeout=timeout
+                full_cmd,
+                shell=True,
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
             partial = self._timeout_partial(exc)
@@ -2854,7 +2909,7 @@ class ToolExecutor:
         return self._format_test_summary(full_cmd, out, result.returncode, max_failures)
 
     @staticmethod
-    def _is_selector(token: str) -> bool:
+    def _is_selector(token: str, base_dir: Path | None = None) -> bool:
         """True if *token* names a path on disk, so it selects work.
 
         Deliberately narrow. A bare ``python`` happens to exist in some checkouts
@@ -2866,14 +2921,15 @@ class ToolExecutor:
             return False
         has_shape = ("/" in token or "\\" in token or Path(token).suffix != "")
         try:
-            path = Path(token)
+            raw = Path(token)
+            path = (base_dir / raw) if (base_dir is not None and not raw.is_absolute()) else raw
             if not path.exists():
                 return False
             return path.is_dir() or has_shape
         except (OSError, ValueError):
             return False
 
-    def _build_test_command(self, base_cmd: str, extra_args: str) -> str:
+    def _build_test_command(self, base_cmd: str, extra_args: str, work_dir: Path | None = None) -> str:
         """Let paths in ``args`` SCOPE the run instead of being appended.
 
         Recorded failure: ``test`` with ``args='tests/test_project_init.py
@@ -2888,7 +2944,7 @@ class ToolExecutor:
             return base_cmd
         base_tokens = base_cmd.split()
         extra_tokens = extra_args.split()
-        targets = [t for t in extra_tokens if self._is_selector(t)]
+        targets = [t for t in extra_tokens if self._is_selector(t, base_dir=work_dir)]
         if not targets:
             return f"{base_cmd} {extra_args}".strip()
         flags = [t for t in extra_tokens if t not in targets]
@@ -2896,7 +2952,7 @@ class ToolExecutor:
         kept = [
             t
             for i, t in enumerate(base_tokens)
-            if i == 0 or (not self._is_selector(t) and t not in flags)
+            if i == 0 or (not self._is_selector(t, base_dir=work_dir) and t not in flags)
         ]
         return " ".join([*kept, *targets, *flags])
 
@@ -3102,11 +3158,15 @@ class ToolExecutor:
         hand-rolling summarisation because raw linter output is too long to
         read. This does the grouping, so the bypass has nothing left to buy.
         """
-        cmds = self.config.get_effective_commands()
+        cmds, work_dir, err = self._resolve_project_target(inp)
+        if err:
+            return err
         base = cmds.get("lint", "")
         if not base:
+            target = str(inp.get("target", "") or "").strip()
+            scope = f" for target '{target}'" if target else ""
             return (
-                "Error: No 'lint' command configured. Set 'lint_command' in "
+                f"Error: No 'lint' command configured{scope}. Set 'lint_command' in "
                 ".ryu/config.yml or set 'project_type' for preset defaults."
             )
         paths = str(inp.get("paths", "") or "").strip()
@@ -3126,10 +3186,10 @@ class ToolExecutor:
                 # Count with the plain command, fix once, re-count below. Running
                 # the *fix* command across ``paths`` twice both double-applied
                 # and ignored ``paths`` on the "before" pass.
-                before = self._lint_total(self._run_lint(base, paths))
-                self._run_lint(fix_cmd, paths)
+                before = self._lint_total(self._invoke_run_lint(base, paths, work_dir))
+                self._invoke_run_lint(fix_cmd, paths, work_dir)
 
-        out = self._run_lint(base, paths)
+        out = self._invoke_run_lint(base, paths, work_dir)
         if out.strip().startswith("Error:"):
             return fixed_note + out.strip()
         findings = self._lint_findings(out)
@@ -3150,10 +3210,24 @@ class ToolExecutor:
             ).strip()
         return fixed_note + self._format_lint(findings, max_findings)
 
-    def _run_lint(self, base: str, paths: str) -> str:
+    def _invoke_run_lint(self, base: str, paths: str, work_dir: Path) -> str:
+        fn = self._run_lint
+        if getattr(fn, "__func__", None) is ToolExecutor._run_lint:
+            return fn(base, paths, cwd=work_dir)
+        return fn(base, paths)
+
+    def _run_lint(self, base: str, paths: str, *, cwd: Path | None = None) -> str:
         cmd = self._scoped_lint_cmd(base, paths)
+        work_dir = cwd or self.project_root
         try:
-            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=self.config.shell_timeout)
+            r = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=self.config.shell_timeout,
+            )
         except subprocess.TimeoutExpired:
             return f"Error: lint timed out after {self.config.shell_timeout}s: {cmd}"
         return (r.stdout or "") + (r.stderr or "")

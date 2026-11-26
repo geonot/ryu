@@ -4,11 +4,86 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+@dataclass
+class Subproject:
+    """One facet of a multi-part / monorepo project (e.g. ``frontend``, ``backend``).
+
+    Configured under ``subprojects:`` in ``.ryu/config.yml`` or auto-detected
+    from subdirectory manifests::
+
+        subprojects:
+          frontend:
+            path: frontend
+            project_type: node
+            test_command: npm run test:unit
+          backend: backend  # shorthand: path only, type & commands auto-detected
+    """
+
+    name: str
+    path: str = "."
+    project_type: str = ""
+    build_command: str = ""
+    run_command: str = ""
+    test_command: str = ""
+    lint_command: str = ""
+    lint_fix_command: str = ""
+    auto_detected: bool = False
+
+    @classmethod
+    def from_dict(cls, name: str, data: dict[str, Any] | str | None) -> Subproject:
+        if isinstance(data, str):
+            return cls(name=name, path=data.strip() or name)
+        d = data if isinstance(data, dict) else {}
+        return cls(
+            name=name,
+            path=str(d.get("path") or name).strip(),
+            project_type=str(d.get("project_type") or "").strip(),
+            build_command=str(d.get("build_command") or "").strip(),
+            run_command=str(d.get("run_command") or "").strip(),
+            test_command=str(d.get("test_command") or "").strip(),
+            lint_command=str(d.get("lint_command") or "").strip(),
+            lint_fix_command=str(d.get("lint_fix_command") or "").strip(),
+            auto_detected=False,
+        )
+
+    def effective_type(self, root: Path | None = None) -> str:
+        if self.project_type:
+            return self.project_type
+        if root is not None:
+            subdir = (root / self.path).resolve()
+            if subdir.is_dir():
+                return detect_project_type(subdir)
+        return ""
+
+    def get_effective_commands(self, root: Path | None = None) -> dict[str, str]:
+        subdir = (root / self.path).resolve() if root is not None else None
+        ptype = self.project_type or (detect_project_type(subdir) if subdir and subdir.is_dir() else "")
+        if subdir is not None and subdir.is_dir() and ptype:
+            defaults = detect_project_commands(subdir, ptype)
+        else:
+            preset = PROJECT_TYPE_PRESETS.get(ptype, {}) if ptype else {}
+            defaults = {
+                "build": preset.get("build_command", ""),
+                "run": preset.get("run_command", ""),
+                "test": preset.get("test_command", ""),
+                "lint": preset.get("lint_command", ""),
+                "lint_fix": preset.get("lint_fix_command", ""),
+            }
+        return {
+            "build": self.build_command or defaults.get("build", ""),
+            "run": self.run_command or defaults.get("run", ""),
+            "test": self.test_command or defaults.get("test", ""),
+            "lint": self.lint_command or defaults.get("lint", ""),
+            "lint_fix": self.lint_fix_command or defaults.get("lint_fix", ""),
+        }
 
 
 @dataclass
@@ -123,7 +198,263 @@ PROJECT_TYPE_PRESETS: dict[str, dict[str, str]] = {
         "lint_command": "clang-tidy",
         "lint_fix_command": "clang-tidy --fix",
     },
+    "dotnet": {
+        "build_command": "dotnet build",
+        "test_command": "dotnet test",
+        "run_command": "dotnet run",
+        "lint_command": "dotnet format --verify-no-changes",
+        "lint_fix_command": "dotnet format",
+    },
+    "make": {
+        "build_command": "make",
+        "test_command": "make test",
+        "run_command": "make run",
+        "lint_command": "make lint",
+        "lint_fix_command": "",
+    },
 }
+
+_PROJECT_MARKERS: tuple[tuple[str, str], ...] = (
+    ("Cargo.toml", "rust"),
+    ("go.mod", "go"),
+    ("pom.xml", "java"),
+    ("build.gradle", "java"),
+    ("build.gradle.kts", "java"),
+    ("CMakeLists.txt", "cpp"),
+    ("pyproject.toml", "python"),
+    ("setup.py", "python"),
+    ("setup.cfg", "python"),
+    ("requirements.txt", "python"),
+    ("package.json", "node"),
+)
+
+_FULLSTACK_NODE_DEPS: frozenset[str] = frozenset({"next", "nuxt", "@sveltejs/kit", "remix", "astro"})
+
+_SUBPROJECT_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".ryu",
+        ".hg",
+        ".svn",
+        ".github",
+        ".gitlab",
+        ".vscode",
+        ".idea",
+        "node_modules",
+        "target",
+        "build",
+        "dist",
+        "out",
+        "coverage",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "env",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "site-packages",
+        "vendor",
+        ".next",
+        "bin",
+        "lib",
+        "lib64",
+        "include",
+        "logs",
+        "tmp",
+        "temp",
+        "tests",
+        "test",
+        "docs",
+        "doc",
+        "examples",
+        "scripts",
+        "bench",
+        "fixtures",
+        "testdata",
+    }
+)
+
+_MONOREPO_CONTAINERS: frozenset[str] = frozenset(
+    {"packages", "apps", "services", "crates", "libs", "modules", "workspaces"}
+)
+
+_MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)")
+
+
+def detect_project_type(root: Path) -> str:
+    """Detect a ``PROJECT_TYPE_PRESETS`` key from manifest files in *root*."""
+    if not root or not root.is_dir():
+        return ""
+    for marker, ptype in _PROJECT_MARKERS:
+        if (root / marker).is_file():
+            if ptype == "node":
+                try:
+                    pkg = json.loads((root / "package.json").read_text(errors="replace"))
+                    if isinstance(pkg, dict):
+                        deps = {
+                            **(pkg.get("dependencies") if isinstance(pkg.get("dependencies"), dict) else {}),
+                            **(pkg.get("devDependencies") if isinstance(pkg.get("devDependencies"), dict) else {}),
+                        }
+                        if any(k in deps for k in _FULLSTACK_NODE_DEPS):
+                            return "web-fullstack"
+                except Exception:
+                    pass
+            return ptype
+    try:
+        for entry in root.iterdir():
+            if entry.is_file() and entry.suffix.lower() in (".csproj", ".fsproj", ".sln"):
+                return "dotnet"
+    except OSError:
+        pass
+    for mk in ("Makefile", "makefile", "GNUmakefile"):
+        if (root / mk).is_file():
+            return "make"
+    return ""
+
+
+def detect_project_commands(root: Path, project_type: str = "") -> dict[str, str]:
+    """Return effective default commands for *root*, refined by local manifests."""
+    ptype = project_type or detect_project_type(root)
+    preset = PROJECT_TYPE_PRESETS.get(ptype, {}) if ptype else {}
+    cmds = {
+        "build": preset.get("build_command", ""),
+        "run": preset.get("run_command", ""),
+        "test": preset.get("test_command", ""),
+        "lint": preset.get("lint_command", ""),
+        "lint_fix": preset.get("lint_fix_command", ""),
+    }
+    if not root or not root.is_dir():
+        return cmds
+
+    if ptype in ("node", "web-fullstack") and (root / "package.json").is_file():
+        if (root / "pnpm-lock.yaml").is_file():
+            pm, exec_pfx = "pnpm", "pnpm exec"
+        elif (root / "yarn.lock").is_file():
+            pm, exec_pfx = "yarn", "yarn"
+        elif (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
+            pm, exec_pfx = "bun", "bunx"
+        else:
+            pm, exec_pfx = "npm", "npx"
+        try:
+            pkg = json.loads((root / "package.json").read_text(errors="replace"))
+        except Exception:
+            pkg = {}
+        scripts = pkg.get("scripts") if isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) else {}
+        if scripts:
+            cmds["build"] = f"{pm} run build" if "build" in scripts else ""
+            cmds["test"] = f"{pm} test" if "test" in scripts else ""
+            if "dev" in scripts and (ptype == "web-fullstack" or "start" not in scripts):
+                cmds["run"] = f"{pm} run dev"
+            elif "start" in scripts:
+                cmds["run"] = f"{pm} start"
+            elif "dev" in scripts:
+                cmds["run"] = f"{pm} run dev"
+            else:
+                cmds["run"] = ""
+            if "lint" in scripts:
+                cmds["lint"] = f"{pm} run lint"
+            else:
+                cmds["lint"] = f"{exec_pfx} eslint ."
+            if "lint:fix" in scripts:
+                cmds["lint_fix"] = f"{pm} run lint:fix"
+            else:
+                cmds["lint_fix"] = f"{exec_pfx} eslint . --fix"
+        else:
+            cmds["build"] = f"{pm} run build"
+            cmds["test"] = f"{pm} test"
+            cmds["run"] = f"{pm} run dev" if ptype == "web-fullstack" else f"{pm} start"
+            cmds["lint"] = f"{exec_pfx} eslint ."
+            cmds["lint_fix"] = f"{exec_pfx} eslint . --fix"
+
+    elif ptype == "java":
+        has_gradle = (root / "build.gradle").is_file() or (root / "build.gradle.kts").is_file()
+        if has_gradle and not (root / "pom.xml").is_file():
+            g = "./gradlew" if (root / "gradlew").is_file() else "gradle"
+            cmds["build"] = f"{g} build"
+            cmds["test"] = f"{g} test"
+            cmds["run"] = f"{g} run"
+            cmds["lint"] = f"{g} check"
+            cmds["lint_fix"] = ""
+        elif (root / "mvnw").is_file():
+            for k in ("build", "test", "lint"):
+                if cmds[k].startswith("mvn "):
+                    cmds[k] = "./mvnw " + cmds[k][4:]
+
+    elif ptype == "make":
+        makefile = next((root / mk for mk in ("Makefile", "makefile", "GNUmakefile") if (root / mk).is_file()), None)
+        if makefile is not None:
+            targets: set[str] = set()
+            try:
+                for line in makefile.read_text(errors="replace").splitlines():
+                    m = _MAKE_TARGET_RE.match(line)
+                    if m and not m.group(1).startswith("."):
+                        targets.add(m.group(1))
+            except OSError:
+                pass
+            if targets:
+                cmds["build"] = "make build" if "build" in targets else "make"
+                cmds["test"] = "make test" if "test" in targets else ("make check" if "check" in targets else "")
+                cmds["run"] = "make run" if "run" in targets else ""
+                cmds["lint"] = "make lint" if "lint" in targets else ""
+                cmds["lint_fix"] = (
+                    "make lint-fix" if "lint-fix" in targets else ("make fmt" if "fmt" in targets else "")
+                )
+
+    return cmds
+
+
+def detect_subprojects(root: Path) -> dict[str, Subproject]:
+    """Auto-detect subprojects in direct subdirs and standard monorepo containers."""
+    if not root or not root.is_dir():
+        return {}
+    candidates: list[tuple[str, str, str]] = []  # (leaf_name, rel_path, ptype)
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return {}
+
+    for entry in entries:
+        name = entry.name
+        if name.startswith(".") or name in _SUBPROJECT_SKIP_DIRS or name.endswith(".egg-info"):
+            continue
+        try:
+            if not entry.is_dir():
+                continue
+        except OSError:
+            continue
+        ptype = detect_project_type(entry)
+        if ptype:
+            candidates.append((name, name, ptype))
+            continue
+        if name in _MONOREPO_CONTAINERS:
+            try:
+                children = sorted(entry.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for child in children:
+                cname = child.name
+                if cname.startswith(".") or cname in _SUBPROJECT_SKIP_DIRS or cname.endswith(".egg-info"):
+                    continue
+                try:
+                    if not child.is_dir():
+                        continue
+                except OSError:
+                    continue
+                cptype = detect_project_type(child)
+                if cptype:
+                    candidates.append((cname, f"{name}/{cname}", cptype))
+
+    leaf_counts: dict[str, int] = {}
+    for leaf, _, _ in candidates:
+        leaf_counts[leaf] = leaf_counts.get(leaf, 0) + 1
+
+    found: dict[str, Subproject] = {}
+    for leaf, rel_path, ptype in candidates:
+        key = leaf if leaf_counts[leaf] == 1 else rel_path
+        found[key] = Subproject(name=key, path=rel_path, project_type=ptype, auto_detected=True)
+    return found
 
 DANGEROUS_COMMAND_PATTERNS: list[str] = [
     r"\brm\b.*\s-[^\s]*r[^\s]*f",
@@ -396,6 +727,9 @@ class Config:
     test_command: str = ""
     lint_command: str = ""
     lint_fix_command: str = ""
+    subprojects: dict[str, Subproject] = field(default_factory=dict)
+    project_root: Path | None = None
+    _subprojects_disabled: bool = False
 
     def get_context_dir(self) -> Path:
         return self.data_root / "context"
@@ -513,16 +847,78 @@ class Config:
             log.warning("tool set: %s", w)
         return warnings
 
-    def get_effective_commands(self) -> dict[str, str]:
-        """Return build/run/test/lint commands, falling back to project_type preset."""
-        preset = PROJECT_TYPE_PRESETS.get(self.project_type, {}) if self.project_type else {}
+    def get_effective_commands(self, project_root: Path | None = None) -> dict[str, str]:
+        """Return build/run/test/lint commands, falling back to preset/auto-detection."""
+        root = project_root or self.project_root
+        ptype = self.project_type
+        if not ptype and "project_type" not in self.explicit and root is not None and root.is_dir():
+            ptype = detect_project_type(root)
+        if root is not None and root.is_dir() and ptype:
+            defaults = detect_project_commands(root, ptype)
+        else:
+            preset = PROJECT_TYPE_PRESETS.get(ptype, {}) if ptype else {}
+            defaults = {
+                "build": preset.get("build_command", ""),
+                "run": preset.get("run_command", ""),
+                "test": preset.get("test_command", ""),
+                "lint": preset.get("lint_command", ""),
+                "lint_fix": preset.get("lint_fix_command", ""),
+            }
         return {
-            "build": self.build_command or preset.get("build_command", ""),
-            "run": self.run_command or preset.get("run_command", ""),
-            "test": self.test_command or preset.get("test_command", ""),
-            "lint": self.lint_command or preset.get("lint_command", ""),
-            "lint_fix": self.lint_fix_command or preset.get("lint_fix_command", ""),
+            "build": self.build_command or defaults.get("build", ""),
+            "run": self.run_command or defaults.get("run", ""),
+            "test": self.test_command or defaults.get("test", ""),
+            "lint": self.lint_command or defaults.get("lint", ""),
+            "lint_fix": self.lint_fix_command or defaults.get("lint_fix", ""),
         }
+
+    def get_subprojects(self, project_root: Path | None = None) -> dict[str, Subproject]:
+        """Return configured subprojects merged with auto-detected ones (explicit wins)."""
+        root = project_root or self.project_root
+        merged: dict[str, Subproject] = dict(self.subprojects)
+        if self._subprojects_disabled or (self.project_type or "").strip().lower() == "orchestrator":
+            return merged
+        if root is not None and root.is_dir():
+            explicit_paths = {(root / s.path).resolve() for s in merged.values() if not s.auto_detected}
+            for name, sub in detect_subprojects(root).items():
+                sub_path = (root / sub.path).resolve()
+                if name not in merged and sub_path not in explicit_paths:
+                    merged[name] = sub
+        return merged
+
+    def resolve_commands(
+        self,
+        *,
+        target: str = "",
+        project_root: Path | None = None,
+    ) -> tuple[dict[str, str], Path, str]:
+        """Resolve ``(commands, work_dir, project_type)`` for root or a subproject target.
+
+        Raises ``KeyError`` if *target* does not match any configured/detected subproject.
+        """
+        root = (project_root or self.project_root or Path.cwd()).resolve()
+        target = (target or "").strip()
+        if target:
+            subs = self.get_subprojects(root)
+            sub = subs.get(target)
+            if sub is None:
+                low = target.lower().rstrip("/")
+                for name, cand in subs.items():
+                    if name.lower() == low or cand.path.lower().rstrip("/") == low:
+                        sub = cand
+                        break
+            if sub is None:
+                raise KeyError(target)
+            work_dir = (root / sub.path).resolve()
+            return sub.get_effective_commands(root), work_dir, sub.effective_type(root)
+
+        ptype = self.project_type
+        if not ptype and "project_type" not in self.explicit and root.is_dir():
+            ptype = detect_project_type(root)
+        cmds = self.get_effective_commands(
+            project_root=root if (project_root is not None or self.project_root is not None) else None
+        )
+        return cmds, root, ptype
 
     @classmethod
     def load(cls, project_config_path: Path | None = None) -> Config:
@@ -542,6 +938,9 @@ class Config:
         for k, v in user_data.items():
             if k == "packages" and isinstance(v, dict):
                 cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+            elif k == "subprojects" and isinstance(v, dict):
+                cfg.subprojects.update({name: Subproject.from_dict(name, data) for name, data in v.items()})
+                cfg.explicit.add(k)
             elif hasattr(cfg, k):
                 setattr(cfg, k, v)
                 cfg.explicit.add(k)
@@ -553,6 +952,16 @@ class Config:
             for k, v in project_data.items():
                 if k == "packages" and isinstance(v, dict):
                     cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+                elif k == "subprojects":
+                    cfg.explicit.add(k)
+                    project_explicit.add(k)
+                    if isinstance(v, dict) and v:
+                        cfg.subprojects.update(
+                            {name: Subproject.from_dict(name, data) for name, data in v.items()}
+                        )
+                    else:
+                        cfg.subprojects = {}
+                        cfg._subprojects_disabled = True
                 elif hasattr(cfg, k):
                     setattr(cfg, k, v)
                     cfg.explicit.add(k)
@@ -560,7 +969,14 @@ class Config:
 
         # Orchestrator projects default to the curated `orchestrator` toolset
         # unless the project config itself explicitly chose another tool_set.
-        project_root = project_config.parent.parent if project_config.parent.name == ".ryu" else Path.cwd()
+        if project_config_path is None:
+            project_root = Path.cwd().resolve()
+        elif project_config.parent.name == ".ryu":
+            project_root = project_config.parent.parent.resolve()
+        else:
+            project_root = project_config.parent.resolve()
+        cfg.project_root = project_root
+
         is_orchestrator_project = (
             (cfg.project_type or "").strip().lower() == "orchestrator"
             or (project_root / ".ryu" / "orchestrator.json").is_file()
@@ -568,6 +984,16 @@ class Config:
         if is_orchestrator_project and "tool_set" not in project_explicit:
             cfg.tool_set = "orchestrator"
             cfg.explicit.add("tool_set")
+
+        # Auto-detect project_type & subprojects from markers when unconfigured.
+        # Explicit .ryu/config.yml values always win.
+        if not is_orchestrator_project:
+            if not cfg.project_type and "project_type" not in cfg.explicit:
+                detected = detect_project_type(project_root)
+                if detected:
+                    cfg.project_type = detected
+            if not cfg._subprojects_disabled:
+                cfg.subprojects = cfg.get_subprojects(project_root)
 
         package_templates = Path(__file__).parent / "templates"
         system_template = package_templates / "system_prompt.txt"

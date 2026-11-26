@@ -7,6 +7,7 @@ import contextvars
 import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -2620,8 +2621,88 @@ class Ryu:
             lines.append(f"    {pkg.summary()}")
         return "\n".join(lines)
 
+    def _parse_project_tool_arg(self, tool_name: str, arg: str) -> dict[str, Any]:
+        """Parse slash command args for /build, /test, /run, /lint into tool input."""
+        raw = (arg or "").strip()
+        if not raw:
+            return {}
+        try:
+            tokens = shlex.split(raw)
+        except ValueError:
+            tokens = raw.split()
+
+        inp: dict[str, Any] = {}
+        rest: list[str] = []
+        target = ""
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("-t", "--target") and i + 1 < len(tokens) and not target:
+                target = tokens[i + 1]
+                i += 2
+                continue
+            if tok.startswith("--target=") and not target:
+                target = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if tool_name == "lint" and tok == "--fix":
+                inp["fix"] = True
+                i += 1
+                continue
+            if tool_name == "test" and tok == "--raw":
+                inp["verbose"] = True
+                i += 1
+                continue
+            rest.append(tok)
+            i += 1
+
+        if not target and rest:
+            get_subs = getattr(self.config, "get_subprojects", None)
+            subs = get_subs(self.project_root) if callable(get_subs) else {}
+            if subs:
+                first_low = rest[0].lower().rstrip("/")
+                for name, sub in subs.items():
+                    if name.lower() == first_low or sub.path.lower().rstrip("/") == first_low:
+                        target = name
+                        rest = rest[1:]
+                        break
+
+        if target:
+            inp["target"] = target
+        if rest:
+            joined = " ".join(shlex.quote(t) if " " in t else t for t in rest)
+            if tool_name == "lint":
+                inp["paths"] = joined
+            else:
+                inp["args"] = joined
+        return inp
+
+    def _run_project_slash(self, tool_name: str, arg: str) -> str:
+        te = getattr(self, "tool_executor", None)
+        if te is None:
+            return f"Error: tool executor unavailable for /{tool_name}."
+        inp = self._parse_project_tool_arg(tool_name, arg)
+        if tool_name == "test":
+            return te._exec_test(inp)
+        if tool_name == "lint":
+            return te._exec_lint(inp)
+        return te._exec_project_cmd(tool_name, inp)
+
+    def _cmd_build(self, arg: str = "") -> str:
+        return self._run_project_slash("build", arg)
+
+    def _cmd_test(self, arg: str = "") -> str:
+        return self._run_project_slash("test", arg)
+
+    def _cmd_run(self, arg: str = "") -> str:
+        return self._run_project_slash("run", arg)
+
+    def _cmd_lint(self, arg: str = "") -> str:
+        return self._run_project_slash("lint", arg)
+
     def _cmd_project(self, arg: str = "") -> str:
         arg = arg.strip()
+        root = self.project_root
         if arg.lower().startswith("type"):
             new_type = arg[4:].strip()
             from .config import PROJECT_TYPE_PRESETS
@@ -2631,27 +2712,47 @@ class Ryu:
             if new_type not in PROJECT_TYPE_PRESETS:
                 return f"Unknown type '{new_type}'. Options: {', '.join(PROJECT_TYPE_PRESETS)}"
             self.config.project_type = new_type
-            cmds = self.config.get_effective_commands()
+            if hasattr(self.config, "explicit"):
+                self.config.explicit.add("project_type")
+            cmds = self._effective_project_commands(root)
             return (
                 f"Project type set to '{new_type}'.\n"
-                f"  build {cmds['build']}\n  test  {cmds['test']}\n  run   {cmds['run']}"
+                f"  build {cmds['build']}\n  test  {cmds['test']}\n  run   {cmds['run']}\n  lint  {cmds['lint']}"
             )
         cfg = self.config
-        cmds = cfg.get_effective_commands()
+        cmds = self._effective_project_commands(root)
+        explicit_set = getattr(cfg, "explicit", set()) or set()
+        type_src = ""
+        if cfg.project_type:
+            type_src = " [config]" if "project_type" in explicit_set else " [auto]"
         lines = ["Project config (.ryu/config.yml):"]
         lines.append(f"  name:  {cfg.project_name or '(not set)'}")
-        lines.append(f"  type:  {cfg.project_type or '(not set)'}")
+        lines.append(f"  type:  {(cfg.project_type or '(not set)')}{type_src}")
         lines.append("")
         lines.append("Commands (effective):")
-        for cmd_name in ("build", "run", "test"):
+        for cmd_name in ("build", "run", "test", "lint"):
             val = cmds.get(cmd_name, "")
             source = ""
             explicit = getattr(cfg, f"{cmd_name}_command", "")
             if explicit:
                 source = " [config]"
             elif cfg.project_type and val:
-                source = f" [preset:{cfg.project_type}]"
+                tag = "auto" if "project_type" not in explicit_set else "preset"
+                source = f" [{tag}:{cfg.project_type}]"
             lines.append(f"  {cmd_name:<6} {val or '(not set)'}{source}")
+
+        get_subs = getattr(cfg, "get_subprojects", None)
+        subs = get_subs(root) if callable(get_subs) else {}
+        if subs:
+            lines.append("")
+            lines.append("Subprojects (pass target=<name> or /test <name>):")
+            for name, sub in sorted(subs.items()):
+                stype = sub.effective_type(root) or "unknown"
+                scmds = sub.get_effective_commands(root)
+                active = ", ".join(f"{k}={v}" for k, v in scmds.items() if k != "lint_fix" and v)
+                src = "auto" if sub.auto_detected else "config"
+                lines.append(f"  {name:<14} {sub.path}/  ({stype}, {src})" + (f"  {active}" if active else ""))
+
         lines.append("")
         lines.append("Available project types:")
         from .config import PROJECT_TYPE_PRESETS
@@ -2659,8 +2760,8 @@ class Ryu:
         for pt in PROJECT_TYPE_PRESETS:
             lines.append(f"  {pt}")
         lines.append("")
-        lines.append("Set in .ryu/config.yml:  project_type, project_name,")
-        lines.append("  build_command, run_command, test_command")
+        lines.append("Set in .ryu/config.yml:  project_type, project_name, subprojects,")
+        lines.append("  build_command, run_command, test_command, lint_command")
         return "\n".join(lines)
 
     def _toolstats(self, sub: str, rest: str) -> str:
@@ -4771,13 +4872,25 @@ class Ryu:
             },
         ]
 
+    def _effective_project_commands(self, root: Path | None = None) -> dict[str, str]:
+        fn = self.config.get_effective_commands
+        if root is not None:
+            try:
+                return fn(project_root=root)
+            except TypeError:
+                pass
+        return fn()
+
     def _build_project_commands_section(self) -> str:
-        """Build a compact project identity + commands section for the system prompt."""
-        cmds = self.config.get_effective_commands()
+        """Build a compact project identity + commands + subprojects section for the system prompt."""
+        root = self.project_root
+        cmds = self._effective_project_commands(root)
+        get_subs = getattr(self.config, "get_subprojects", None)
+        subs = get_subs(root) if callable(get_subs) else {}
         has_identity = self.config.project_type or self.config.project_name
         has_commands = any(cmds.values())
 
-        if not has_identity and not has_commands:
+        if not has_identity and not has_commands and not subs:
             return ""
 
         lines: list[str] = ["\n## Project"]
@@ -4791,12 +4904,23 @@ class Ryu:
 
         if has_commands:
             lines.append("\n## Project Commands")
-            for cmd_name in ("build", "run", "test"):
+            for cmd_name in ("build", "run", "test", "lint"):
                 cmd_val = cmds.get(cmd_name, "")
                 if cmd_val:
                     lines.append(f"- **{cmd_name}**: `{cmd_val}`  → use `{cmd_name}` tool")
                 else:
                     lines.append(f"- **{cmd_name}**: *(not configured)*")
+
+        if subs:
+            lines.append("\n## Subprojects")
+            lines.append("Pass `target=\"<name>\"` to `build`, `run`, `test`, or `lint` to run inside a subproject:")
+            for name, sub in sorted(subs.items()):
+                stype = sub.effective_type(root) or "unknown"
+                scmds = sub.get_effective_commands(root)
+                summary = ", ".join(
+                    f"{k}=`{v}`" for k, v in scmds.items() if k in ("build", "run", "test", "lint") and v
+                )
+                lines.append(f"- **{name}** (`{sub.path}/`, {stype})" + (f": {summary}" if summary else ""))
 
         return "\n".join(lines)
 
