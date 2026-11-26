@@ -496,7 +496,13 @@ class ToolExecutor:
             return f"edit:{subcmd} {path}"
 
         def _fmt_sequence(inp: dict) -> str:
-            return f"sequence: {' -> '.join(s.get('tool', '?') for s in inp.get('steps', []))}"
+            parts = []
+            for s in inp.get("steps", []):
+                if isinstance(s, dict):
+                    parts.append(s.get("tool") or ("switch" if "switch" in s else "?"))
+                else:
+                    parts.append("?")
+            return f"sequence: {' -> '.join(parts)}"
 
         _FORMATTERS: dict[str, Any] = {
             "task_create": _fmt_task_create,
@@ -595,26 +601,43 @@ class ToolExecutor:
         composed = tool_def.get("composed", {})
         comp_type = composed.get("type")
         if comp_type == "sequence":
-            steps = composed.get("steps", [])
-            results = []
-            for i, step in enumerate(steps):
-                tool_name = step.get("tool")
-                input_map = step.get("input_map", {})
-                tool_input = {k: inp.get(v) for k, v in input_map.items() if inp.get(v) is not None}
-                if step.get("input"):
-                    tool_input.update(step.get("input", {}))
-                fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"composed_{i}_{int(time.time())}"}
-                result = self.exec_tool(fake_tool_use)
-                from .core import interpret_tool_result
+            def _map_steps(raw_steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                mapped: list[dict[str, Any]] = []
+                for step in raw_steps:
+                    if not isinstance(step, dict):
+                        continue
+                    s = dict(step)
+                    if "input_map" in s or "tool" in s:
+                        input_map = s.pop("input_map", {}) or {}
+                        tool_input = {
+                            k: inp.get(v) for k, v in input_map.items() if inp.get(v) is not None
+                        }
+                        if s.get("input"):
+                            tool_input.update(s.get("input") or {})
+                        s["input"] = tool_input
+                    for branch_key in ("on_success", "on_true", "on_failure", "on_false"):
+                        if isinstance(s.get(branch_key), list):
+                            s[branch_key] = _map_steps(s[branch_key])
+                    if isinstance(s.get("switch"), dict):
+                        sw = dict(s["switch"])
+                        if isinstance(sw.get("cases"), dict):
+                            sw["cases"] = {
+                                ck: _map_steps(cv) if isinstance(cv, list) else cv
+                                for ck, cv in sw["cases"].items()
+                            }
+                        if isinstance(sw.get("default"), list):
+                            sw["default"] = _map_steps(sw["default"])
+                        s["switch"] = sw
+                    mapped.append(s)
+                return mapped
 
-                sig = interpret_tool_result(result)
-                if not sig.is_normal:
-                    results.append(f"{tool_name}: {sig.action.value}")
-                    return result
-                results.append(f"{tool_name}: {result}")
-                if result.startswith("Error") or "failed" in result.lower():
-                    break
-            return "\n".join(results)
+            steps = _map_steps(composed.get("steps", []) or [])
+            return self._exec_sequence(
+                {
+                    "steps": steps,
+                    "continue_on_error": bool(composed.get("continue_on_error", False)),
+                }
+            )
         else:
             return f"Error: Unknown composed type '{comp_type}'"
 
@@ -3812,25 +3835,78 @@ class ToolExecutor:
         except (EOFError, KeyboardInterrupt):
             return "(user cancelled input)"
 
-    _SEQ_TEMPLATE_RE = _re.compile(r"\{\{\s*step[_]?(\d+)(?:\.([A-Za-z0-9_]+))?\s*\}\}")
+    _SEQ_TEMPLATE_RE = _re.compile(
+        r"\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z0-9_]+))?\s*\}\}"
+    )
+    _SEQ_STEP_NUM_RE = _re.compile(r"^step_?(\d+)$")
+    _SEQ_EXIT_CODE_RE = _re.compile(r"\[(?:exit\s+code:\s*|exit\s+)(-?\d+)\]", _re.IGNORECASE)
+    _SEQ_TEST_FAIL_RE = _re.compile(r"(?:\b[1-9]\d*\s+failed\b|^Failures\s*\([1-9]\d*\):)", _re.MULTILINE)
+    _MAX_SEQUENCE_DEPTH = 8
 
-    def _interpolate_step_refs(self, value: Any, prior: list[str]) -> Any:
-        """Substitute {{stepN}} / {{stepN.field}} placeholders in a value.
+    @classmethod
+    def _eval_step_outcome(cls, result: str) -> tuple[bool, int]:
+        """Classify a step's result into ``(ok, exit_code)``.
 
-        ``stepN`` is 1-indexed and refers to a prior step's full string result.
-        ``stepN.field`` attempts to pull a top-level field if the prior result
-        parses as JSON, else falls back to the whole result. Recurses through
-        nested dicts/lists so any string in a step's input can reference
-        upstream output — turning ``sequence`` into a real tool chain.
+        Avoids false failures when normal output (e.g. search results or file
+        contents) merely contains the word ``failed``.
         """
+        text = result or ""
+        m = cls._SEQ_EXIT_CODE_RE.search(text)
+        if m:
+            rc = int(m.group(1))
+            ok = rc == 0 and not text.startswith("Error")
+            return ok, rc
+        if text.startswith("Error"):
+            return False, 1
+        if cls._SEQ_TEST_FAIL_RE.search(text):
+            return False, 1
+        return True, 0
+
+    def _resolve_step_record(
+        self,
+        ref: str,
+        records: list[dict[str, Any]],
+        named: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if ref == "prev":
+            return records[-1] if records else None
+        if ref in named:
+            return named[ref]
+        m = self._SEQ_STEP_NUM_RE.match(ref)
+        if m:
+            idx = int(m.group(1)) - 1
+            if 0 <= idx < len(records):
+                return records[idx]
+        return None
+
+    def _interpolate_step_refs(
+        self,
+        value: Any,
+        prior: list[str] | list[dict[str, Any]],
+        named: dict[str, dict[str, Any]] | None = None,
+    ) -> Any:
+        """Substitute ``{{stepN}}``, ``{{id}}``, ``{{prev}}`` (and ``.field``) placeholders.
+
+        ``stepN`` is 1-indexed; ``id`` matches a prior step's ``id``; ``prev``
+        refers to the immediately preceding executed step. ``.field`` pulls a
+        top-level JSON field if the output parses as JSON, or falls back to
+        outcome metadata (``ok``, ``exit_code``, ``output``).
+        """
+        records: list[dict[str, Any]] = [
+            r if isinstance(r, dict) else {"output": str(r), "ok": True, "exit_code": 0}
+            for r in prior
+        ]
+        named_map = named or {}
+
         if isinstance(value, str):
 
             def _sub(m: _re.Match) -> str:
-                idx = int(m.group(1)) - 1
-                if idx < 0 or idx >= len(prior):
-                    return m.group(0)
-                raw = prior[idx]
+                ref = m.group(1)
                 field = m.group(2)
+                rec = self._resolve_step_record(ref, records, named_map)
+                if rec is None:
+                    return m.group(0)
+                raw = str(rec.get("output", ""))
                 if field:
                     try:
                         parsed = json.loads(raw)
@@ -3839,50 +3915,330 @@ class ToolExecutor:
                             return val if isinstance(val, str) else json.dumps(val)
                     except (ValueError, TypeError):
                         pass
+                    if field == "ok":
+                        return "true" if rec.get("ok") else "false"
+                    if field == "exit_code":
+                        return str(rec.get("exit_code", 0))
+                    if field == "output":
+                        return raw
                 return raw
 
             return self._SEQ_TEMPLATE_RE.sub(_sub, value)
         if isinstance(value, dict):
-            return {k: self._interpolate_step_refs(v, prior) for k, v in value.items()}
+            return {k: self._interpolate_step_refs(v, records, named_map) for k, v in value.items()}
         if isinstance(value, list):
-            return [self._interpolate_step_refs(v, prior) for v in value]
+            return [self._interpolate_step_refs(v, records, named_map) for v in value]
         return value
+
+    def _eval_when(
+        self,
+        when: Any,
+        records: list[dict[str, Any]],
+        named: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Evaluate a step's ``when`` condition against prior step records."""
+        if when is None:
+            return True
+        if isinstance(when, bool):
+            return when
+        if isinstance(when, str):
+            expr = when.strip()
+            low = expr.lower()
+            if low in ("", "always", "true"):
+                return True
+            if low in ("never", "false"):
+                return False
+            if low in ("prev_ok", "on_success", "ok"):
+                return bool(records[-1]["ok"]) if records else True
+            if low in ("prev_failed", "on_failure", "failed"):
+                return (not bool(records[-1]["ok"])) if records else False
+            resolved = str(self._interpolate_step_refs(expr, records, named)).strip()
+            for op in ("==", "!="):
+                if op in resolved:
+                    lhs, rhs = (p.strip() for p in resolved.split(op, 1))
+                    return (lhs == rhs) if op == "==" else (lhs != rhs)
+            return resolved.lower() not in ("", "false", "0", "none", "null")
+        if isinstance(when, dict):
+            step_ref = str(when.get("step") or "prev")
+            rec = self._resolve_step_record(step_ref, records, named)
+            if "value" in when:
+                target = str(self._interpolate_step_refs(when["value"], records, named))
+            else:
+                target = str(rec.get("output", "")) if rec is not None else ""
+            if "ok" in when:
+                if rec is None or bool(rec.get("ok")) != bool(when["ok"]):
+                    return False
+            if "exit_code" in when:
+                if rec is None:
+                    return False
+                expected = when["exit_code"]
+                actual = rec.get("exit_code")
+                if isinstance(expected, list):
+                    if actual not in expected:
+                        return False
+                elif actual != expected:
+                    return False
+            if "equals" in when:
+                rhs = str(self._interpolate_step_refs(when["equals"], records, named))
+                if target.strip() != rhs.strip():
+                    return False
+            if "not_equals" in when:
+                rhs = str(self._interpolate_step_refs(when["not_equals"], records, named))
+                if target.strip() == rhs.strip():
+                    return False
+            if "contains" in when:
+                needle = str(self._interpolate_step_refs(when["contains"], records, named))
+                if needle not in target:
+                    return False
+            if "not_contains" in when:
+                needle = str(self._interpolate_step_refs(when["not_contains"], records, named))
+                if needle in target:
+                    return False
+            pattern = when.get("regex") if "regex" in when else when.get("matches")
+            if pattern is not None:
+                pat = str(self._interpolate_step_refs(pattern, records, named))
+                try:
+                    if not _re.search(pat, target):
+                        return False
+                except _re.error:
+                    return False
+            return True
+        return bool(when)
+
+    def _run_sequence_steps(
+        self,
+        steps: list[dict[str, Any]],
+        *,
+        continue_on_error: bool,
+        results: list[str],
+        records: list[dict[str, Any]],
+        named: dict[str, dict[str, Any]],
+        depth: int,
+    ) -> tuple[bool, Any]:
+        """Execute a list of sequence steps with conditional branching and switch.
+
+        Returns ``(all_ok, control_signal_or_None)``.
+        """
+        if depth > self._MAX_SEQUENCE_DEPTH:
+            results.append(
+                f"Error: sequence recursion depth limit exceeded (max {self._MAX_SEQUENCE_DEPTH})."
+            )
+            return False, None
+
+        from .core import interpret_tool_result
+
+        overall_ok = True
+        for step in steps:
+            if not isinstance(step, dict):
+                results.append("Error: sequence step must be an object.")
+                overall_ok = False
+                if not continue_on_error:
+                    return False, None
+                continue
+
+            step_id = str(step.get("id") or "").strip()
+            label_id = f"[{step_id}] " if step_id else ""
+
+            if "when" in step and not self._eval_when(step.get("when"), records, named):
+                step_num = len(records) + 1
+                tname = step.get("tool") or ("switch" if "switch" in step else "step")
+                results.append(f"Step {step_num} {label_id}({tname}): skipped (when condition not met)")
+                continue
+
+            tool_name = step.get("tool")
+            switch_spec = step.get("switch")
+
+            if not tool_name and isinstance(switch_spec, dict):
+                ok_sw, ctrl = self._run_switch(
+                    switch_spec,
+                    continue_on_error=continue_on_error,
+                    results=results,
+                    records=records,
+                    named=named,
+                    depth=depth + 1,
+                )
+                if ctrl is not None:
+                    return False, ctrl
+                if not ok_sw:
+                    overall_ok = False
+                    if not continue_on_error:
+                        return False, None
+                continue
+
+            if not tool_name:
+                step_num = len(records) + 1
+                msg = "Error - no tool name"
+                results.append(f"Step {step_num}: {msg}")
+                rec = {"id": step_id or None, "tool": None, "output": msg, "ok": False, "exit_code": 1}
+                records.append(rec)
+                if step_id:
+                    named[step_id] = rec
+                overall_ok = False
+                if not continue_on_error:
+                    return False, None
+                continue
+
+            tool_input = dict(step.get("input", {}) or {})
+            if records:
+                tool_input = self._interpolate_step_refs(tool_input, records, named)
+            if step.get("pass_result") and records:
+                tool_input["previous_result"] = records[-1]["output"]
+
+            step_num = len(records) + 1
+            fake_tool_use = {
+                "name": tool_name,
+                "input": tool_input,
+                "id": f"seq_{depth}_{step_num}_{int(time.time())}",
+            }
+            result = self.exec_tool(fake_tool_use)
+            sig = interpret_tool_result(result)
+            if not sig.is_normal:
+                results.append(f"Step {step_num} {label_id}({tool_name}): {sig.action.value}")
+                return False, result
+
+            ok, exit_code = self._eval_step_outcome(result)
+            rec = {
+                "id": step_id or None,
+                "tool": tool_name,
+                "output": result,
+                "ok": ok,
+                "exit_code": exit_code,
+            }
+            records.append(rec)
+            if step_id:
+                named[step_id] = rec
+            results.append(f"Step {step_num} {label_id}({tool_name}): {result}")
+
+            if isinstance(switch_spec, dict):
+                ok_sw, ctrl = self._run_switch(
+                    switch_spec,
+                    continue_on_error=continue_on_error,
+                    results=results,
+                    records=records,
+                    named=named,
+                    depth=depth + 1,
+                )
+                if ctrl is not None:
+                    return False, ctrl
+                if not ok_sw:
+                    overall_ok = False
+                    if not continue_on_error:
+                        return False, None
+                continue
+
+            on_ok_branch = step.get("on_success") if "on_success" in step else step.get("on_true")
+            on_fail_branch = step.get("on_failure") if "on_failure" in step else step.get("on_false")
+
+            if ok:
+                if isinstance(on_ok_branch, list) and on_ok_branch:
+                    br_ok, ctrl = self._run_sequence_steps(
+                        on_ok_branch,
+                        continue_on_error=continue_on_error,
+                        results=results,
+                        records=records,
+                        named=named,
+                        depth=depth + 1,
+                    )
+                    if ctrl is not None:
+                        return False, ctrl
+                    if not br_ok:
+                        overall_ok = False
+                        if not continue_on_error:
+                            return False, None
+            else:
+                if isinstance(on_fail_branch, list) and on_fail_branch:
+                    br_ok, ctrl = self._run_sequence_steps(
+                        on_fail_branch,
+                        continue_on_error=continue_on_error,
+                        results=results,
+                        records=records,
+                        named=named,
+                        depth=depth + 1,
+                    )
+                    if ctrl is not None:
+                        return False, ctrl
+                    if not br_ok:
+                        overall_ok = False
+                        if not continue_on_error:
+                            return False, None
+                else:
+                    overall_ok = False
+                    if not continue_on_error:
+                        return False, None
+
+        return overall_ok, None
+
+    def _run_switch(
+        self,
+        switch_spec: dict[str, Any],
+        *,
+        continue_on_error: bool,
+        results: list[str],
+        records: list[dict[str, Any]],
+        named: dict[str, dict[str, Any]],
+        depth: int,
+    ) -> tuple[bool, Any]:
+        if depth > self._MAX_SEQUENCE_DEPTH:
+            results.append(
+                f"Error: sequence recursion depth limit exceeded (max {self._MAX_SEQUENCE_DEPTH})."
+            )
+            return False, None
+        on_expr = switch_spec.get("on", "{{prev}}")
+        val = str(self._interpolate_step_refs(on_expr, records, named)).strip()
+        cases = switch_spec.get("cases") or {}
+        branch: list[dict[str, Any]] | None = None
+        matched_label = "default"
+        if isinstance(cases, dict):
+            if val in cases and isinstance(cases[val], list):
+                branch = cases[val]
+                matched_label = val
+            else:
+                for ck, cv in cases.items():
+                    if str(ck).strip() == val and isinstance(cv, list):
+                        branch = cv
+                        matched_label = str(ck)
+                        break
+        if branch is None and isinstance(switch_spec.get("default"), list):
+            branch = switch_spec["default"]
+        if not branch:
+            results.append(f"Switch ({val!r}): no matching case")
+            return True, None
+        results.append(f"Switch ({val!r}) -> case {matched_label!r}:")
+        return self._run_sequence_steps(
+            branch,
+            continue_on_error=continue_on_error,
+            results=results,
+            records=records,
+            named=named,
+            depth=depth,
+        )
 
     def _exec_sequence(self, inp: dict) -> str:
         steps = inp.get("steps", [])
         if not steps:
             return "Error: No steps provided"
-        continue_on_error = inp.get("continue_on_error", False)
-        results = []
-        step_outputs: list[str] = []
-        previous_result: str | None = None
-        from .core import interpret_tool_result
-
-        for i, step in enumerate(steps):
-            tool_name = step.get("tool")
-            tool_input = dict(step.get("input", {}) or {})
-            if not tool_name:
-                results.append(f"Step {i + 1}: Error - no tool name")
-                step_outputs.append("Error - no tool name")
-                if not continue_on_error:
-                    break
-                continue
-            if step_outputs:
-                tool_input = self._interpolate_step_refs(tool_input, step_outputs)
-            if step.get("pass_result") and previous_result is not None:
-                tool_input["previous_result"] = previous_result
-            fake_tool_use = {"name": tool_name, "input": tool_input, "id": f"seq_{i}_{int(time.time())}"}
-            result = self.exec_tool(fake_tool_use)
-            sig = interpret_tool_result(result)
-            if not sig.is_normal:
-                results.append(f"Step {i + 1} ({tool_name}): {sig.action.value}")
-                return result
-            results.append(f"Step {i + 1} ({tool_name}): {result}")
-            step_outputs.append(result)
-            previous_result = result
-            if not continue_on_error and (result.startswith("Error") or "failed" in result.lower()):
-                break
-        return "\n".join(results)
+        cur_depth = getattr(self._owner_local, "sequence_depth", 0)
+        if cur_depth >= self._MAX_SEQUENCE_DEPTH:
+            return f"Error: sequence recursion depth limit exceeded (max {self._MAX_SEQUENCE_DEPTH})."
+        self._owner_local.sequence_depth = cur_depth + 1
+        try:
+            continue_on_error = bool(inp.get("continue_on_error", False))
+            results: list[str] = []
+            records: list[dict[str, Any]] = []
+            named: dict[str, dict[str, Any]] = {}
+            _ok, ctrl = self._run_sequence_steps(
+                steps,
+                continue_on_error=continue_on_error,
+                results=results,
+                records=records,
+                named=named,
+                depth=cur_depth + 1,
+            )
+            if ctrl is not None:
+                return ctrl
+            return "\n".join(results)
+        finally:
+            self._owner_local.sequence_depth = cur_depth
 
     def _exec_tool_help(self, inp: dict) -> str:
         """Introspect available tools and their schemas on demand.

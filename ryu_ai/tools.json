@@ -684,38 +684,61 @@
   },
   {
     "name": "sequence",
-    "description": "Execute a sequence of tool calls in order. Each step runs after the previous completes. Stops on first error unless continue_on_error is true. Use for composing atomic operations like save+install. TOOL CHAINS: any string in a step's input may reference an earlier step's output with {{stepN}} (full result of the Nth step, 1-indexed) or {{stepN.field}} (a top-level JSON field of that result), so later steps can consume what earlier steps produced.",
+    "description": "Execute a composite chain of tool calls with templating and conditional branching. Each step can have an optional `id`, `when` guard (string or `{step, ok, exit_code, contains, not_contains, equals, not_equals, regex, value}`), boolean branches (`on_success`/`on_true`, `on_failure`/`on_false`), or a `switch` (`{on, cases, default}`). Reference prior outputs via `{{stepN}}`, `{{id}}`, or `{{prev}}` (plus `.field` for JSON or `.ok`/`.exit_code`/`.output`). Stops on unhandled error unless `continue_on_error` is true.",
     "input_schema": {
       "type": "object",
       "properties": {
         "steps": {
           "type": "array",
-          "description": "Array of tool calls to execute in sequence",
+          "description": "Steps to execute in order. Each step specifies a `tool` (+ optional `input`) and/or a `switch`.",
           "items": {
             "type": "object",
             "properties": {
+              "id": {
+                "type": "string",
+                "description": "Optional step identifier for referencing via {{id}} or when.step"
+              },
               "tool": {
                 "type": "string",
                 "description": "Name of tool to call"
               },
               "input": {
                 "type": "object",
-                "description": "Input parameters for the tool"
+                "description": "Input parameters for the tool (supports {{stepN}}, {{id}}, {{prev}} templates)"
               },
               "pass_result": {
                 "type": "boolean",
-                "description": "If true, inject this step's result as 'previous_result' into the next step's input. Default: false"
+                "description": "If true, inject the previous step's result as 'previous_result' into this step's input."
+              },
+              "when": {
+                "description": "Optional guard: bool, string ('prev_ok', 'prev_failed', '{{id.field}} == val'), or object ({step, ok, exit_code, contains, not_contains, equals, not_equals, regex, value})."
+              },
+              "on_success": {
+                "type": "array",
+                "description": "Sub-steps to run if this step succeeds"
+              },
+              "on_true": {
+                "type": "array",
+                "description": "Alias for on_success"
+              },
+              "on_failure": {
+                "type": "array",
+                "description": "Sub-steps to run if this step fails (handles the failure so execution can recover)"
+              },
+              "on_false": {
+                "type": "array",
+                "description": "Alias for on_failure"
+              },
+              "switch": {
+                "type": "object",
+                "description": "Multi-way branch: {on: '{{prev}}', cases: {'val': [...steps]}, default: [...steps]}"
               }
-            },
-            "required": [
-              "tool",
-              "input"
-            ]
+            }
           }
         },
         "continue_on_error": {
           "type": "boolean",
-          "description": "If true, continue executing steps even if one fails. Default: false"
+          "description": "If true, continue executing steps even if an unhandled step fails. Default: false"
         }
       },
       "required": [
