@@ -143,11 +143,40 @@ class TestReplaceAll:
         )
         assert "replace_all=true" in out
 
+    def test_multi_file_edit_create_insert_and_replace_in_one_call(self, tmp_path):
+        te = _executor(tmp_path)
+        created = tmp_path / "sub" / "new.py"
+        existing = tmp_path / "ex.py"
+        existing.write_text("line1\nline3\n")
+        out = te.exec_tool(
+            {
+                "name": "multi_file_edit",
+                "input": {
+                    "edits": [
+                        {"path": str(created), "file_text": "a = 1\nb = 2\n"},
+                        {"path": str(existing), "insert_line": 1, "new_str": "line2"},
+                        {"path": str(created), "old_str": "b = 2", "new_str": "b = 3"},
+                    ]
+                },
+            }
+        )
+        assert "CREATED" in out and "INSERTED at line 1" in out and "OK" in out
+        assert created.read_text() == "a = 1\nb = 3\n"
+        assert existing.read_text() == "line1\nline2\nline3\n"
+
 
 class TestToolAliases:
     @pytest.mark.parametrize(
         "alias,target",
-        [("read", "multi_file_read"), ("grep", "search_files"), ("ls", "file_overview")],
+        [
+            ("read", "multi_file_read"),
+            ("view", "multi_file_read"),
+            ("edit", "multi_file_edit"),
+            ("write", "multi_file_edit"),
+            ("create", "multi_file_edit"),
+            ("grep", "search_files"),
+            ("ls", "file_overview"),
+        ],
     )
     def test_alias_resolves(self, tmp_path, alias, target):
         te = _executor(tmp_path)

@@ -34,8 +34,8 @@ GUIDANCE_HEADER = "## Tool Use"
 _RULES: list[tuple[tuple[str, ...], str]] = [
     (
         ("multi_file_read",),
-        "Read files with `multi_file_read` (batch several files and line ranges in one call) — "
-        "not `cat`/`head`/`tail`/`sed -n` through bash.",
+        "Read one or many files with `multi_file_read` (batch files and line ranges in one call) — "
+        "never `cat`/`head`/`tail`/`sed -n` through bash.",
     ),
     (
         ("file_overview",),
@@ -52,13 +52,14 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         "summarises status, unlike `bash git ... | head`. Commit with `save`.",
     ),
     (
-        ("str_replace_based_edit_tool",),
-        "Edit or create a single file with `str_replace_based_edit_tool` — never `sed -i`, `echo >`, "
-        "heredocs, or python one-liners to write files.",
+        ("multi_file_edit",),
+        "Edit, create, or insert into one or many files with `multi_file_edit` (supports `str_replace`, "
+        "`file_text`/`create`, `insert_line`/`insert`, `replace_all`) — NEVER use `sed -i`, `awk`, "
+        "`echo >`, heredocs, or ad-hoc `python -c` through bash to rewrite files.",
     ),
     (
-        ("multi_file_edit",),
-        "Use `multi_file_edit` for several related edits (across one or many files) in one call.",
+        ("str_replace_based_edit_tool",),
+        "Use `str_replace_based_edit_tool` only for `undo_edit` (prefer `multi_file_read` and `multi_file_edit` for all reads and edits).",
     ),
     (
         ("apply_patch",),

@@ -235,7 +235,7 @@
   },
   {
     "name": "multi_file_read",
-    "description": "Read multiple files in a single call. Returns contents of all requested files, with optional line ranges. Much more efficient than multiple str_replace_based_edit_tool view calls.",
+    "description": "Primary file reader for one or many files in a single call, with optional [start,end] 1-indexed line ranges. Always use this instead of `cat`/`head`/`tail`/`sed -n` through bash.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -270,37 +270,47 @@
   },
   {
     "name": "multi_file_edit",
-    "description": "Apply multiple str_replace edits across one or more files in a single call. Each edit's old_str must be unique in its file unless replace_all is set. Edits are applied in order. Stops on first error unless continue_on_error is true.",
+    "description": "Primary file editor for one or many edits across one or many files in a single call. Supports exact replacement (`old_str` + `new_str`, optional `replace_all`), file creation (`file_text` or `command: 'create'`), and line insertion (`insert_line` + `new_str` or `command: 'insert'`). Applied in order; stops on first error unless `continue_on_error` is true. Never rewrite files via bash (`sed -i`, `awk`, `echo >`, heredocs, or `python -c`).",
     "input_schema": {
       "type": "object",
       "properties": {
         "edits": {
           "type": "array",
-          "description": "Array of edit operations",
+          "description": "Array of edit operations (str_replace, create, or insert)",
           "items": {
             "type": "object",
             "properties": {
               "path": {
                 "type": "string",
-                "description": "File path to edit"
+                "description": "File path to edit or create"
+              },
+              "command": {
+                "type": "string",
+                "description": "Optional operation: 'str_replace' (default), 'create', or 'insert' (auto-inferred when file_text or insert_line is provided)"
               },
               "old_str": {
                 "type": "string",
-                "description": "String to find and replace (must be unique in the file unless replace_all is set)"
+                "description": "For str_replace: string to find and replace (unique unless replace_all is true)"
               },
               "new_str": {
                 "type": "string",
-                "description": "Replacement string"
+                "description": "For str_replace or insert: replacement or inserted text"
               },
               "replace_all": {
                 "type": "boolean",
-                "description": "Replace every occurrence of old_str instead of requiring it to be unique. Default: false"
+                "description": "For str_replace: replace every occurrence of old_str. Default: false"
+              },
+              "file_text": {
+                "type": "string",
+                "description": "For create: full file content to write (creates parent directories if needed)"
+              },
+              "insert_line": {
+                "type": "integer",
+                "description": "For insert: 0-based line index to insert new_str at"
               }
             },
             "required": [
-              "path",
-              "old_str",
-              "new_str"
+              "path"
             ]
           }
         },
@@ -478,7 +488,7 @@
   },
   {
     "name": "str_replace_based_edit_tool",
-    "description": "View or edit a single file. Commands: view, create, str_replace, insert, undo_edit. old_str must be unique unless replace_all is set. Prefer multi_file_read/multi_file_edit when working with multiple files.",
+    "description": "Legacy single-file editor (view, create, str_replace, insert, undo_edit). Prefer `multi_file_read` for reading and `multi_file_edit` for all edits/creates/inserts (even single-file); keep this for `undo_edit`.",
     "input_schema": {
       "type": "object",
       "properties": {

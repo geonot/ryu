@@ -100,11 +100,11 @@ class ToolExecutor:
     _TOOL_ALIASES: dict[str, str] = {
         "read": "multi_file_read",
         "read_file": "multi_file_read",
-        "view": "str_replace_based_edit_tool",
-        "edit": "str_replace_based_edit_tool",
-        "edit_file": "str_replace_based_edit_tool",
-        "write": "str_replace_based_edit_tool",
-        "create": "str_replace_based_edit_tool",
+        "view": "multi_file_read",
+        "edit": "multi_file_edit",
+        "edit_file": "multi_file_edit",
+        "write": "multi_file_edit",
+        "create": "multi_file_edit",
         "grep": "search_files",
         "glob": "search_files",
         "rg": "search_files",
@@ -3514,8 +3514,73 @@ class ToolExecutor:
                     break
                 continue
             ep = Path(edit.get("path", "")).expanduser()
+            op = str(edit.get("command") or "").strip().lower()
+            if not op:
+                if "file_text" in edit:
+                    op = "create"
+                elif "insert_line" in edit:
+                    op = "insert"
+                else:
+                    op = "str_replace"
+
+            if op == "create":
+                text = edit.get("file_text")
+                if text is None:
+                    text = edit.get("new_str", "")
+                ep.parent.mkdir(parents=True, exist_ok=True)
+                if ep.exists():
+                    self._undo_history.setdefault(str(ep), []).append(ep.read_text())
+                ep.write_text(str(text))
+                line_count = len(str(text).splitlines())
+                results.append(f"Edit {i + 1} ({ep}): CREATED ({line_count} lines)")
+                continue
+
+            if op == "insert":
+                if not ep.exists():
+                    results.append(f"Edit {i + 1}: Error: '{ep}' not found")
+                    if not continue_on_error:
+                        break
+                    continue
+                content = ep.read_text()
+                lines = content.splitlines(keepends=True)
+                try:
+                    insert_line = int(edit.get("insert_line", 0))
+                except (TypeError, ValueError):
+                    results.append(f"Edit {i + 1} ({ep}): Error: insert_line must be an integer")
+                    if not continue_on_error:
+                        break
+                    continue
+                text = edit.get("new_str")
+                if text is None:
+                    text = edit.get("file_text", "")
+                text = str(text)
+                if text and not text.endswith("\n"):
+                    text += "\n"
+                self._undo_history.setdefault(str(ep), []).append(content)
+                idx = max(0, min(insert_line, len(lines)))
+                lines.insert(idx, text)
+                ep.write_text("".join(lines))
+                results.append(f"Edit {i + 1} ({ep}): INSERTED at line {idx}")
+                continue
+
+            if op != "str_replace":
+                results.append(
+                    f"Edit {i + 1} ({ep}): Error: unknown edit command {op!r} (use str_replace, create, or insert)"
+                )
+                if not continue_on_error:
+                    break
+                continue
+
             if not ep.exists():
                 results.append(f"Edit {i + 1}: Error: '{ep}' not found")
+                if not continue_on_error:
+                    break
+                continue
+            if "old_str" not in edit or "new_str" not in edit:
+                results.append(
+                    f"Edit {i + 1} ({ep}): Error: str_replace requires 'old_str' and 'new_str' "
+                    "(or pass 'file_text' to create, 'insert_line' + 'new_str' to insert)"
+                )
                 if not continue_on_error:
                     break
                 continue
@@ -3538,9 +3603,7 @@ class ToolExecutor:
                 if not continue_on_error:
                     break
                 continue
-            if str(ep) not in self._undo_history:
-                self._undo_history[str(ep)] = []
-            self._undo_history[str(ep)].append(content)
+            self._undo_history.setdefault(str(ep), []).append(content)
             new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
             ep.write_text(new_content)
             results.append(f"Edit {i + 1} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {i + 1} ({ep}): OK")
