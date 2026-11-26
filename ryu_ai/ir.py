@@ -41,8 +41,11 @@ asset. Moving the tail into the message stream is what made caching work.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+log = logging.getLogger("ryu")
 
 #: Anthropic ignores an ephemeral breakpoint on a prefix shorter than this.
 #: The stable body alone is ~817 tokens, which is *under* the threshold -- it
@@ -249,3 +252,115 @@ def drop_empty_text_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any
             continue
         out.append({**m, "content": kept} if len(kept) != len(content) else m)
     return out
+
+
+def sanitize_tool_pairs(
+    messages: list[dict[str, Any]],
+    *,
+    preserve_trailing_tool_use: bool = False,
+) -> list[dict[str, Any]]:
+    """Enforce the ``tool_use`` ↔ ``tool_result`` pairing invariant.
+
+    Anthropic (and OpenAI-to-Anthropic proxies) reject the whole request with
+    HTTP 400 if any ``tool_use`` block lacks a matching ``tool_result`` in the
+    immediately-following user turn, or if any ``tool_result`` block has no
+    matching ``tool_use`` in the immediately-preceding assistant turn (or
+    duplicates an already-answered ``tool_use_id``).
+
+    When ``preserve_trailing_tool_use`` is True, an assistant turn at the very
+    end of *messages* carrying ``tool_use`` blocks is kept untouched — used by
+    mid-round evictions (``context_evict``, ``task_complete``) whose matching
+    ``tool_result`` user turn has not been appended yet.
+    """
+    if not messages:
+        return messages
+
+    sanitized: list[dict[str, Any]] = []
+    changed = False
+    n = len(messages)
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            sanitized.append(msg)
+            continue
+        role = msg.get("role", "")
+        content = msg.get("content", [])
+        if not isinstance(content, list):
+            sanitized.append(msg)
+            continue
+
+        if role == "assistant":
+            tool_use_blocks = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+            if tool_use_blocks:
+                if preserve_trailing_tool_use and i == n - 1:
+                    sanitized.append(msg)
+                    continue
+                next_msg = messages[i + 1] if i + 1 < n else None
+                next_content = (
+                    next_msg.get("content", [])
+                    if isinstance(next_msg, dict) and next_msg.get("role") == "user"
+                    else []
+                )
+                if not isinstance(next_content, list):
+                    next_content = []
+                result_ids = {
+                    b.get("tool_use_id")
+                    for b in next_content
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id")
+                }
+                missing = [
+                    str(b.get("id") or "<empty>")
+                    for b in tool_use_blocks
+                    if not b.get("id") or b.get("id") not in result_ids
+                ]
+                if missing:
+                    log.warning(
+                        "sanitize_tool_pairs: dropping assistant turn with %d orphaned "
+                        "tool_use id(s) (%s) — no matching tool_result in next message",
+                        len(missing),
+                        ", ".join(missing),
+                    )
+                    changed = True
+                    continue
+
+        elif role == "user":
+            prev_msg = sanitized[-1] if sanitized else None
+            prev_content = (
+                prev_msg.get("content", [])
+                if isinstance(prev_msg, dict) and prev_msg.get("role") == "assistant"
+                else []
+            )
+            if not isinstance(prev_content, list):
+                prev_content = []
+            live_use_ids = {
+                b.get("id")
+                for b in prev_content
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
+            }
+
+            clean_content: list[Any] = []
+            dropped_ids: list[Any] = []
+            seen_result_ids: set[Any] = set()
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    tid = b.get("tool_use_id")
+                    if not tid or tid not in live_use_ids or tid in seen_result_ids:
+                        dropped_ids.append(tid)
+                        continue
+                    seen_result_ids.add(tid)
+                clean_content.append(b)
+
+            if dropped_ids:
+                log.warning(
+                    "sanitize_tool_pairs: stripping %d orphaned/duplicate tool_result block(s) "
+                    "(%s) from user turn — no matching tool_use in preceding assistant turn",
+                    len(dropped_ids),
+                    ", ".join(str(x) for x in dropped_ids),
+                )
+                changed = True
+                if not clean_content:
+                    continue
+                msg = {**msg, "content": clean_content}
+
+        sanitized.append(msg)
+
+    return sanitized if changed else messages

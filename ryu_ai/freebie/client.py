@@ -33,6 +33,7 @@ from typing import Any, Iterator
 
 import httpx
 
+from ..ir import drop_empty_text_blocks, sanitize_tool_pairs
 from .models import RankedFreeModel
 from .store import FreeModelStore
 
@@ -279,7 +280,7 @@ class FreebieClient:
         temperature: float,
         tools: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
-        oai_messages = self._build_messages(messages, system)
+        oai_messages = self._build_messages(sanitize_tool_pairs(drop_empty_text_blocks(messages)), system)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": oai_messages,
@@ -371,7 +372,7 @@ class FreebieClient:
         max_tokens: int,
         temperature: float,
     ) -> Iterator[tuple[str, str]]:
-        oai_messages = self._build_messages(messages, system)
+        oai_messages = self._build_messages(sanitize_tool_pairs(drop_empty_text_blocks(messages)), system)
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": oai_messages,

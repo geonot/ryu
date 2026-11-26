@@ -499,3 +499,45 @@ def test_poisoned_history_is_repaired_on_the_anthropic_send_path():
     for m in sent:
         for b in m["content"]:
             assert str(b.get("text", "x")).strip(), f"empty block survived: {m}"
+
+
+def test_anthropic_dialect_encode_strips_orphaned_tool_result():
+    """Boundary guard: orphaned tool_result blocks must never reach Anthropic."""
+    poisoned = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_ghost", "content": "boom"},
+                {"type": "text", "text": "continue"},
+            ],
+        },
+    ]
+    req = AnthropicDialect.encode(poisoned, None, [], "claude-sonnet-4-6", 1024, cache_on=True)
+    for msg in req["messages"]:
+        for block in msg["content"]:
+            assert block.get("type") != "tool_result"
+    assert req["messages"][-1]["content"][0]["text"] == "continue"
+    assert req["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_openai_dialect_encode_strips_orphaned_tool_result():
+    """Boundary guard: OpenAI-dialect proxies (e.g. Venice/OpenRouter->Claude)
+    must never receive orphaned tool messages either."""
+    from ryu_ai.dialects.openai import OpenAIDialect
+
+    poisoned = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_ghost", "content": "boom"},
+                {"type": "text", "text": "continue"},
+            ],
+        },
+    ]
+    req = OpenAIDialect.encode(poisoned, None, [], "claude-sonnet-4-6", 1024)
+    assert all(m["role"] != "tool" for m in req["messages"])
+    assert req["messages"][-1] == {"role": "user", "content": "continue"}

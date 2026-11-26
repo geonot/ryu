@@ -40,6 +40,7 @@ from .ir import (
     STATUS_MESSAGE_KEY,
     SystemPrompt,
     drop_empty_text_blocks,
+    sanitize_tool_pairs,
     strip_internal_keys,
 )
 from .models import get_openrouter_registry
@@ -61,6 +62,7 @@ __all__ = [
     "STATUS_MESSAGE_KEY",
     "strip_internal_keys",
     "drop_empty_text_blocks",
+    "sanitize_tool_pairs",
 ]
 
 class Backend(ABC):
@@ -872,7 +874,7 @@ class AnthropicBackend(Backend):
         try:
             kwargs: dict[str, Any] = {
                 "model": self._resolve_model(),
-                "messages": drop_empty_text_blocks(strip_internal_keys(messages)),
+                "messages": strip_internal_keys(sanitize_tool_pairs(drop_empty_text_blocks(messages))),
             }
             prompt = SystemPrompt.coerce(system)
             if prompt.stable:

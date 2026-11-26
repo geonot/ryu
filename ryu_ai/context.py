@@ -12,6 +12,7 @@ from typing import Any
 
 from .backends import Backend
 from .config import Config
+from .ir import sanitize_tool_pairs
 
 log = logging.getLogger("ryu")
 
@@ -129,8 +130,8 @@ class ContextUsage:
     """Canonical, single-source context-usage snapshot.
 
     Every surface that reports context size -- the per-turn status tail, the
-    ``/status`` and ``/context budget`` commands, the ``context_status`` tool,
-    and eviction feedback -- renders *this* object. One counter, one
+    ``/status`` and ``/context budget`` commands, and eviction feedback --
+    renders *this* object. One counter, one
     denominator, so the numbers can never disagree about what they measure.
 
     ``usable`` is the window minus the output reservation: the same figure the
@@ -573,15 +574,13 @@ class ContextManager:
         i = 0
         while i < len(messages):
             msg = messages[i]
-            role = msg.get("role", "")
-            content = msg.get("content", [])
 
-            if role == "user" and self._has_text(content):
+            if self._is_turn_start(msg):
                 start = i
                 j = i + 1
                 while j < len(messages):
                     nxt = messages[j]
-                    if nxt.get("role") == "user" and self._has_text(nxt.get("content", [])):
+                    if self._is_turn_start(nxt):
                         break
                     j += 1
                 end = j
@@ -855,99 +854,20 @@ class ContextManager:
             else:
                 new_msgs.append(msg)
 
-        return self._sanitize_tool_pairs(new_msgs)
+        return self._sanitize_tool_pairs(new_msgs, preserve_trailing_tool_use=True)
 
     @staticmethod
-    def _sanitize_tool_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _sanitize_tool_pairs(
+        messages: list[dict[str, Any]],
+        *,
+        preserve_trailing_tool_use: bool = False,
+    ) -> list[dict[str, Any]]:
         """Enforce the tool_use ↔ tool_result pairing constraint.
 
-        Bedrock (and Anthropic) require that every ``tool_use`` block in an
-        assistant turn is matched by a ``tool_result`` block with the same ID
-        in the immediately-following user turn, and vice-versa.  Eviction and
-        compaction can break this in two ways:
-
-        1. An assistant turn whose ``tool_use`` IDs have no matching
-           ``tool_result`` in the next message → drop both the assistant turn
-           *and* whatever follows it (which is now a dangling result turn).
-        2. A user turn that contains ``tool_result`` blocks with no preceding
-           ``tool_use`` → strip the orphaned ``tool_result`` blocks (keep any
-           plain text content).
+        Delegates to :func:`ryu_ai.ir.sanitize_tool_pairs` so eviction,
+        turn loops, and backend dialects share one implementation.
         """
-        if not messages:
-            return messages
-
-        sanitized: list[dict[str, Any]] = []
-        i = 0
-        while i < len(messages):
-            msg = messages[i]
-            role = msg.get("role", "")
-            content = msg.get("content", [])
-            if not isinstance(content, list):
-                sanitized.append(msg)
-                i += 1
-                continue
-
-            if role == "assistant":
-                tool_use_ids = [
-                    b["id"] for b in content if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
-                ]
-                if tool_use_ids:
-                    next_msg = messages[i + 1] if i + 1 < len(messages) else None
-                    next_content = next_msg.get("content", []) if next_msg else []
-                    if not isinstance(next_content, list):
-                        next_content = []
-                    result_ids = {
-                        b.get("tool_use_id")
-                        for b in next_content
-                        if isinstance(b, dict) and b.get("type") == "tool_result"
-                    }
-                    missing = [tid for tid in tool_use_ids if tid not in result_ids]
-                    if missing:
-                        log.warning(
-                            "_sanitize_tool_pairs: dropping assistant turn with %d orphaned "
-                            "tool_use id(s) (%s) — no matching tool_result in next message",
-                            len(missing),
-                            ", ".join(missing),
-                        )
-                        i += 2 if next_msg and next_msg.get("role") == "user" else 1
-                        continue
-
-            elif role == "user":
-                prev_msg = sanitized[-1] if sanitized else None
-                prev_content = prev_msg.get("content", []) if prev_msg else []
-                if not isinstance(prev_content, list):
-                    prev_content = []
-                live_use_ids = (
-                    {b.get("id") for b in prev_content if isinstance(b, dict) and b.get("type") == "tool_use"}
-                    if prev_msg and prev_msg.get("role") == "assistant"
-                    else set()
-                )
-
-                orphaned = [
-                    b
-                    for b in content
-                    if isinstance(b, dict)
-                    and b.get("type") == "tool_result"
-                    and b.get("tool_use_id") not in live_use_ids
-                ]
-                if orphaned:
-                    orphan_ids = [b.get("tool_use_id") for b in orphaned]
-                    log.warning(
-                        "_sanitize_tool_pairs: stripping %d orphaned tool_result block(s) "
-                        "(%s) from user turn — no matching tool_use in preceding assistant turn",
-                        len(orphaned),
-                        ", ".join(str(x) for x in orphan_ids),
-                    )
-                    clean_content = [b for b in content if b not in orphaned]
-                    if not clean_content:
-                        i += 1
-                        continue
-                    msg = {"role": "user", "content": clean_content}
-
-            sanitized.append(msg)
-            i += 1
-
-        return sanitized
+        return sanitize_tool_pairs(messages, preserve_trailing_tool_use=preserve_trailing_tool_use)
 
     def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
         return self.evict_files(messages, [file_path])
@@ -981,12 +901,14 @@ class ContextManager:
         self,
         messages: list[dict[str, Any]],
         usage: ContextUsage | None = None,
+        active_tools: set[str] | None = None,
     ) -> list[str]:
         """Compact context details for the Live Status block.
 
         Always reports active task/effort pins; when context usage is at or
-        above 55% of the usable window, also lists the top evictable turns so
-        the model can pass ``turn_ids`` or ``files`` to ``context_evict``.
+        above 55% of the usable window (and ``context_evict`` is available),
+        also lists the top evictable turns so the model can pass ``turn_ids``
+        or ``files`` to ``context_evict``.
         """
         lines: list[str] = []
         active = self.active_efforts()
@@ -1003,7 +925,7 @@ class ContextManager:
             lines.append("Pinned context: " + "; ".join(parts))
 
         u = usage if usage is not None else self.context_usage(messages)
-        if u.usable > 0 and u.pct >= 55.0:
+        if u.usable > 0 and u.pct >= 55.0 and (active_tools is None or "context_evict" in active_tools):
             self.index_turns(messages)
             live = [t for t in self.turns if not t.evicted]
             reconciled = dict(zip((t.turn_id for t in live), self._reconciled_costs(u.used), strict=True))
@@ -1134,8 +1056,29 @@ class ContextManager:
         if isinstance(content, str):
             return True
         if isinstance(content, list):
-            return any(b.get("type") == "text" for b in content)
+            return any(isinstance(b, dict) and b.get("type") == "text" for b in content)
         return False
+
+    @staticmethod
+    def _has_tool_result(content: Any) -> bool:
+        if isinstance(content, list):
+            return any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+        return False
+
+    @classmethod
+    def _is_turn_start(cls, msg: Any) -> bool:
+        """True for a new user instruction, never a tool_result continuation.
+
+        Mid-run user steering and background job notices append a ``text`` block
+        alongside ``tool_result`` blocks in the same user message. Treating that
+        message as a new turn boundary splits the preceding ``assistant(tool_use)``
+        from its ``tool_result`` across two turns, so evicting either half breaks
+        pairing.
+        """
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            return False
+        content = msg.get("content", [])
+        return cls._has_text(content) and not cls._has_tool_result(content)
 
     @staticmethod
     def _extract_tool_names(messages: list[dict[str, Any]]) -> list[str]:

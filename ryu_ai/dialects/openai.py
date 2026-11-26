@@ -15,7 +15,7 @@ import json
 import logging
 from typing import Any
 
-from ..ir import SystemPrompt, drop_empty_text_blocks, strip_internal_keys
+from ..ir import SystemPrompt, drop_empty_text_blocks, sanitize_tool_pairs, strip_internal_keys
 
 log = logging.getLogger("ryu")
 
@@ -139,7 +139,7 @@ class OpenAIDialect:
         """
         kwargs: dict[str, Any] = {
             "model": model,
-            "messages": cls.encode_messages(messages, system),
+            "messages": cls.encode_messages(sanitize_tool_pairs(drop_empty_text_blocks(messages)), system),
             "max_tokens": max_tokens,
         }
         if tools and wants_tools:

@@ -637,3 +637,120 @@ def test_effort_opened_mid_turn_is_not_aged_by_that_turn(base_config, fake_backe
 
     assert mgr.sweep_efforts(full) == []
     assert mgr._efforts[0].idle_turns == 0, "its own opening turn aged the effort"
+
+
+def test_mid_round_eviction_preserves_inflight_assistant_tool_use(base_config, fake_backend):
+    """Regression: calling context_evict / task_complete mid-tool-round must NOT
+    drop the trailing assistant(tool_use) whose tool_result is still being built.
+
+    Previously _do_evict ran _sanitize_tool_pairs unconditionally, which deleted
+    the in-flight assistant message; the loop then appended tool_results with no
+    preceding tool_use, causing HTTP 400:
+      unexpected `tool_use_id` found in `tool_result` blocks.
+    """
+    mgr = _mgr(base_config, fake_backend)
+    msgs = [
+        _user("start"),
+        _assistant_text("ok"),
+        _user("read alpha"),
+        _read("r1", "alpha.py"),
+        _tool_result("r1", "alpha contents " * 50),
+        _assistant_text("got it"),
+    ]
+    for i in range(4):
+        msgs += [_user(f"filler {i}"), _assistant_text("ack")]
+    # Simulate an in-flight tool round: assistant emitted two tool_use blocks and
+    # tool 0 (context_evict) is executing before tool_results are appended.
+    inflight = {
+        "role": "assistant",
+        "content": [
+            {"type": "tool_use", "id": "tu_evict", "name": "context_evict", "input": {"files": ["alpha.py"]}},
+            {"type": "tool_use", "id": "tu_other", "name": "bash", "input": {"command": "echo hi"}},
+        ],
+    }
+    msgs.append(inflight)
+
+    evicted, freed = mgr.evict_files(msgs, ["alpha.py"])
+    assert freed > 0
+    assert evicted[-1] == inflight, "in-flight assistant tool_use turn was dropped during mid-round eviction"
+
+    # Once the tool round finishes and appends matching tool_results, strict
+    # sanitization must keep the pair intact.
+    completed = evicted + [
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "tu_evict", "content": "Evicted"},
+                {"type": "tool_result", "tool_use_id": "tu_other", "content": "hi"},
+            ],
+        }
+    ]
+    assert ContextManager._sanitize_tool_pairs(completed) == completed
+
+
+def test_index_turns_does_not_split_on_steering_or_job_notice_in_tool_result(base_config, fake_backend):
+    """A user message holding tool_result + text (mid-run steering or job notice)
+    is a continuation of the current turn, never a new turn boundary."""
+    mgr = _mgr(base_config, fake_backend)
+    messages = [
+        _user("initial prompt"),
+        _assistant_text("ack"),
+        _user("do work"),
+        _assistant_tool("t1", name="multi_file_read", inp={"files": [{"path": "old.py"}]}),
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "contents " * 50},
+                {"type": "text", "text": "[USER STEERING — injected mid-run]\n  • status update"},
+            ],
+        },
+        _assistant_text("here is the update"),
+    ]
+    for i in range(4):
+        messages += [_user(f"later {i}"), _assistant_text("ok")]
+
+    turns = mgr.index_turns(messages)
+    # Turn 1 must span indices 2..6 (including the steering+tool_result message and reply).
+    assert turns[1].start_idx == 2
+    assert turns[1].end_idx == 6
+
+    # Evicting turn 1 leaves no orphaned tool_use or tool_result anywhere.
+    out, freed = mgr.evict_specific(messages, [1])
+    assert freed > 0
+    assert ContextManager._sanitize_tool_pairs(out) == out
+
+
+def test_sanitize_drops_duplicate_tool_result_ids():
+    messages = [
+        _user("go"),
+        _assistant_tool("t1"),
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "first"},
+                {"type": "tool_result", "tool_use_id": "t1", "content": "dup"},
+            ],
+        },
+    ]
+    out = ContextManager._sanitize_tool_pairs(messages)
+    assert len(out) == 3
+    assert out[-1]["content"] == [{"type": "tool_result", "tool_use_id": "t1", "content": "first"}]
+
+
+def test_sanitize_keeps_user_text_when_preceding_assistant_orphan_dropped():
+    """When an assistant turn with missing tool_result is dropped, a subsequent
+    plain user message (or text sibling of a mismatched tool_result) is preserved."""
+    messages = [
+        _user("go"),
+        _assistant_tool("t1"),
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t_wrong", "content": "stale"},
+                {"type": "text", "text": "keep this"},
+            ],
+        },
+    ]
+    out = ContextManager._sanitize_tool_pairs(messages)
+    assert len(out) == 2
+    assert out[-1] == {"role": "user", "content": [{"type": "text", "text": "keep this"}]}

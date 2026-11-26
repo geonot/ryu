@@ -16,7 +16,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..ir import STATUS_MESSAGE_KEY, SystemPrompt, drop_empty_text_blocks, is_status_message, strip_internal_keys
+from ..ir import (
+    STATUS_MESSAGE_KEY,
+    SystemPrompt,
+    drop_empty_text_blocks,
+    is_status_message,
+    sanitize_tool_pairs,
+    strip_internal_keys,
+)
 
 log = logging.getLogger("ryu")
 
@@ -129,9 +136,8 @@ class AnthropicDialect:
             else:
                 blocks.append({"type": "text", "text": prompt.stable})
 
-        body = drop_empty_text_blocks(
-            strip_internal_keys(cls.with_message_cache_breakpoint(messages) if cache_on else messages)
-        )
+        cleaned = sanitize_tool_pairs(drop_empty_text_blocks(messages))
+        body = strip_internal_keys(cls.with_message_cache_breakpoint(cleaned) if cache_on else cleaned)
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": body,

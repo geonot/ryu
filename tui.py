@@ -7409,6 +7409,11 @@ SummaryCard {{
                 resumes = turn_ctx.pause_resumes + 1
                 turn_ctx.pause_resumes = resumes
                 if resumes > _MAX_PAUSE_TURN_RESUMES:
+                    self.ryu.messages[-1] = {
+                        "role": "assistant",
+                        "content": [b for b in assistant_content if b.get("type") != "tool_use"]
+                        or [{"type": "text", "text": ""}],
+                    }
                     self._add_message(f"[model paused {resumes}x without finishing; stopping]", "assistant")
                     self._update_status()
                     return
@@ -7416,6 +7421,7 @@ SummaryCard {{
                 self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
                 if freed:
                     self._update_status()
+                self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
                 try:
                     resp = await self._send_streaming(self.ryu._build_system_blocks())
                     self.ryu._record_cost(resp)
@@ -7606,6 +7612,7 @@ SummaryCard {{
             if freed:
                 self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
                 self._update_status()
+            self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
                 augmented_system = self.ryu._build_system_blocks()
