@@ -1,0 +1,14 @@
+title: Prune and consolidate Ryu toolset
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-26T03:21:01'
+updated_at: '2026-11-26T03:21:01'
+result: ''
+description: 'Prune redundant tools (15 removed: effort, focus_task, str_replace_based_edit_tool,
+  apply_patch, task_notes, task_next, task_expand, checkpoint, context_status, save,
+  upgrade, agent_templates, agent_run_template, evict_file, tool_help), roll effort/notes
+  into tasks, add undo to multi_file_edit, add files to context_evict, globalize finish,
+  add compact context breakdown to Live Status, scope agent/fleet tools to orchestrator,
+  include set_system, default tool_set to coding, update prompts and tests.'

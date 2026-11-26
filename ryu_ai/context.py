@@ -344,11 +344,11 @@ class ContextManager:
 
     @staticmethod
     def _efforts_addressed_by(turn: ConversationTurn | None, messages: list[dict[str, Any]]) -> set[str]:
-        """Effort names the agent named in an ``effort`` tool call on *turn*.
+        """Effort/task names the agent addressed on *turn*.
 
-        A turn that runs ``effort pin``/``effort status`` without touching a
-        file is still work on that effort, so naming it counts as use. Only the
-        turn's own messages are scanned -- an older call must not keep it alive.
+        A turn that updates or inspects a task/effort without touching a pinned
+        file is still work on it, so naming it counts as use. Only the turn's
+        own messages are scanned -- an older call must not keep it alive.
         """
         if turn is None:
             return set()
@@ -357,11 +357,16 @@ class ContextManager:
             for block in msg.get("content") or []:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
                     continue
-                if block.get("name") != "effort":
-                    continue
-                name = (block.get("input") or {}).get("name")
-                if isinstance(name, str) and name:
-                    names.add(name)
+                tname = block.get("name")
+                inp = block.get("input") or {}
+                if tname == "effort":
+                    name = inp.get("name")
+                    if isinstance(name, str) and name:
+                        names.add(name)
+                elif tname in ("task_create", "task_update", "task_get"):
+                    tid = inp.get("task_id")
+                    if isinstance(tid, str) and tid and "auto" not in tid:
+                        names.add(f"task:{tid}")
         return names
 
     def sweep_efforts(self, messages: list[dict[str, Any]]) -> list[EffortAutoClose]:
@@ -422,6 +427,11 @@ class ContextManager:
             released = sorted(effort.pinned_files)
             names = ", ".join(Path(p).name for p in released[:5]) or "none"
             more = f" +{len(released) - 5}" if len(released) > 5 else ""
+            reopen_hint = (
+                f'Reopen with `task_update(task_id="{effort.name[5:]}", pin_files=[...])` if you still need them.'
+                if effort.name.startswith("task:")
+                else "Reopen with `effort begin` if you still need them."
+            )
             closed.append(
                 EffortAutoClose(
                     name=effort.name,
@@ -430,7 +440,7 @@ class ContextManager:
                         f"[effort] '{effort.name}' auto-closed after {timeout} idle turns "
                         f"without touching its files. Released {len(released)} pinned "
                         f"file(s) [{names}{more}] — they are evictable again and may be "
-                        f"summarised away. Reopen with `effort begin` if you still need them."
+                        f"summarised away. {reopen_hint}"
                     ),
                 )
             )
@@ -940,23 +950,79 @@ class ContextManager:
         return sanitized
 
     def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
+        return self.evict_files(messages, [file_path])
+
+    def evict_files(self, messages: list[dict[str, Any]], file_paths: list[str]) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
-        try:
-            norm = str(Path(file_path).expanduser().resolve())
-        except Exception:
-            norm = file_path
+        targets: set[str] = set()
+        for fp in file_paths:
+            if not fp:
+                continue
+            try:
+                targets.add(str(Path(fp).expanduser().resolve()))
+            except Exception:
+                targets.add(fp)
+        if not targets:
+            return messages, 0
         evict_ids: list[int] = []
         for turn in self.turns:
             if turn.evicted:
                 continue
             if self.score_turn(turn) >= 1.0:
                 continue
-            if norm in turn.file_paths:
+            if any(t in turn.file_paths for t in targets):
                 evict_ids.append(turn.turn_id)
         if not evict_ids:
             return messages, 0
         freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
         return self._do_evict(messages, evict_ids), freed
+
+    def live_status_lines(
+        self,
+        messages: list[dict[str, Any]],
+        usage: ContextUsage | None = None,
+    ) -> list[str]:
+        """Compact context details for the Live Status block.
+
+        Always reports active task/effort pins; when context usage is at or
+        above 55% of the usable window, also lists the top evictable turns so
+        the model can pass ``turn_ids`` or ``files`` to ``context_evict``.
+        """
+        lines: list[str] = []
+        active = self.active_efforts()
+        if active:
+            parts: list[str] = []
+            for e in active:
+                pinned = sorted(e.pinned_files)
+                if pinned:
+                    preview = ", ".join(Path(p).name for p in pinned[:4])
+                    more = f" +{len(pinned) - 4}" if len(pinned) > 4 else ""
+                    parts.append(f"{e.name} ({len(pinned)} pinned: {preview}{more})")
+                else:
+                    parts.append(f"{e.name} (0 pinned)")
+            lines.append("Pinned context: " + "; ".join(parts))
+
+        u = usage if usage is not None else self.context_usage(messages)
+        if u.usable > 0 and u.pct >= 55.0:
+            self.index_turns(messages)
+            live = [t for t in self.turns if not t.evicted]
+            reconciled = dict(zip((t.turn_id for t in live), self._reconciled_costs(u.used), strict=True))
+            evictable = [t for t in live if self.score_turn(t) < 1.0]
+            evictable.sort(key=lambda t: reconciled.get(t.turn_id, t.token_cost), reverse=True)
+            top = evictable[:5]
+            if top:
+                items: list[str] = []
+                for t in top:
+                    tok = reconciled.get(t.turn_id, t.token_cost)
+                    fnames = ", ".join(Path(f).name for f in t.file_paths[:2])
+                    if len(t.file_paths) > 2:
+                        fnames += f" +{len(t.file_paths) - 2}"
+                    detail = f"{t.category}: {fnames}" if fnames else t.category
+                    items.append(f"#{t.turn_id} ~{tok:,}t [{detail}]")
+                lines.append(
+                    "Evictable turns (context_evict turn_ids/files): " + "; ".join(items)
+                )
+        return lines
 
     @staticmethod
     def _largest_remainder(values: list[float], target: int) -> list[int]:
@@ -1166,12 +1232,15 @@ class ContextManager:
                         if p:
                             paths.append(p)
                 elif name == "multi_file_edit":
+                    p = inp.get("path", "")
+                    if p:
+                        paths.append(p)
                     for e in inp.get("edits") or []:
                         if not isinstance(e, dict):
                             continue
-                        p = e.get("path", "")
-                        if p:
-                            paths.append(p)
+                        ep = e.get("path", "")
+                        if ep:
+                            paths.append(ep)
                 elif name == "file_overview":
                     p = inp.get("path", "")
                     if p:
@@ -1180,6 +1249,10 @@ class ContextManager:
                     p = inp.get("path", "")
                     if p:
                         paths.append(p)
+                elif name == "context_evict":
+                    for fp in inp.get("files") or []:
+                        if isinstance(fp, str) and fp:
+                            paths.append(fp)
                 elif name == "search_files":
                     p = inp.get("path", "")
                     if p and p != ".":

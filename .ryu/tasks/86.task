@@ -1,0 +1,12 @@
+title: Update tests and verify full pytest + ruff lint
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-26T03:21:02'
+updated_at: '2026-11-26T03:21:02'
+result: ''
+description: Update and expand test suite across tests/ to match consolidated toolset,
+  add tests for new behaviors (task auto-effort/pin_files/note, multi_file_edit undo,
+  context_evict files, global finish, Live Status breakdown, default coding toolset),
+  and verify full pytest + ruff check pass.

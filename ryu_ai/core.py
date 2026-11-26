@@ -4780,6 +4780,11 @@ class Ryu:
 
         usage = self._context_usage()
         status = f"## Live Status\n- Current context token count: {usage.live()}"
+        try:
+            for ctx_line in self.context_mgr.live_status_lines(self.messages, usage):
+                status += f"\n- {ctx_line}"
+        except Exception:
+            log.debug("live status context lines unavailable", exc_info=True)
         n_mem = len(self.memory) if getattr(self, "memory", None) is not None else 0
         if n_mem:
             status += f"\n- Memories stored: {n_mem} (memory_list to browse, memory_get to read)"

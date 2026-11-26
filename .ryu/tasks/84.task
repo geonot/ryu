@@ -1,0 +1,12 @@
+title: Update tools.json and tools.py for consolidated toolset
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-26T03:21:01'
+updated_at: '2026-11-26T03:21:01'
+result: ''
+description: 'Update ryu_ai/tools.json and ryu_ai/tools.py: remove 15 pruned tools/handlers/formatters/aliases,
+  roll effort & notes into task_create/task_update/task_complete, add undo to multi_file_edit,
+  add files to context_evict, standardize finish across VERSION and non-VERSION repos,
+  list built-in templates in agent_create.'
