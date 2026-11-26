@@ -106,7 +106,7 @@ COMMANDS: list[Command] = [
             "  /session new api ~/src/api      new session rooted elsewhere\n"
             "  /session root 1 ~/src/web       move session 1 to another project\n"
             "  /session root -                 back to this terminal's project\n\n"
-            "A session's root decides where its tools act: bash, save, tasks,\n"
+            "A session's root decides where its tools act: bash, finish, tasks,\n"
             "project metadata, the sandbox write roots and the {{ cwd }}\n"
             "substitution all follow it. Memory, conversations, trace and audit\n"
             "do NOT follow it — .ryu/ stays shared, so what you learn in one\n"
@@ -168,7 +168,7 @@ COMMANDS: list[Command] = [
         detail=(
             "Eviction targets: auto ~55% of the window, aggressive ~40%,\n"
             "ultra ~30% (emergency). Eviction preserves a protected tail and\n"
-            "any files pinned by an open effort, so a mid-task evict will not\n"
+            "any files pinned by an active task, so a mid-task evict will not\n"
             "strip the files you are actively editing."
         ),
     ),
@@ -779,10 +779,11 @@ COMMANDS: list[Command] = [
         detail=(
             "A tool set is the slice of the tool space the model is shown.\n"
             "Built-ins, as a ladder (each adds to the one before):\n"
-            "  min < coding < standard < meta < complete < max\n"
+            "  base < min < kit < coding < standard < meta < complete < max\n"
             "plus readonly (inspection only) and orchestrator (plan/delegate).\n"
-            "`standard` is the recommended set; `meta` adds upgrade/finish for\n"
-            "working on ryu itself. Sizes are measured live — /toolset list.\n"
+            "`coding` is the default single-agent surface; orchestration tools\n"
+            "(subagents, drives, fleet, workflows) live in `orchestrator`,\n"
+            "`complete`, and `max`. Sizes are measured live — /toolset list.\n"
             "\n"
             "Packages carry a tool set too: /package free also selects `min`,\n"
             "since picking a cheap uncached model is picking a surface.\n"

@@ -8,7 +8,7 @@ Every tool is classified into exactly one capability:
   and these mutations are confined to ``.ryu/`` bookkeeping.
 * ``write`` — filesystem mutation (edits, patches, file creation).
 * ``exec``  — arbitrary or project command execution (bash, build/run/test,
-  save/upgrade/finish — anything that shells out).
+  finish — anything that shells out).
 * ``spawn`` — creates autonomous subagents or drive units.
 
 Three modes decide what happens per capability:
@@ -39,7 +39,7 @@ Persistent policy lives in ``<data_root>/permissions.yml``::
 
     mode: gated              # optional; overrides config.permission_mode
     allow_tools:             # tools that never prompt in gated mode
-      - str_replace_based_edit_tool
+      - multi_file_edit
     allow_commands:          # command prefixes that never prompt (bash-family)
       - pytest
       - git status
@@ -65,15 +65,11 @@ GATED_CAPABILITIES = frozenset({"write", "exec", "spawn"})
 TOOL_CAPABILITIES: dict[str, str] = {
     "task_list": "read",
     "task_get": "read",
-    "task_next": "read",
     "file_overview": "read",
     "multi_file_read": "read",
-    "context_status": "read",
     "search_files": "read",
     "git": "read",
-    "tool_help": "read",
     "fetch_result": "read",
-    "agent_templates": "read",
     "agent_list": "read",
     "agent_get": "read",
     "drive_status": "read",
@@ -91,25 +87,17 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "task_update": "state",
     "task_delete": "state",
     "task_complete": "state",
-    "task_expand": "state",
-    "task_notes": "state",
-    "focus_task": "state",
     "memory": "state",
     "memory_list": "read",
     "memory_get": "read",
     "update_metadata": "state",
-    "checkpoint": "state",
     "set_system": "state",
     "advisory": "state",
-    "effort": "state",
-    "evict_file": "state",
     "context_evict": "state",
     "clear_context": "state",
     "compact": "state",
     "sequence": "state",
     "multi_file_edit": "write",
-    "str_replace_based_edit_tool": "write",
-    "apply_patch": "write",
     "bash": "exec",
     # Paid outbound API call that also writes bytes: gated exactly like exec,
     # because the consequence the operator cares about is the bill, not the file.
@@ -118,19 +106,14 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "run": "exec",
     "test": "exec",
     "lint": "exec",
-    "save": "exec",
-    "upgrade": "exec",
     "finish": "exec",
     "agent_create": "spawn",
-    "agent_run_template": "spawn",
     "agent_dispatch": "spawn",
     "agent_collect": "spawn",
     "agent_send": "spawn",
     "drive_start": "spawn",
     "drive_close": "spawn",
 }
-
-_EDIT_TOOL_READ_COMMANDS = frozenset({"view"})
 
 GIT_READ_SUBCOMMANDS: frozenset[str] = frozenset(
     {"status", "diff", "log", "show", "blame", "describe", "rev-parse", "shortlog"}
@@ -265,8 +248,7 @@ def is_git_readonly(inp: dict | None) -> bool:
 def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = None) -> str:
     """Resolve the capability of a tool call.
 
-    Input-sensitive: ``str_replace_based_edit_tool`` with ``command: view``
-    is a read, and ``git`` is ``read`` for inspection subcommands and ``exec``
+    Input-sensitive: ``git`` is ``read`` for inspection subcommands and ``exec``
     for mutating subcommands. Plugin tools may declare ``capability`` in their
     definition; unknown tools default to ``exec`` (fail conservative).
     """
@@ -293,9 +275,6 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
             return "read"
         if action:
             return "spawn"
-    if name == "str_replace_based_edit_tool" and inp is not None:
-        if inp.get("command") in _EDIT_TOOL_READ_COMMANDS:
-            return "read"
     cap = TOOL_CAPABILITIES.get(name)
     if cap:
         return cap
@@ -325,15 +304,11 @@ def _summarize_call(name: str, inp: dict) -> str:
     if name in ("build", "run", "test"):
         extra = inp.get("args") or ""
         return f"{name} {extra}".strip()
-    if name == "str_replace_based_edit_tool":
-        return f"{inp.get('command', '?')} {inp.get('path', '?')}"
     if name == "multi_file_edit":
         paths = {e.get("path", "?") for e in (inp.get("edits") or [])}
         return "edit " + ", ".join(sorted(paths)[:5])
-    if name == "apply_patch":
-        return "apply unified-diff patch"
-    if name in ("save", "upgrade", "finish"):
-        return f"{name}: {(inp.get('message') or '')[:120]}"
+    if name == "finish":
+        return f"finish: {(inp.get('message') or '')[:120]}"
     if name == "image_generate":
         return f"generate {inp.get('count') or 1} image(s): {(inp.get('prompt') or '')[:120]}"
     if name in ("agent_dispatch",):

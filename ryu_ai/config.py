@@ -691,7 +691,7 @@ class Config:
     #: costs more turns than it saves.
     session_kickoff: bool = True
     tools: list[dict[str, Any]] = field(default_factory=list)
-    tool_set: str = "max"
+    tool_set: str = "coding"
     tool_sets: dict[str, Any] = field(default_factory=dict)
     tool_set_warnings: list[str] = field(default_factory=list)
     all_tools: list[dict[str, Any]] = field(default_factory=list)

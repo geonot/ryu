@@ -50,22 +50,13 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         ("git",),
         "Use `git` for inspection (status, diff, log, show, blame) and standard mutations (add, commit, "
         "checkout, switch, branch, stash, pull, fetch, push, merge, rebase, restore, reset) — it bounds "
-        "output, summarises status, and enforces safety guardrails. Use `save` for version-bumped commits.",
+        "output, summarises status, and enforces safety guardrails. Use `finish` to verify and commit finished work.",
     ),
     (
         ("multi_file_edit",),
-        "Edit, create, or insert into one or many files with `multi_file_edit` (supports str_replace, "
-        "create, insert, replace_all) — NEVER use `sed -i`, `awk`, "
+        "Edit, create, insert, or undo in one or many files with `multi_file_edit` (supports str_replace, "
+        "create, insert, undo, replace_all) — NEVER use `sed -i`, `awk`, "
         "`echo >`, heredocs, or ad-hoc `python -c` through bash to rewrite files.",
-    ),
-    (
-        ("str_replace_based_edit_tool",),
-        "Use `str_replace_based_edit_tool` only for undo (prefer `multi_file_read` and `multi_file_edit` "
-        "for reads and edits) — never `sed -i`, `echo >`, or heredocs through bash.",
-    ),
-    (
-        ("apply_patch",),
-        "Use `apply_patch` for large multi-hunk changes; `dry_run` first.",
     ),
     (
         ("test",),
@@ -73,7 +64,10 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (("build",), "Build with `build` (optional `target` for subprojects), not bash."),
     (("lint",), "Lint with `lint` (grouped summary, optional `target` and `fix`) — not raw linter output through bash."),
-    (("save",), "Commit version-bumped work with `save`; use `git` for normal staging/branch/commit flows, not bash."),
+    (
+        ("finish",),
+        "Complete finished work with `finish` (runs verification and commits; bumps VERSION/CHANGELOG if VERSION exists, otherwise commits cleanly).",
+    ),
     (
         ("bash", "job"),
         "Start long or timeout-prone work with `bash(background=true)` or pass `async=true` on any tool call "
@@ -108,9 +102,9 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
 ]
 
 _GROUP_LINES: list[tuple[str, tuple[str, ...]]] = [
-    ("Tasks", ("task_create", "task_list", "task_get", "task_update", "task_complete", "task_next", "task_expand")),
+    ("Tasks", ("task_create", "task_list", "task_get", "task_update", "task_delete", "task_complete")),
     ("Memory", ("memory", "memory_list", "memory_get")),
-    ("Context", ("context_status", "context_evict", "evict_file", "effort", "compact", "clear_context")),
+    ("Context", ("context_evict", "compact", "clear_context")),
 ]
 
 
@@ -133,8 +127,6 @@ def tool_guidance(tool_names: set[str] | list[str]) -> str:
         present = [g for g in group if g in names]
         if present:
             lines.append(f"- **{label}**: " + ", ".join(f"`{p}`" for p in present))
-    if "tool_help" in names:
-        lines.append("- Unsure of a tool's arguments? Call `tool_help` with its name instead of guessing.")
     return "\n".join(lines).rstrip()
 
 

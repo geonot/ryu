@@ -293,7 +293,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `agent_dispatch_timeout`  | `60.0`          | Dispatch ceiling (s); stragglers go async, collect later  |
 | `prompt_cache`            | `true`          | Use provider prompt caching where supported               |
 | `dangerous_commands`      | `warn`          | Dangerous-shell-command policy: `warn` \| `block` \| `allow` |
-| `tool_set`                | `max`           | Which tool set the model sees: `min` \| `coding` \| `standard` \| `orchestrator` \| `meta` \| `complete` \| `readonly` \| `max` |
+| `tool_set`                | `coding`        | Which tool set the model sees: `base` \| `min` \| `kit` \| `coding` \| `standard` \| `orchestrator` \| `meta` \| `complete` \| `readonly` \| `max` |
 | `tool_sets`               | `{}`            | User-defined tool sets from groups/tools (list, or `{extends, add, remove}`) |
 | `permission_mode`         | `yolo`          | Tool approval gating: `yolo` (fully permissive, no prompts) \| `gated` (approve write/exec/spawn) \| `plan` (read-only) |
 | `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
@@ -456,47 +456,35 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     8 |  −85% | Shell + file/multifile reads + writes — the minimum     |
-| `min`          |    10 |  −81% | Small/local/free models; edit, read, search, shell, save |
-| `kit`          |    19 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    32 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
-| `standard`     |    38 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    43 |  −28% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
-| `meta`         |    44 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
-| `complete`     |    54 |   −5% | Everything genuinely usable — curated, unlike `max`     |
-| `readonly`     |    19 |  −74% | Inspection only; derived from permission capabilities   |
-| `max`          |    57 |     — | The raw registry, including plugins (**the default**)    |
+| `base`         |     7 |  −81% | Shell + file reads + edits + `finish` — the minimum     |
+| `min`          |     9 |  −77% | Small/local/free models; `base` + search + `clear_context` |
+| `kit`          |    18 |  −51% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    27 |  −27% | **Default.** Full single-agent coding surface (no orchestration/fleet tools) |
+| `standard`     |    28 |  −26% | `coding` + `task_delete` (full task management)        |
+| `orchestrator` |    34 |  −21% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
+| `meta`         |    29 |  −24% | `standard` + `update_metadata` (full project metadata) |
+| `complete`     |    41 |   −1% | Everything except `get_user_input` — curated, unlike `max` |
+| `readonly`     |    14 |  −72% | Inspection only; derived from permission capabilities   |
+| `max`          |    42 |     — | The raw registry, including plugins                    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
 
 Two boundaries are load-bearing:
 
-- **`upgrade` and `finish` appear only from `meta` up.** Their own descriptions
-  read *"after making changes to ryu itself"* — they reinstall the package. On
-  any project that is not Ryu they are inert at best and destructive to invoke
-  by accident, so they are not in the general coding surface.
+- **Orchestration tools (subagents, drives, fleet, workflows) live in `orchestrator`, `complete`, and `max` only.** Single-agent sessions default to `coding`, keeping schema overhead lean and avoiding accidental agent/fleet spawning.
 - **`complete` is not `max`.** `max` is the raw registry; `complete` is the
-  largest set you would choose on purpose, dropping `set_system` (rewrites the
-  system prompt), `get_user_input` (absent non-interactively; never called by
-  the model). `update_metadata` was DELETED outright at v302 on the same
-  evidence: 0 calls in 5,412 audited records, an empty store, and a sibling
-  (`memory`) that had absorbed the job with 142 calls.
+  largest set you would choose on purpose, dropping `get_user_input` (absent non-interactively).
 
 Sizes and savings are **measured at display time** (`/toolset list`), not
-hardcoded — an earlier revision documented `readonly` as 16 tools while the code
-said 15, so the numbers now come from the live registry. Counts above are
-against the full 57-tool registry; a running session may show one fewer, since
+hardcoded — the numbers come from the live registry. Counts above are
+against the full 42-tool registry; a running session may show one fewer, since
 non-interactive runs strip `get_user_input`.
 
 Membership in `min` is selected by **session breadth** — the share of sessions
-that touch a tool at least once — not call volume. Measured over 4,335 real
-calls the two rankings disagree sharply: `save` is 15th by calls but 7th by
-breadth, `search_files` 5th by calls but 13th by breadth. A core set picked by
-call count would include `search_files` and omit `save`, i.e. it could not
-commit its own work. (`build`/`run`/`test` have zero recorded calls here only
-because this repo is pure Python; they stay in `coding` because on a Rust or
-npm project they are top-10.)
+that touch a tool at least once — not call volume. Every actionable set keeps
+`finish` so work can be verified and committed cleanly. (`build`/`run`/`test`/`lint`
+stay in `coding` because on compiled or linted projects they are core.)
 
 #### Packages select a tool set
 
@@ -504,19 +492,13 @@ A package already encodes *which model you are talking to*, and the right tool
 surface is a function of exactly that — so packages carry a `tool_set`:
 
 ```
-/package sonnet   →  model + backend + tool_set: base      (8 tools, −86%)
-/package free     →  model + backend + tool_set: min       (10 tools, −82%)
-/package venice   →  ...                       coding      (32 tools, −44%)
-/package deepseek-flash → ...                  kit         (19 tools, −67%)
+/package sonnet   →  model + backend + tool_set: base      (7 tools, −81%)
+/package free     →  model + backend + tool_set: min       (9 tools, −77%)
+/package venice   →  ...                       coding      (27 tools, −27%)
+/package deepseek-flash → ...                  kit         (18 tools, −51%)
 ```
 
-The frontier packages (`fable`, `opus`, `claude-code`) pin nothing and keep the
-full surface. The reasoning is cost asymmetry: on a cached backend the 57-tool
-block sits in the cached prefix and is nearly free, so breadth is worth it. The
-free/local/cheap providers mostly ignore `cache_control`, so the same block is
-billed *every turn* — and a 57-way choice measurably degrades a smaller model's
-tool selection. Pairing the two makes that automatic instead of expert
-knowledge. Override any time with `/toolset <name>`.
+Override any time with `/toolset <name>`.
 
 #### Tool groups
 
@@ -526,19 +508,19 @@ bundle of related tool functions, referenced as `+name`:
 | Group | Tools | Contents |
 |-------|------:|----------|
 | `+shell`     |  2 | `bash`, `job` |
-| `+edit`      |  3 | `multi_file_edit`, `str_replace_based_edit_tool`, `apply_patch` |
+| `+edit`      |  1 | `multi_file_edit` (replace, create, insert, undo) |
 | `+inspect`   |  5 | `multi_file_read`, `file_overview`, `search_files`, `git`, `fetch_result` |
 | `+project`   |  4 | `build`, `run`, `test`, `lint` |
-| `+vcs`       |  3 | `save`, `upgrade`, `finish` |
-| `+tasks`     | 10 | Task tracking and planning |
-| `+context`   |  6 | `clear_context`, `compact`, `context_evict`, … |
-| `+knowledge` |  5 | `memory`, `memory_list`, `memory_get`, `update_metadata`, `checkpoint` |
+| `+vcs`       |  1 | `finish` (verify + commit; bumps VERSION/CHANGELOG if VERSION exists) |
+| `+tasks`     |  6 | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete` |
+| `+context`   |  3 | `clear_context`, `compact`, `context_evict` |
+| `+knowledge` |  4 | `memory`, `memory_list`, `memory_get`, `update_metadata` |
 | `+media`     |  1 | `image_generate` — paid outbound requests, saved to disk |
-| `+agents`    |  9 | Subagent creation, dispatch, collection, messaging, advisories |
+| `+agents`    |  7 | Subagent creation, dispatch, collection, messaging, advisories |
 | `+drives`    |  3 | Supervised background auto-drive units |
 | `+projects`  |  1 | Projects reachable from here: open, switch, read, dispatch, hand out tasks |
 | `+workflows` |  1 | `orchestrate` — dependency-ordered workflows across commands and peers |
-| `+meta`      |  4 | `sequence`, `tool_help`, `set_system`, `get_user_input` |
+| `+meta`      |  3 | `sequence`, `set_system`, `get_user_input` |
 
 The groups form a **complete, disjoint cover** of the tool space (enforced by
 test), so every tool has exactly one home and a newly added tool cannot be

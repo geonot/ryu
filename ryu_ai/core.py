@@ -3970,7 +3970,7 @@ class Ryu:
             return "Agent orchestrator unavailable."
         if progress_callback:
             progress_callback(f"dispatching templated agent '{template}'…")
-        return orch.handle_tool("agent_run_template", {"template": template, "task": task}, caller_id=None)
+        return orch.handle_tool("agent_create", {"template": template, "task": task}, caller_id=None)
 
     def _cmd_ensemble(self, arg: str, progress_callback=None) -> str:
         """``/ensemble`` — fan one prompt across N models, compare answers.

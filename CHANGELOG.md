@@ -1,4 +1,5 @@
 # Changelog
+- **[477]** (2026-11-26 11:54) Prune toolsets, permissions, sandbox, agents, prompts, and README for consolidated 42-tool surface
 - **[472]** (2026-11-26 09:50) Speed up search_files with pruned os.scandir traversal and byte prefiltering
 - **[471]** (2026-11-26 09:04) Add /build /test /run /lint slash commands, project auto-detection, and multi-facet subprojects
 - **[465]** (2026-11-26 00:11) Background jobs push their result as a turn (no polling; job blocks labelled); /orchestrate is one verb: switch to the orchestrator and send it the rest

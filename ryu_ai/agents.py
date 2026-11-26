@@ -70,7 +70,6 @@ log = logging.getLogger("ryu")
 
 SUBAGENT_BASE_TOOLS = {
     "bash",
-    "str_replace_based_edit_tool",
     "multi_file_read",
     "multi_file_edit",
     "file_overview",
@@ -78,13 +77,12 @@ SUBAGENT_BASE_TOOLS = {
     "build",
     "run",
     "test",
+    "lint",
     "fetch_result",
 }
 
 AGENT_TOOL_NAMES = {
     "agent_create",
-    "agent_templates",
-    "agent_run_template",
     "agent_dispatch",
     "agent_collect",
     "agent_send",
@@ -108,13 +106,9 @@ LEADER_EXTRA_TOOLS = {
     "task_get",
     "task_update",
     "task_complete",
-    "task_next",
     "memory",
     "memory_list",
     "memory_get",
-    "tool_help",
-    "apply_patch",
-    "checkpoint",
 }
 
 
@@ -261,24 +255,8 @@ class AdvisoryBoard:
 def _write_paths_of(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
     """Paths a tool call will WRITE, for the file-claim registry."""
     try:
-        if tool_name == "str_replace_based_edit_tool":
-            if (tool_input.get("command") or "") != "view":
-                p = tool_input.get("path")
-                return [p] if p else []
-        elif tool_name == "multi_file_edit":
+        if tool_name == "multi_file_edit":
             return sorted({e.get("path") for e in tool_input.get("edits", []) if e.get("path")})
-        elif tool_name == "apply_patch":
-            import re as _re
-
-            patch = tool_input.get("patch") or ""
-            raw = _re.findall(r"^\+\+\+ (\S+)", patch, _re.MULTILINE)
-            out = set()
-            for f in raw:
-                f = f.split("\t")[0]
-                if f == "/dev/null":
-                    continue
-                out.add(_re.sub(r"^[ab]/", "", f))
-            return sorted(out)
     except Exception:
         pass
     return []
@@ -437,10 +415,6 @@ class AgentOrchestrator:
         try:
             if name == "agent_create":
                 return self._t_create(inp, caller_id)
-            if name == "agent_templates":
-                return format_template_table()
-            if name == "agent_run_template":
-                return self._t_run_template(inp, caller_id)
             if name == "agent_dispatch":
                 return self._t_dispatch(inp, caller_id)
             if name == "agent_collect":
@@ -466,12 +440,7 @@ class AgentOrchestrator:
 
     def _create_agent(self, inp: dict, caller_id: str | None) -> tuple[str | None, str]:
         """Register one agent. Returns ``(agent_id, message)``; on failure the
-        id is None and the message is the error to show the caller.
-
-        Shared by ``agent_create`` and ``agent_run_template`` so neither has to
-        recover the new id by parsing the human-readable message (or by diffing
-        the registry, which was the old race-prone approach).
-        """
+        id is None and the message is the error to show the caller."""
         name = (inp.get("name") or "").strip()
         system_prompt = (inp.get("system_prompt") or "").strip()
         leader = bool(inp.get("leader", False))
@@ -764,17 +733,6 @@ class AgentOrchestrator:
                 f"[Message from your leader]\n{message}\n\nReply with your response; it will be returned to the leader."
             )
         return self._run(sub, framed)
-
-    def _t_run_template(self, inp: dict, caller_id: str | None) -> str:
-        """One-shot: instantiate a template and immediately dispatch a task."""
-        template_name = (inp.get("template") or "").strip()
-        task = (inp.get("task") or "").strip()
-        if not template_name or not task:
-            return "Error: template and task are required"
-        agent_id, message = self._create_agent({"template": template_name}, caller_id)
-        if agent_id is None:
-            return message
-        return self._t_dispatch({"dispatches": [{"agent_id": agent_id, "task": task}]}, caller_id)
 
     def _t_list(self) -> str:
         snap = self.snapshot()

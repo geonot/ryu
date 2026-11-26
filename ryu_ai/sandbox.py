@@ -58,32 +58,11 @@ SECRET_READ_DENY_FILES = (
 )
 
 
-def _patch_target_paths(patch: str) -> list[str]:
-    """Target file paths from unified-diff ``+++`` headers (b/ stripped)."""
-    out: list[str] = []
-    for line in patch.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:].split("\t")[0].strip()
-            if target in ("/dev/null", ""):
-                continue
-            if target.startswith(("b/", "a/")):
-                target = target[2:]
-            out.append(target)
-    return out
-
-
 def write_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call intends to mutate. Empty for non-write tools."""
-    if name == "str_replace_based_edit_tool":
-        if inp.get("command") in ("create", "str_replace", "insert", "undo_edit"):
-            p = inp.get("path")
-            return [p] if p else []
-        return []
     if name == "multi_file_edit":
         edits = inp.get("edits") or []
         return [e.get("path") for e in edits if isinstance(e, dict) and e.get("path")]
-    if name == "apply_patch":
-        return _patch_target_paths(inp.get("patch") or "")
     if name == "image_generate":
         # Omitted path means <data_root>/images, which is inside a write root.
         p = inp.get("path")
@@ -95,9 +74,6 @@ def read_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call reads. Empty for non-file tools."""
     if name == "multi_file_read":
         return [f.get("path") for f in (inp.get("files") or []) if isinstance(f, dict) and f.get("path")]
-    if name == "str_replace_based_edit_tool" and inp.get("command") == "view":
-        p = inp.get("path")
-        return [p] if p else []
     if name in ("file_overview", "search_files"):
         # search_files accepts several roots; a deny rule that only inspects
         # "path" would be sidestepped by passing a secret file via "paths".

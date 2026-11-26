@@ -1,11 +1,8 @@
 """Named tool sets — which slice of the tool space a model actually sees.
 
-Ryu ships 48 tools.  Every one of them rides in the system prompt on every
-turn (7,570 tiktoken tokens of JSON schema, measured — see ``tool-audit.md``),
-and every one of them is a branch the model can take.  That is the right
-default for a frontier model driving a self-modifying harness, and the wrong
-default for a cheap 8B local model that starts hallucinating tool names once
-the menu passes ~20 entries.
+Ryu ships 42 tools.  Every one of them rides in the system prompt on every
+turn, and every one of them is a branch the model can take.  Matching the
+toolset to the role and model keeps schema cost low and tool selection sharp.
 
 A **tool set** is a named subset of ``tools.json``, selected by config or by
 the TUI settings pane, so the toolspace can be matched to the model.
@@ -13,34 +10,12 @@ the TUI settings pane, so the toolspace can be matched to the model.
 Selection principle (this is the load-bearing design decision)
 -------------------------------------------------------------
 Membership in :data:`MINIMAL` is chosen by **session breadth** — the fraction
-of sessions that touch a tool at least once — *not* by call volume.  The
-distinction is not academic; the audit of 4,335 real calls shows the two
-rankings disagree sharply:
-
-===========================  =============  ==============
-tool                         call-share     session-breadth
-===========================  =============  ==============
-``search_files``             5th (3.6%)     13th (29%)
-``save``                     15th (0.7%)    7th  (49%)
-``file_overview``            10th (1.4%)    4th  (66%)
-===========================  =============  ==============
-
-A tool used twice in every session is load-bearing; a tool used 200 times in
-one atypical session is not.  Ranking by call-count would put ``search_files``
-in the core and drop ``save`` — exactly backwards, since a core set without
-``save`` cannot commit its own work.
-
-Two deliberate departures from the measured data:
-
-1. ``build``/``run``/``test`` have **zero** recorded calls, because this repo
-   is pure Python with no build step.  They are kept in :data:`CODING` anyway:
-   their absence is a property of *one* environment, and on a Rust or npm
-   project they would be top-10.  Pruning them would be overfitting the tool
-   space to the machine that happened to produce the log.
-2. ``search_files`` is kept in :data:`MINIMAL` despite ranking 13th by
-   breadth, because 24.9% of all ``bash`` calls are ``grep``/``rg`` — the
-   model is *re-implementing a tool it already has*.  Dropping the real tool
-   would ratify the bypass rather than fix it.
+of sessions that touch a tool at least once — *not* by call volume.  A tool
+used twice in every session is load-bearing; a tool used 200 times in one
+atypical session is not.  Every actionable set keeps ``finish`` so work can
+be verified and committed cleanly, and ``CODING`` is the default surface for
+standard single-agent sessions; orchestration tools (subagents, drives,
+fleet, workflows) are scoped to ``orchestrator`` / ``complete`` / ``max``.
 
 A tool set is NOT a security boundary
 -------------------------------------
@@ -70,13 +45,7 @@ log = logging.getLogger("ryu")
 
 GROUPS: dict[str, frozenset[str]] = {
     "shell": frozenset({"bash", "job"}),
-    "edit": frozenset(
-        {
-            "multi_file_edit",
-            "str_replace_based_edit_tool",
-            "apply_patch",
-        }
-    ),
+    "edit": frozenset({"multi_file_edit"}),
     "inspect": frozenset(
         {
             "multi_file_read",
@@ -87,7 +56,7 @@ GROUPS: dict[str, frozenset[str]] = {
         }
     ),
     "project": frozenset({"build", "run", "test", "lint"}),
-    "vcs": frozenset({"save", "upgrade", "finish"}),
+    "vcs": frozenset({"finish"}),
     "tasks": frozenset(
         {
             "task_create",
@@ -96,29 +65,20 @@ GROUPS: dict[str, frozenset[str]] = {
             "task_update",
             "task_delete",
             "task_complete",
-            "task_next",
-            "task_expand",
-            "task_notes",
-            "focus_task",
         }
     ),
     "context": frozenset(
         {
             "clear_context",
             "compact",
-            "context_status",
             "context_evict",
-            "evict_file",
-            "effort",
         }
     ),
-    "knowledge": frozenset({"memory", "memory_list", "memory_get", "update_metadata", "checkpoint"}),
+    "knowledge": frozenset({"memory", "memory_list", "memory_get", "update_metadata"}),
     "media": frozenset({"image_generate"}),
     "agents": frozenset(
         {
             "agent_create",
-            "agent_templates",
-            "agent_run_template",
             "agent_dispatch",
             "agent_collect",
             "agent_send",
@@ -130,24 +90,24 @@ GROUPS: dict[str, frozenset[str]] = {
     "drives": frozenset({"drive_start", "drive_status", "drive_close"}),
     "projects": frozenset({"projects"}),
     "workflows": frozenset({"orchestrate"}),
-    "meta": frozenset({"sequence", "tool_help", "set_system", "get_user_input"}),
+    "meta": frozenset({"sequence", "set_system", "get_user_input"}),
 }
 
 GROUP_DESCRIPTIONS: dict[str, str] = {
     "shell": "Arbitrary command execution — the universal escape hatch.",
-    "edit": "Mutate files: batch edits, single-file edits, unified diffs.",
-    "inspect": "Read without mutating: batch read, structure, search, diff.",
+    "edit": "Mutate files: replace, create, insert, and undo edits.",
+    "inspect": "Read without mutating: batch read, structure, search, git, results.",
     "project": "Configured build / run / test / lint commands.",
-    "vcs": "Durability: commit, reinstall, finish-and-verify.",
-    "tasks": "Hierarchical task tracking and planning.",
-    "context": "Shape the context window: clear, compact, evict, scope.",
-    "knowledge": "Persistent recall: memory store, checkpoints, metadata.",
+    "vcs": "Durability: verify, commit, and finish work.",
+    "tasks": "Hierarchical task tracking, notes, and automatic context scoping.",
+    "context": "Shape the context window: clear, compact, evict turns or files.",
+    "knowledge": "Persistent recall: memory store and project metadata.",
     "media": "Image generation — paid outbound requests, saved to disk.",
     "agents": "Subagent creation, dispatch, messaging, shared advisories.",
     "drives": "Supervised background auto-drive units.",
     "projects": "The fleet of sibling ryu terminals: observe, dispatch, steer.",
     "workflows": "Dependency-ordered workflows spanning local commands and peer dispatches.",
-    "meta": "Harness self-reference: composition, tool docs, prompts, asking.",
+    "meta": "Harness self-reference: composition, system prompt, asking the user.",
 }
 
 GROUP_PREFIX = "+"
@@ -159,34 +119,31 @@ BASE: tuple[str, ...] = (
     "+shell",
     "multi_file_read",
     "file_overview",
-    "multi_file_edit",
-    "str_replace_based_edit_tool",
-    "save",
+    "+edit",
+    "+vcs",
     "fetch_result",
 )
 
 MINIMAL: tuple[str, ...] = (
     "+shell",
-    "str_replace_based_edit_tool",
-    "multi_file_edit",
-    "file_overview",
     "multi_file_read",
-    "clear_context",
-    "save",
+    "file_overview",
+    "+edit",
+    "+vcs",
     "search_files",
+    "clear_context",
     "fetch_result",
 )
 
 KIT: tuple[str, ...] = (
-    "bash",
-    "job",
+    "+shell",
     "multi_file_read",
     "file_overview",
-    "multi_file_edit",
-    "str_replace_based_edit_tool",
-    "save",
+    "+edit",
+    "+vcs",
     "search_files",
     "clear_context",
+    "fetch_result",
     "memory",
     "memory_list",
     "memory_get",
@@ -196,7 +153,6 @@ KIT: tuple[str, ...] = (
     "task_update",
     "task_complete",
     "sequence",
-    "fetch_result",
 )
 
 CODING: tuple[str, ...] = (
@@ -204,9 +160,9 @@ CODING: tuple[str, ...] = (
     "+edit",
     "+inspect",
     "+project",
+    "+vcs",
     "+context",
     "+media",
-    "save",
     "memory",
     "memory_list",
     "memory_get",
@@ -216,7 +172,7 @@ CODING: tuple[str, ...] = (
     "task_update",
     "task_complete",
     "sequence",
-    "tool_help",
+    "set_system",
 )
 
 ORCHESTRATOR: tuple[str, ...] = (
@@ -227,38 +183,13 @@ ORCHESTRATOR: tuple[str, ...] = (
     "+drives",
     "+projects",
     "+workflows",
-    "memory",
-    "memory_list",
-    "memory_get",
-    "update_metadata",
-    "checkpoint",
-    "clear_context",
-    "compact",
-    "context_status",
-    "context_evict",
-    "effort",
+    "+knowledge",
+    "+context",
     "sequence",
-    "tool_help",
+    "set_system",
 )
 
 STANDARD: tuple[str, ...] = (
-    "+shell",
-    "+edit",
-    "+inspect",
-    "+project",
-    "+context",
-    "+tasks",
-    "+media",
-    "save",
-    "memory",
-    "memory_list",
-    "memory_get",
-    "checkpoint",
-    "sequence",
-    "tool_help",
-)
-
-META: tuple[str, ...] = (
     "+shell",
     "+edit",
     "+inspect",
@@ -270,13 +201,22 @@ META: tuple[str, ...] = (
     "memory",
     "memory_list",
     "memory_get",
-    "checkpoint",
-    "agent_create",
-    "agent_dispatch",
-    "agent_collect",
-    "advisory",
     "sequence",
-    "tool_help",
+    "set_system",
+)
+
+META: tuple[str, ...] = (
+    "+shell",
+    "+edit",
+    "+inspect",
+    "+project",
+    "+vcs",
+    "+context",
+    "+tasks",
+    "+media",
+    "+knowledge",
+    "sequence",
+    "set_system",
 )
 
 COMPLETE: tuple[str, ...] = (
@@ -292,12 +232,9 @@ COMPLETE: tuple[str, ...] = (
     "+projects",
     "+workflows",
     "+media",
-    "memory",
-    "memory_list",
-    "memory_get",
-    "checkpoint",
+    "+knowledge",
     "sequence",
-    "tool_help",
+    "set_system",
 )
 
 DERIVED = ("readonly", "max")
@@ -325,7 +262,7 @@ ALIASES: dict[str, str] = {
     "starter": "kit",
     "code": "coding",
     "dev": "coding",
-    "default": "standard",
+    "default": "coding",
     "std": "standard",
     "normal": "standard",
     "self": "meta",
@@ -346,23 +283,23 @@ ALIASES: dict[str, str] = {
 }
 
 DESCRIPTIONS: dict[str, str] = {
-    "base": "Shell + file/multifile reads + writes. The minimum working surface.",
-    "min": "Edit, read, search, shell, save. For small/local models.",
-    "kit": "base + search, memory, tasks, sequence — finish real work, stay lean.",
-    "coding": "min + build/run/test, tasks, memory, context control, images.",
-    "standard": "Recommended. Full coding surface, no harness self-modification.",
+    "base": "Shell + file reads + edits + finish. The minimum working surface.",
+    "min": "base + search + clear_context. For small/local models.",
+    "kit": "min + memory, tasks, sequence — finish real work, stay lean.",
+    "coding": "Default. Full single-agent coding surface (no orchestration/fleet tools).",
+    "standard": "coding + task_delete (full task management).",
     "orchestrator": "Coordinate fleet, subagents, tasks, workflows, and context. No direct editing.",
-    "meta": "Ryu working on Ryu: adds upgrade/finish and subagents.",
-    "complete": "Everything genuinely usable — curated, unlike max.",
+    "meta": "standard + update_metadata (full project metadata).",
+    "complete": "Everything except get_user_input — curated, unlike max.",
     "readonly": "Inspection only. Derived from permission capabilities.",
-    "max": "The raw registry, including plugin tools. The default.",
+    "max": "The raw registry, including plugin tools.",
 }
 
 FLOOR: frozenset[str] = frozenset({"bash"})
 
 NO_FLOOR: frozenset[str] = frozenset({"readonly"})
 
-DEFAULT_SET = "max"
+DEFAULT_SET = "coding"
 
 
 def canonical(name: str) -> str:
@@ -471,16 +408,11 @@ def _readonly_members(all_names: set[str]) -> set[str]:
     Derived, not duplicated: ``permissions.TOOL_CAPABILITIES`` is already the
     single source of truth for what a tool *does*, so a read-only tool set
     that hardcoded its own list would silently drift the first time a tool
-    changed capability.  ``str_replace_based_edit_tool`` is admitted because
-    its ``view`` command is a pure read (the permission gate rejects its
-    mutating commands in plan mode).
+    changed capability.
     """
     from .permissions import TOOL_CAPABILITIES
 
-    members = {n for n in all_names if TOOL_CAPABILITIES.get(n) == "read"}
-    if "str_replace_based_edit_tool" in all_names:
-        members.add("str_replace_based_edit_tool")
-    return members
+    return {n for n in all_names if TOOL_CAPABILITIES.get(n) == "read"}
 
 
 def _expand_custom(
@@ -584,7 +516,7 @@ def resolve(
 
     members = _resolve_named(key, all_names, custom, warnings=warnings)
     if members is None:
-        warnings.append(f"unknown tool_set '{name}' — using '{DEFAULT_SET}'. Known: {', '.join(known_sets(custom))}")
+        warnings.append(f"unknown tool_set '{name}' — falling back to 'max'. Known: {', '.join(known_sets(custom))}")
         return list(tools), warnings
 
     missing = sorted(n for n in members if n not in all_names)
@@ -593,7 +525,7 @@ def resolve(
 
     members = {n for n in members if n in all_names}
     if not members:
-        warnings.append(f"tool_set '{key}' resolved to zero tools — falling back to '{DEFAULT_SET}'")
+        warnings.append(f"tool_set '{key}' resolved to zero tools — falling back to 'max'")
         return list(tools), warnings
 
     if key not in NO_FLOOR:

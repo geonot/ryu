@@ -4,9 +4,9 @@ A template bundles a role name, a tier (worker/leader), and a battle-tested
 system prompt so both the model and the human can spin up a specialist without
 authoring instructions from scratch:
 
-  * model-side — ``agent_create {template: "code-reviewer"}`` instantiates the
-    template (optionally overriding name/system_prompt), then dispatch as
-    usual; or one-shot via ``agent_run_template``.
+  * model-side — ``agent_create {template: "code-reviewer", task: "..."}``
+    instantiates the template (optionally overriding name/system_prompt) and
+    dispatches immediately when ``task`` is given.
   * human-side — ``/dispatch <template> <task>`` runs a single templated agent
     and prints its report.
 
