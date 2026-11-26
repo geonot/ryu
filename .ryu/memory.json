@@ -82,8 +82,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T05:39:49+00:00",
-      "ts_accessed": "2026-11-20T20:16:10+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 4
     },
     "ryu-toolstats-instrument-v362-365": {
       "key": "ryu-toolstats-instrument-v362-365",
@@ -615,8 +615,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T02:23:47+00:00",
-      "ts_accessed": "2026-11-23T02:42:01+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 2
     },
     "ryu-cross-process-locking-v405": {
       "key": "ryu-cross-process-locking-v405",
@@ -722,8 +722,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T10:58:31+00:00",
-      "ts_accessed": "2026-11-25T23:32:56+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 4
     },
     "ryu-many-projects-one-terminal-v416": {
       "key": "ryu-many-projects-one-terminal-v416",
@@ -860,8 +860,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:20:21+00:00",
-      "ts_accessed": "2026-11-25T22:13:52+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 3
     },
     "prompt-concision-contract": {
       "key": "prompt-concision-contract",
@@ -1081,8 +1081,27 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T23:39:48+00:00",
-      "ts_accessed": "2026-11-25T23:39:48+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 1
+    },
+    "ryu-v465-job-push-and-orchestrate-verb": {
+      "key": "ryu-v465-job-push-and-orchestrate-verb",
+      "summary": "v465: finished background job STARTS a turn in its spawning session (TUI _check_jobs); /orchestrate has no subs \u2014 switches to ~/.ryu/orchestration + sends trai\u2026",
+      "data": "User complaint: bare \"job\" tool blocks showing \"running...\" \u2014 they were the model POLLING job(action=status) (58 such calls in one conversation), because the spawn/status text invited \"check back\" and an idle session never got the result until the next user message.\nFix: ToolExecutor.job_wakeup (set True by the TUI) + _job_push_hint(); spawn/status/digest text never invites polling. TUI _check_jobs (1s tick) drains leader-owned notices per session: session with a turn in flight -> left for that turn's tool-round drain; idle -> filed in its scrollback AND _process_message(text, session=owner); closed session -> drained + toast. _shown_job_notices removed. format_tool_call has a \"job\" formatter (job: status job-1).\n/orchestrate: user wants NO suffix. Command has subs=(), alias orch only. TUI _handle_orchestrate_command: enter_orchestration_space -> _after_session_swap -> trailing text steers if orchestrator turn in flight else _process_message(session=orch). Core _cmd_orchestrate just switches. Removed: OrchestrationView, _show_orchestration, _submit_to_orchestrator, _viewing_orchestration, workflow run worker, workflow.render_overview. Workflows remain via the model's `orchestrate` tool.",
+      "kind": "decision",
+      "tags": [
+        "ryu",
+        "jobs",
+        "orchestrate",
+        "tui",
+        "v465"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-26T00:11:45+00:00",
+      "ts_accessed": "2026-11-26T07:42:50+00:00",
+      "access_count": 1
     }
   }
 }

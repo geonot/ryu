@@ -437,7 +437,8 @@ def scaffold(root: str | Path, *, force: bool = False) -> tuple[bool, str]:
             "# Backend and model are intentionally absent — they inherit from\n"
             "# ~/.ryu/config.yml so the orchestrator follows your model choice.\n"
             f"project_name: {base.name}\n"
-            "project_type: orchestrator\n",
+            "project_type: orchestrator\n"
+            "tool_set: orchestrator\n",
         )
 
     marker = {

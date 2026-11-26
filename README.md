@@ -461,7 +461,7 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `kit`          |    19 |  −65% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
 | `coding`       |    32 |  −38% | `min` + build/run/test/lint, tasks, memory, context ctl, images |
 | `standard`     |    38 |  −31% | **Recommended.** `coding` + full tasks, checkpoints      |
-| `orchestrator` |    42 |  −31% | Read, plan, delegate, verify — no direct editing        |
+| `orchestrator` |    43 |  −28% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
 | `meta`         |    44 |  −17% | Ryu working on Ryu: adds `upgrade`/`finish`, subagents   |
 | `complete`     |    54 |   −5% | Everything genuinely usable — curated, unlike `max`     |
 | `readonly`     |    19 |  −74% | Inspection only; derived from permission capabilities   |

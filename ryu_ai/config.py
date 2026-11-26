@@ -483,7 +483,7 @@ class Config:
             self.backend = pkg.backend
         if pkg.model:
             self.model = pkg.model
-        if pkg.tool_set:
+        if pkg.tool_set and "tool_set" not in self.explicit:
             self.apply_tool_set(pkg.tool_set)
         self.default_package_applied = pkg.name
         return pkg
@@ -547,6 +547,7 @@ class Config:
                 cfg.explicit.add(k)
 
         project_config = project_config_path or (Path.cwd() / ".ryu" / "config.yml")
+        project_explicit: set[str] = set()
         if project_config.exists():
             project_data = yaml.safe_load(project_config.read_text()) or {}
             for k, v in project_data.items():
@@ -555,6 +556,18 @@ class Config:
                 elif hasattr(cfg, k):
                     setattr(cfg, k, v)
                     cfg.explicit.add(k)
+                    project_explicit.add(k)
+
+        # Orchestrator projects default to the curated `orchestrator` toolset
+        # unless the project config itself explicitly chose another tool_set.
+        project_root = project_config.parent.parent if project_config.parent.name == ".ryu" else Path.cwd()
+        is_orchestrator_project = (
+            (cfg.project_type or "").strip().lower() == "orchestrator"
+            or (project_root / ".ryu" / "orchestrator.json").is_file()
+        )
+        if is_orchestrator_project and "tool_set" not in project_explicit:
+            cfg.tool_set = "orchestrator"
+            cfg.explicit.add("tool_set")
 
         package_templates = Path(__file__).parent / "templates"
         system_template = package_templates / "system_prompt.txt"

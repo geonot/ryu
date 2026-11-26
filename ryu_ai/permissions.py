@@ -140,9 +140,14 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
     unknown tools default to ``exec`` (fail conservative).
     """
     if name == "projects" and inp is not None:
-        # Reading the fleet is inspection. Handing another terminal an
-        # instruction is spawning work it will run under its own gate.
-        return "spawn" if str(inp.get("action") or "").lower() == "dispatch" else "read"
+        # Reading the fleet is inspection. Dispatch/deliver start turns in peer
+        # processes (spawn); queue/drop/mark/task/open mutate fleet/task state.
+        action = str(inp.get("action") or "list").lower()
+        if action in ("dispatch", "deliver"):
+            return "spawn"
+        if action in ("queue", "drop", "mark", "task", "open"):
+            return "state"
+        return "read"
     if name == "orchestrate" and inp is not None:
         # Only an *explicit* inspection action is a read. An absent action is
         # left to the static table ("spawn"), not relaxed to the handler's

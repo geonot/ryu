@@ -4573,6 +4573,51 @@ print(json.dumps(info))
             marked = ledger.mark_done(index, target=mark_target)
             return f"Marked {marked} dispatch(es) done." if marked else "Nothing matched to mark."
 
+        if action == "local":
+            if not hasattr(self.agent, "local_projects"):
+                return "No local project registry available in this context."
+            entries = self.agent.local_projects()
+            if not entries:
+                return "No projects open in this process."
+            lines = [f"Projects open here ({len(entries)}):"]
+            for entry in entries:
+                mark = "▸" if entry.get("active") else " "
+                extra = f"  [{entry['sessions']} session(s)]" if entry.get("sessions", 0) > 1 else ""
+                lines.append(f" {mark} {entry['name']}{extra}  session {entry['session']}  {entry['path']}")
+            return "\n".join(lines)
+        if action == "open":
+            open_target = str(inp.get("project") or "").strip()
+            if not open_target:
+                return "Error: 'project' (path or name) is required for open"
+            if not hasattr(self.agent, "open_project"):
+                return "Error: opening local projects is unavailable in this context"
+            ok, detail = self.agent.open_project(open_target)
+            return detail if ok else f"Error: {detail}"
+        if action == "drop":
+            drop_target = str(inp.get("project") or "").strip()
+            if not drop_target:
+                return "Error: 'project' is required for drop"
+            dropped = ledger.drop(drop_target)
+            return f"Dropped {dropped} queued item(s) for {drop_target}." if dropped else f"Nothing queued for {drop_target}."
+        if action == "task":
+            task_target = str(inp.get("project") or "").strip()
+            title = str(inp.get("title") or inp.get("prompt") or "").strip()
+            description = str(inp.get("description") or "").strip()
+            if not task_target or not title:
+                return "Error: 'project' and 'title' (or 'prompt') are required for task"
+            if hasattr(self.agent, "give_task"):
+                ok, detail = self.agent.give_task(task_target, title, description)
+                return detail if ok else f"Error: {detail}"
+            target_path = Path(task_target).expanduser()
+            if not target_path.is_dir():
+                return f"Error: no project matching {task_target!r}"
+            from .tasks import TaskManager
+
+            tm = TaskManager(target_path.resolve())
+            tid = tm.get_next_task_id()
+            tm.write_task_file(tid, title, description)
+            return f"Task {tid} added to {target_path.resolve().name}: {title}"
+
         target = str(inp.get("project") or "").strip()
         if action == "dispatch":
             prompt = str(inp.get("prompt") or "").strip()
@@ -4626,7 +4671,10 @@ print(json.dumps(info))
             if not reply.get("ok"):
                 return f"Error: {reply.get('error', 'transcript unavailable')}"
             return str(reply.get("transcript") or "(empty)")
-        return f"Error: unknown action {action!r}. Use list, status, transcript, dispatch, queue, pending, deliver, history, or mark."
+        return (
+            f"Error: unknown action {action!r}. Use list, local, open, status, transcript, "
+            "dispatch, task, queue, pending, drop, deliver, history, or mark."
+        )
 
     @staticmethod
     def _render_dispatch(results: list[dict[str, Any]]) -> str:

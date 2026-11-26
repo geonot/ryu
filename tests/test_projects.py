@@ -665,8 +665,54 @@ def test_projects_capability_is_read_except_dispatch():
     from ryu_ai.permissions import capability_of
 
     assert capability_of("projects", {"action": "list"}) == "read"
+    assert capability_of("projects", {"action": "local"}) == "read"
     assert capability_of("projects", {}) == "read"
     assert capability_of("projects", {"action": "dispatch"}) == "spawn"
+    assert capability_of("projects", {"action": "deliver"}) == "spawn"
+    assert capability_of("projects", {"action": "task"}) == "state"
+    assert capability_of("projects", {"action": "drop"}) == "state"
+    assert capability_of("projects", {"action": "open"}) == "state"
+    assert capability_of("projects", {"action": "queue"}) == "state"
+    assert capability_of("projects", {"action": "mark"}) == "state"
+
+
+def test_projects_tool_task_drop_and_local_actions(tmp_path):
+    from types import SimpleNamespace
+
+    from ryu_ai.tasks import TaskManager
+    from ryu_ai.tools import ToolExecutor
+
+    peer = tmp_path / "peer_proj"
+    peer.mkdir()
+    opened = []
+    agent = SimpleNamespace(
+        config=SimpleNamespace(tools=[], data_root=tmp_path / ".ryu", plugin_handlers={}),
+        api=None,
+        messages=[],
+        context_mgr=None,
+        _undo_history={},
+        local_projects=lambda: [{"name": "peer_proj", "path": str(peer), "session": "s1", "sessions": 1, "active": True}],
+        open_project=lambda target: (opened.append(target) or True, f"Opened {target}"),
+    )
+    te = ToolExecutor(agent)
+    assert "peer_proj" in te._exec_projects({"action": "local"})
+    assert "Opened" in te._exec_projects({"action": "open", "project": str(peer)})
+    assert opened == [str(peer)]
+
+    # queue + drop
+    te._exec_projects({"action": "queue", "project": "peer_proj", "prompt": "do X"})
+    assert "do X" in te._exec_projects({"action": "pending"})
+    out_drop = te._exec_projects({"action": "drop", "project": "peer_proj"})
+    assert "Dropped 1" in out_drop
+    assert te._exec_projects({"action": "pending"}) == "Nothing queued."
+
+    # task writes directly into peer/.ryu/tasks
+    out_task = te._exec_projects(
+        {"action": "task", "project": str(peer), "title": "Fix bug", "description": "Details"}
+    )
+    assert "Task 1 added to peer_proj: Fix bug" in out_task
+    tasks = TaskManager(peer).get_all_tasks()
+    assert len(tasks) == 1 and tasks[0]["title"] == "Fix bug"
 
 
 def test_projects_slash_command_shapes(tui_project):

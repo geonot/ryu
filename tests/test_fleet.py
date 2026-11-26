@@ -196,6 +196,25 @@ def test_scaffold_config_inherits_the_model(tmp_path):
     assert "model:" not in text
     assert "backend:" not in text
     assert "project_type: orchestrator" in text
+    assert "tool_set: orchestrator" in text
+
+
+def test_orchestrator_project_auto_selects_orchestrator_toolset(tmp_path, home_for_ryu, monkeypatch):
+    """An orchestrator project auto-activates the orchestrator toolset and keeps it over default_package."""
+    from ryu_ai.config import Config
+    from ryu_ai import toolsets
+
+    fleet.scaffold(tmp_path)
+    # Also verify fallback when legacy config only has project_type: orchestrator (no tool_set line).
+    (tmp_path / ".ryu" / "config.yml").write_text("project_name: orch\nproject_type: orchestrator\n")
+    cfg = Config.load(project_config_path=tmp_path / ".ryu" / "config.yml")
+    assert cfg.tool_set == "orchestrator"
+    cfg.apply_default_package()
+    assert cfg.tool_set == "orchestrator"
+    names = {t["name"] for t in cfg.tools}
+    assert names == toolsets.expand(toolsets.ORCHESTRATOR)
+    assert {"sequence", "tool_help", "effort", "context_evict", "update_metadata", "projects", "orchestrate"} <= names
+    assert not ({"build", "run", "test", "lint", "multi_file_edit"} & names)
 
 
 def test_scaffold_persona_mentions_the_tools_it_should_use(tmp_path):

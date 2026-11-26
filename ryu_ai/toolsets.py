@@ -222,7 +222,6 @@ CODING: tuple[str, ...] = (
 ORCHESTRATOR: tuple[str, ...] = (
     "+shell",
     "+inspect",
-    "+project",
     "+tasks",
     "+agents",
     "+drives",
@@ -231,10 +230,15 @@ ORCHESTRATOR: tuple[str, ...] = (
     "memory",
     "memory_list",
     "memory_get",
+    "update_metadata",
     "checkpoint",
     "clear_context",
     "compact",
     "context_status",
+    "context_evict",
+    "effort",
+    "sequence",
+    "tool_help",
 )
 
 STANDARD: tuple[str, ...] = (
@@ -347,7 +351,7 @@ DESCRIPTIONS: dict[str, str] = {
     "kit": "base + search, memory, tasks, sequence — finish real work, stay lean.",
     "coding": "min + build/run/test, tasks, memory, context control, images.",
     "standard": "Recommended. Full coding surface, no harness self-modification.",
-    "orchestrator": "Read, plan, delegate, verify. No direct editing.",
+    "orchestrator": "Coordinate fleet, subagents, tasks, workflows, and context. No direct editing.",
     "meta": "Ryu working on Ryu: adds upgrade/finish and subagents.",
     "complete": "Everything genuinely usable — curated, unlike max.",
     "readonly": "Inspection only. Derived from permission capabilities.",

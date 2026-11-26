@@ -85,10 +85,11 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
     ),
     (
         ("projects",),
-        "Inspect other ryu terminals and hand them work with `projects` — one process per project. "
-        "`list` shows what each is doing; `status`/`transcript` read one; `dispatch` sends work "
-        "(with `projects=[...]` to fan out); `queue`/`pending`/`deliver` park work for a stopped "
-        "peer and send it when up; `history` is what landed; `mark` settles a dispatch as done. "
+        "Coordinate sibling ryu terminals with `projects` — one process per project. "
+        "`list`/`local`/`open` inspect or open projects; `status`/`transcript` read one; "
+        "`dispatch` sends work (`projects=[...]` to fan out); `task` writes a task directly "
+        "into a peer's `.ryu/tasks`; `queue`/`pending`/`drop`/`deliver` park, inspect, clear, "
+        "or flush work for offline peers; `history` tracks deliveries; `mark` closes a dispatch. "
         "Use it instead of starting a second agent for work that belongs in another project's tree.",
     ),
     (
