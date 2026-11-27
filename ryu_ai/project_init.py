@@ -50,7 +50,7 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         ("git",),
         "Use `git` for inspection (status, diff, log, show, blame) and standard mutations (add, commit, "
         "checkout, switch, branch, stash, pull, fetch, push, merge, rebase, restore, reset) — it bounds "
-        "output, summarises status, and enforces safety guardrails. Use `finish` to verify and commit finished work.",
+        "output, summarises status, and enforces safety guardrails.",
     ),
     (
         ("multi_file_edit",),
@@ -99,12 +99,30 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
         ("fetch_result",),
         "Re-read elided tool output with `fetch_result` (`id` from the `[ryu:result <id>]` stub) instead of re-running the command.",
     ),
+    (
+        ("orchestrate",),
+        "Run dependency-ordered multi-project DAG workflows with `orchestrate` (`list`/`check`/`show`/`run`/`history`).",
+    ),
+    (
+        ("update_metadata",),
+        "Store terse project-level facts that render every turn with `update_metadata` (`set`/`list`/`delete`).",
+    ),
+    (
+        ("set_system",),
+        "Switch to a custom domain prompt for non-coding work (writing, research, analysis) with `set_system`.",
+    ),
+    (
+        ("get_user_input",),
+        "Ask the user with `get_user_input` only for ambiguous intent — never for facts you can read from the repo or permission to do what was asked.",
+    ),
 ]
 
 _GROUP_LINES: list[tuple[str, tuple[str, ...]]] = [
     ("Tasks", ("task_create", "task_list", "task_get", "task_update", "task_delete", "task_complete")),
     ("Memory", ("memory", "memory_list", "memory_get")),
     ("Context", ("context_evict", "compact", "clear_context")),
+    ("Agents", ("agent_create", "agent_dispatch", "agent_collect", "agent_send", "agent_list", "agent_get", "advisory")),
+    ("Drives", ("drive_start", "drive_status", "drive_close")),
 ]
 
 
@@ -118,10 +136,11 @@ def tool_guidance(tool_names: set[str] | list[str]) -> str:
     if rules:
         lines.append("Dedicated tools are faster, cheaper in context, and audited. Use them:")
         lines += [f"- {r}" for r in rules]
-        lines.append(
-            "- Reserve `bash` for what no dedicated tool covers: package managers, running arbitrary programs, "
-            "pipelines, and one-off system commands. Do not prefix commands with `cd` — the working directory persists."
-        )
+        if "bash" in names:
+            lines.append(
+                "- Reserve `bash` for what no dedicated tool covers: package managers, running arbitrary programs, "
+                "pipelines, and one-off system commands. Do not prefix commands with `cd` — the working directory persists."
+            )
         lines.append("")
     for label, group in _GROUP_LINES:
         present = [g for g in group if g in names]
@@ -130,11 +149,12 @@ def tool_guidance(tool_names: set[str] | list[str]) -> str:
     return "\n".join(lines).rstrip()
 
 
-_TOOL_REF_RE = re.compile(r"`([a-z][a-z0-9_]*)`")
+_TOOL_REF_RE = re.compile(r"`([a-z][a-z0-9_]*)(?:\([^`]*\))?`")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:-\s+|\d+\.\s+)")
 
 
 def filter_prompt_for_tools(prompt: str, active: set[str] | list[str], known: set[str] | None = None) -> str:
-    """Drop instruction bullets that name only tools the model cannot see.
+    """Drop instruction list items that name only tools the model cannot see.
 
     The stock and planner templates are hand-written, so they drift from the
     registry: measured against the live sets, the stock prompt still told a
@@ -143,10 +163,12 @@ def filter_prompt_for_tools(prompt: str, active: set[str] | list[str], known: se
     have. An instruction naming an absent tool is worse than no instruction: it
     spends a turn discovering the tool is missing.
 
-    Only *bullets* are candidates, and a bullet survives when it references at
-    least one tool that IS active. Lines naming no known tool (principles,
-    prose) are always kept -- the filter must never delete guidance it does not
-    understand.
+    Only *list items* (``- ...`` bullets and ``1. ...`` numbered items) are
+    candidates, and an item survives when it references at least one tool that
+    IS active. Lines naming no known tool (principles, prose) are always kept
+    -- the filter must never delete guidance it does not understand. If
+    filtering drops every item under a ``## `` heading so nothing remains
+    before the next heading, that orphaned heading is dropped too.
 
     ``known`` is the full registry, used to tell a tool reference from a bare
     backticked word (e.g. ``\u0060job\u0060`` the tool vs a directory name). It defaults to
@@ -158,12 +180,37 @@ def filter_prompt_for_tools(prompt: str, active: set[str] | list[str], known: se
         return prompt
 
     kept: list[str] = []
+    dropped_in_section = False
+    section_heading_idx: int | None = None
+    section_has_body = False
+
+    def _prune_empty_section() -> None:
+        nonlocal section_heading_idx, dropped_in_section, section_has_body
+        if section_heading_idx is not None and dropped_in_section and not section_has_body:
+            del kept[section_heading_idx:]
+            while kept and kept[-1].strip() == "" and len(kept) >= 2 and kept[-2].strip() == "":
+                kept.pop()
+        section_heading_idx = None
+        dropped_in_section = False
+        section_has_body = False
+
     for line in prompt.splitlines(keepends=True):
-        if line.lstrip().startswith("- "):
+        stripped = line.lstrip()
+        if stripped.startswith("## "):
+            _prune_empty_section()
+            section_heading_idx = len(kept)
+            kept.append(line)
+            continue
+        if _LIST_ITEM_RE.match(line):
             refs = {t for t in _TOOL_REF_RE.findall(line) if t in known_names}
             if refs and not (refs & active_names):
+                dropped_in_section = True
                 continue
+        if stripped:
+            section_has_body = True
         kept.append(line)
+
+    _prune_empty_section()
     return "".join(kept)
 
 

@@ -23,6 +23,7 @@
         },
         "priority": {
           "type": "string",
+          "enum": ["high", "medium", "low"],
           "description": "'high', 'medium' (default), or 'low'."
         },
         "blocked_by": {
@@ -112,6 +113,7 @@
         },
         "priority": {
           "type": "string",
+          "enum": ["high", "medium", "low"],
           "description": "New priority: 'high', 'medium', or 'low' (optional)"
         },
         "blocked_by": {
@@ -160,7 +162,7 @@
   },
   {
     "name": "task_complete",
-    "description": "Mark a task as complete, release its task-scoped file context (evicting turns only this task needed), and commit changes. Fails if task has incomplete subtasks or is blocked. Parent tasks auto-complete when all children are done.",
+    "description": "Mark a task as complete, release its task-scoped file context (evicting turns only this task needed), and commit changes (on ryu itself also runs lint/smoke/eval guards and verified `pip install -e .`). Fails if task has incomplete subtasks or is blocked. Parent tasks auto-complete when all children are done.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -256,6 +258,7 @@
               },
               "command": {
                 "type": "string",
+                "enum": ["str_replace", "create", "insert", "undo"],
                 "description": "Optional operation: 'str_replace' (default), 'create', 'insert', or 'undo' (auto-inferred when file_text or insert_line is provided)"
               },
               "old_str": {
@@ -334,6 +337,7 @@
       "properties": {
         "action": {
           "type": "string",
+          "enum": ["list", "status", "logs", "kill"],
           "description": "'list' (default if no id) | 'status' (default with id) | 'logs' | 'kill'."
         },
         "id": {
@@ -563,6 +567,7 @@
         },
         "strategy": {
           "type": "string",
+          "enum": ["auto", "aggressive", "ultra", "manual"],
           "description": "'auto' (~55%, default) | 'aggressive' (~40%) | 'ultra' (~30%) | 'manual' (use turn_ids)."
         },
         "turn_ids": {
@@ -605,22 +610,39 @@
                 "description": "If true, inject the previous step's result as 'previous_result' into this step's input."
               },
               "when": {
+                "anyOf": [
+                  {"type": "boolean"},
+                  {"type": "string"},
+                  {"type": "object"}
+                ],
                 "description": "Optional guard: bool, string ('prev_ok', 'prev_failed', '{{id.field}} == val'), or object ({step, ok, exit_code, contains, not_contains, equals, not_equals, regex, value})."
               },
               "on_success": {
                 "type": "array",
+                "items": {
+                  "type": "object"
+                },
                 "description": "Sub-steps to run if this step succeeds"
               },
               "on_true": {
                 "type": "array",
+                "items": {
+                  "type": "object"
+                },
                 "description": "Alias for on_success"
               },
               "on_failure": {
                 "type": "array",
+                "items": {
+                  "type": "object"
+                },
                 "description": "Sub-steps to run if this step fails (handles the failure so execution can recover)"
               },
               "on_false": {
                 "type": "array",
+                "items": {
+                  "type": "object"
+                },
                 "description": "Alias for on_failure"
               },
               "switch": {
@@ -668,10 +690,12 @@
         },
         "mode": {
           "type": "string",
+          "enum": ["literal", "regex", "symbol"],
           "description": "'literal' (default) | 'regex' | 'symbol' (Python class/def)."
         },
         "output_mode": {
           "type": "string",
+          "enum": ["content", "files", "count"],
           "description": "'content' (default: lines + context) | 'files' (paths + match counts) | 'count' (totals)."
         },
         "path": {
@@ -730,6 +754,7 @@
       "properties": {
         "action": {
           "type": "string",
+          "enum": ["set", "delete", "pin", "unpin", "consolidate", "clear"],
           "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear' (backs up first)."
         },
         "key": {
@@ -746,6 +771,7 @@
         },
         "kind": {
           "type": "string",
+          "enum": ["decision", "pitfall", "convention", "glossary", "preference", "fact", "summary", "todo"],
           "description": "For 'set': decision | pitfall | convention | glossary | preference | fact | summary | todo."
         },
         "tags": {
@@ -753,7 +779,6 @@
           "items": {
             "type": "string"
           },
-          "coerce": "csv-array",
           "description": "For 'set': filter tags (comma-separated string also accepted)."
         },
         "confidence": {
@@ -783,6 +808,7 @@
         },
         "kind": {
           "type": "string",
+          "enum": ["decision", "pitfall", "convention", "glossary", "preference", "fact", "summary", "todo"],
           "description": "Filter by kind."
         },
         "tag": {
@@ -830,6 +856,7 @@
         },
         "provider": {
           "type": "string",
+          "enum": ["auto", "venice", "google", "openrouter"],
           "description": "auto (default) | venice | google | openrouter. `auto` infers from model id ('vendor/model' -> OpenRouter, 'gemini-*' -> Google) then config. Explicit provider without a key errors rather than falling back."
         },
         "model": {
@@ -868,7 +895,7 @@
   },
   {
     "name": "agent_create",
-    "description": "Create a subagent from custom instructions or a named template (built-ins: code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, fleet-orchestrator, coordinator; plus custom ~/.ryu and .ryu/agent_templates/*.yml). Workers get a restricted coding toolset; `leader:true` creates a coordinator with task/memory/delegation tools. Pass `task` to create and run immediately (blocking; returns ID + report).",
+    "description": "Create a subagent from custom instructions or a named template (built-in or custom ~/.ryu and .ryu/agent_templates/*.yml). Workers get a restricted coding toolset; `leader:true` creates a coordinator with task/memory/delegation tools. Pass `task` to create and run immediately (blocking; returns ID + report).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -882,7 +909,7 @@
         },
         "template": {
           "type": "string",
-          "description": "Template name (code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, fleet-orchestrator, coordinator, or custom YAML)."
+          "description": "Template name: code-reviewer, test-writer, bug-hunter, refactorer, doc-writer, security-auditor, perf-optimizer, researcher, migrator, fleet-orchestrator, coordinator, or custom YAML."
         },
         "task": {
           "type": "string",
@@ -1081,6 +1108,7 @@
       "properties": {
         "action": {
           "type": "string",
+          "enum": ["set", "list", "delete"],
           "description": "'set' (default) | 'list' | 'delete'."
         },
         "key": {
@@ -1093,6 +1121,7 @@
         },
         "category": {
           "type": "string",
+          "enum": ["identity", "stack", "convention", "goal", "constraint", "note"],
           "description": "identity | stack | constraint | convention | goal | note."
         },
         "confidence": {
@@ -1113,6 +1142,21 @@
       "properties": {
         "action": {
           "type": "string",
+          "enum": [
+            "list",
+            "local",
+            "open",
+            "status",
+            "transcript",
+            "dispatch",
+            "task",
+            "queue",
+            "pending",
+            "drop",
+            "deliver",
+            "history",
+            "mark"
+          ],
           "description": "list (default) | local | open | status | transcript | dispatch | task | queue | pending | drop | deliver | history | mark."
         },
         "project": {

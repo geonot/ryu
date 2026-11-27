@@ -74,6 +74,7 @@ SUBAGENT_BASE_TOOLS = {
     "multi_file_edit",
     "file_overview",
     "search_files",
+    "git",
     "build",
     "run",
     "test",

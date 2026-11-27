@@ -370,3 +370,50 @@ def test_guidance_covers_run_and_fetch_result():
     g = pi.tool_guidance({"run", "fetch_result", "bash"})
     assert "`run`" in g
     assert "`fetch_result`" in g
+
+
+def test_guidance_omits_bash_footer_and_finish_hint_when_absent():
+    g = pi.tool_guidance({"git", "multi_file_read"})
+    assert "Reserve `bash`" not in g
+    assert "`finish`" not in g
+
+
+def test_guidance_covers_every_registered_tool():
+    reg = _registry()
+    names = {t["name"] for t in reg}
+    g = pi.tool_guidance(names)
+    missing = sorted(n for n in names if f"`{n}`" not in g and f"`{n}(" not in g)
+    assert missing == [], f"tools omitted from tool_guidance: {missing}"
+
+
+def test_filter_handles_numbered_items_call_syntax_and_empty_headings():
+    prompt = (
+        "1. **Keep** — plain step.\n"
+        "2. **Review** — call `task_list` first.\n"
+        "- Drop `task_update(note=...)` and `context_evict(files=[...])`.\n"
+        "\n"
+        "## Persistent memory\n"
+        "- Use `memory_list` and `memory_get`.\n"
+    )
+    known = {"task_list", "task_update", "context_evict", "memory_list", "memory_get"}
+    out = pi.filter_prompt_for_tools(prompt, active=set(), known=known)
+    assert "Keep" in out
+    assert "task_list" not in out
+    assert "task_update" not in out
+    assert "context_evict" not in out
+    assert "## Persistent memory" not in out
+
+
+def test_all_templates_have_zero_absent_tool_leaks_across_builtin_sets():
+    from ryu_ai import toolsets
+
+    reg = _registry()
+    known = {t["name"] for t in reg}
+    for tpl_name in ("system_prompt.txt", "planner_prompt.txt", "session_kickoff.txt"):
+        raw = (TEMPLATES / tpl_name).read_text()
+        for set_name in toolsets.known_sets():
+            sel, _ = toolsets.resolve(set_name, reg)
+            active = {t["name"] for t in sel}
+            filtered = pi.filter_prompt_for_tools(raw, active, known)
+            leaks = {ref for ref in pi._TOOL_REF_RE.findall(filtered) if ref in known and ref not in active}
+            assert not leaks, f"{tpl_name} in {set_name} leaked absent tools: {sorted(leaks)}"

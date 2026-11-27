@@ -162,7 +162,6 @@ CODING: tuple[str, ...] = (
     "+project",
     "+vcs",
     "+context",
-    "+media",
     "memory",
     "memory_list",
     "memory_get",
@@ -197,7 +196,6 @@ STANDARD: tuple[str, ...] = (
     "+vcs",
     "+context",
     "+tasks",
-    "+media",
     "memory",
     "memory_list",
     "memory_get",
@@ -213,7 +211,6 @@ META: tuple[str, ...] = (
     "+vcs",
     "+context",
     "+tasks",
-    "+media",
     "+knowledge",
     "sequence",
     "set_system",
@@ -431,7 +428,7 @@ def _expand_custom(
           mine:                                  # derived from another set
             extends: coding
             add: [+drives]
-            remove: [+vcs, upgrade]
+            remove: [+vcs, set_system]
 
     Group references (``+name``) are valid everywhere a tool name is: in a bare
     list, in ``add``, and in ``remove``. ``remove: [+vcs]`` subtracts every

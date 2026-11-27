@@ -115,7 +115,11 @@ class ToolExecutor:
         "exec": "bash",
         "run_command": "bash",
         "search": "search_files",
+        "evict_file": "context_evict",
+        "save": "finish",
     }
+
+    _CSV_ARRAY_ARGS: frozenset[tuple[str, str]] = frozenset({("memory", "tags")})
 
     PARALLEL_SAFE: frozenset[str] = frozenset(
         {
@@ -530,9 +534,12 @@ class ToolExecutor:
             "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
             "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
             "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
+            "fetch_result": lambda i: f"fetch_result: {_trunc(i.get('id', ''), 32)}",
             "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
             "memory_list": lambda i: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
             "memory_get": lambda i: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
+            "update_metadata": lambda i: f"update_metadata: {i.get('action', 'set')} {i.get('key', '')}".rstrip(),
+            "orchestrate": lambda i: f"orchestrate: {i.get('action', 'list')} {_trunc(i.get('workflow', ''), 40)}".rstrip(),
             "image_generate": lambda i: (
                 f"image_generate: {_trunc(i.get('prompt', ''), 60)}"
                 f" [{i.get('provider') or 'auto'}"
@@ -789,9 +796,9 @@ class ToolExecutor:
             spec = props.get(key)
             if not isinstance(spec, dict):
                 continue
-            if spec.get("coerce") == "csv-array" and isinstance(val, str):
-                # The schema advertises a comma string and the handler splits
-                # it; rejecting it here indicted a documented spelling.
+            if (name, key) in self._CSV_ARRAY_ARGS and isinstance(val, str):
+                # The description advertises a comma string and the handler splits
+                # it; keep the coercion rule in code so tools.json stays pure JSON Schema.
                 continue
             jtype = spec.get("type")
             if jtype and not self._type_ok(val, jtype):
@@ -868,6 +875,11 @@ class ToolExecutor:
             alias = self._TOOL_ALIASES.get(name)
             if alias and (self._get_tool_def(alias) is not None or alias in self._handlers):
                 log.debug("Tool alias: %s -> %s", name, alias)
+                if name == "evict_file" and isinstance(inp, dict) and "path" in inp and "files" not in inp:
+                    evict_path = inp["path"]
+                    inp = {k: v for k, v in inp.items() if k != "path"}
+                    if evict_path:
+                        inp["files"] = [evict_path]
                 name = alias
                 tool_def = self._get_tool_def(name)
 
@@ -1342,6 +1354,15 @@ class ToolExecutor:
         is_blocked, blockers = tm.is_task_blocked(task)
         if is_blocked:
             return f"Error: Task {task_id} is blocked by: {', '.join(blockers)}"
+
+        cwd = self.project_root.resolve()
+        repo_dir = self._repo_root()
+        is_ryu = cwd == repo_dir or cwd.is_relative_to(repo_dir)
+        if is_ryu:
+            preflight_err = self._preflight_self_edit(repo_dir)
+            if preflight_err:
+                return preflight_err
+
         tm.write_task_file(
             task_id,
             task.get("title", ""),
@@ -1368,9 +1389,6 @@ class ToolExecutor:
             except Exception:
                 pass
 
-        cwd = self.project_root.resolve()
-        repo_dir = self._repo_root()
-        is_ryu = cwd == repo_dir or cwd.is_relative_to(repo_dir)
         version_file = cwd / "VERSION"
         commit_line = ""
         new_version = None
@@ -3864,7 +3882,7 @@ class ToolExecutor:
         return version, commit_msg
 
     def _exec_context_evict(self, inp: dict) -> str:
-        files = inp.get("files") or []
+        files = inp.get("files") or ([inp["path"]] if inp.get("path") else [])
         if files:
             self.messages, freed = self.context_mgr.evict_files(self.messages, files)
             names = ", ".join(Path(str(f)).name for f in files)

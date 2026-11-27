@@ -214,6 +214,20 @@ class TestContextEvictFilesAndLiveStatus:
         assert any("Pinned context:" in ln and "task:7" in ln for ln in high_lines)
         assert any("Evictable turns (context_evict turn_ids/files):" in ln and "big1.py" in ln for ln in high_lines)
 
+        # When context_evict is not in the active toolset, omit the evictable-turns hint.
+        no_evict = cm.live_status_lines(te.agent.messages, active_tools={"bash", "multi_file_read"})
+        assert not any("Evictable turns" in ln for ln in no_evict)
+
+    def test_evict_file_alias_maps_path_to_files(self, tmp_path):
+        from ryu_ai.tools import ToolExecutor
+
+        te, _cm = _make_effort_executor(tmp_path)
+        te = ToolExecutor(te.agent)
+        for name in ("intro.py", "old.py", "recent1.py", "recent2.py", "recent3.py", "recent4.py"):
+            te.agent.messages.extend(_read_turn(name, payload_size=4000))
+        out = te.exec_tool({"name": "evict_file", "input": {"path": "old.py"}})
+        assert "Evicted turns containing [old.py]" in out
+
 
 class TestFormatToolCall:
     def test_preview_truncates_long_bash(self, tmp_path):

@@ -224,7 +224,7 @@ def test_capability_table_declares_only_tools_that_exist():
     assert not ghost, f"CAPABILITIES names tools that are not registered: {ghost}"
 
     assert CAPABILITIES["lint"]["tool"] == "lint", "lint specialist must be the `lint` tool"
-    assert CAPABILITIES["diff"]["tool"] is None, "no diff specialist exists in the registry"
+    assert CAPABILITIES["diff"]["tool"] == "git", "diff specialist must be the `git` tool"
 
 
 def test_lint_bypass_now_has_a_specialist(tmp_path):

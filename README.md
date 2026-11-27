@@ -456,13 +456,13 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 | Set            | Tools | Schema | For                                                    |
 |----------------|------:|-------:|--------------------------------------------------------|
-| `base`         |     7 |  −81% | Shell + file reads + edits + `finish` — the minimum     |
+| `base`         |     7 |  −82% | Shell + file reads + edits + `finish` — the minimum     |
 | `min`          |     9 |  −77% | Small/local/free models; `base` + search + `clear_context` |
-| `kit`          |    18 |  −51% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    27 |  −27% | **Default.** Full single-agent coding surface (no orchestration/fleet tools) |
-| `standard`     |    28 |  −26% | `coding` + `task_delete` (full task management)        |
+| `kit`          |    18 |  −50% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
+| `coding`       |    26 |  −32% | **Default.** Full single-agent coding surface (no orchestration/fleet/media tools) |
+| `standard`     |    27 |  −31% | `coding` + `task_delete` (full task management)        |
 | `orchestrator` |    34 |  −21% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
-| `meta`         |    29 |  −24% | `standard` + `update_metadata` (full project metadata) |
+| `meta`         |    28 |  −28% | `standard` + `update_metadata` (full project metadata) |
 | `complete`     |    41 |   −1% | Everything except `get_user_input` — curated, unlike `max` |
 | `readonly`     |    14 |  −72% | Inspection only; derived from permission capabilities   |
 | `max`          |    42 |     — | The raw registry, including plugins                    |
@@ -492,10 +492,10 @@ A package already encodes *which model you are talking to*, and the right tool
 surface is a function of exactly that — so packages carry a `tool_set`:
 
 ```
-/package sonnet   →  model + backend + tool_set: base      (7 tools, −81%)
+/package sonnet   →  model + backend + tool_set: base      (7 tools, −82%)
 /package free     →  model + backend + tool_set: min       (9 tools, −77%)
-/package venice   →  ...                       coding      (27 tools, −27%)
-/package deepseek-flash → ...                  kit         (18 tools, −51%)
+/package venice   →  ...                       coding      (26 tools, −32%)
+/package deepseek-flash → ...                  kit         (18 tools, −50%)
 ```
 
 Override any time with `/toolset <name>`.

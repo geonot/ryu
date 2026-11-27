@@ -139,3 +139,32 @@ def test_compact_handler_requires_summary(tool_defs, tmp_path):
     te = _make_executor(tool_defs, tmp_path)
     result = te.exec_tool({"name": "compact", "input": {}})
     assert result.startswith("Error")
+
+
+def test_tools_json_schemas_are_standard_and_complete(tool_defs):
+    """Every tool schema must be valid standard JSON Schema with no custom keywords."""
+
+    def _walk(node: dict, path: str) -> None:
+        assert "coerce" not in node, f"non-standard keyword 'coerce' at {path}"
+        if node.get("type") == "array":
+            assert isinstance(node.get("items"), dict), f"array missing items at {path}"
+        for key, prop in (node.get("properties") or {}).items():
+            assert isinstance(prop, dict), f"non-object property at {path}.{key}"
+            assert any(k in prop for k in ("type", "anyOf", "oneOf")), f"property missing type/anyOf at {path}.{key}"
+            _walk(prop, f"{path}.{key}")
+        if isinstance(node.get("items"), dict):
+            _walk(node["items"], f"{path}[]")
+
+    for t in tool_defs:
+        _walk(t["input_schema"], t["name"])
+
+
+def test_every_registered_tool_has_a_call_formatter(tool_defs, tmp_path):
+    te = _make_executor(tool_defs, tmp_path)
+    for t in tool_defs:
+        name = t["name"]
+        if name in ("clear_context", "agent_list"):
+            continue
+        sample = {"id": "abc123", "action": "list", "workflow": "ci", "key": "k", "paths": "a.py"}
+        rendered = te.format_tool_call(name, sample)
+        assert rendered != name, f"tool {name!r} fell back to bare name (missing _FORMATTERS entry)"

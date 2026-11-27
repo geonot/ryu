@@ -356,3 +356,22 @@ def test_task_complete_reports_a_verified_install(repo, monkeypatch):
 
     assert "installed package verified" in out, out
     assert (repo / "wip.txt").exists() is False  # untouched tree, nothing to roll back
+
+
+def test_task_complete_runs_preflight_self_edit_on_ryu(repo, monkeypatch):
+    """task_complete must run the same preflight guard as finish on the ryu repo."""
+    te = _executor(repo, monkeypatch)
+    tasks_dir = repo / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True)
+    task_file = tasks_dir / "1.task"
+    task_file.write_text(
+        "title: 'a task'\nstatus: pending\npriority: medium\natomic: true\n"
+        "blocked_by: []\ndescription: 'do the thing'\n"
+    )
+    monkeypatch.setattr(ToolExecutor, "_preflight_self_edit", lambda self, repo_dir: "Lint failed - aborting finish:\nE999")
+
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "did it"}})
+
+    assert "Lint failed" in out
+    assert "__TASK_DONE__" not in out
+    assert "status: pending" in task_file.read_text()

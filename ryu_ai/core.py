@@ -2845,7 +2845,7 @@ class Ryu:
         Routes through the ContextManager so the counter and the denominator
         are identical to the ones eviction budgets against. No caller recomputes
         ``used`` or ``avail`` locally -- that is exactly what let the status tail
-        and the ``context_status`` tool disagree about the same conversation.
+        and ``/status`` disagree about the same conversation.
         """
         try:
             return self.context_mgr.context_usage(self.messages)
@@ -4781,13 +4781,20 @@ class Ryu:
         usage = self._context_usage()
         status = f"## Live Status\n- Current context token count: {usage.live()}"
         try:
-            for ctx_line in self.context_mgr.live_status_lines(self.messages, usage):
+            for ctx_line in self.context_mgr.live_status_lines(
+                self.messages, usage, active_tools=active_names or None
+            ):
                 status += f"\n- {ctx_line}"
         except Exception:
             log.debug("live status context lines unavailable", exc_info=True)
         n_mem = len(self.memory) if getattr(self, "memory", None) is not None else 0
-        if n_mem:
-            status += f"\n- Memories stored: {n_mem} (memory_list to browse, memory_get to read)"
+        if n_mem and (not active_names or bool({"memory_list", "memory_get"} & active_names)):
+            mem_hints: list[str] = []
+            if not active_names or "memory_list" in active_names:
+                mem_hints.append("memory_list to browse")
+            if not active_names or "memory_get" in active_names:
+                mem_hints.append("memory_get to read")
+            status += f"\n- Memories stored: {n_mem} ({', '.join(mem_hints)})"
         executor = getattr(self, "tool_executor", None)
         jobs_line = ""
         if executor is not None:

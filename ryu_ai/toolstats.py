@@ -48,7 +48,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "heads": {"ls", "tree", "find"},
     },
     "diff": {
-        "tool": None,
+        "tool": "git",
         "heads": set(),
         "phrases": ("diff ", "git diff"),
     },
@@ -73,6 +73,7 @@ _REGRET_INTENT: dict[str, str] = {
     "search_files": "search",
     "multi_file_read": "read",
     "file_overview": "list",
+    "git": "diff",
     "test": "test",
     "lint": "lint",
     "finish": "commit",
