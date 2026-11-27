@@ -448,130 +448,127 @@ class ToolExecutor:
     def task_mgr(self, value: TaskManager) -> None:
         self._task_mgr = value
 
-    def format_tool_call(self, name: str, inp: dict, full: bool = False) -> str:
-        def _trunc(s: str, n: int) -> str:
-            if full:
-                return s
-            return s[: n - 3] + "..." if len(s) > n else s
+    @staticmethod
+    def _trunc_call_arg(s: Any, n: int, full: bool) -> str:
+        text = str(s)
+        if full or len(text) <= n:
+            return text
+        return text[: n - 3] + "..."
 
-        def _fmt_task_create(inp: dict) -> str:
-            pri = inp.get("priority", "medium")
-            pri_marker = f" [{pri}]" if pri != "medium" else ""
-            return f"task_create: {inp.get('task_id', 'auto')} - {_trunc(inp.get('title', ''), 40)}{pri_marker}"
-
-        def _fmt_task_list(inp: dict) -> str:
-            pid = inp.get("parent_id", "")
-            all_m = " (all)" if inp.get("show_all", False) else ""
-            return f"task_list: {pid if pid else '(top)'}{all_m}"
-
-        def _fmt_sequence(inp: dict) -> str:
-            parts = []
-            for s in inp.get("steps", []):
-                if isinstance(s, dict):
-                    parts.append(s.get("tool") or ("switch" if "switch" in s else "?"))
-                else:
-                    parts.append("?")
-            return f"sequence: {' -> '.join(parts)}"
-
-        def _fmt_context_evict(inp: dict) -> str:
-            files = inp.get("files") or []
-            if files:
-                preview = ", ".join(Path(str(f)).name for f in files[:3])
-                more = f" +{len(files) - 3}" if len(files) > 3 else ""
-                return f"context_evict: files [{preview}{more}]"
-            return f"context_evict: {inp.get('strategy', 'auto')} {inp.get('turn_ids', '')}".rstrip()
-
-        _FORMATTERS: dict[str, Any] = {
-            "task_create": _fmt_task_create,
-            "task_list": _fmt_task_list,
-            "task_get": lambda i: f"task_get: {i.get('task_id', '')}",
-            "task_update": lambda i: f"task_update: {i.get('task_id', '')}",
-            "task_delete": lambda i: f"task_delete: {i.get('task_id', '')}",
-            "task_complete": lambda i: f"task_complete: {i.get('task_id', '')}",
-            "bash": lambda i: f"bash: {_trunc(i.get('command', ''), 80)}",
-            "job": lambda i: (
-                f"job: {i.get('action') or ('status' if i.get('id') else 'list')} {i.get('id', '')}".rstrip()
-            ),
-            "build": lambda i: (
-                "build"
-                + (f"[{i.get('target')}]" if i.get("target") else "")
-                + f": {_trunc(i.get('args', ''), 60)}"
-            ),
-            "run": lambda i: (
-                "run"
-                + (f"[{i.get('target')}]" if i.get("target") else "")
-                + f": {_trunc(i.get('args', ''), 60)}"
-            ),
-            "test": lambda i: (
-                "test"
-                + (f"[{i.get('target')}]" if i.get("target") else "")
-                + f": {_trunc(i.get('args', ''), 60)}"
-            ),
-            "lint": lambda i: (
-                "lint"
-                + (f"[{i.get('target')}]" if i.get("target") else "")
-                + (" --fix" if i.get("fix") else "")
-                + (f": {_trunc(i.get('paths', ''), 50)}" if i.get("paths") else "")
-            ),
-            "git": lambda i: (
-                f"git: {i.get('subcommand', '')}"
-                + (f" {_trunc(str(i.get('args', '')), 50)}" if i.get("args") else "")
-                + (f" -m {_trunc(str(i.get('message', '')), 40)!r}" if i.get("message") else "")
-                + (
-                    f" ({len(i['files'])} file(s))"
-                    if isinstance(i.get("files"), list) and i["files"]
-                    else ""
-                )
-            ).strip(),
-            "file_overview": lambda i: f"file_overview: {_trunc(i.get('path', ''), 60)}",
-            "multi_file_read": lambda i: f"multi_file_read: {len(i.get('files', []))} files",
-            "multi_file_edit": lambda i: f"multi_file_edit: {len(i.get('edits', []))} edits",
-            "clear_context": lambda i: "clear_context",
-            "context_evict": _fmt_context_evict,
-            "get_user_input": lambda i: f"get_user_input: {_trunc(i.get('prompt', ''), 50)}",
-            "compact": lambda i: f"compact: {_trunc(i.get('summary', ''), 50)}",
-            "sequence": _fmt_sequence,
-            "finish": lambda i: f"finish: {_trunc(i.get('message', ''), 50)}",
-            "set_system": lambda i: f"set_system: {_trunc(i.get('domain', ''), 30)}",
-            "search_files": lambda i: f"search_files: {_trunc(i.get('query', ''), 50)} [{i.get('mode', 'literal')}]",
-            "fetch_result": lambda i: f"fetch_result: {_trunc(i.get('id', ''), 32)}",
-            "memory": lambda i: f"memory: {i.get('action', '')} {i.get('key', '')}",
-            "memory_list": lambda i: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
-            "memory_get": lambda i: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
-            "update_metadata": lambda i: f"update_metadata: {i.get('action', 'set')} {i.get('key', '')}".rstrip(),
-            "orchestrate": lambda i: f"orchestrate: {i.get('action', 'list')} {_trunc(i.get('workflow', ''), 40)}".rstrip(),
-            "image_generate": lambda i: (
-                f"image_generate: {_trunc(i.get('prompt', ''), 60)}"
-                f" [{i.get('provider') or 'auto'}"
-                + (f", {i['count']}x" if i.get("count") else "")
+    _CALL_FORMATTERS: dict[str, Any] = {
+        "task_create": lambda i, f, t: (
+            f"task_create: {i.get('task_id', 'auto')} - {t(i.get('title', ''), 40, f)}"
+            + (f" [{i.get('priority', 'medium')}]" if i.get("priority", "medium") != "medium" else "")
+        ),
+        "task_list": lambda i, f, t: (
+            f"task_list: {i.get('parent_id', '') or '(top)'}"
+            + (" (all)" if i.get("show_all", False) else "")
+        ),
+        "task_get": lambda i, f, t: f"task_get: {i.get('task_id', '')}",
+        "task_update": lambda i, f, t: f"task_update: {i.get('task_id', '')}",
+        "task_delete": lambda i, f, t: f"task_delete: {i.get('task_id', '')}",
+        "task_complete": lambda i, f, t: f"task_complete: {i.get('task_id', '')}",
+        "bash": lambda i, f, t: f"bash: {t(i.get('command', ''), 80, f)}",
+        "job": lambda i, f, t: (
+            f"job: {i.get('action') or ('status' if i.get('id') else 'list')} {i.get('id', '')}".rstrip()
+        ),
+        "build": lambda i, f, t: (
+            "build"
+            + (f"[{i.get('target')}]" if i.get("target") else "")
+            + f": {t(i.get('args', ''), 60, f)}"
+        ),
+        "run": lambda i, f, t: (
+            "run"
+            + (f"[{i.get('target')}]" if i.get("target") else "")
+            + f": {t(i.get('args', ''), 60, f)}"
+        ),
+        "test": lambda i, f, t: (
+            "test"
+            + (f"[{i.get('target')}]" if i.get("target") else "")
+            + f": {t(i.get('args', ''), 60, f)}"
+        ),
+        "lint": lambda i, f, t: (
+            "lint"
+            + (f"[{i.get('target')}]" if i.get("target") else "")
+            + (" --fix" if i.get("fix") else "")
+            + (f": {t(i.get('paths', ''), 50, f)}" if i.get("paths") else "")
+        ),
+        "git": lambda i, f, t: (
+            f"git: {i.get('subcommand', '')}"
+            + (f" {t(str(i.get('args', '')), 50, f)}" if i.get("args") else "")
+            + (f" -m {t(str(i.get('message', '')), 40, f)!r}" if i.get("message") else "")
+            + (
+                f" ({len(i['files'])} file(s))"
+                if isinstance(i.get("files"), list) and i["files"]
+                else ""
+            )
+        ).strip(),
+        "file_overview": lambda i, f, t: f"file_overview: {t(i.get('path', ''), 60, f)}",
+        "multi_file_read": lambda i, f, t: f"multi_file_read: {len(i.get('files', []))} files",
+        "multi_file_edit": lambda i, f, t: f"multi_file_edit: {len(i.get('edits', []))} edits",
+        "clear_context": lambda i, f, t: "clear_context",
+        "context_evict": lambda i, f, t: (
+            (
+                f"context_evict: files [{', '.join(Path(str(x)).name for x in (i.get('files') or [])[:3])}"
+                + (f" +{len(i['files']) - 3}" if len(i.get("files") or []) > 3 else "")
                 + "]"
-            ),
-            "agent_create": lambda i: f"agent_create: {_trunc(i.get('name', ''), 40)}",
-            "agent_dispatch": lambda i: (
-                f"agent_dispatch: {len(i.get('dispatches', []))} task(s) → {', '.join(d.get('agent_id', '?') for d in i.get('dispatches', [])[:5])}"
-            ),
-            "agent_send": lambda i: f"agent_send: {i.get('agent_id', '')} — {_trunc(i.get('message', ''), 40)}",
-            "agent_collect": lambda i: f"agent_collect: {i.get('agent_id') or 'all'}",
-            "agent_list": lambda i: "agent_list",
-            "agent_get": lambda i: f"agent_get: {i.get('agent_id', '')}",
-            "advisory": lambda i: (
-                f"advisory: {_trunc(i.get('text', ''), 48)}" if i.get("text") else "advisory: read board"
-            ),
-            "drive_start": lambda i: f"drive_start: {_trunc(i.get('goal', ''), 48)}",
-            "drive_status": lambda i: f"drive_status: {i.get('drive_id', 'all')}",
-            "drive_close": lambda i: f"drive_close: {i.get('drive_id', '')}",
-            "projects": lambda i: (
-                f"projects: {i.get('action', 'list')}"
-                + (
-                    " → " + ", ".join(str(p) for p in i.get("projects") or [i.get("project", "?")][:4])
-                    if i.get("action") == "dispatch"
-                    else ""
-                )
-            ),
-        }
+            )
+            if i.get("files")
+            else f"context_evict: {i.get('strategy', 'auto')} {i.get('turn_ids', '')}".rstrip()
+        ),
+        "get_user_input": lambda i, f, t: f"get_user_input: {t(i.get('prompt', ''), 50, f)}",
+        "compact": lambda i, f, t: f"compact: {t(i.get('summary', ''), 50, f)}",
+        "sequence": lambda i, f, t: (
+            "sequence: "
+            + " -> ".join(
+                (s.get("tool") or ("switch" if "switch" in s else "?")) if isinstance(s, dict) else "?"
+                for s in i.get("steps", [])
+            )
+        ),
+        "finish": lambda i, f, t: f"finish: {t(i.get('message', ''), 50, f)}",
+        "set_system": lambda i, f, t: f"set_system: {t(i.get('domain', ''), 30, f)}",
+        "search_files": lambda i, f, t: f"search_files: {t(i.get('query', ''), 50, f)} [{i.get('mode', 'literal')}]",
+        "fetch_result": lambda i, f, t: f"fetch_result: {t(i.get('id', ''), 32, f)}",
+        "memory": lambda i, f, t: f"memory: {i.get('action', '')} {i.get('key', '')}",
+        "memory_list": lambda i, f, t: f"memory_list: {i.get('query') or i.get('kind') or i.get('tag') or 'all'}",
+        "memory_get": lambda i, f, t: f"memory_get: {i.get('key') or ', '.join(i.get('keys') or [])}",
+        "update_metadata": lambda i, f, t: f"update_metadata: {i.get('action', 'set')} {i.get('key', '')}".rstrip(),
+        "orchestrate": lambda i, f, t: (
+            f"orchestrate: {i.get('action', 'list')} {t(i.get('workflow', ''), 40, f)}".rstrip()
+        ),
+        "image_generate": lambda i, f, t: (
+            f"image_generate: {t(i.get('prompt', ''), 60, f)}"
+            f" [{i.get('provider') or 'auto'}"
+            + (f", {i['count']}x" if i.get("count") else "")
+            + "]"
+        ),
+        "agent_create": lambda i, f, t: f"agent_create: {t(i.get('name', ''), 40, f)}",
+        "agent_dispatch": lambda i, f, t: (
+            f"agent_dispatch: {len(i.get('dispatches', []))} task(s) → {', '.join(d.get('agent_id', '?') for d in i.get('dispatches', [])[:5])}"
+        ),
+        "agent_send": lambda i, f, t: f"agent_send: {i.get('agent_id', '')} — {t(i.get('message', ''), 40, f)}",
+        "agent_collect": lambda i, f, t: f"agent_collect: {i.get('agent_id') or 'all'}",
+        "agent_list": lambda i, f, t: "agent_list",
+        "agent_get": lambda i, f, t: f"agent_get: {i.get('agent_id', '')}",
+        "advisory": lambda i, f, t: (
+            f"advisory: {t(i.get('text', ''), 48, f)}" if i.get("text") else "advisory: read board"
+        ),
+        "drive_start": lambda i, f, t: f"drive_start: {t(i.get('goal', ''), 48, f)}",
+        "drive_status": lambda i, f, t: f"drive_status: {i.get('drive_id', 'all')}",
+        "drive_close": lambda i, f, t: f"drive_close: {i.get('drive_id', '')}",
+        "projects": lambda i, f, t: (
+            f"projects: {i.get('action', 'list')}"
+            + (
+                " → " + ", ".join(str(p) for p in i.get("projects") or [i.get("project", "?")][:4])
+                if i.get("action") == "dispatch"
+                else ""
+            )
+        ),
+    }
 
-        formatter = _FORMATTERS.get(name)
-        formatted = formatter(inp) if formatter else f"{name}"
+    def format_tool_call(self, name: str, inp: dict, full: bool = False) -> str:
+        formatter = self._CALL_FORMATTERS.get(name)
+        formatted = formatter(inp, full, self._trunc_call_arg) if formatter else f"{name}"
         if inp.get("async"):
             formatted += " [async]"
         return formatted
@@ -803,6 +800,14 @@ class ToolExecutor:
             jtype = spec.get("type")
             if jtype and not self._type_ok(val, jtype):
                 return f"Error: tool '{name}' argument '{key}' should be {jtype}, got {type(val).__name__}."
+            enum = spec.get("enum")
+            if isinstance(enum, list) and enum and val not in enum:
+                near = difflib.get_close_matches(str(val), [str(e) for e in enum], n=1, cutoff=0.5)
+                hint = f" Did you mean '{near[0]}'?" if near else ""
+                return (
+                    f"Error: tool '{name}' argument '{key}' got invalid value {val!r}.{hint} "
+                    f"Allowed: {enum}."
+                )
             item_err = self._validate_items(name, key, spec, val)
             if item_err is not None:
                 return item_err
@@ -1023,11 +1028,14 @@ class ToolExecutor:
             tid = tu.get("id") or f"_pf_{id(tu)}"
             return tid, self.exec_tool(tu)
 
+        import contextvars
         from concurrent.futures import ThreadPoolExecutor
 
         workers = min(len(run), 8)
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ryu-prefetch") as pool:
-            for tid, out in pool.map(_one, run):
+            futures = [pool.submit(contextvars.copy_context().run, _one, tu) for tu in run]
+            for fut in futures:
+                tid, out = fut.result()
                 self._prefetch[tid] = out
     def _exec_task_create(self, inp: dict) -> str:
         tm = self.task_mgr
@@ -1447,10 +1455,6 @@ class ToolExecutor:
             lines.append(f"  {len(pending)} task(s) remaining")
         lines.append("─" * 52)
         return "\n".join(lines)
-
-    def _auto_commit_task(self, task_id: str, title: str) -> str:
-        """Legacy helper kept for any external callers; now a no-op."""
-        return ""
 
     _shell_cwd: str | None = None
     #: Project root the sticky cwd was captured under. Kept so a session switch
@@ -2901,7 +2905,7 @@ class ToolExecutor:
 
     @staticmethod
     def _is_selector(token: str, base_dir: Path | None = None) -> bool:
-        """True if *token* names a path on disk, so it selects work.
+        """True if *token* names a path (or pytest ``::`` node ID) on disk.
 
         Deliberately narrow. A bare ``python`` happens to exist in some checkouts
         (and in ``bin/``), and classifying the command head as a selector would
@@ -2910,9 +2914,12 @@ class ToolExecutor:
         """
         if not token or token.startswith("-"):
             return False
-        has_shape = ("/" in token or "\\" in token or Path(token).suffix != "")
+        file_part = token.split("::", 1)[0]
+        if not file_part:
+            return False
+        has_shape = "/" in file_part or "\\" in file_part or Path(file_part).suffix != ""
         try:
-            raw = Path(token)
+            raw = Path(file_part)
             path = (base_dir / raw) if (base_dir is not None and not raw.is_absolute()) else raw
             if not path.exists():
                 return False
@@ -3647,6 +3654,36 @@ class ToolExecutor:
                     out[(norm, window)] = (section, last - i)
         return out
 
+    @staticmethod
+    def _edit_miss_hint(content: str, old: str) -> str:
+        """Build a concise nearest-line or whitespace-drift hint for a missed str_replace."""
+        if not old or not content:
+            return ""
+        # Check for whitespace-only mismatch (leading/trailing spaces or indentation).
+        old_lines = [ln.strip() for ln in old.splitlines() if ln.strip()]
+        if not old_lines:
+            return ""
+        needle = old_lines[0]
+        file_lines = content.splitlines()
+        for lineno, line in enumerate(file_lines, 1):
+            if line.strip() == needle:
+                return f" (whitespace/context mismatch near line {lineno}: {line.strip()[:80]!r})"
+        best_ratio = 0.0
+        best_lineno = 0
+        best_text = ""
+        for lineno, line in enumerate(file_lines, 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            ratio = difflib.SequenceMatcher(None, needle, stripped).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_lineno = lineno
+                best_text = stripped
+        if best_ratio >= 0.6 and best_lineno:
+            return f" (nearest line {best_lineno}: {best_text[:80]!r})"
+        return ""
+
     def _exec_multi_file_edit(self, inp: dict) -> str:
         edits = inp.get("edits") or []
         if isinstance(edits, str):
@@ -3767,7 +3804,8 @@ class ToolExecutor:
             replace_all = bool(edit.get("replace_all", False))
             count = content.count(old)
             if count == 0:
-                results.append(f"Edit {i + 1} ({ep}): Error: string not found")
+                hint = self._edit_miss_hint(content, old)
+                results.append(f"Edit {i + 1} ({ep}): Error: string not found{hint}")
                 if not continue_on_error:
                     break
                 continue
@@ -3785,20 +3823,6 @@ class ToolExecutor:
             ep.write_text(new_content)
             results.append(f"Edit {i + 1} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {i + 1} ({ep}): OK")
         return "\n".join(results)
-
-    def _get_git_head(self, cwd: Path) -> str | None:
-        """Return current HEAD commit hash, or None if unavailable."""
-        try:
-            r = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            return r.stdout.strip() if r.returncode == 0 else None
-        except Exception:
-            return None
 
     def _authoring_trailer(self) -> str:
         """The commit trailer pinning which model and backend wrote this change.

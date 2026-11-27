@@ -679,7 +679,6 @@ class Config:
     data_root: Path = field(default_factory=lambda: Path.cwd() / ".ryu")
     system_prompt_template: str = ""
     planner_prompt_template: str = ""
-    task_expand_prompt_template: str = ""
     custom_prompt_meta_template: str = ""
     crashover_prompt_template: str = ""
     driver_prompt_template: str = ""
@@ -1003,7 +1002,6 @@ class Config:
         if planner_template.exists():
             cfg.planner_prompt_template = planner_template.read_text()
         for tpl_name, attr_name in [
-            ("task_expand_prompt.txt", "task_expand_prompt_template"),
             ("custom_prompt_meta.txt", "custom_prompt_meta_template"),
             ("crashover_prompt.txt", "crashover_prompt_template"),
             ("driver_prompt.txt", "driver_prompt_template"),

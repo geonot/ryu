@@ -565,6 +565,88 @@ class ContextManager:
         used, source = self.count_tokens_with_source(messages)
         return ContextUsage.from_config(self.config, used, source, fixed=self.fixed_overhead())
 
+    #: Marker text on evicted-turn placeholders and acknowledgements.
+    _EVICTED_PREFIX = "[context evicted"
+    _EVICTED_ACK = "[acknowledged — context evicted]"
+
+    @classmethod
+    def _is_evicted_placeholder_msg(cls, msg: Any) -> bool:
+        if not isinstance(msg, dict):
+            return False
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content.startswith(cls._EVICTED_PREFIX)
+        if isinstance(content, list) and content:
+            first = content[0]
+            return isinstance(first, dict) and first.get("type") == "text" and str(
+                first.get("text", "")
+            ).startswith(cls._EVICTED_PREFIX)
+        return False
+
+    @classmethod
+    def _is_evicted_ack_msg(cls, msg: Any) -> bool:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            return False
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content.strip() == cls._EVICTED_ACK
+        if isinstance(content, list) and content:
+            first = content[0]
+            return (
+                isinstance(first, dict)
+                and first.get("type") == "text"
+                and str(first.get("text", "")).strip() == cls._EVICTED_ACK
+            )
+        return False
+
+    @classmethod
+    def _is_round_pair(cls, messages: list[dict[str, Any]], idx: int, end: int) -> bool:
+        """True if ``messages[idx:idx+2]`` is a self-contained assistant/user tool round
+        or an already-evicted round placeholder pair."""
+        if idx + 1 >= end:
+            return False
+        m0, m1 = messages[idx], messages[idx + 1]
+        if not isinstance(m0, dict) or not isinstance(m1, dict):
+            return False
+        if m0.get("role") != "assistant" or m1.get("role") != "user":
+            return False
+        if cls._is_evicted_placeholder_msg(m0) and cls._is_evicted_ack_msg(m1):
+            return True
+        c0 = m0.get("content", [])
+        has_use = isinstance(c0, list) and any(
+            isinstance(b, dict) and b.get("type") == "tool_use" for b in c0
+        )
+        return has_use and cls._has_tool_result(m1.get("content", []))
+
+    def _build_turn(
+        self,
+        turn_id: int,
+        messages: list[dict[str, Any]],
+        start: int,
+        end: int,
+        *,
+        evicted: bool = False,
+    ) -> ConversationTurn:
+        turn_msgs = messages[start:end]
+        token_cost = self.backend.count_tokens_estimate(turn_msgs)
+        tool_names = self._extract_tool_names(turn_msgs)
+        category = self._categorize(turn_msgs, tool_names)
+        summary = self._make_summary(turn_msgs, tool_names)
+        file_paths = self._extract_file_paths(turn_msgs)
+        if not evicted and turn_msgs and self._is_evicted_placeholder_msg(turn_msgs[0]):
+            evicted = True
+        return ConversationTurn(
+            turn_id=turn_id,
+            start_idx=start,
+            end_idx=end,
+            token_cost=token_cost,
+            category=category,
+            tool_names=tool_names,
+            summary=summary,
+            file_paths=file_paths,
+            evicted=evicted,
+        )
+
     def index_turns(self, messages: list[dict[str, Any]]) -> list[ConversationTurn]:
         self.turns = []
         if not messages:
@@ -585,26 +667,35 @@ class ContextManager:
                     j += 1
                 end = j
 
-                turn_msgs = messages[start:end]
-                token_cost = self.backend.count_tokens_estimate(turn_msgs)
-                tool_names = self._extract_tool_names(turn_msgs)
-                category = self._categorize(turn_msgs, tool_names)
-                summary = self._make_summary(turn_msgs, tool_names)
-                file_paths = self._extract_file_paths(turn_msgs)
+                # Count self-contained (assistant, user) tool rounds inside this
+                # user turn. Single-round turns stay atomic; multi-round autonomous
+                # loops split per round so old tool exchanges can be evicted while
+                # keeping turn 0 (the user prompt) intact.
+                pair_starts: list[int] = []
+                k = start + 1
+                while k < end:
+                    if self._is_round_pair(messages, k, end):
+                        pair_starts.append(k)
+                        k += 2
+                    else:
+                        k += 1
 
-                self.turns.append(
-                    ConversationTurn(
-                        turn_id=turn_id,
-                        start_idx=start,
-                        end_idx=end,
-                        token_cost=token_cost,
-                        category=category,
-                        tool_names=tool_names,
-                        summary=summary,
-                        file_paths=file_paths,
-                    )
-                )
-                turn_id += 1
+                if len(pair_starts) >= 2:
+                    cursor = start
+                    for ps in pair_starts:
+                        if cursor < ps:
+                            self.turns.append(self._build_turn(turn_id, messages, cursor, ps))
+                            turn_id += 1
+                        is_ev = self._is_evicted_placeholder_msg(messages[ps])
+                        self.turns.append(self._build_turn(turn_id, messages, ps, ps + 2, evicted=is_ev))
+                        turn_id += 1
+                        cursor = ps + 2
+                    if cursor < end:
+                        self.turns.append(self._build_turn(turn_id, messages, cursor, end))
+                        turn_id += 1
+                else:
+                    self.turns.append(self._build_turn(turn_id, messages, start, end))
+                    turn_id += 1
                 i = end
             else:
                 i += 1
@@ -846,10 +937,33 @@ class ContextManager:
                     f"[context evicted — turn {evicted_turn.turn_id}: {summary} | "
                     f"tools: {tools_str} | freed ~{evicted_turn.token_cost} tokens]"
                 )
-                new_msgs.append({"role": "user", "content": [{"type": "text", "text": placeholder}]})
-                new_msgs.append(
-                    {"role": "assistant", "content": [{"type": "text", "text": "[acknowledged — context evicted]"}]}
-                )
+                first_role = messages[evicted_turn.start_idx].get("role", "user")
+                last_role = messages[evicted_turn.end_idx - 1].get("role", "assistant")
+                if first_role == "assistant" and last_role == "user":
+                    new_msgs.append({"role": "assistant", "content": [{"type": "text", "text": placeholder}]})
+                    # Preserve any mid-run user steering or job notices carried
+                    # alongside tool_result in the evicted user message.
+                    ack_blocks: list[dict[str, Any]] = [{"type": "text", "text": self._EVICTED_ACK}]
+                    for m in messages[evicted_turn.start_idx : evicted_turn.end_idx]:
+                        if m.get("role") != "user":
+                            continue
+                        mc = m.get("content")
+                        if isinstance(mc, list):
+                            for b in mc:
+                                if (
+                                    isinstance(b, dict)
+                                    and b.get("type") == "text"
+                                    and str(b.get("text", "")).strip() not in ("", self._EVICTED_ACK)
+                                ):
+                                    ack_blocks.append(b)
+                    new_msgs.append({"role": "user", "content": ack_blocks})
+                elif first_role == last_role:
+                    new_msgs.append({"role": first_role, "content": [{"type": "text", "text": placeholder}]})
+                else:
+                    new_msgs.append({"role": "user", "content": [{"type": "text", "text": placeholder}]})
+                    new_msgs.append(
+                        {"role": "assistant", "content": [{"type": "text", "text": self._EVICTED_ACK}]}
+                    )
                 skip_until = evicted_turn.end_idx
             else:
                 new_msgs.append(msg)
@@ -1077,6 +1191,8 @@ class ContextManager:
         """
         if not isinstance(msg, dict) or msg.get("role") != "user":
             return False
+        if cls._is_evicted_ack_msg(msg):
+            return False
         content = msg.get("content", [])
         return cls._has_text(content) and not cls._has_tool_result(content)
 
@@ -1107,14 +1223,6 @@ class ContextManager:
         if first_text.startswith("[FOCUS TASK]"):
             return "planning"
 
-        _PLANNING_KEYWORDS = (
-            "task_expand",
-            "task_create",
-            "task_update",
-            "focus_task",
-            "set_system",
-            "compact",
-        )
         if not tool_names:
             first_lower = first_text.lower()
             if any(kw in first_lower for kw in ("backend", "model", "package", "provider", "geo", "region")):
@@ -1221,5 +1329,6 @@ class ContextManager:
             first_text = content[:120]
         if tool_names:
             tools_str = ", ".join(dict.fromkeys(tool_names))
-            return f"{first_text.strip()} [tools: {tools_str}]"
+            head = first_text.strip()
+            return f"{head} [tools: {tools_str}]" if head else f"[tools: {tools_str}]"
         return first_text.strip()

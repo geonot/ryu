@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import yaml
 
 from .agents import AgentOrchestrator
 from .backends import create_backend
@@ -1632,15 +1631,35 @@ class Ryu:
         try:
             usage = resp.get("usage", {}) or {}
             cost = resp.get("cost", {}) or {}
+            raw_in = int(usage.get("input_tokens", 0) or 0)
+            cache_read = int(
+                usage.get("cache_read_input_tokens")
+                or usage.get("cache_read_tokens")
+                or cost.get("cache_read", 0)
+                or 0
+            )
+            cache_write = int(
+                usage.get("cache_creation_input_tokens")
+                or usage.get("cache_write_tokens")
+                or cost.get("cache_write", 0)
+                or 0
+            )
+            # OpenAI-dialect usage reports prompt_tokens inclusive of cached
+            # tokens, whereas Anthropic input_tokens is uncached-only. Normalise
+            # to uncached input_tokens so trace consumers never double-count.
+            if "cache_read_tokens" in usage and "cache_read_input_tokens" not in usage and cache_read:
+                input_tokens = max(0, raw_in - cache_read)
+            else:
+                input_tokens = raw_in
             self._emit_trace(
                 "api_call",
                 duration_s=round(duration_s, 2),
-                input_tokens=usage.get("input_tokens", 0),
+                input_tokens=input_tokens,
                 output_tokens=usage.get("output_tokens", 0),
-                cache_read_tokens=(usage.get("cache_read_input_tokens") or cost.get("cache_read", 0) or 0),
-                cache_write_tokens=(usage.get("cache_creation_input_tokens") or cost.get("cache_write", 0) or 0),
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
                 stop_reason=resp.get("stop_reason", ""),
-                cost=round((resp.get("cost", {}) or {}).get("total_cost", 0.0), 6),
+                cost=round(cost.get("total_cost", 0.0), 6),
             )
         except Exception:
             log.debug("trace api emit failed", exc_info=True)
@@ -3588,6 +3607,7 @@ class Ryu:
             finally:
                 if getattr(ryu, "_trace_enabled", False):
                     usage = (resp or {}).get("usage", {}) if isinstance(resp, dict) else {}
+                    cost = (resp or {}).get("cost", {}) if isinstance(resp, dict) else {}
                     sys_text = system if isinstance(system, str) else json.dumps(system, default=str)
                     tools = tools_override if tools_override is not None else (ryu.config.tools or [])
                     ryu._trace_buffer.append(
@@ -3598,8 +3618,18 @@ class Ryu:
                             "latency_ms": int((_time.perf_counter() - started) * 1000),
                             "input_tokens": usage.get("input_tokens"),
                             "output_tokens": usage.get("output_tokens"),
-                            "cache_read": usage.get("cache_read_input_tokens", 0),
-                            "cache_write": usage.get("cache_creation_input_tokens", 0),
+                            "cache_read": (
+                                usage.get("cache_read_input_tokens")
+                                or usage.get("cache_read_tokens")
+                                or cost.get("cache_read", 0)
+                                or 0
+                            ),
+                            "cache_write": (
+                                usage.get("cache_creation_input_tokens")
+                                or usage.get("cache_write_tokens")
+                                or cost.get("cache_write", 0)
+                                or 0
+                            ),
                             "system_hash": hashlib.sha256((sys_text or "").encode()).hexdigest()[:12],
                             "system_chars": len(sys_text or ""),
                             "tool_count": len(tools),
@@ -4496,67 +4526,6 @@ class Ryu:
         section = self.metadata.build_prompt_section()
         return ("\n" + section) if section else ""
 
-    def _expand_task_with_ai(self, task: dict[str, Any]) -> str:
-        task_id = task["id"]
-        title = task.get("title", "Untitled")
-        description = task.get("description", "")
-
-        expand_prompt = (
-            self.config.task_expand_prompt_template.replace("{{ task_id }}", str(task_id))
-            .replace("{{ title }}", title)
-            .replace("{{ description }}", description)
-        )
-
-        try:
-            resp = self.api.send_message(
-                [{"role": "user", "content": [{"type": "text", "text": expand_prompt}]}],
-                system="You are a task decomposition expert. Output only valid YAML as requested.",
-                tools_override=[],
-            )
-        except Exception as e:
-            return f"Error calling API for task expansion: {e}"
-
-        response_text = ""
-        for block in resp.get("content", []):
-            if block.get("type") == "text":
-                response_text += block.get("text", "")
-
-        if not response_text.strip():
-            return "Error: AI returned an empty response for task expansion. Try again."
-
-        yaml_text = response_text
-        if "```yaml" in response_text:
-            yaml_text = response_text.split("```yaml", 1)[1].split("```", 1)[0]
-        elif "```" in response_text:
-            yaml_text = response_text.split("```", 1)[1].split("```", 1)[0]
-        yaml_text = yaml_text.strip()
-
-        try:
-            parsed = yaml.safe_load(yaml_text)
-            if not isinstance(parsed, dict):
-                return (
-                    f"Error: AI response did not return a YAML mapping "
-                    f"(got {type(parsed).__name__}). Raw response:\n{response_text}"
-                )
-            subtasks = parsed.get("subtasks", [])
-        except yaml.YAMLError as e:
-            return f"Error parsing AI response as YAML: {e}\n\nRaw response:\n{response_text}"
-
-        if not subtasks:
-            return "Error: AI generated no subtasks"
-
-        tm = self.tool_executor.task_mgr
-        created = []
-        for i, st in enumerate(subtasks, 1):
-            st_title = st.get("title", f"Subtask {i}")
-            st_desc = st.get("description", "")
-            st_atomic = st.get("atomic", True)
-            st_id = f"{task_id}-{i}"
-            tm.write_task_file(st_id, st_title, st_desc, st_atomic)
-            created.append(f"  {st_id}: {st_title}")
-
-        return f"Task {task_id} expanded into {len(created)} subtasks:\n" + "\n".join(created)
-
     def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
         metadata_path = self.project_root / ".ryu" / "metadata.json"
         metadata = {}
@@ -4608,50 +4577,6 @@ class Ryu:
         self._system_prompt_mtime = 0.0
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
-
-    def _focus_on_task(self, task: dict[str, Any], include_files: list[str], additional_context: str) -> str:
-        task_id = task.get("id", "")
-        title = task.get("title", "Untitled")
-        description = task.get("description", "")
-        priority = task.get("priority", "medium")
-        atomic = task.get("atomic", False)
-        blocked_by = task.get("blocked_by", [])
-
-        metadata = self._load_project_metadata()
-
-        lines = [
-            f"[FOCUS TASK] Task {task_id}: {title}",
-            f"\nPriority: {priority}",
-            f"Atomic: {atomic}",
-        ]
-        if blocked_by:
-            lines.append(f"Blocked by: {', '.join(blocked_by)}")
-        lines.append(f"\nDescription:\n{description}")
-
-        if metadata:
-            lines.append(f"\n{metadata}")
-
-        file_contents: list[str] = []
-        for fp in include_files:
-            p = Path(fp).expanduser()
-            if p.exists():
-                try:
-                    content = p.read_text()
-                    file_contents.append(f"--- {p} ---\n{content}")
-                except Exception as e:
-                    file_contents.append(f"--- {p} ---\nError reading file: {e}")
-            else:
-                file_contents.append(f"--- {p} ---\nFile not found")
-
-        if file_contents:
-            lines.append("\n## Included Files")
-            lines.append("\n\n".join(file_contents))
-
-        if additional_context:
-            lines.append(f"\n## Additional Context\n{additional_context}")
-
-        focus_message = "\n".join(lines)
-        return ControlResult(f"__FOCUS_TASK__:{focus_message}", ToolAction.FOCUS_TASK, focus_message)
 
     def _read_custom_system_prompt(self, path: Path) -> str:
         """Return system_prompt.txt contents, using mtime-based cache to avoid
@@ -5432,7 +5357,12 @@ class Ryu:
         finally:
             self._compaction_active = False
 
-    def _execute_compaction_inner(self, summary: str) -> None:
+    def _apply_compaction_snapshot(self, summary: str) -> None:
+        """Persist compaction artifacts, capture into memory, and reset messages.
+
+        Shared by the CLI loop (``_execute_compaction``) and the TUI loop so
+        both record traces, precompact snapshots, and durable memory entries.
+        """
         self._emit_trace("compaction", note=f"summary {len(summary)} chars")
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = self.config.get_context_dir() / f"compaction_{ts}.txt"
@@ -5467,6 +5397,8 @@ class Ryu:
             {"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]}
         )
 
+    def _execute_compaction_inner(self, summary: str) -> None:
+        self._apply_compaction_snapshot(summary)
         log.info("Context cleared and reset, continuing")
         self.send_user_message("Compaction complete. Continue.")
 

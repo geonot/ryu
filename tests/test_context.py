@@ -754,3 +754,62 @@ def test_sanitize_keeps_user_text_when_preceding_assistant_orphan_dropped():
     out = ContextManager._sanitize_tool_pairs(messages)
     assert len(out) == 2
     assert out[-1] == {"role": "user", "content": [{"type": "text", "text": "keep this"}]}
+
+
+def test_single_user_turn_multi_round_loop_splits_and_auto_evicts(base_config, fake_backend):
+    """A long autonomous single-prompt tool loop must split per tool round so
+    old rounds can be evicted instead of pinning the entire session as turn 0."""
+    base_config.max_context_token_count = 40_000
+    base_config.max_response_token_count = 4_000
+    mgr = _mgr(base_config, fake_backend)
+
+    messages: list[dict] = [_user("audit the whole repo")]
+    for i in range(10):
+        messages.append(
+            _assistant_tool(f"t{i}", name="multi_file_read", inp={"files": [{"path": f"file_{i}.py"}]})
+        )
+        messages.append(_tool_result(f"t{i}", "x" * 16_000))
+
+    turns = mgr.index_turns(messages)
+    # Turn 0 = opening prompt; turns 1..10 = individual tool rounds.
+    assert len(turns) == 11
+    assert turns[0].start_idx == 0 and turns[0].end_idx == 1
+    assert mgr.score_turn(turns[0]) == 1.0
+    assert mgr.score_turn(turns[1]) < 1.0
+
+    before = mgr.count_tokens(messages)
+    out, freed = mgr.auto_evict(messages)
+    assert freed >= mgr.AUTO_EVICT_MIN_FREE
+    assert mgr.count_tokens(out) < before
+    # Opening user prompt is preserved.
+    assert "audit the whole repo" in str(out[0])
+    # Roles strictly alternate and tool pairs remain valid.
+    roles = [m["role"] for m in out]
+    for a, b in zip(roles, roles[1:], strict=False):
+        assert a != b, f"consecutive same roles after single-turn eviction: {roles}"
+    assert ContextManager._sanitize_tool_pairs(out) == out
+
+    # Re-indexing after eviction marks evicted rounds as already evicted (not re-evictable).
+    post_turns = mgr.index_turns(out)
+    assert any(t.evicted for t in post_turns)
+    assert post_turns[0].start_idx == 0 and post_turns[0].end_idx == 1
+
+
+def test_single_user_turn_eviction_preserves_mid_run_steering_text(base_config, fake_backend):
+    """Steering/job notice text riding on a tool_result message survives round eviction."""
+    mgr = _mgr(base_config, fake_backend)
+    messages: list[dict] = [_user("start")]
+    for i in range(7):
+        messages.append(_assistant_tool(f"t{i}", name="multi_file_read", inp={"files": [{"path": f"f{i}.py"}]}))
+        blocks = [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "y" * 4000}]
+        if i == 0:
+            blocks.append({"type": "text", "text": "[USER STEERING] focus on bug 2"})
+        messages.append({"role": "user", "content": blocks})
+
+    out, freed = mgr.evict_specific(messages, [1])
+    assert freed > 0
+    assert any("[USER STEERING] focus on bug 2" in str(m) for m in out)
+    roles = [m["role"] for m in out]
+    for a, b in zip(roles, roles[1:], strict=False):
+        assert a != b
+    assert ContextManager._sanitize_tool_pairs(out) == out

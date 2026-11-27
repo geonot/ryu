@@ -24,7 +24,7 @@
         "priority": {
           "type": "string",
           "enum": ["high", "medium", "low"],
-          "description": "'high', 'medium' (default), or 'low'."
+          "description": "Default: 'medium'."
         },
         "blocked_by": {
           "type": "array",
@@ -114,7 +114,7 @@
         "priority": {
           "type": "string",
           "enum": ["high", "medium", "low"],
-          "description": "New priority: 'high', 'medium', or 'low' (optional)"
+          "description": "New priority (optional)."
         },
         "blocked_by": {
           "type": "array",
@@ -259,7 +259,7 @@
               "command": {
                 "type": "string",
                 "enum": ["str_replace", "create", "insert", "undo"],
-                "description": "Optional operation: 'str_replace' (default), 'create', 'insert', or 'undo' (auto-inferred when file_text or insert_line is provided)"
+                "description": "Default: 'str_replace' (auto-inferred from file_text or insert_line)."
               },
               "old_str": {
                 "type": "string",
@@ -338,7 +338,7 @@
         "action": {
           "type": "string",
           "enum": ["list", "status", "logs", "kill"],
-          "description": "'list' (default if no id) | 'status' (default with id) | 'logs' | 'kill'."
+          "description": "Default: 'list' without id, 'status' with id."
         },
         "id": {
           "type": "string",
@@ -460,7 +460,13 @@
       "properties": {
         "subcommand": {
           "type": "string",
-          "description": "Git subcommand: status, diff, log, show, blame, branch, stash, remote, tag, describe, rev-parse, shortlog, add, commit, checkout, switch, merge, rebase, cherry-pick, restore, reset, pull, fetch, push, mv, rm, revert, clean."
+          "enum": [
+            "status", "diff", "log", "show", "blame", "describe", "rev-parse", "shortlog",
+            "branch", "stash", "remote", "tag",
+            "add", "commit", "checkout", "switch", "merge", "rebase", "cherry-pick",
+            "restore", "reset", "pull", "fetch", "push", "mv", "rm", "revert", "clean"
+          ],
+          "description": "Git subcommand."
         },
         "args": {
           "type": "string",
@@ -568,7 +574,7 @@
         "strategy": {
           "type": "string",
           "enum": ["auto", "aggressive", "ultra", "manual"],
-          "description": "'auto' (~55%, default) | 'aggressive' (~40%) | 'ultra' (~30%) | 'manual' (use turn_ids)."
+          "description": "auto (~55%, default), aggressive (~40%), ultra (~30%), or manual (uses turn_ids)."
         },
         "turn_ids": {
           "type": "array",
@@ -691,12 +697,12 @@
         "mode": {
           "type": "string",
           "enum": ["literal", "regex", "symbol"],
-          "description": "'literal' (default) | 'regex' | 'symbol' (Python class/def)."
+          "description": "Default: 'literal'. 'symbol' matches Python class/def."
         },
         "output_mode": {
           "type": "string",
           "enum": ["content", "files", "count"],
-          "description": "'content' (default: lines + context) | 'files' (paths + match counts) | 'count' (totals)."
+          "description": "Default: 'content' (lines + context); 'files' (paths + counts); 'count' (totals)."
         },
         "path": {
           "type": "string",
@@ -755,7 +761,7 @@
         "action": {
           "type": "string",
           "enum": ["set", "delete", "pin", "unpin", "consolidate", "clear"],
-          "description": "'set' | 'delete' | 'pin' | 'unpin' | 'consolidate' | 'clear' (backs up first)."
+          "description": "Memory operation ('clear' backs up first)."
         },
         "key": {
           "type": "string",
@@ -772,7 +778,7 @@
         "kind": {
           "type": "string",
           "enum": ["decision", "pitfall", "convention", "glossary", "preference", "fact", "summary", "todo"],
-          "description": "For 'set': decision | pitfall | convention | glossary | preference | fact | summary | todo."
+          "description": "Entry category for 'set'."
         },
         "tags": {
           "type": "array",
@@ -857,7 +863,7 @@
         "provider": {
           "type": "string",
           "enum": ["auto", "venice", "google", "openrouter"],
-          "description": "auto (default) | venice | google | openrouter. `auto` infers from model id ('vendor/model' -> OpenRouter, 'gemini-*' -> Google) then config. Explicit provider without a key errors rather than falling back."
+          "description": "Default: 'auto' (infers from model id, then config). Explicit provider without a key errors."
         },
         "model": {
           "type": "string",
@@ -1109,7 +1115,7 @@
         "action": {
           "type": "string",
           "enum": ["set", "list", "delete"],
-          "description": "'set' (default) | 'list' | 'delete'."
+          "description": "Default: 'set'."
         },
         "key": {
           "type": "string",
@@ -1122,7 +1128,7 @@
         "category": {
           "type": "string",
           "enum": ["identity", "stack", "convention", "goal", "constraint", "note"],
-          "description": "identity | stack | constraint | convention | goal | note."
+          "description": "Metadata category."
         },
         "confidence": {
           "type": "number",
@@ -1157,7 +1163,7 @@
             "history",
             "mark"
           ],
-          "description": "list (default) | local | open | status | transcript | dispatch | task | queue | pending | drop | deliver | history | mark."
+          "description": "Default: 'list'."
         },
         "project": {
           "type": "string",
@@ -1207,7 +1213,7 @@
         "action": {
           "type": "string",
           "enum": ["list", "check", "show", "run", "history"],
-          "description": "list/check/show/history (read-only) or 'run' (executes workflow). Default: list."
+          "description": "Default: 'list'. Only 'run' executes the workflow."
         },
         "workflow": {
           "type": "string",

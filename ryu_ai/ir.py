@@ -42,7 +42,7 @@ asset. Moving the tail into the message stream is what made caching work.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 log = logging.getLogger("ryu")
@@ -157,23 +157,6 @@ class SystemPrompt:
             volatile = "\n\n".join(t for t, marked in pairs if not marked and t)
             return cls(stable=stable, volatile=volatile)
         return cls(stable=str(value))
-
-
-@dataclass(frozen=True)
-class Block:
-    """Placeholder for the neutral content-block vocabulary.
-
-    Step 1 of the dialect migration only needs ``SystemPrompt``; blocks stay
-    dicts on the wire until ``dialects/openai.py`` exists. Declared here so
-    the target shape is visible: a dialect either encodes a block type or
-    raises -- it must never silently drop one.
-
-    [Not yet used]
-    """
-
-    type: str
-    text: str = ""
-    meta: dict[str, Any] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

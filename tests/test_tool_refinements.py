@@ -267,6 +267,69 @@ class TestParallelPrefetch:
         te = _executor(tmp_path)
         assert "get_user_input" not in te.PARALLEL_SAFE
 
+    def test_prefetch_readonly_propagates_contextvars(self, tmp_path):
+        import contextvars
+
+        te = _executor(tmp_path)
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("test_turn_var", default="unset")
+        seen: list[str] = []
+
+        def read_var(inp):
+            seen.append(var.get())
+            return var.get()
+
+        te._handlers["multi_file_read"] = read_var
+        te._handlers["file_overview"] = read_var
+        token = var.set("turn-project-b")
+        try:
+            te.prefetch_readonly(
+                [
+                    {"name": "multi_file_read", "input": {"files": []}, "id": "p1"},
+                    {"name": "file_overview", "input": {"path": "."}, "id": "p2"},
+                ]
+            )
+        finally:
+            var.reset(token)
+        assert seen == ["turn-project-b", "turn-project-b"]
+
+
+class TestSchemaEnumAndEditHints:
+    def test_validate_args_rejects_invalid_enum_with_hint(self, tmp_path):
+        te = _executor(tmp_path)
+        err = te.exec_tool({"name": "git", "input": {"subcommand": "statuz"}})
+        assert err.startswith("Error:") and "invalid value 'statuz'" in err
+        assert "Did you mean 'status'?" in err
+
+    def test_multi_file_edit_miss_returns_whitespace_and_nearest_line_hint(self, tmp_path):
+        te = _executor(tmp_path)
+        f = tmp_path / "sample.py"
+        f.write_text("def greet():\n    return 'hello world'\n")
+        # Whitespace mismatch (different indentation on a multi-line block)
+        miss_ws = te._exec_multi_file_edit(
+            {"edits": [{"path": str(f), "old_str": "def greet():\n  return 'hello world'", "new_str": "pass"}]}
+        )
+        assert "string not found" in miss_ws and "line 1" in miss_ws
+        # Near-match typo
+        miss_near = te._exec_multi_file_edit(
+            {"edits": [{"path": str(f), "old_str": "    return 'hello worl'", "new_str": "pass"}]}
+        )
+        assert "string not found" in miss_near and "nearest line 2" in miss_near
+
+    def test_dir_overview_skips_build_egg_and_venv_dirs(self, tmp_path):
+        from ryu_ai.file_overview import dir_overview
+
+        (tmp_path / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        for d in ("bin", "lib", "include", "build", "dist", "pkg.egg-info"):
+            (tmp_path / d).mkdir()
+            (tmp_path / d / "junk.py").write_text("x = 1\n")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("def main():\n    pass\n")
+
+        out = dir_overview(tmp_path, depth=2)
+        assert "src/" in out and "app.py" in out
+        for d in ("bin/", "lib/", "include/", "build/", "dist/", "pkg.egg-info/"):
+            assert d not in out, f"{d} should be skipped"
+
 
 class TestGitTool:
     def test_unsupported_subcommand_rejected(self, tmp_path):

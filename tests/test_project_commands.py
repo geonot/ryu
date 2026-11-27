@@ -273,6 +273,16 @@ def test_build_test_command_resolves_selector_relative_to_work_dir(tmp_path, mon
     got = te._build_test_command("pytest tests/ -q", "tests/test_one.py -q", work_dir=proj)
     assert got == "pytest tests/test_one.py -q"
 
+    node = te._build_test_command("pytest tests/ -q", "tests/test_one.py::test_fn -q", work_dir=proj)
+    assert node == "pytest tests/test_one.py::test_fn -q"
+
+    cls_node = te._build_test_command(
+        "python -m pytest tests/ -q",
+        "tests/test_one.py::TestSuite::test_case -x",
+        work_dir=proj,
+    )
+    assert cls_node == "python -m pytest -q tests/test_one.py::TestSuite::test_case -x"
+
 
 # ── slash commands /build /test /run /lint + /project & system prompt ────
 

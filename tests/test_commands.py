@@ -159,6 +159,8 @@ def test_wants_progress_handlers_accept_progress_callback():
         ("/f refresh", "free", "refresh"),
         ("/free refresh force", "free", "refresh force"),
         ("/drive --rounds 5 build the thing", "drive", "--rounds 5 build the thing"),
+        ("/auth subscription", "auth", "subscription"),
+        ("/auth", "auth", ""),
     ],
 )
 def test_resolve(line, expected_cmd, expected_arg):

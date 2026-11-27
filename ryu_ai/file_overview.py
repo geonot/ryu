@@ -186,11 +186,25 @@ def dir_overview(path: Path, depth: int = 2, include_structure: bool = True) -> 
         except PermissionError:
             parts.append(f"{prefix}  (permission denied)")
             return
-        skip = {"__pycache__", "node_modules", ".git", "venv", ".venv", ".ryu"}
+        skip = {
+            "__pycache__",
+            "node_modules",
+            ".git",
+            "venv",
+            ".venv",
+            ".ryu",
+            "build",
+            "dist",
+            "target",
+            "htmlcov",
+            "site-packages",
+        }
+        if (p / "pyvenv.cfg").is_file():
+            skip |= {"bin", "lib", "lib64", "include", "Scripts", "share"}
         for entry in entries:
             if entry.name.startswith(".") and entry.name not in (".env",):
                 continue
-            if entry.name in skip:
+            if entry.name in skip or entry.name.endswith((".egg-info", ".dist-info")):
                 continue
             if entry.is_dir():
                 parts.append(f"{prefix}{entry.name}/")

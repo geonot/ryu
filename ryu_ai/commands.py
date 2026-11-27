@@ -224,6 +224,22 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="auth",
+        group="model",
+        summary="Show or switch Anthropic credential mode",
+        handler="_cmd_auth",
+        usage="[api_key | subscription]",
+        subs=(
+            Sub("api_key", "Metered per-token Anthropic API key"),
+            Sub("subscription", "Claude Pro/Max OAuth usage window"),
+        ),
+        detail=(
+            "Switch credential mode for the anthropic backend:\n"
+            "  api_key        metered, per-token\n"
+            "  subscription   Claude Pro/Max usage window"
+        ),
+    ),
+    Command(
         name="provider",
         group="model",
         summary="Deprecated — providers are backends now",

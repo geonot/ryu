@@ -10,7 +10,6 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -6783,6 +6782,19 @@ SummaryCard {{
         if not any(s.dirty or s.block is not None for s in self._streams.values()):
             self._stop_stream_timer()
 
+    async def _send_round(self) -> dict[str, Any]:
+        """Build the system IR once, stream one request, and record trace + cost."""
+        self.ryu._ir_cache = self.ryu._system_prompt_ir()
+        try:
+            augmented_system = self.ryu._build_system_blocks()
+            t0 = time.monotonic()
+            resp = await self._send_streaming(augmented_system)
+            self.ryu._trace_api(resp, time.monotonic() - t0)
+            self.ryu._record_cost(resp)
+            return resp
+        finally:
+            self.ryu._ir_cache = None
+
     async def _send_streaming(self, augmented_system: Any) -> dict[str, Any]:
         """Send one request, rendering assistant text as it arrives.
 
@@ -6882,11 +6894,7 @@ SummaryCard {{
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
-                augmented_system = self.ryu._build_system_blocks()
-                _t0 = time.monotonic()
-                resp = await self._send_streaming(augmented_system)
-                self.ryu._trace_api(resp, time.monotonic() - _t0)
-                self.ryu._record_cost(resp)
+                resp = await self._send_round()
             except Exception as e:
                 self._discard_stream()
                 self._add_message(f"API error: {str(e)}", "assistant")
@@ -7423,8 +7431,7 @@ SummaryCard {{
                     self._update_status()
                 self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
                 try:
-                    resp = await self._send_streaming(self.ryu._build_system_blocks())
-                    self.ryu._record_cost(resp)
+                    resp = await self._send_round()
                     suppress_text = self._turn_context().streamed_text
                 except Exception as e:
                     self._discard_stream()
@@ -7450,6 +7457,8 @@ SummaryCard {{
             compaction_summary = ""
             finish_triggered = False
             finish_payload = ""
+
+            await asyncio.to_thread(self.ryu.tool_executor.prefetch_readonly, tool_uses)
 
             for tool_use in tool_uses:
                 tool_id = tool_use.get("id")
@@ -7490,7 +7499,15 @@ SummaryCard {{
                 tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
                 tb = self._add_tool(tool_desc, full_command=tool_full)
 
+                _tt0 = time.monotonic()
                 result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
+                self.ryu._emit_trace(
+                    "tool_call",
+                    name=tool_name,
+                    duration_s=round(time.monotonic() - _tt0, 2),
+                    result_len=len(result or ""),
+                    error=bool(result and result.startswith("Error")),
+                )
                 sig = interpret_tool_result(result)
 
                 if sig.action is ToolAction.CLEAR_CONTEXT:
@@ -7550,23 +7567,7 @@ SummaryCard {{
                 break
 
             if compaction_triggered:
-                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                path = self.ryu.config.get_context_dir() / f"compaction_{ts}.txt"
-                path.write_text(compaction_summary)
-
-                self.ryu.messages = []
-                self.ryu.messages.append(
-                    {
-                        "role": "user",
-                        "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{compaction_summary}"}],
-                    }
-                )
-                self.ryu.messages.append(
-                    {
-                        "role": "assistant",
-                        "content": [{"type": "text", "text": "Understood. I have the compaction context."}],
-                    }
-                )
+                self.ryu._apply_compaction_snapshot(compaction_summary)
 
                 self._add_message("Context compacted and reset.", "assistant")
                 self._update_status()
@@ -7615,11 +7616,7 @@ SummaryCard {{
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
-                augmented_system = self.ryu._build_system_blocks()
-                _t0 = time.monotonic()
-                resp = await self._send_streaming(augmented_system)
-                self.ryu._trace_api(resp, time.monotonic() - _t0)
-                self.ryu._record_cost(resp)
+                resp = await self._send_round()
                 suppress_text = self._turn_context().streamed_text
             except Exception as e:
                 self._discard_stream()

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from ryu_ai.backends import STATUS_MESSAGE_KEY, strip_internal_keys
 from ryu_ai.core import Ryu
 from ryu_ai.dialects.anthropic import AnthropicDialect
@@ -142,6 +144,65 @@ def test_trace_still_prefers_native_usage_field_names(base_config, chdir_tmp):
 
     assert events[0]["cache_read_tokens"] == 111
     assert events[0]["cache_write_tokens"] == 222
+
+
+def test_trace_reads_openai_cache_read_tokens_without_double_counting(base_config, chdir_tmp):
+    """OpenAI-dialect decode writes usage['cache_read_tokens'] and inclusive input_tokens.
+
+    _trace_api must capture cache_read_tokens and normalise input_tokens to
+    uncached tokens so effectiveness.py (input + cache_read + cache_write)
+    computes the exact prompt total and cache hit rate.
+    """
+    from ryu_ai.core import Ryu
+    from ryu_ai.effectiveness import SessionMetrics
+
+    events: list[dict[str, Any]] = []
+    ryu = Ryu.__new__(Ryu)
+    ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
+
+    Ryu._trace_api(
+        ryu,
+        {
+            "usage": {"input_tokens": 1000, "output_tokens": 50, "cache_read_tokens": 800},
+            "stop_reason": "end_turn",
+        },
+        0.5,
+    )
+
+    ev = events[0]
+    assert ev["input_tokens"] == 200
+    assert ev["cache_read_tokens"] == 800
+    m = SessionMetrics(
+        session="s1",
+        api_calls=1,
+        input_tokens=ev["input_tokens"],
+        cache_read_tokens=ev["cache_read_tokens"],
+    )
+    assert m.prompt_tokens == 1000
+    assert m.cache_hit_rate == pytest.approx(0.8)
+
+
+def test_install_trace_hook_captures_openai_cache_read_tokens(base_config):
+    from collections import deque
+    from types import SimpleNamespace
+
+    from ryu_ai.core import Ryu
+
+    ryu = Ryu.__new__(Ryu)
+    ryu.config = base_config
+    ryu._trace_enabled = True
+    ryu._trace_buffer = deque(maxlen=16)
+    api = SimpleNamespace(
+        backend_name="venice",
+        send_message=lambda msgs, system=None, tools_override=None: {
+            "usage": {"input_tokens": 500, "output_tokens": 20, "cache_read_tokens": 400},
+        },
+    )
+    ryu.api = api
+    Ryu._install_trace_hook(ryu)
+    api.send_message([{"role": "user", "content": "hi"}], system="sys")
+    assert len(ryu._trace_buffer) == 1
+    assert ryu._trace_buffer[0]["cache_read"] == 400
 
 
 def test_system_blocks_carry_no_volatile_content(monkeypatch, base_config, chdir_tmp):

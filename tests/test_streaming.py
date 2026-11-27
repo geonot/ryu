@@ -329,6 +329,59 @@ def test_scrollback_records_streamed_text_once(tui_app):
     _run(main())
 
 
+def test_tui_round_caches_ir_prefetches_and_traces_tools(tui_app, monkeypatch):
+    """TUI loop parity with core.py: single IR build per round, readonly prefetch,
+    tool_call traces, and shared compaction snapshot."""
+    from ryu_ai.core import Ryu
+
+    async def main():
+        app = tui_app(
+            [
+                {
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "file_overview", "input": {"path": "."}},
+                        {"type": "tool_use", "id": "t2", "name": "task_list", "input": {}},
+                    ],
+                    "stop_reason": "tool_use",
+                },
+                {"content": [{"type": "text", "text": "all done"}], "stop_reason": "end_turn"},
+            ],
+            backend_cls=StreamingFake,
+        )
+        builds = {"n": 0}
+        real_parts = Ryu._build_system_parts
+
+        def counting_parts(self):
+            builds["n"] += 1
+            return real_parts(self)
+
+        monkeypatch.setattr(Ryu, "_build_system_parts", counting_parts)
+
+        prefetched: list[int] = []
+        real_pf = app.ryu.tool_executor.prefetch_readonly
+
+        def spy_pf(uses):
+            prefetched.append(len(uses))
+            return real_pf(uses)
+
+        monkeypatch.setattr(app.ryu.tool_executor, "prefetch_readonly", spy_pf)
+
+        traces: list[tuple[str, dict[str, Any]]] = []
+        app.ryu._emit_trace = lambda kind, **kw: traces.append((kind, kw))
+
+        await _drive(app, "check project")
+
+        # 2 API round-trips => exactly 2 _build_system_parts calls (1 per round, not 2).
+        assert builds["n"] == 2, f"expected 2 IR builds for 2 rounds, got {builds['n']}"
+        assert prefetched == [2]
+        api_events = [kw for k, kw in traces if k == "api_call"]
+        tool_events = [kw for k, kw in traces if k == "tool_call"]
+        assert len(api_events) == 2
+        assert [e["name"] for e in tool_events] == ["file_overview", "task_list"]
+
+    _run(main())
+
+
 # ---------------------------------------------------------------------------
 # RyuClient.stream must go through Backend._build_request
 # ---------------------------------------------------------------------------
