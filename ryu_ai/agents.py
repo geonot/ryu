@@ -366,6 +366,9 @@ class AgentOrchestrator:
         #: Shared so twenty cheap workers cost one client, not twenty.
         self._backends: dict[tuple[str, str], tuple[str, str, Any]] = {}
         self._backend_lock = threading.Lock()
+        #: Per-agent ``ContextManager`` so each subagent history is evicted
+        #: against its own turns, never the leader's pins.
+        self._context_mgrs: dict[str, Any] = {}
         #: Agent ids with a background dispatch currently in flight. Guarded by
         #: ``_lock``; combined with ``SubAgent.bg_pending`` (uncollected report)
         #: it lets ``agent_collect`` tell "still running" from "ready to read"
@@ -996,6 +999,7 @@ class AgentOrchestrator:
             with self._lock:
                 rendered = len(sub.inbox)
             stable, volatile = self._system_parts(sub)
+            self._auto_evict(sub)
             outgoing = sub.messages
             if volatile and outgoing:
                 from .ir import STATUS_MESSAGE_KEY
@@ -1142,6 +1146,37 @@ class AgentOrchestrator:
         except Exception:
             log.debug("prepare_result failed for %s in agent loop", tool_name, exc_info=True)
             return out
+
+    def _auto_evict(self, sub: SubAgent) -> None:
+        """The leader's late, cache-aware auto-eviction, applied to a subagent.
+
+        A subagent history used to be append-only: a long run grew until the
+        provider rejected the request and the work came back as
+        ``[INCOMPLETE: context window exceeded]``. Each agent gets its own
+        accountant so its turns are never scored against the leader's pins.
+        """
+        mgrs = self.__dict__.setdefault("_context_mgrs", {})
+        cm = mgrs.get(sub.id)
+        if cm is None:
+            api = getattr(self.agent, "api", None)
+            config = getattr(self.agent, "config", None)
+            if api is None or config is None:
+                return
+            try:
+                from .context import ContextManager
+
+                cm = ContextManager(config, api)
+            except Exception:
+                log.debug("no context manager for agent %s", sub.id, exc_info=True)
+                return
+            mgrs[sub.id] = cm
+        try:
+            sub.messages, freed = cm.auto_evict(sub.messages)
+            if freed:
+                sub.messages = cm._sanitize_tool_pairs(sub.messages)
+                log.info("agent %s: auto-evicted ~%d tokens", sub.id, freed)
+        except Exception:
+            log.debug("auto-evict failed for agent %s", sub.id, exc_info=True)
 
     def _apply_result_policy(self, sub: SubAgent) -> None:
         """Swap results this agent has already read for id stubs.

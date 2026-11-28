@@ -45,6 +45,24 @@ STOP_MAP = {
 }
 
 
+_CACHEABLE_BLOCKS = ("text", "tool_result", "tool_use", "image")
+
+
+def _mark_last_block(out: list[dict[str, Any]], idx: int) -> None:
+    """Copy-on-write: put an ephemeral breakpoint on the last block of ``out[idx]``."""
+    msg = dict(out[idx])
+    msg.pop(STATUS_MESSAGE_KEY, None)
+    content = msg.get("content")
+    if isinstance(content, list) and content:
+        tail = content[-1]
+        if isinstance(tail, dict) and tail.get("type") in _CACHEABLE_BLOCKS:
+            msg["content"] = [*content[:-1], {**tail, "cache_control": {"type": "ephemeral"}}]
+            out[idx] = msg
+    elif isinstance(content, str) and content:
+        msg["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+        out[idx] = msg
+
+
 class AnthropicDialect:
     """Encodes ryu's internal message list to a Messages API payload."""
 
@@ -82,26 +100,26 @@ class AnthropicDialect:
 
         The status tail is skipped when locating the tail: it changes every
         turn, so marking it would move the breakpoint past the stable prefix.
+
+        A second breakpoint goes on the message just before the tail. Cache
+        entries are only written AT breakpoints, and the tail is not final: the
+        harness swaps a large tool result for an excerpt stub once the model has
+        read it (``ToolExecutor.apply_stubs``). With one marker, the entry
+        written at the tail never matched again, so every request after a
+        stubbed round fell back to whatever older entry still matched -- often
+        just tools+system. The message before the tail is already final when
+        sent, so its entry is what the next request reads. Breakpoint budget:
+        tools, system, and these two = Anthropic's maximum of 4.
         """
         if not messages:
             return messages
         out = list(messages)
-        idx = -1
+        idx = len(out) - 1
         if len(out) >= 2 and is_status_message(out[-1]):
-            idx = -2
-        last = dict(out[idx])
-        last.pop(STATUS_MESSAGE_KEY, None)
-        content = last.get("content")
-        if isinstance(content, list) and content:
-            new_content = list(content)
-            tail = new_content[-1]
-            if isinstance(tail, dict) and tail.get("type") in ("text", "tool_result", "tool_use", "image"):
-                new_content[-1] = {**tail, "cache_control": {"type": "ephemeral"}}
-                last["content"] = new_content
-                out[idx] = last
-        elif isinstance(content, str) and content:
-            last["content"] = [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
-            out[idx] = last
+            idx -= 1
+        _mark_last_block(out, idx)
+        if idx >= 1:
+            _mark_last_block(out, idx - 1)
         return out
 
     # -- encode ----------------------------------------------------------

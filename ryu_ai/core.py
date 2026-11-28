@@ -4634,8 +4634,11 @@ class Ryu:
         """
         custom_prompt_path = self.project_root / ".ryu" / "system_prompt.txt"
 
-        is_first_message = not any(msg.get("role") == "assistant" for msg in self.messages)
-
+        # There is no separate planner prompt for the first turn any more. It
+        # swapped ``system`` between turn 1 and turn 2, which is a guaranteed
+        # full cache miss on the tools+system prefix of every session (trace:
+        # calls 1 and 2 both cache_read=0). The planning guidance lives in the
+        # stock prompt's Scale section and the first-turn kickoff message.
         if custom_prompt_path.exists():
             from .project_init import strip_legacy_tools_section
 
@@ -4644,9 +4647,6 @@ class Ryu:
             # the live set, so they cannot drift from what the model can see.
             base_system = strip_legacy_tools_section(self._read_custom_system_prompt(custom_prompt_path))
             self.system_mode = "custom"
-        elif is_first_message and self.config.planner_prompt_template:
-            base_system = self.config.planner_prompt_template
-            self.system_mode = "plan"
         else:
             base_system = self.config.system_prompt_template or ""
             self.system_mode = "code"
@@ -4679,7 +4679,10 @@ class Ryu:
         elif guidance:
             base_system = f"{base_system.rstrip()}\n\n{guidance}"
 
-        base_system = base_system.replace("{{ current_datetime }}", datetime.now().strftime("%Y-%m-%d"))
+        # Frozen per process: a date that flips at midnight rewrites the cached
+        # prefix mid-session.
+        session_date = self.__dict__.setdefault("_session_date", datetime.now().strftime("%Y-%m-%d"))
+        base_system = base_system.replace("{{ current_datetime }}", session_date)
         base_system = base_system.replace("{{ cwd }}", str(self.project_root))
         base_system = base_system.replace("{{ max_context_token_count }}", str(self.config.max_context_token_count))
         base_system = base_system.replace("{{ max_response_token_count }}", str(self.config.max_response_token_count))

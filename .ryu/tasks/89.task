@@ -1,0 +1,19 @@
+title: 'Harness cache/context refactor: stub-safe caching, stable system prompt, subagent
+  eviction'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-28T08:14:57'
+updated_at: '2026-11-28T08:40:17'
+result: Fixed five cache/context defects. (1) The turn-1 planner system swap is removed;
+  it caused a full prefix cache miss at the start of every session. (2) The date in
+  the system prompt is frozen per session. (3) Anthropic now gets a second message
+  breakpoint on the message before the tail, because stubbing the tail invalidated
+  the only cache entry. (4) Result stubs carry a head/tail excerpt, so the model needs
+  fewer fetch_result round trips. (5) Subagents auto-evict per agent, so long workers
+  no longer overflow the context window. Added tests/test_harness_cache_stability.py.
+  Full pytest and ruff are clean.
+description: 'Audit caching, result substitution (stubs), context fill, system prompt
+  stability against modern harness practice; fix defects with tests. DoD: full pytest
+  + ruff green, findings recorded in memory.'

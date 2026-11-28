@@ -370,8 +370,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-20T20:36:57+00:00",
-      "ts_accessed": "2026-11-28T13:46:38+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T16:12:10+00:00",
+      "access_count": 2
     },
     "ryu-packaging-packages-find": {
       "key": "ryu-packaging-packages-find",
@@ -508,8 +508,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-28T13:46:38+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-28T16:12:10+00:00",
+      "access_count": 4
     },
     "ryu-lint-tool-reporting-fix": {
       "key": "ryu-lint-tool-reporting-fix",
@@ -550,8 +550,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:25:23+00:00",
-      "ts_accessed": "2026-11-23T01:50:56+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T16:12:10+00:00",
+      "access_count": 2
     },
     "ryu-test-fixture-audit-pollution": {
       "key": "ryu-test-fixture-audit-pollution",
@@ -1121,8 +1121,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T06:05:02+00:00",
-      "ts_accessed": "2026-11-28T13:46:38+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-28T16:12:10+00:00",
+      "access_count": 3
     },
     "ryu-evict-thrash-fix-task88": {
       "key": "ryu-evict-thrash-fix-task88",
@@ -1140,7 +1140,24 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T14:04:03+00:00",
-      "ts_accessed": "2026-11-28T14:04:03+00:00",
+      "ts_accessed": "2026-11-28T16:12:10+00:00",
+      "access_count": 1
+    },
+    "cache-stability-invariants": {
+      "key": "cache-stability-invariants",
+      "summary": "Prompt-cache invariants: no turn-1 system swap, frozen session date, 2 message breakpoints (tail + prior), excerpt stubs, subagent auto-evict",
+      "data": "Task 89: (1) Planner prompt is no longer swapped in on turn 1. Swapping it meant the tools+system prefix missed the cache on both call 1 and call 2. Planning guidance now lives in the system_prompt.txt Scale section plus session_kickoff. (2) {{ current_datetime }} is frozen per process (Ryu._session_date). (3) The Anthropic dialect marks the last real message AND the one before it (4 breakpoints total). apply_stubs rewrites the tail result after it has been read, so a tail-only entry never matched again. (4) Stubs keep a head/tail excerpt (_stub_preview, ~1.8KB), so skimmed output does not force a fetch_result round trip. (5) Subagents run ContextManager.auto_evict per agent (AgentOrchestrator._context_mgrs) before each send. Tests: tests/test_harness_cache_stability.py.",
+      "kind": "decision",
+      "tags": [
+        "cache",
+        "context",
+        "harness"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-28T16:40:15+00:00",
+      "ts_accessed": "2026-11-28T16:40:15+00:00",
       "access_count": 0
     }
   }

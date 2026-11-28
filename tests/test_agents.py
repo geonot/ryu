@@ -886,7 +886,7 @@ def test_subagent_oversized_result_is_stubbed_on_the_next_turn(chdir_tmp):
     ]
     assert contents, "the tool result should be in the worker's history"
     assert contents[0].startswith(te._STUB_MARK), "the body must become a stub, not stay resident"
-    assert "000000" not in contents[0]
+    assert len(contents[0]) < 2_500, "the stub keeps only a short excerpt of the body"
 
     # The stub still points at the full text, so nothing is lost.
     rid = contents[0].split(te._STUB_MARK, 1)[1].split("]", 1)[0]

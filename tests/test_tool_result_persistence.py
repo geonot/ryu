@@ -97,7 +97,7 @@ def test_stub_is_queued_not_applied_immediately(tmp_path):
     content = messages[0]["content"][0]["content"]
     assert content.startswith("[ryu:result ")
     assert "fetch_result" in content
-    assert "0000 " not in content
+    assert len(content) < 2_500, "the stub keeps only a short excerpt of the body"
 
 
 def test_apply_stubs_consumes_the_queue_once(tmp_path):
@@ -409,6 +409,6 @@ def test_model_sees_the_full_body_once_then_the_stub(base_config, monkeypatch, c
     # Request #3 follows the model's acknowledgement: stub.
     third = _result_text(captured[2])
     assert third.startswith("[ryu:result ")
-    assert "0000 " not in third
+    assert len(third) < 2_500
     rid = third.split("[ryu:result ", 1)[1].split("]", 1)[0]
     assert body in ryu.tool_executor._exec_fetch_result({"id": rid})

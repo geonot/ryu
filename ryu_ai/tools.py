@@ -2621,6 +2621,29 @@ class ToolExecutor:
         {"multi_file_read", "file_overview", "memory_get", "fetch_result"}
     )
 
+    #: Bytes of the original kept in a stub (head, tail). A bare pointer forced
+    #: the model to fetch back results it had only skimmed; a short excerpt
+    #: keeps the gist (the command's first lines, the exit code, the last error)
+    #: while still dropping the bulk.
+    _STUB_PREVIEW_HEAD = 1_200
+    _STUB_PREVIEW_TAIL = 600
+
+    @classmethod
+    def _stub_preview(cls, text: str) -> str:
+        head_n, tail_n = cls._STUB_PREVIEW_HEAD, cls._STUB_PREVIEW_TAIL
+        if len(text) <= head_n + tail_n:
+            return text
+        head = text[:head_n]
+        cut = head.rfind("\n")
+        if cut > head_n // 2:
+            head = head[:cut]
+        tail = text[-tail_n:]
+        cut = tail.find("\n")
+        if 0 <= cut < tail_n // 2:
+            tail = tail[cut + 1 :]
+        omitted = len(text) - len(head) - len(tail)
+        return f"{head}\n… [{omitted:,} bytes omitted] …\n{tail}"
+
     _RESULTS_DIRNAME = "tool_results"
 
     #: How many stored results to keep before the oldest are dropped.
@@ -2699,8 +2722,8 @@ class ToolExecutor:
         with self._stub_lock:
             self._stub_queue[tool_use_id] = (
                 f"{self._STUB_MARK}{rid}] {tool_name} result, {len(text):,} bytes — "
-                f"elided from history after this turn (full text: {path}). "
-                f"Call fetch_result with id='{rid}' to read it again.]"
+                f"excerpt below (full text: {path}; fetch_result(id='{rid}') to read it).]\n"
+                f"{self._stub_preview(text)}"
             )
         return inline
 
