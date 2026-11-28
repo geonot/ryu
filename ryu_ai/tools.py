@@ -2287,6 +2287,28 @@ class ToolExecutor:
             head += "\n  reported by the task:\n" + "\n".join(lines)
         return head + "\n--- last output ---\n" + self._tail_text(rec["log"], self._JOB_NOTIFY_TAIL_LINES)
 
+    def push_completion(self, text: str, *, session: str = "", owner: str | None = None, label: str = "report") -> None:
+        """Queue an out-of-band completion (e.g. a dispatched project's report).
+
+        Rides the same channel as background jobs, so the receiving session
+        drains it at its next tool round, or — when idle — the TUI tick starts
+        a turn there with it. No polling on either side.
+        """
+        with self._lock:
+            self._job_seq += 1
+            self._job_completions.append(
+                {
+                    "id": f"msg-{self._job_seq}",
+                    "kind": "message",
+                    "tool": label,
+                    "cmd": label,
+                    "rc": 0,
+                    "owner": owner,
+                    "session": session,
+                    "text": text,
+                }
+            )
+
     def drain_job_completions(
         self, owner: str | None = None, session: str | None = None
     ) -> list[dict[str, Any]]:
@@ -5344,7 +5366,32 @@ print(json.dumps(info))
                 targets = [targets]
             if not targets:
                 return "Error: give 'project' or 'projects' to dispatch to"
-            results = proj.dispatch(list(targets), prompt)
+            local = getattr(self.agent, "dispatch_local", None)
+            open_missing = bool(inp.get("open", True))
+            results: list[dict[str, Any]] = []
+            remote: list[str] = []
+            for t in targets:
+                r = None
+                if callable(local):
+                    try:
+                        r = local(str(t), prompt, open_if_missing=False)
+                    except Exception as exc:  # noqa: BLE001
+                        r = {"project": str(t), "ok": False, "error": str(exc)}
+                if r is None:
+                    remote.append(str(t))
+                else:
+                    results.append(r)
+            if remote:
+                sent = proj.dispatch(remote, prompt)
+                for t, r in zip(remote, sent, strict=False):
+                    if not r.get("ok") and not r.get("skipped") and callable(local) and open_missing:
+                        try:
+                            opened = local(t, prompt, open_if_missing=True)
+                        except Exception:  # noqa: BLE001
+                            opened = None
+                        if opened is not None:
+                            r = opened
+                    results.append(r)
             # Record every attempt, success or not: "I tried and it was
             # offline" is exactly what makes a later "did that land?"
             # answerable, and it is the one thing live probing cannot tell you
@@ -5401,10 +5448,17 @@ print(json.dumps(info))
         for r in results:
             name = r.get("project") or r.get("path") or "?"
             if r.get("ok"):
-                state = "queued as steering (mid-turn)" if r.get("busy") else "running"
+                if r.get("local"):
+                    state = (
+                        "queued in its inbox (mid-turn; delivered at its next tool round)"
+                        if r.get("busy")
+                        else "running in-process; its [PROJECT REPORT] arrives automatically — do not poll"
+                    )
+                else:
+                    state = "queued as steering (mid-turn)" if r.get("busy") else "running"
                 lines.append(f"  ✓ {name} — {state}")
             elif r.get("skipped"):
-                lines.append(f"  · {name} — skipped (this terminal)")
+                lines.append(f"  · {name} — skipped (this session)")
             else:
                 lines.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
         return "\n".join(lines)

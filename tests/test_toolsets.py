@@ -212,11 +212,17 @@ def test_sets_form_a_strict_ladder():
 
 
 def test_orchestration_tools_are_excluded_from_coding_and_below():
-    """Subagent, drive, fleet, and workflow tools stay out of single-agent sets."""
-    orch_tools = toolsets.GROUPS["agents"] | toolsets.GROUPS["drives"] | toolsets.GROUPS["projects"] | toolsets.GROUPS["workflows"]
+    """Drive, fleet, and workflow tools stay out of single-agent sets; subagents ship from coding up."""
+    agents = toolsets.GROUPS["agents"]
+    orch_tools = toolsets.GROUPS["drives"] | toolsets.GROUPS["projects"] | toolsets.GROUPS["workflows"]
     for name in ["base", "min", "kit", "coding", "standard", "meta"]:
         members = _names(toolsets.resolve(name, TOOLS)[0])
         assert not (orch_tools & members), f"{name} exposes orchestration tools: {orch_tools & members}"
+    for name in ["base", "min", "kit"]:
+        assert not (agents & _names(toolsets.resolve(name, TOOLS)[0]))
+    for name in ["coding", "standard", "meta"]:
+        assert agents <= _names(toolsets.resolve(name, TOOLS)[0]), f"{name} cannot delegate to subagents"
+    orch_tools |= agents
     for name in ["orchestrator", "complete", "max"]:
         members = _names(toolsets.resolve(name, TOOLS)[0])
         assert orch_tools <= members, f"{name} is missing orchestration tools: {orch_tools - members}"
@@ -364,7 +370,8 @@ def test_config_defaults_to_coding(tmp_path, monkeypatch):
     names = {t["name"] for t in cfg.tools}
     assert names == toolsets.expand(toolsets.CODING)
     assert len(cfg.all_tools) == len(TOOLS)
-    assert not ({"agent_create", "drive_start", "projects", "orchestrate"} & names)
+    assert not ({"drive_start", "projects", "orchestrate"} & names)
+    assert "agent_create" in names
 
 
 def test_config_applies_tool_set_from_yaml(tmp_path, monkeypatch):

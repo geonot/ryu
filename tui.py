@@ -6867,6 +6867,8 @@ SummaryCard {{
         # this is the one hand-off between the two.
         self.ryu.bind_turn(turn.session)
         self._turns_in_flight.add(turn.key)
+        busy_sid = str(getattr(turn.session, "id", "") or "")
+        self.ryu.__dict__.setdefault("_busy_sessions", set()).add(busy_sid)
         self._set_processing(True)
         try:
             opening: list[dict[str, Any]] = [{"type": "text", "text": text}]
@@ -6911,6 +6913,7 @@ SummaryCard {{
             self.ryu.unbind_turn()
             _TURN_CONTEXT.set(None)
             self._turns_in_flight.discard(turn.key)
+            self.ryu.__dict__.setdefault("_busy_sessions", set()).discard(busy_sid)
             self._set_processing(False)
             self._note_turn_finished()
 

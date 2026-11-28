@@ -459,10 +459,10 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `base`         |     7 |  −82% | Shell + file reads + edits + `finish` — the minimum     |
 | `min`          |     9 |  −77% | Small/local/free models; `base` + search + `clear_context` |
 | `kit`          |    18 |  −50% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    26 |  −32% | **Default.** Full single-agent coding surface (no orchestration/fleet/media tools) |
-| `standard`     |    27 |  −31% | `coding` + `task_delete` (full task management)        |
+| `coding`       |    33 |  −20% | **Default.** Full coding surface + subagent delegation (no drives/fleet/workflow/media tools) |
+| `standard`     |    34 |  −19% | `coding` + `task_delete` (full task management)        |
 | `orchestrator` |    34 |  −21% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
-| `meta`         |    28 |  −28% | `standard` + `update_metadata` (full project metadata) |
+| `meta`         |    35 |  −17% | `standard` + `update_metadata` (full project metadata) |
 | `complete`     |    41 |   −1% | Everything except `get_user_input` — curated, unlike `max` |
 | `readonly`     |    14 |  −72% | Inspection only; derived from permission capabilities   |
 | `max`          |    42 |     — | The raw registry, including plugins                    |
@@ -472,7 +472,7 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 
 Two boundaries are load-bearing:
 
-- **Orchestration tools (subagents, drives, fleet, workflows) live in `orchestrator`, `complete`, and `max` only.** Single-agent sessions default to `coding`, keeping schema overhead lean and avoiding accidental agent/fleet spawning.
+- **Subagent tools (`+agents`) ship in `coding` and up so the default session can delegate to workers; drive, fleet, and workflow tools live in `orchestrator`, `complete`, and `max` only.** `base`/`min`/`kit` stay lean with no delegation.
 - **`complete` is not `max`.** `max` is the raw registry; `complete` is the
   largest set you would choose on purpose, dropping `get_user_input` (absent non-interactively).
 

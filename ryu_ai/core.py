@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -1365,6 +1366,94 @@ class Ryu:
                     )
                 )
         return notes
+
+    def session_busy(self, sess: Any) -> bool:
+        return str(getattr(sess, "id", "")) in self.__dict__.setdefault("_busy_sessions", set())
+
+    def dispatch_local(self, target: str, prompt: str, *, open_if_missing: bool = False) -> dict[str, Any] | None:
+        """Hand *prompt* to a project open in THIS process; None if it is not here.
+
+        Projects opened with ``open_project``/``/goto`` are sessions of this
+        process, not sibling terminals, so the socket dispatch could never reach
+        them and every orchestrator hand-off to them failed with "no running
+        instance". A busy peer gets the prompt in its inbox (drained at its next
+        tool round); an idle one runs it as a turn on a worker thread. The
+        peer's final report is queued as a completion for the dispatching
+        session, so the orchestrator is woken with it instead of polling.
+        """
+        path = self.resolve_project_path(target)
+        if path is None:
+            return None
+        sess = self._session_for_root(path)
+        if sess is None:
+            if not open_if_missing:
+                return None
+            ok, detail = self.open_project(path)
+            sess = self._session_for_root(path) if ok else None
+            if sess is None:
+                return {"project": Path(path).name, "path": path, "ok": False, "error": detail}
+        name = Path(path).name or path
+        caller = self._state_session
+        if sess is caller:
+            return {
+                "project": name,
+                "path": path,
+                "ok": False,
+                "skipped": True,
+                "error": "this is the current session — act locally instead of dispatching to self",
+            }
+        caller_name = Path(str(self._session_root(caller))).name if caller is not None else "orchestrator"
+        if self.session_busy(sess):
+            with self.__dict__.setdefault("_inbox_lock", threading.Lock()):
+                sess.__dict__.setdefault("inbox", []).append(f"[message from {caller_name}]\n{prompt}")
+            return {"project": name, "path": path, "ok": True, "busy": True, "local": True}
+        caller_id = str(getattr(caller, "id", "") or "")
+        framed = (
+            f"[Dispatched by {caller_name}]\n{prompt}\n\n"
+            "Work autonomously to completion; no human is watching this turn. Your final message is "
+            f"returned verbatim to {caller_name}: outcome first, then the evidence (`path:line`, command, key output)."
+        )
+        ctx = contextvars.copy_context()
+        threading.Thread(
+            target=ctx.run,
+            args=(self._run_dispatched_turn, sess, framed, name, caller_id),
+            name=f"ryu-dispatch-{name}",
+            daemon=True,
+        ).start()
+        return {"project": name, "path": path, "ok": True, "busy": False, "local": True}
+
+    def _run_dispatched_turn(self, sess: Any, prompt: str, name: str, caller_id: str) -> None:
+        """Thread body: run one dispatched turn and report it to the caller."""
+        self.bind_turn(sess)
+        try:
+            result = self.send_user_message(prompt, quiet=True)
+            stop = getattr(getattr(result, "stop_reason", None), "value", None) or str(
+                getattr(result, "stop_reason", "done")
+            )
+            body = (getattr(result, "text", "") or "(no final report)").strip()
+            cost = float(getattr(result, "cost_usd", 0.0) or 0.0)
+        except Exception as exc:  # noqa: BLE001 - a dispatched turn must report, never vanish
+            log.exception("dispatched turn for %s failed", name)
+            stop, body, cost = "error", f"Error: {exc}", 0.0
+        finally:
+            self.unbind_turn()
+        if len(body) > 6000:
+            body = body[:6000].rstrip() + "\n… [report truncated; projects(action='transcript') for the rest]"
+        text = f"[PROJECT REPORT] {name} — {stop}, ${cost:.4f}\n{body}"
+        try:
+            self.tool_executor.push_completion(text, session=caller_id, label=f"dispatch {name}")
+        except Exception:
+            log.debug("could not queue project report for %s", name, exc_info=True)
+
+    def _drain_inbox(self) -> str:
+        """Messages other projects sent this session while it was mid-turn."""
+        sess = self._state_session
+        box = getattr(sess, "__dict__", {}).get("inbox")
+        if not box:
+            return ""
+        with self.__dict__.setdefault("_inbox_lock", threading.Lock()):
+            items, box[:] = list(box), []
+        return "\n\n".join(items)
 
     def give_task(self, target: str, title: str, description: str = "") -> tuple[bool, str]:
         """Write a task into *target*'s task store without switching to it.
@@ -4906,9 +4995,13 @@ class Ryu:
         already_bound = self._turn() is not None
         if not already_bound:
             self.bind_turn(self.sessions.active)
+        busy = self.__dict__.setdefault("_busy_sessions", set())
+        sid = str(getattr(self._state_session, "id", "") or "")
+        busy.add(sid)
         try:
             return self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
         finally:
+            busy.discard(sid)
             if not already_bound:
                 self.unbind_turn()
 
@@ -5037,6 +5130,9 @@ class Ryu:
         pending_job = self._drain_job_notice()
         if pending_job:
             opening.append({"type": "text", "text": pending_job})
+        inbox = self._drain_inbox()
+        if inbox:
+            opening.append({"type": "text", "text": inbox})
         # An effort whose `end` never came pins its files for the rest of the
         # session. Swept before the prompt is appended so the newest turn is the
         # work that just finished, and before eviction so the budget sees the
@@ -5312,6 +5408,9 @@ class Ryu:
             job_notice = self._drain_job_notice()
             if job_notice:
                 tool_results.append({"type": "text", "text": job_notice})
+            inbox = self._drain_inbox()
+            if inbox:
+                tool_results.append({"type": "text", "text": inbox})
 
             if tool_results:
                 self.messages.append({"role": "user", "content": tool_results})

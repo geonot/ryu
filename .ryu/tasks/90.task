@@ -1,0 +1,16 @@
+title: 'Harness overhaul: caching/stubs/context fill/system prompt + dispatch chain'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-28T12:32:55'
+updated_at: '2026-11-28T12:47:58'
+result: 'Dispatch chain fixed: +agents in coding/standard/meta toolsets; projects
+  dispatch reaches in-process projects via Ryu.dispatch_local (busy -> inbox, idle
+  -> threaded turn) and the peer''s final message returns to the orchestrator as a
+  [PROJECT REPORT] completion that wakes it. Prompts updated (system Scale bullet,
+  orchestrator ''Reports come to you''), README toolset table/bullet updated, tests
+  adjusted + new tests/test_dispatch_chain.py. Full suite and ruff pass.'
+description: 'Audit and refactor: (1) prompt caching, result substitution, context
+  fill rate, system prompt; (2) orchestrator -> project agent -> worker dispatch chain,
+  message passing; why model never dispatches. Verify with tests.'

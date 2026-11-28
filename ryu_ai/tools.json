@@ -1146,7 +1146,7 @@
   },
   {
     "name": "projects",
-    "description": "Control sibling ryu terminals (one process per project). Actions: `list` (default), `local`, `open`, `status`, `transcript`, `dispatch` (one or many peers; busy peer folds as steering), `task` (write directly to peer's .ryu/tasks), `queue`/`pending`/`drop`/`deliver` (offline work), `history`, `mark` (close open dispatch).",
+    "description": "Control sibling ryu terminals (one process per project). Actions: `list` (default), `local`, `open`, `status`, `transcript`, `dispatch` (one or many peers; in-process projects run on their own thread and their final report is delivered back to you automatically — never poll; busy peer gets it mid-turn), `task` (write directly to peer's .ryu/tasks), `queue`/`pending`/`drop`/`deliver` (offline work), `history`, `mark` (close open dispatch).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1195,6 +1195,10 @@
         "queue_on_failure": {
           "type": "boolean",
           "description": "For `dispatch`: queue prompt if target is unreachable."
+        },
+        "open": {
+          "type": "boolean",
+          "description": "For `dispatch`: open a known-but-closed project in this process and run it there. Default: true."
         },
         "index": {
           "type": "integer",

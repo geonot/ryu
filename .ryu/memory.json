@@ -229,8 +229,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T15:21:59+00:00",
-      "ts_accessed": "2026-11-28T05:26:35+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 3
     },
     "ryu-task-graph-drift": {
       "key": "ryu-task-graph-drift",
@@ -508,8 +508,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-28T16:12:10+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 5
     },
     "ryu-lint-tool-reporting-fix": {
       "key": "ryu-lint-tool-reporting-fix",
@@ -722,8 +722,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T10:58:31+00:00",
-      "ts_accessed": "2026-11-26T07:42:50+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 5
     },
     "ryu-many-projects-one-terminal-v416": {
       "key": "ryu-many-projects-one-terminal-v416",
@@ -743,8 +743,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T18:37:50+00:00",
-      "ts_accessed": "2026-11-28T05:26:35+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 5
     },
     "ryu-open-goto-start-v421": {
       "key": "ryu-open-goto-start-v421",
@@ -958,8 +958,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T02:31:51+00:00",
-      "ts_accessed": "2026-11-25T02:31:51+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 1
     },
     "tui-latency-widget-count": {
       "key": "tui-latency-widget-count",
@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-28T05:26:35+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-28T20:35:23+00:00",
+      "access_count": 4
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1121,8 +1121,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T06:05:02+00:00",
-      "ts_accessed": "2026-11-28T16:12:10+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 4
     },
     "ryu-evict-thrash-fix-task88": {
       "key": "ryu-evict-thrash-fix-task88",
@@ -1140,8 +1140,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T14:04:03+00:00",
-      "ts_accessed": "2026-11-28T16:12:10+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 2
     },
     "cache-stability-invariants": {
       "key": "cache-stability-invariants",
@@ -1157,7 +1157,40 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-28T16:40:15+00:00",
+      "ts_accessed": "2026-11-28T20:32:50+00:00",
+      "access_count": 1
+    },
+    "compaction:20261128T204343Z": {
+      "key": "compaction:20261128T204343Z",
+      "summary": "Compaction summary 20261128T204343Z: Task 90 (open, high): harness overhaul \u2014 caching/stubs/context/system prompt + dispatch chain (orchestrator ->",
+      "data": "Task 90 (open, high): harness overhaul \u2014 caching/stubs/context/system prompt + dispatch chain (orchestrator -> project agents -> worker subagents) and messaging.\n\nROOT CAUSES FOUND:\n1. \"Model never dispatches\": default tool_set `coding` excluded the `+agents` group, so agent_create/agent_dispatch were absent; filter_prompt_for_tools then stripped the \"agent_create helpers\" bullet from the Scale section of ryu_ai/templates/system_prompt.txt. Orchestrator projects (project_type orchestrator or .ryu/orchestrator.json) get the `orchestrator` set (config.py ~L979).\n2. Orchestrator->project dispatch: `projects(action=dispatch)` (ryu_ai/tools.py ~L5338) only used socket IPC (projects.dispatch -> sibling terminal processes). Projects opened in-process (open_project / /goto / orchestration space, sessions with per-session project_root) were unreachable (\"No running instance\"), and no report ever came back to the orchestrator.\n\nCHANGES MADE SO FAR (uncommitted, untested):\n- ryu_ai/core.py: added `import threading`; new methods before `give_task`: `session_busy(sess)`, `dispatch_local(target, prompt, open_if_missing=False)` (resolves via resolve_project_path/_session_for_root, skips self session, busy -> appends to sess.__dict__['inbox'], idle -> thread running `_run_dispatched_turn` with contextvars copy), `_run_dispatched_turn(sess, prompt, name, caller_id)` (bind_turn, send_user_message(quiet=True), pushes \"[PROJECT REPORT] name \u2014 stop, $cost\\nbody\" via tool_executor.push_completion(session=caller_id)), `_drain_inbox()`. send_user_message now tracks `self._busy_sessions` set. Inbox drained in _run_turn opening message and in tool-results round next to `_drain_job_notice()`.\n- tui.py: around L6869/6913 the turn worker adds/discards session id in `self.ryu._busy_sessions` (var busy_sid). TUI `_check_jobs` (L6602) already drains owner=None completions per session and starts a turn in an idle session \u2014 so pushed reports wake the orchestrator.\n- ryu_ai/tools.py: new `push_completion(text, session, owner, label)` before drain_job_completions (appends kind \"message\" to _job_completions). `projects dispatch` now tries agent.dispatch_local first per target, falls back to proj.dispatch (socket), and if that fails with open=True (default) opens the project in-process via dispatch_local(open_if_missing=True). `_render_dispatch` shows local states (\"running in-process; its [PROJECT REPORT] arrives automatically \u2014 do not poll\").\n- ryu_ai/tools.json: projects gets `open` boolean prop; description updated.\n- ryu_ai/toolsets.py: `+agents` added to CODING, STANDARD, META; coding description updated.\n\nNEXT STEPS:\n1. Fix tests: tests/test_toolsets.py L214-222 (test_orchestration_tools_are_excluded_from_coding_and_below \u2014 exclude only drives/projects/workflows from coding etc.; agents now in coding/standard/meta), L367 (remove agent_create from not-in set), L178-187 kit stays w/o agents (fine). README.md table ~L457-475: update coding/standard/meta counts (+7 each: coding 26->33? verify with toolsets.size_of) and the \"Orchestration tools live in orchestrator/complete/max only\" bullet; test_readme_group_sizes_match_code + set-size test pin README numbers. Also test_every_set_is_meaningfully_smaller_than_max may trip.\n2. Prompts: system_prompt.txt Scale bullet \u2014 make delegation concrete (when to use agent_create with task, background:true for parallel, leader:true for coordinators). orchestrator_prompt.txt: say project reports arrive automatically as [PROJECT REPORT] messages; dispatch to in-process projects; projects agents can spawn workers. Subagent stable prompt in ryu_ai/agents.py `_system_parts` (L1302) fine.\n3. Add tests (new tests/test_dispatch_chain.py): push_completion drained by drain_job_completions(None, session); dispatch_local busy->inbox, idle->runs turn and pushes report (use stub Ryu or monkeypatch send_user_message); projects tool dispatch prefers local.\n4. Run `test` (full suite), `lint`, then task_complete 90 and record memory about dispatch chain design.\nKey refs: agents.py AgentOrchestrator (_t_dispatch L527, _bg_run posts advisory, _tools_for L1197 uses SUBAGENT_BASE_TOOLS + LEADER_EXTRA_TOOLS + AGENT_TOOL_NAMES filtered from agent.config.tools), core.py _build_system_parts L~4700 (stable/volatile split; volatile sent as trailing status message), anthropic dialect places tools + moving message breakpoints.",
+      "kind": "summary",
+      "tags": [
+        "compaction"
+      ],
+      "confidence": 0.75,
+      "source": "compaction",
+      "pinned": false,
+      "ts_created": "2026-11-28T20:43:43+00:00",
+      "ts_accessed": "2026-11-28T20:43:43+00:00",
+      "access_count": 0
+    },
+    "dispatch-chain-design": {
+      "key": "dispatch-chain-design",
+      "summary": "How orchestrator->project->worker dispatch and report-back work; +agents in coding/standard/meta toolsets.",
+      "data": "projects(action=dispatch) tries Ryu.dispatch_local (core.py) first: in-process session for the project -> busy: append to sess.__dict__['inbox'] (drained by _drain_inbox in _run_turn/tool rounds); idle: thread runs _run_dispatched_turn -> send_user_message(quiet) -> pushes \"[PROJECT REPORT] name \u2014 stop, $cost\" via ToolExecutor.push_completion(session=caller_id). TUI _check_jobs drains owner=None completions per session and starts a turn in idle sessions, so the orchestrator wakes without polling. Falls back to socket proj.dispatch; if that fails and open=True (default) opens project in-process. Busy tracking: Ryu._busy_sessions (core send_user_message + tui turn worker). +agents group now in CODING/STANDARD/META (was the root cause of 'model never delegates': agent tools absent and prompt bullet filtered out). README toolset table counts pinned by test_readme_set_sizes_match_code. Tests: tests/test_dispatch_chain.py.",
+      "kind": "decision",
+      "tags": [
+        "dispatch",
+        "orchestrator",
+        "agents",
+        "toolsets"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-28T20:47:56+00:00",
+      "ts_accessed": "2026-11-28T20:47:56+00:00",
       "access_count": 0
     }
   }
