@@ -181,18 +181,43 @@ def test_subagent_system_prompt_is_rebuilt_each_iteration(chdir_tmp):
     orch = AgentOrchestrator(_leader([first, {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}]))
     seen: list[str] = []
 
-    real_system_for = orch._system_for
+    real_system_parts = orch._system_parts
 
     def spy(sub):
-        value = real_system_for(sub)
+        value = real_system_parts(sub)
         seen.append(value)
         return value
 
-    orch._system_for = spy  # type: ignore[method-assign]
+    orch._system_parts = spy  # type: ignore[method-assign]
     _, msg = orch._create_agent({"name": "w", "system_prompt": "do it"}, None)
     assert "Created" in msg
     orch._run(orch.agents["a1"], "go")
     assert len(seen) == 2, f"system built {len(seen)}x for a 2-iteration agent"
+
+
+def test_subagent_volatile_tail_stays_out_of_cached_system(chdir_tmp):
+    """Inbox/advisories change per iteration; inside ``system`` they bust the
+    prompt cache for tools + system + history on every subagent turn."""
+    from ryu_ai.ir import is_status_message
+
+    leader = _leader([{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}])
+    sent: list[tuple[Any, list[dict[str, Any]]]] = []
+    real_send = leader.api.send_message
+
+    def spy(messages, system=None, tools_override=None):
+        sent.append((system, list(messages)))
+        return real_send(messages, system=system, tools_override=tools_override)
+
+    leader.api.send_message = spy
+    orch = AgentOrchestrator(leader)
+    orch._create_agent({"name": "w", "system_prompt": "do it"}, None)
+    sub = orch.agents["a1"]
+    sub.inbox.append({"from": "peer", "text": "VOLATILE-NOTE"})
+    orch._run(sub, "go")
+    system, messages = sent[0]
+    assert "VOLATILE-NOTE" not in str(system)
+    assert is_status_message(messages[-1]) and "VOLATILE-NOTE" in str(messages[-1])
+    assert not any(is_status_message(m) for m in sub.messages)
 
 
 # ── 4. memory store durability under concurrency ────────────────────────────

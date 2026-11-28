@@ -32,8 +32,9 @@ Working Directory: `{{ cwd }}`
 
 ## Context
 Usable window: {{ max_context_token_count }} tokens minus {{ max_response_token_count }} reserved for output; compaction at {{ max_compaction_token_count }}. Every read spends that budget, so read narrowly by default.
-- Watch `## Live Status` for context pressure and evictable turn IDs; drop finished files with `context_evict(files=[...])` or reclaim turns with `context_evict` (`auto`/`aggressive`/`manual`).
-- Use `compact` only if selective eviction is not enough.
+- History is prompt-cached: unchanged turns rebill at ~10% of input price, but any edit to history (eviction, compaction) rebills everything after it at full price. Let history grow; auto-eviction runs at 78%.
+- When `## Live Status` lists evictable turns, drop what you are done with in ONE `context_evict` call (`files=[...]` or `turn_ids`), not a call per turn. Use `compact` only if that is not enough.
+- Large shell/search output is stored and replaced by a `[ryu:result <id>]` stub after you read it; `fetch_result` brings it back only if you truly need it again.
 
 ## Persistent memory
 - Nothing is injected. Use `memory_list` (with a query) before re-deriving anything, and `memory_get` for the entries that matter.

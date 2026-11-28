@@ -72,6 +72,17 @@ def test_first_read_returns_full_text(tmp_path):
     assert "unchanged" not in out
 
 
+def test_unranged_read_is_byte_capped_with_a_range_pointer(tmp_path):
+    target = tmp_path / "big.py"
+    target.write_text("".join(f"line_{i:05d} = {'x' * 60}\n" for i in range(1500)))
+    te = _executor(tmp_path)
+    out = te._exec_multi_file_read({"files": [{"path": str(target)}]})
+    assert len(out) <= ToolExecutor._MAX_UNRANGED_BYTES + 400
+    assert "[truncated: lines " in out and "view_range" in out
+    ranged = te._exec_multi_file_read({"files": [{"path": str(target), "view_range": [1400, 1500]}]})
+    assert "line_01499" in ranged
+
+
 def test_unchanged_reread_is_stubbed(tmp_path):
     """The core saving: identical content already in context is not re-sent."""
     target = tmp_path / "a.py"

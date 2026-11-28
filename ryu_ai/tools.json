@@ -560,7 +560,7 @@
   },
   {
     "name": "context_evict",
-    "description": "Selectively evict stale conversation turns or file reads (replacing them with short placeholders). Prefer over `compact` when only some turns/files are stale; see `## Live Status` for evictable turn IDs when context is high.",
+    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below ~55% usage unless force=true. Auto-eviction already runs at 78%.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -582,6 +582,10 @@
             "type": "integer"
           },
           "description": "Turn IDs from `## Live Status` (required for 'manual')."
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Evict even at low usage (only for wrong/misleading content). Default: false."
         }
       },
       "required": []

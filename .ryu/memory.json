@@ -370,8 +370,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-20T20:36:57+00:00",
-      "ts_accessed": "2026-11-20T20:36:57+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-28T13:46:38+00:00",
+      "access_count": 1
     },
     "ryu-packaging-packages-find": {
       "key": "ryu-packaging-packages-find",
@@ -487,8 +487,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:06:21+00:00",
-      "ts_accessed": "2026-11-22T23:06:21+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-28T13:46:38+00:00",
+      "access_count": 1
     },
     "ryu-handoff-next-steps": {
       "key": "ryu-handoff-next-steps",
@@ -508,8 +508,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-23T01:50:56+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-28T13:46:38+00:00",
+      "access_count": 3
     },
     "ryu-lint-tool-reporting-fix": {
       "key": "ryu-lint-tool-reporting-fix",
@@ -615,8 +615,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T02:23:47+00:00",
-      "ts_accessed": "2026-11-27T10:58:51+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-28T10:48:36+00:00",
+      "access_count": 5
     },
     "ryu-cross-process-locking-v405": {
       "key": "ryu-cross-process-locking-v405",
@@ -918,8 +918,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-24T21:28:19+00:00",
-      "ts_accessed": "2026-11-27T10:58:51+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-28T10:48:36+00:00",
+      "access_count": 3
     },
     "ryu-project-switch-executor-rebind": {
       "key": "ryu-project-switch-executor-rebind",
@@ -1121,7 +1121,26 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T06:05:02+00:00",
-      "ts_accessed": "2026-11-28T06:05:02+00:00",
+      "ts_accessed": "2026-11-28T13:46:38+00:00",
+      "access_count": 2
+    },
+    "ryu-evict-thrash-fix-task88": {
+      "key": "ryu-evict-thrash-fix-task88",
+      "summary": "Task 88: manual context_evict caused cache thrash (cache_read stuck at 8.5k floor ~40 calls); fixed with hint at 70%, refusal <55% w/o force, 32KB unranged rea\u2026",
+      "data": "EVIDENCE: .ryu/trace/session_20261128T104433Z.jsonl (deepseek/venice). Once context passed ~55% the Live Status listed evictable turns; model called context_evict nearly every turn plus a 30-58KB whole-file read. Every eviction rewrites history behind the cache marker -> cache_read pinned at 8,556 (tools+system) for ~40 calls, ~80k uncached input/call.\nFIXES: context.py EVICT_HINT_AT=0.70 (was 55% = same as eviction target, so hint reappeared right after auto-evict) + hint text says batch into one call; MANUAL_EVICT_FLOOR=AUTO_EVICT_TARGET -> tools._evict_refusal refuses context_evict below it unless force=true (tools.json gained `force`); tools._MAX_UNRANGED_BYTES=32_000 caps reads without view_range, pointing to file_overview+view_range; agents._system_parts splits subagent prompt so advisory digest/inbox ride a trailing STATUS message instead of system (was busting subagent cache every iteration); system/planner prompts explain cache economics.\nNOT DONE: planner->code system prompt swap after first assistant turn changes system on turn 2 = one guaranteed full cache miss per session (trace: calls 1 and 2 both cr=0). Fix would be single prompt w/ planner guidance in kickoff message. Also `{{ current_datetime }}` in stable body flips at midnight (minor).",
+      "kind": "decision",
+      "tags": [
+        "cost",
+        "cache",
+        "eviction",
+        "context",
+        "subagents"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-28T14:04:03+00:00",
+      "ts_accessed": "2026-11-28T14:04:03+00:00",
       "access_count": 0
     }
   }

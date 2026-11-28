@@ -3426,6 +3426,13 @@ class ToolExecutor:
     _MAX_FILE_BYTES = 500_000
     _MAX_FILE_LINES = 2_000
 
+    #: Byte budget for a read with no ``view_range``. Traced sessions served
+    #: 30-70 KB whole-file reads on nearly every turn; each one stays resident
+    #: (reads are persist-by-default) and is rebilled on every later request.
+    #: Past this budget the head is served with an outline pointer so the next
+    #: read can be a targeted range instead of the whole file again.
+    _MAX_UNRANGED_BYTES = 32_000
+
     #: Prepended to a stub or a diff. A payload carrying it is a *reference* to
     #: a file's text, never the text itself, so it can never serve as the
     #: resident copy for a later dedup decision.
@@ -3474,11 +3481,19 @@ class ToolExecutor:
                 content = "\n".join(numbered)
             else:
                 all_lines = content.splitlines()
-                if len(all_lines) > self._MAX_FILE_LINES:
-                    omitted = len(all_lines) - self._MAX_FILE_LINES
+                keep = min(len(all_lines), self._MAX_FILE_LINES)
+                size = 0
+                for i, line in enumerate(all_lines[:keep]):
+                    size += len(line) + 1
+                    if size > self._MAX_UNRANGED_BYTES:
+                        keep = i
+                        break
+                if keep < len(all_lines):
+                    omitted = len(all_lines) - keep
                     content = (
-                        "\n".join(all_lines[: self._MAX_FILE_LINES])
-                        + f"\n\n[truncated: {omitted} lines omitted — use view_range to read specific sections]"
+                        "\n".join(all_lines[:keep])
+                        + f"\n\n[truncated: lines {keep + 1}-{len(all_lines)} ({omitted} lines) omitted — "
+                        "use file_overview for the outline, then view_range for the section you need]"
                     )
             content = self._dedupe_read(fp, content, window, resident, diffable=not window)
             parts.append(f"--- {fp} ---\n{content}")
@@ -3905,7 +3920,39 @@ class ToolExecutor:
             raise RuntimeError(f"git commit failed: {result.stderr}")
         return version, commit_msg
 
+    def _evict_refusal(self, inp: dict) -> str | None:
+        """Refuse a manual eviction that would cost more than it saves.
+
+        Every eviction rewrites history behind the moving cache marker, so the
+        next request rebills everything after the first evicted turn at full
+        price. Below ``MANUAL_EVICT_FLOOR`` the budget does not need the space
+        and the automatic trigger will act if it ever does. ``force`` overrides.
+        """
+        if inp.get("force") is True:
+            return None
+        cm = self.context_mgr
+        floor = getattr(type(cm), "MANUAL_EVICT_FLOOR", None)
+        if not isinstance(floor, float):
+            return None
+        try:
+            usage = cm.context_usage(self.messages)
+            pct = float(usage.pct)
+        except Exception:
+            return None
+        if pct >= floor * 100:
+            return None
+        return (
+            f"Not evicted: context is at {pct:.0f}% (< {floor * 100:.0f}%), so there is no pressure to relieve, "
+            "and evicting would invalidate the prompt cache for every turn after the edit. "
+            "Auto-eviction handles pressure at "
+            f"{int(getattr(type(cm), 'AUTO_EVICT_TRIGGER', 0.78) * 100)}%. Pass force=true only to drop "
+            "content that is wrong or misleading."
+        )
+
     def _exec_context_evict(self, inp: dict) -> str:
+        refusal = self._evict_refusal(inp)
+        if refusal:
+            return refusal
         files = inp.get("files") or ([inp["path"]] if inp.get("path") else [])
         if files:
             self.messages, freed = self.context_mgr.evict_files(self.messages, files)

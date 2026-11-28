@@ -232,6 +232,21 @@ class ContextManager:
     AUTO_EVICT_TARGET = 0.55
     AUTO_EVICT_MIN_FREE = 8_000
 
+    #: Usage (fraction of usable) at which Live Status starts listing
+    #: evictable turns. It used to be the eviction TARGET (55%), so the list
+    #: appeared as soon as usage was back where auto-eviction leaves it. Measured
+    #: (trace session_20261128T104433Z): the model then called ``context_evict``
+    #: on ~every turn, each call rewrote the history behind the cache marker,
+    #: and ``cache_read`` sat at the 8.5k tools+system floor for ~40 calls while
+    #: ~80k tokens per call billed at full price. The hint now appears only just
+    #: below the automatic trigger, where a manual choice actually beats the
+    #: automatic one.
+    EVICT_HINT_AT = 0.70
+
+    #: Manual ``context_evict`` below this usage is refused unless forced: it
+    #: frees nothing the budget needs and rebills every turn after the edit.
+    MANUAL_EVICT_FLOOR = AUTO_EVICT_TARGET
+
     #: Turns an effort may go without reading/writing one of its files before
     #: it is auto-closed. Overridable per config (``effort_idle_turns``); 0
     #: disables the sweep. The pin machinery is only as good as the `end` call
@@ -1020,9 +1035,9 @@ class ContextManager:
         """Compact context details for the Live Status block.
 
         Always reports active task/effort pins; when context usage is at or
-        above 55% of the usable window (and ``context_evict`` is available),
-        also lists the top evictable turns so the model can pass ``turn_ids``
-        or ``files`` to ``context_evict``.
+        above ``EVICT_HINT_AT`` of the usable window (and ``context_evict`` is
+        available), also lists the top evictable turns so the model can pass
+        ``turn_ids`` or ``files`` to ``context_evict``.
         """
         lines: list[str] = []
         active = self.active_efforts()
@@ -1039,7 +1054,11 @@ class ContextManager:
             lines.append("Pinned context: " + "; ".join(parts))
 
         u = usage if usage is not None else self.context_usage(messages)
-        if u.usable > 0 and u.pct >= 55.0 and (active_tools is None or "context_evict" in active_tools):
+        if (
+            u.usable > 0
+            and u.pct >= self.EVICT_HINT_AT * 100
+            and (active_tools is None or "context_evict" in active_tools)
+        ):
             self.index_turns(messages)
             live = [t for t in self.turns if not t.evicted]
             reconciled = dict(zip((t.turn_id for t in live), self._reconciled_costs(u.used), strict=True))
@@ -1055,8 +1074,11 @@ class ContextManager:
                         fnames += f" +{len(t.file_paths) - 2}"
                     detail = f"{t.category}: {fnames}" if fnames else t.category
                     items.append(f"#{t.turn_id} ~{tok:,}t [{detail}]")
+                trigger = int(self.AUTO_EVICT_TRIGGER * 100)
                 lines.append(
                     "Evictable turns (context_evict turn_ids/files): " + "; ".join(items)
+                    + f" — auto-eviction runs at {trigger}%; evict manually only what you are done with, "
+                    "in one call (each eviction rebills the history after it)"
                 )
         return lines
 

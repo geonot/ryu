@@ -995,8 +995,16 @@ class AgentOrchestrator:
             # unchanged either way.
             with self._lock:
                 rendered = len(sub.inbox)
-            system = self._system_for(sub)
-            resp = send(sub.messages, system=system, tools_override=tools)
+            stable, volatile = self._system_parts(sub)
+            outgoing = sub.messages
+            if volatile and outgoing:
+                from .ir import STATUS_MESSAGE_KEY
+
+                outgoing = [
+                    *outgoing,
+                    {"role": "user", "content": [{"type": "text", "text": volatile}], STATUS_MESSAGE_KEY: True},
+                ]
+            resp = send(outgoing, system=stable, tools_override=tools)
             # The inbox was rendered into the system prompt this request carried,
             # so it is delivered once the call returns. Drained here rather than
             # at render time (a failed send would lose it), and only the messages
@@ -1252,6 +1260,19 @@ class AgentOrchestrator:
         return value
 
     def _system_for(self, sub: SubAgent) -> str:
+        """The full subagent prompt as one string (stable body + volatile tail)."""
+        stable, volatile = self._system_parts(sub)
+        return f"{stable}\n\n{volatile}" if volatile else stable
+
+    def _system_parts(self, sub: SubAgent) -> tuple[str, str]:
+        """``(stable, volatile)`` for a subagent request.
+
+        The advisory digest and inbox change between iterations. Kept inside
+        ``system`` they invalidated the provider prompt cache for the tools
+        block, the system body and every message on every subagent turn; the
+        loop now sends them as a trailing status message instead, the same
+        placement the leader uses (see ``Ryu.messages_with_status``).
+        """
         can_recurse = sub.leader or sub.depth < self.max_depth
         recurse = (
             "You may delegate sub-work: agent_create defines a helper with its own "
@@ -1272,19 +1293,18 @@ class AgentOrchestrator:
             "check incoming ones below before assuming something is broken."
         )
         digest = self.advisory_digest(exclude=sub.name[:24])
-        digest_block = f"\n\n{digest}" if digest else ""
         # Messages that arrived while this agent was working. Last, after the
         # operator instructions, because it is the most time-sensitive thing in
         # the prompt and the cheapest place to lose it is the middle.
-        inbox_block = ""
+        tail: list[str] = [digest] if digest else []
         with self._lock:
             pending = list(sub.inbox)
         if pending:
             lines = ["## Messages while you were working"]
             for item in pending:
                 lines.append(f"- [{item.get('from') or 'peer'}] {item.get('text')}")
-            inbox_block = "\n\n" + "\n".join(lines)
-        return (
+            tail.append("\n".join(lines))
+        stable = (
             f"{role} working under a leader in `{self._project_root()}`.\n"
             "Act with tools rather than describing what could be done; batch independent "
             "calls in one turn and do not re-read what you already have.\n"
@@ -1297,9 +1317,8 @@ class AgentOrchestrator:
             f"{recurse}\n"
             "--- OPERATOR INSTRUCTIONS ---\n"
             f"{sub.system_prompt}"
-            f"{digest_block}"
-            f"{inbox_block}"
         )
+        return stable, "\n\n".join(tail)
 
     def _record_cost(self, resp: dict[str, Any]) -> None:
         rc = getattr(self.agent, "_record_cost", None)
