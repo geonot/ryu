@@ -19,6 +19,7 @@ from ryu_ai.backends import (
     _openai_format_response,
     _openai_format_tools,
 )
+from ryu_ai.config import Config
 from ryu_ai.dialects.anthropic import AnthropicDialect
 from ryu_ai.ir import SystemPrompt
 
@@ -501,6 +502,54 @@ def test_poisoned_history_is_repaired_on_the_anthropic_send_path():
             assert str(b.get("text", "x")).strip(), f"empty block survived: {m}"
 
 
+def test_anthropic_backend_can_build_a_request_at_all():
+    """Regression: ``_build_request`` called ``self._cache_enabled()`` while the
+    helper had been deleted, so EVERY Anthropic call raised AttributeError
+    before reaching the wire -- metered and subscription alike. The suite did
+    not catch it because the dialect tests call ``AnthropicDialect.encode``
+    directly and never construct the backend.
+
+    Asserting the request exists is the point; the marker assertions below it
+    pin that the call path still carries caching, which is the reason the line
+    is there.
+    """
+    from ryu_ai.backends import AnthropicBackend
+
+    cfg = Config()
+    cfg.anthropic_api_key = "sk-test"
+    cfg.model = "claude-sonnet-4-6"
+    backend = AnthropicBackend(cfg, auth="api_key")
+
+    req = backend._build_request(
+        [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        [{"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}}],
+        [],
+    )
+    assert req["messages"]
+    assert req["system"][-1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_prompt_cache_false_is_honoured_on_the_wire():
+    """``config.prompt_cache`` is advertised by ``/context`` and writable per
+    project (``workspace._PROJECT_SETTINGS``), so the documented kill switch has
+    to actually stop emitting breakpoints."""
+    from ryu_ai.backends import AnthropicBackend
+
+    cfg = Config()
+    cfg.anthropic_api_key = "sk-test"
+    cfg.model = "claude-sonnet-4-6"
+    cfg.prompt_cache = False
+    backend = AnthropicBackend(cfg, auth="api_key")
+
+    req = backend._build_request(
+        [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        [{"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}}],
+        [],
+    )
+    assert "cache_control" not in req["system"][-1]
+    assert "cache_control" not in (req["messages"][-1].get("content") or [{}])[-1]
+
+
 def test_anthropic_dialect_encode_strips_orphaned_tool_result():
     """Boundary guard: orphaned tool_result blocks must never reach Anthropic."""
     poisoned = [
@@ -520,6 +569,35 @@ def test_anthropic_dialect_encode_strips_orphaned_tool_result():
             assert block.get("type") != "tool_result"
     assert req["messages"][-1]["content"][0]["text"] == "continue"
     assert req["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_openai_dialect_keeps_the_volatile_tail_out_of_the_cached_prefix():
+    """OpenAI-family endpoints cache by automatic prefix matching: ``system``
+    then the messages, with no marker to place. Folding the per-turn status
+    tail into ``system`` ended the match at the tail on every single request,
+    rebilling the whole message list at full price -- and showed the model the
+    same Live Status twice, since ``messages_with_status`` already appends it.
+
+    The tail is identifiable by ``STATUS_MESSAGE_KEY``; when it is present the
+    dialect must send the stable body alone.
+    """
+    from ryu_ai.backends import STATUS_MESSAGE_KEY
+    from ryu_ai.dialects.openai import OpenAIDialect
+
+    system = SystemPrompt(stable="STABLE BODY", volatile="## Live Status\n- tokens: 1234")
+    plain = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    with_tail = plain + [
+        {"role": "user", "content": [{"type": "text", "text": system.volatile}], STATUS_MESSAGE_KEY: True}
+    ]
+
+    # No status message: the tail has nowhere else to live, so it stays inline.
+    inline = OpenAIDialect.encode_messages(plain, system)
+    assert "Live Status" in inline[0]["content"]
+
+    # Status message present: the prefix is the stable body and nothing else.
+    split = OpenAIDialect.encode_messages(with_tail, system)
+    assert split[0] == {"role": "system", "content": "STABLE BODY"}
+    assert sum(str(m.get("content", "")).count("Live Status") for m in split) == 1
 
 
 def test_openai_dialect_encode_strips_orphaned_tool_result():

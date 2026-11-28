@@ -161,7 +161,7 @@ def test_usable_window_floor_is_respected_for_a_normal_model():
 # --------------------------------------------------------------------------
 
 
-def _ryu_with_limits(tmp_path, monkeypatch, model="deepseek-v4-1-flash-1017"):
+def _ryu_with_limits(tmp_path, monkeypatch, model="deepseek-v4-1-flash-1017", ctx_yaml=""):
     import textwrap
 
     from ryu_ai.core import Ryu
@@ -174,7 +174,7 @@ def _ryu_with_limits(tmp_path, monkeypatch, model="deepseek-v4-1-flash-1017"):
             log_level: ERROR
             backend: venice
             model: {model}
-            max_context_token_count: 200000
+{ctx_yaml}
             max_response_token_count: 64000
             max_tokens: 64000
             default_package: ""
@@ -197,9 +197,13 @@ def test_construction_clamps_to_the_active_model(tmp_path, monkeypatch):
 def test_switching_model_derives_the_window_each_time(tmp_path, monkeypatch):
     """The window is re-derived from the model on every switch: 1M -> 128k -> 1M.
     Deriving from the previous value rather than the base would ratchet it down.
+
+    The fixture sets no ``max_context_token_count`` on purpose: the value this
+    test overrides must be the *inherited default*, which is the stale leftover
+    the rule is about. An explicit operator ceiling is a different case and has
+    its own test below.
     """
     ryu = _ryu_with_limits(tmp_path, monkeypatch)
-    # The 1M model's window IS the budget, whatever config.yml said.
     assert ryu.config.max_context_token_count == 1_000_000
 
     out = ryu._cmd_model("uncensored")  # -> venice-uncensored-1-2 (128k / 8k out)
@@ -210,6 +214,17 @@ def test_switching_model_derives_the_window_each_time(tmp_path, monkeypatch):
     ryu._cmd_model("deepseek-v4-1-flash-1017")
     assert ryu.config.max_context_token_count == 1_000_000, "window was not restored"
     assert ryu.config.max_tokens == 64_000
+
+
+def test_explicit_smaller_window_is_a_cost_ceiling_not_a_leftover(tmp_path, monkeypatch):
+    """An operator who WRITES 200k next to a 1M model is buying a smaller bill,
+    not leaving a stale number behind. Raising it here spent ~6.9x the context
+    per request: every turn re-paid a prefix the operator had already capped."""
+    ryu = _ryu_with_limits(
+        tmp_path, monkeypatch, ctx_yaml="            max_context_token_count: 200000"
+    )
+    assert ryu.config.max_context_token_count == 200_000
+    assert "kept at 200,000" in ryu._limit_notes()
 
 
 def test_package_max_tokens_becomes_the_new_base(tmp_path, monkeypatch):

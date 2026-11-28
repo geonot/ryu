@@ -209,6 +209,14 @@ def apply_limits(config: object, limit: ModelLimit | None) -> list[str]:
     whose limit is unknown -- the one case where it is the only evidence there
     is.
 
+    ONE EXCEPTION: a value the operator wrote down explicitly (present in
+    ``config.explicit``, i.e. ``~/.ryu/config.yml`` or a project's
+    ``.ryu/config.yml``) that is SMALLER than the model's window is a cost
+    ceiling, not a stale leftover. Overriding it upward spent 3x the context
+    per request on a model whose window was 1M while the operator had asked for
+    200k -- every call rebilled the extra prefix. Explicit and larger than the
+    model still clamps DOWN (that direction is a real overflow bug).
+
     Output is asymmetric on purpose: ``max_tokens`` is a *request* parameter and
     is clamped DOWN to the model's output ceiling (asking a 16k model for 64k
     rejects the whole request). A model able to emit more than we ask for is
@@ -219,9 +227,16 @@ def apply_limits(config: object, limit: ModelLimit | None) -> list[str]:
     ctx = int(getattr(config, "max_context_token_count", 0) or 0)
     reserved = int(getattr(config, "max_response_token_count", 0) or 0)
     max_tokens = int(getattr(config, "max_tokens", 0) or 0)
+    explicit = getattr(config, "explicit", None) or ()
 
     if limit is not None and limit.context:
-        if ctx != limit.context:
+        pinned_by_operator = "max_context_token_count" in explicit and 0 < ctx < limit.context
+        if pinned_by_operator:
+            notes.append(
+                f"max_context_token_count kept at {ctx:,} (set explicitly; "
+                f"the model's {limit.context:,} window would only raise cost, {limit.source})"
+            )
+        elif ctx != limit.context:
             verb = "raised" if limit.context > ctx else "lowered"
             notes.append(
                 f"max_context_token_count {ctx:,} → {limit.context:,} "

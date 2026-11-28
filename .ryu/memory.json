@@ -133,8 +133,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T07:46:29+00:00",
-      "ts_accessed": "2026-11-10T07:58:33+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 2
     },
     "ryu-jobs-model-awareness": {
       "key": "ryu-jobs-model-awareness",
@@ -152,8 +152,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T08:20:10+00:00",
-      "ts_accessed": "2026-11-10T08:20:10+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 1
     },
     "warez-dumps-collection": {
       "key": "warez-dumps-collection",
@@ -229,8 +229,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-10T15:21:59+00:00",
-      "ts_accessed": "2026-11-20T20:16:10+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 2
     },
     "ryu-task-graph-drift": {
       "key": "ryu-task-graph-drift",
@@ -593,8 +593,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:53:12+00:00",
-      "ts_accessed": "2026-11-23T01:50:56+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-27T10:58:51+00:00",
+      "access_count": 3
     },
     "ryu-persist-false-stub-design": {
       "key": "ryu-persist-false-stub-design",
@@ -615,8 +615,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T02:23:47+00:00",
-      "ts_accessed": "2026-11-26T07:42:50+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-27T10:58:51+00:00",
+      "access_count": 4
     },
     "ryu-cross-process-locking-v405": {
       "key": "ryu-cross-process-locking-v405",
@@ -743,8 +743,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T18:37:50+00:00",
-      "ts_accessed": "2026-11-25T23:32:56+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 4
     },
     "ryu-open-goto-start-v421": {
       "key": "ryu-open-goto-start-v421",
@@ -860,8 +860,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:20:21+00:00",
-      "ts_accessed": "2026-11-26T07:42:50+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 4
     },
     "prompt-concision-contract": {
       "key": "prompt-concision-contract",
@@ -918,8 +918,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-24T21:28:19+00:00",
-      "ts_accessed": "2026-11-24T21:28:19+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-27T10:58:51+00:00",
+      "access_count": 2
     },
     "ryu-project-switch-executor-rebind": {
       "key": "ryu-project-switch-executor-rebind",
@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-25T23:32:56+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-28T05:26:35+00:00",
+      "access_count": 3
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1102,6 +1102,27 @@
       "ts_created": "2026-11-26T00:11:45+00:00",
       "ts_accessed": "2026-11-26T07:42:50+00:00",
       "access_count": 1
+    },
+    "ryu-cost-regression-audit-2026-11-28": {
+      "key": "ryu-cost-regression-audit-2026-11-28",
+      "summary": "Cost/token blowup after multi-project work: 3 fixes \u2014 explicit ctx window no longer overridden to 1M, restored deleted _cache_enabled (anthropic was crashing),\u2026",
+      "data": "USER REPORT: \"rapid token consumption AND high cost/expense from provider\" after the multi-project/orchestration work. Three real defects found and fixed; measured evidence below so this is not re-litigated from vibes.\n\n1. OPERATOR'S WINDOW WAS SILENTLY OVERRIDDEN (biggest token drain).\n`ryu_ai/limits.py::apply_limits` set `max_context_token_count` FROM the model, raising as readily as lowering (\"the model's window IS the budget\", v403/6386d7d). That is right for an INHERITED default but wrong for a value the operator WROTE: `~/.ryu/config.yml` has `max_context_token_count: 200000` (explicit), and `deepseek-v4-1-flash-1017` advertises 1M, so every session ran at 1M.\n   - Eviction could not fire until 78% of (1,000,000-64,000) = 730,080 tokens instead of 78% of 136,000 = 106,080. Seven times more prefix live, rebilled every round-trip.\n   - Live repro in the session that found it: Live Status read \"936,000 usable, 1,000,000 hard limit\" while the config said 200000.\n   - FIX: an explicit (present in `config.explicit`) value SMALLER than the model window is now kept and reported as a cost ceiling. Explicit-and-larger still clamps DOWN (that direction is a genuine overflow bug). Inherited default still tracks the model.\n   - Test split: `tests/test_model_limits.py` fixture used to hardcode `max_context_token_count: 200000` and then assert it was overridden \u2014 that fixture WAS the bug. Now takes `ctx_yaml=\"\"`; added `test_explicit_smaller_window_is_a_cost_ceiling_not_a_leftover`.\n\n2. ANTHROPIC WAS COMPLETELY BROKEN (`_cache_enabled` deleted but still called).\n`commit 7ad3399 [331]` (\"profiles-as-data\") deleted `Backend._cache_enabled` while leaving `AnthropicBackend._build_request` calling `self._cache_enabled()` \u2192 AttributeError on EVERY anthropic send, metered and subscription alike, before reaching the wire. Survived ~4 weeks because the dialect tests call `AnthropicDialect.encode` directly and never construct the backend.\n   - Also meant `config.prompt_cache` (advertised by `/context`, writable per project via `workspace._PROJECT_SETTINGS`) was not merely inert \u2014 the backend crashed.\n   - FIX: restored `Backend._cache_enabled()` as a real method + 2 tests (`test_anthropic_backend_can_build_a_request_at_all`, `test_prompt_cache_false_is_honoured_on_the_wire`). LESSON: any test that only exercises a dialect has not tested the backend's send path.\n\n3. OPENAI-FAMILY PUT THE VOLATILE TAIL INSIDE THE CACHED PREFIX.\n`OpenAIDialect.encode_messages` used `SystemPrompt.to_text()` unconditionally, folding the per-turn Live Status tail into the `system` message \u2014 even when `Ryu.messages_with_status` had ALREADY appended it as a separate message. Two consequences: the status block was sent TWICE, and because OpenAI-family caching is automatic prefix matching with no marker to move, a tail that changes every turn ends the match at `system` and rebills the entire message list at full price. This is the same defect the Anthropic dialect was fixed for in v294, one dialect over, and nothing caught it.\n   - FIX: `encode_messages` detects `is_status_message(messages[-1])` and then sends `prompt.stable` alone. Test: `test_openai_dialect_keeps_the_volatile_tail_out_of_the_cached_prefix`.\n\nWHAT I CHECKED AND FOUND CLEAN (do not re-audit without new evidence):\n- Background jobs: `drain_job_completions` removes exactly the caller's+session's items; `peek_job_completions` is non-destructive. TUI `_check_jobs` peeks to paint, drains only when starting a turn for an idle session, and skips sessions with a turn in flight. No double delivery.\n- Task completion: `complete_effort` evicts only `file_read` turns fully inside the effort span whose every path is releasable and not pinned by another active effort. Files released, not context duplicated.\n- `_select_oldest_contiguous` deliberately SKIPS a protected turn rather than stopping (I tried changing it to `break` and reverted \u2014 skipping frees more, and the docstring's \"contiguous\" promise was already loose before my change; it is not the cost driver here).\n- anthropic cost accounting (`_to_ryu_response` \u2192 `ANTHROPIC_AWS_PRICING`) is correct; `claude-sonnet-4-6` prices 3/15/0.3/3.75 and cache counts land in `cost.cache_read`/`cache_write`. The `cost=0.0` seen across 5,247 historical anthropic trace records is the pre-fix crash/older credits, not a pricing bug.\n\nTRACE EVIDENCE (`.ryu/trace`, 3,502 sessions): anthropic metered 5,247 calls / 536M input tokens / cache_read 0; venice deepseek 798 calls / 75M in; one venice session peaked at 524,739 input tokens per call on a 200k window. Peak-input-per-call is the metric to watch for a recurrence.",
+      "kind": "pitfall",
+      "tags": [
+        "cost",
+        "cache",
+        "limits",
+        "anthropic",
+        "openai-dialect",
+        "eviction",
+        "audit"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-28T06:05:02+00:00",
+      "ts_accessed": "2026-11-28T06:05:02+00:00",
+      "access_count": 0
     }
   }
 }

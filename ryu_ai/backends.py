@@ -68,6 +68,16 @@ __all__ = [
 class Backend(ABC):
     """Abstract backend that speaks Anthropic message format internally."""
 
+    def _cache_enabled(self) -> bool:
+        """Whether prompt-cache breakpoints should be emitted.
+
+        Controlled by ``config.prompt_cache`` (default on). It is the kill
+        switch for providers/models that reject cache markers, and it is what
+        ``/context`` and ``workspace._PROJECT_SETTINGS`` both promise the
+        operator can set — so it must exist for the value to mean anything.
+        """
+        return bool(getattr(self.config, "prompt_cache", True))
+
     @abstractmethod
     def send_message(
         self,

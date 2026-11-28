@@ -15,7 +15,13 @@ import json
 import logging
 from typing import Any
 
-from ..ir import SystemPrompt, drop_empty_text_blocks, sanitize_tool_pairs, strip_internal_keys
+from ..ir import (
+    SystemPrompt,
+    drop_empty_text_blocks,
+    is_status_message,
+    sanitize_tool_pairs,
+    strip_internal_keys,
+)
 
 log = logging.getLogger("ryu")
 
@@ -40,11 +46,23 @@ class OpenAIDialect:
 
         Sanitizes first: empty text blocks collapse to useless empty strings
         on OpenAI-shaped paths (and are rejected outright by Anthropic).
+
+        The volatile tail is deliberately kept OUT of the ``system`` message
+        when the caller has already injected it as a status message (see
+        ``Ryu.messages_with_status``). OpenAI-family endpoints cache by
+        automatic prefix matching with no marker to place, so the prefix is
+        whatever comes first: ``system``, then the messages. A tail that
+        changes every turn sitting inside ``system`` ends the match there and
+        rebills every message behind it at full price -- the same defect the
+        Anthropic dialect was fixed for, and on this family it is worse
+        because there is no breakpoint to move. Folding it in also showed the
+        model the same live-status block twice.
         """
+        tail_in_stream = bool(messages) and is_status_message(messages[-1])
         messages = drop_empty_text_blocks(strip_internal_keys(messages))
         prompt = SystemPrompt.coerce(system)
         out: list[dict[str, Any]] = []
-        text = prompt.to_text()
+        text = prompt.stable if tail_in_stream else prompt.to_text()
         if text:
             out.append({"role": "system", "content": text})
         for msg in messages:

@@ -4,4 +4,4 @@
 project_name: ryu
 project_type: python
 test_command: python -m pytest tests/ -q
-model: gemini-4-neon
+model: deepseek-v4-1-flash-1017
