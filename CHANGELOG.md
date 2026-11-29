@@ -1,4 +1,5 @@
 # Changelog
+- **[487]** (2026-11-29 07:04) Ryu self-development project prompt (project-layered, tracked in git); home workspace prompt replaces stale hair-care persona
 - **[477]** (2026-11-26 11:54) Prune toolsets, permissions, sandbox, agents, prompts, and README for consolidated 42-tool surface
 - **[472]** (2026-11-26 09:50) Speed up search_files with pruned os.scandir traversal and byte prefiltering
 - **[471]** (2026-11-26 09:04) Add /build /test /run /lint slash commands, project auto-detection, and multi-facet subprojects

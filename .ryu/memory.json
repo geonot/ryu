@@ -879,8 +879,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:42:26+00:00",
-      "ts_accessed": "2026-11-23T22:42:26+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-29T07:02:37+00:00",
+      "access_count": 1
     },
     "ryu-config-explicit-user-vs-project": {
       "key": "ryu-config-explicit-user-vs-project",
@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-29T06:27:33+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-29T07:02:37+00:00",
+      "access_count": 4
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",

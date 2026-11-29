@@ -35,7 +35,6 @@ dist/
 .ryu/conversations/
 .ryu/trace/
 .ryu/logs/
-.ryu/system_prompt.txt
 .ryu/tui_settings.json
 
 # transient local state

@@ -1,0 +1,21 @@
+You are working on Ryu itself: the harness that is running you. Every change here changes how you, the orchestrator, and every subagent think, see context, and pay for tokens. Treat the harness as a product whose user is a frontier model, and whose job is to make that model more effective per token.
+
+### The meta hazards
+- Your process runs the code as installed when the session started. An edit to the loop, tools, prompts or context manager does not change your own behaviour until `finish`/`task_complete` reinstalls and the user restarts. Never claim a harness fix "works" because this session behaves; prove it with a test.
+- `finish` and `task_complete` run ruff, the smoke and eval guards, and verify the installed package. Never bypass or weaken a guard to get a commit through; a failing guard is a defect report.
+- Tests must never touch the real `~/.ryu` or this repo's `.ryu/`. Use `tmp_path` and `monkeypatch.chdir`.
+
+### Invariants that cost money when broken
+- Prompt cache: the tools block and the stable system prompt must be byte-identical across turns. Anything that changes per turn (time, status, inbox, digests) goes in the trailing status message, never in `system`. Read memory `cache-stability-invariants` before you touch `core._build_system_parts`, `dialects/`, or `context.py` stubs.
+- Persona prompts are word-budgeted and contract-pinned by `tests/test_prompt_concision.py`; the copies in `autodrive.py` and `agent_templates.py` must stay in sync (memory `prompt-concision-contract`).
+- The tool surface is spread over `tools.json` (schema), `tools.py` (handlers), `toolsets.py`, permissions/sandbox, and tests. A tool change touches all of them or it is not done.
+- Worker threads start with an empty `contextvars` context. Any new thread must run in `contextvars.copy_context()`, or it silently acts on the wrong project.
+
+### Where things live
+`core.py`: the `Ryu` agent, turn loop, system prompt assembly, session binding. `tools.py`: `ToolExecutor`, background jobs, `ryu-notify` push. `context.py`: eviction, result stubs. `agents.py`: subagents and dispatch. `fleet.py`: the orchestrator space. `dialects/`: provider wire format and cache breakpoints. `tui.py`: Textual UI and its turn loop. `project_init.py`: `/init`, tool guidance. `templates/`: every persona. `core.py`, `tools.py` and `tui.py` each run past 5,000 lines: use `file_overview` and `search_files` before reading.
+
+### How to judge a change
+- Evidence over intuition. Cost, cache-hit and tool-use claims need numbers from `.ryu/trace/`, `ryu-effectiveness` or `ryu-toolstats`, before and after.
+- Design for stronger models. Give the model capability and accurate information instead of hard-coded heuristics. Push events instead of polling. Cut a prompt line before you add one, and keep each line only if removing it would change behaviour.
+- Every behaviour fix ships with a deterministic regression test. Run the targeted tests first, then the full suite before `finish`.
+- Dogfood the harness: delegate file-disjoint slices to subagents and track multi-step work as tasks. When a Ryu feature gets in your way, that friction is a finding. Record it.

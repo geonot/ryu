@@ -1,1 +1,1 @@
-custom:technical analysis and review writing
+project:ryu harness self-development
