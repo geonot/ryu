@@ -628,7 +628,7 @@ def test_background_dispatch_returns_before_the_work_finishes(chdir_tmp):
     # Returned while the worker is still blocked on the gate.
     assert "Started 1 background dispatch" in out
     assert "a1" in out
-    assert "Do not wait" in out
+    assert "Do not poll" in out
     assert orch.agents["a1"].status is AgentStatus.RUNNING
     gate.set()
     _wait_bg(orch)

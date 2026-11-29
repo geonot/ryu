@@ -361,7 +361,7 @@ class OpenAIBackend(Backend):
         system: Any,
         tools_override: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
-        from .profiles import ROUTING
+        from .profiles import CACHE_MARKERS, ROUTING
 
         tools_cfg = tools_override if tools_override is not None else (getattr(self.config, "tools", []) or [])
         # Routing is gated on the profile, not on the name: a config that still
@@ -379,6 +379,7 @@ class OpenAIBackend(Backend):
             reasoning_effort=getattr(self.config, "reasoning_effort", "") or "",
             wants_tools=self.supports_tools,
             routing=routing,
+            cache_markers=self._cache_enabled() and self.profile.has(CACHE_MARKERS),
         )
 
     def _classify(self, exc: BaseException, attempt: int) -> str:

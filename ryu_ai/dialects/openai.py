@@ -28,6 +28,49 @@ log = logging.getLogger("ryu")
 #: finish_reason -> ryu stop reason.
 STOP_MAP = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
 
+_EPHEMERAL = {"type": "ephemeral"}
+
+
+def _mark(msg: dict[str, Any]) -> bool:
+    """Put an ephemeral breakpoint on *msg* in place; False if it cannot carry one."""
+    content = msg.get("content")
+    if msg.get("tool_calls") or not content:
+        return False
+    if isinstance(content, str):
+        msg["content"] = [{"type": "text", "text": content, "cache_control": _EPHEMERAL}]
+        return True
+    if isinstance(content, list) and isinstance(content[-1], dict) and content[-1].get("type") == "text":
+        msg["content"] = [*content[:-1], {**content[-1], "cache_control": _EPHEMERAL}]
+        return True
+    return False
+
+
+def with_cache_markers(out: list[dict[str, Any]], tail_in_stream: bool) -> list[dict[str, Any]]:
+    """Explicit breakpoints for gateways that forward ``cache_control`` upstream.
+
+    Measured on Venice (claude-opus-5-5, 2026-11-29): with the per-turn status
+    message last and a ``tool`` message before it, the gateway's automatic
+    caching stopped at tools+system on every request -- cache_read sat at
+    12,579 tokens for a whole 74-call session while input grew to 99k. Marking
+    the system message and the last two real messages before the status tail
+    makes the cached prefix grow with the conversation (cache_read 8.5k ->
+    11k -> 13.5k in the same repro). Two message marks, not one, because the
+    newest tool result is rewritten to a stub after it is read; the one before
+    it is final. System + 2 stays inside Anthropic's 4-breakpoint limit.
+    """
+    if not out:
+        return out
+    if out[0].get("role") == "system":
+        _mark(out[0])
+    end = len(out) - (1 if tail_in_stream else 0)
+    marks = 0
+    for i in range(end - 1, 0, -1):
+        if marks >= 2:
+            break
+        if _mark(out[i]):
+            marks += 1
+    return out
+
 
 class OpenAIDialect:
     """Encodes ryu's internal message list to a chat-completions payload."""
@@ -41,7 +84,9 @@ class OpenAIDialect:
     # -- encode ----------------------------------------------------------
 
     @staticmethod
-    def encode_messages(messages: list[dict[str, Any]], system: Any = None) -> list[dict[str, Any]]:
+    def encode_messages(
+        messages: list[dict[str, Any]], system: Any = None, cache_markers: bool = False
+    ) -> list[dict[str, Any]]:
         """Internal messages -> ``messages`` array for the request.
 
         Sanitizes first: empty text blocks collapse to useless empty strings
@@ -115,6 +160,8 @@ class OpenAIDialect:
                 if tool_calls:
                     oai_msg["tool_calls"] = tool_calls
                 out.append(oai_msg)
+        if cache_markers:
+            with_cache_markers(out, tail_in_stream)
         return out
 
     @staticmethod
@@ -142,6 +189,7 @@ class OpenAIDialect:
         reasoning_effort: str = "",
         wants_tools: bool = True,
         routing: dict[str, Any] | None = None,
+        cache_markers: bool = False,
     ) -> dict[str, Any]:
         """Full request payload for one attempt.
 
@@ -157,7 +205,9 @@ class OpenAIDialect:
         """
         kwargs: dict[str, Any] = {
             "model": model,
-            "messages": cls.encode_messages(sanitize_tool_pairs(drop_empty_text_blocks(messages)), system),
+            "messages": cls.encode_messages(
+                sanitize_tool_pairs(drop_empty_text_blocks(messages)), system, cache_markers=cache_markers
+            ),
             "max_tokens": max_tokens,
         }
         if tools and wants_tools:
@@ -224,13 +274,23 @@ class OpenAIDialect:
         if usage:
             input_tokens = getattr(usage, "prompt_tokens", 0) or 0
             output_tokens = getattr(usage, "completion_tokens", 0) or 0
-            cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
+            details = getattr(usage, "prompt_tokens_details", None)
+            cached = getattr(details, "cached_tokens", 0) or 0
+            extra = getattr(usage, "model_extra", None) or {}
+            written = (
+                getattr(details, "cache_write_tokens", 0)
+                or getattr(details, "cache_creation_input_tokens", 0)
+                or extra.get("cache_creation_input_tokens", 0)
+                or 0
+            )
             if input_tokens or output_tokens:
                 result["usage"] = {
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
                     "cache_read_tokens": cached,
                 }
+                if written:
+                    result["usage"]["cache_write_tokens"] = int(written)
             # Cost lives on `usage.cost`, NOT on a `x_openrouter` attribute.
             #
             # Until v308 this read `resp.x_openrouter.generation_price`, which

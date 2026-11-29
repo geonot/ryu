@@ -6879,6 +6879,9 @@ SummaryCard {{
             pending_job = self._drain_job_notice()
             if pending_job:
                 opening.append({"type": "text", "text": pending_job})
+            inbox = self.ryu._drain_inbox()
+            if inbox:
+                opening.append({"type": "text", "text": inbox})
             # An effort whose `end` never came pins its files for the rest of
             # the session. Swept before this prompt is appended so the newest
             # indexed turn is the work that just finished. The notice rides on
@@ -7608,6 +7611,9 @@ SummaryCard {{
             job_notice = self._drain_job_notice()
             if job_notice:
                 tool_results.append({"type": "text", "text": job_notice})
+            inbox = self.ryu._drain_inbox()
+            if inbox:
+                tool_results.append({"type": "text", "text": inbox})
 
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})

@@ -27,6 +27,7 @@ from typing import Any
 CATALOG = "catalog"  # live model list/detail/search
 ROUTING = "routing"  # per-request upstream routing preferences
 TRAITS = "traits"  # server-resolved model aliases
+CACHE_MARKERS = "cache_markers"  # forwards explicit cache_control breakpoints upstream
 
 #: Accepted keys in a ``routing:`` block, with their required types. The block
 #: is OpenRouter's ``provider`` object, passed through verbatim as
@@ -106,7 +107,7 @@ PROFILES: dict[str, Profile] = {
         base_url="https://openrouter.ai/api/v1",
         env_var="OPENROUTER_API_KEY",
         default_model="openrouter/elephant-alpha",
-        features=(CATALOG, ROUTING),
+        features=(CATALOG, ROUTING, CACHE_MARKERS),
     ),
     "venice": Profile(
         name="venice",
@@ -114,7 +115,7 @@ PROFILES: dict[str, Profile] = {
         base_url="https://api.venice.ai/api/v1",
         env_var="VENICE_API_KEY",
         default_model="deepseek-v4-1-flash-1017",
-        features=(TRAITS,),
+        features=(TRAITS, CACHE_MARKERS),
         aliases={
             "v4.1-flash": "deepseek-v4-1-flash-1017",
             "v4-flash": "deepseek-v4-flash-0731",

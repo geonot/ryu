@@ -1121,8 +1121,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T06:05:02+00:00",
-      "ts_accessed": "2026-11-28T20:32:50+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-29T05:52:42+00:00",
+      "access_count": 5
     },
     "ryu-evict-thrash-fix-task88": {
       "key": "ryu-evict-thrash-fix-task88",
@@ -1140,8 +1140,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T14:04:03+00:00",
-      "ts_accessed": "2026-11-28T20:32:50+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-29T05:52:42+00:00",
+      "access_count": 3
     },
     "cache-stability-invariants": {
       "key": "cache-stability-invariants",
@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-28T20:32:50+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-29T05:52:42+00:00",
+      "access_count": 2
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",
@@ -1172,8 +1172,8 @@
       "source": "compaction",
       "pinned": false,
       "ts_created": "2026-11-28T20:43:43+00:00",
-      "ts_accessed": "2026-11-28T20:43:43+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-29T05:52:42+00:00",
+      "access_count": 1
     },
     "dispatch-chain-design": {
       "key": "dispatch-chain-design",
@@ -1190,7 +1190,41 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-28T20:47:56+00:00",
+      "ts_accessed": "2026-11-29T05:52:42+00:00",
+      "access_count": 1
+    },
+    "venice-cache-markers": {
+      "key": "venice-cache-markers",
+      "summary": "Venice/OpenRouter only cache tools+system unless explicit cache_control markers are sent; the OpenAI dialect now adds them (CACHE_MARKERS profile feature)",
+      "data": "Measured 2026-11-29 against Venice claude-opus-5-5. Leave out the markers and put the per-turn status message last after a tool message, and automatic prefix caching stops at tools+system: cache_read never grew past about 8.5k (12.6k in real sessions, where input reached 99k). The fix is in ryu_ai/dialects/openai.py with_cache_markers: it marks the system message plus the last 2 real messages before the status tail. Assistant messages that carry tool_calls are skipped. It is gated by profile feature CACHE_MARKERS (venice, openrouter) and config.prompt_cache. Checked through the real codec: cache_read went 8.5k -> 10.5k -> 12.5k per step. deepseek, glm and kimi on Venice accept the markers. Usage also records cache_write_tokens when the provider reports it.",
+      "kind": "pitfall",
+      "tags": [
+        "cache",
+        "venice",
+        "openai-dialect"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-29T06:16:26+00:00",
+      "ts_accessed": "2026-11-29T06:16:26+00:00",
+      "access_count": 0
+    },
+    "agent-report-push-channel": {
+      "key": "agent-report-push-channel",
+      "summary": "Background agent_dispatch reports are pushed as [AGENT REPORT] via tool_executor.push_completion(owner=dispatcher); coordinators block until children report",
+      "data": "agents.py _bg_run pushes the report on the job-completion channel, scoped by session and owner (caller agent id, or None for the leader). Leader turns drain it in core._run_turn and the TUI, and an idle TUI session is woken by _check_jobs. Subagents drain it with _job_notice_for. A coordinator whose loop ends while it still has background children waits in _await_children (900s cap), gets their reports injected, and keeps looping so it can synthesize. agent_collect remains only as the fallback when the push fails. The TUI turn loop now also drains the project inbox (_drain_inbox), so dispatch_local briefs sent to a busy TUI session reach it.",
+      "kind": "decision",
+      "tags": [
+        "agents",
+        "dispatch",
+        "orchestrator"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-29T06:16:26+00:00",
+      "ts_accessed": "2026-11-29T06:16:26+00:00",
       "access_count": 0
     }
   }

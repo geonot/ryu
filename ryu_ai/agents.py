@@ -559,7 +559,7 @@ class AgentOrchestrator:
             jobs.append((sub, task))
 
         if background:
-            return self._dispatch_background(jobs)
+            return self._dispatch_background(jobs, caller_id)
 
         timeout = float(getattr(self.agent.config, "agent_dispatch_timeout", 60.0) or 0) or None
         if len(jobs) == 1 or not parallel:
@@ -598,7 +598,7 @@ class AgentOrchestrator:
         )
         return "\n\n".join(sections) + footer
 
-    def _dispatch_background(self, jobs: list[tuple[SubAgent, str]]) -> str:
+    def _dispatch_background(self, jobs: list[tuple[SubAgent, str]], caller_id: str | None = None) -> str:
         """Start each job on a daemon thread and return handles immediately.
 
         The caller keeps working. Each worker posts an advisory when it lands,
@@ -614,42 +614,98 @@ class AgentOrchestrator:
                 sub.bg_pending = False
                 self._bg_inflight.add(sub.id)
 
+        te = getattr(self.agent, "tool_executor", None)
+        try:
+            session = te.current_session_id() if te is not None else ""
+        except Exception:
+            session = ""
         ids: list[str] = []
         for sub, task in jobs:
             ids.append(sub.id)
-            self._start_thread(self._bg_run, sub, task, name=f"ryu-bg-{sub.id}")
+            self._start_thread(self._bg_run, sub, task, caller_id, session, name=f"ryu-bg-{sub.id}")
 
         handles = ", ".join(ids)
         return (
             f"Started {len(ids)} background dispatch(es): {handles}.\n"
-            "They are running now — continue your own work. Each posts an advisory "
-            "when it finishes, which you will see on a later turn; then call "
-            f'agent_collect (or agent_get {{agent_id: "{ids[0]}"}}) for the report. '
-            "Do not wait on them."
+            "They are running now — continue your own work. Each report is delivered to "
+            "you automatically as an `[AGENT REPORT]` message when it finishes (and wakes "
+            "you if you are idle). Do not poll, wait, or call agent_collect for them."
         )
 
-    def _bg_run(self, sub: SubAgent, task: str) -> None:
-        """Thread body for one background dispatch. Never raises."""
+    #: Cap on a pushed background report; the full text stays in agent_get.
+    _REPORT_PUSH_CHARS = 6000
+
+    def _bg_run(
+        self, sub: SubAgent, task: str, caller_id: str | None = None, session: str = ""
+    ) -> None:
+        """Thread body for one background dispatch. Never raises.
+
+        The report is PUSHED to the dispatcher on the executor's completion
+        channel (owner = the dispatching agent, or None for the session leader),
+        the same path background jobs use. It used to be announced only as an
+        advisory line asking the caller to ``agent_collect``: a leader that had
+        finished its turn never saw it, and a coordinator subagent that ended
+        its loop lost its workers' results entirely.
+        """
         try:
             self._run(sub, task)
         except Exception:  # noqa: BLE001 — a thread must not die silently
             log.exception("background dispatch for %s failed", sub.id)
         finally:
+            body = (sub.result or sub.error or "(agent produced no report)").strip()
+            if len(body) > self._REPORT_PUSH_CHARS:
+                body = body[: self._REPORT_PUSH_CHARS].rstrip() + (
+                    f'\n… [truncated; agent_get {{agent_id: "{sub.id}"}} for the rest]'
+                )
+            text = f"[AGENT REPORT] {sub.id} '{sub.name}' — {sub.status.value}, {sub.iterations} iters\n{body}"
+            te = getattr(self.agent, "tool_executor", None)
+            pushed = False
+            push = getattr(te, "push_completion", None)
+            if push is not None:
+                try:
+                    push(text, session=session, owner=caller_id, label=f"agent {sub.id}")
+                    pushed = True
+                except Exception:  # noqa: BLE001 — fall back to collect
+                    log.debug("background report push failed for %s", sub.id, exc_info=True)
             with self._lock:
                 self._bg_inflight.discard(sub.id)
-                sub.bg_pending = True
+                sub.bg_pending = not pushed
             try:
-                # Announcing here is what removes the need to poll: the leader's
-                # prompt already carries the advisory digest every turn.
-                self.advisories.post(
-                    sub.id,
-                    f"report ready ({sub.status.value}, {sub.iterations} iters, "
-                    f"{sub.updated_at}) — agent_collect "
-                    f'{{agent_id: "{sub.id}"}}',
-                )
+                if not pushed:
+                    self.advisories.post(
+                        sub.id,
+                        f"report ready ({sub.status.value}) — agent_collect {{agent_id: \"{sub.id}\"}}",
+                    )
                 self._notify("bg_done", sub)
             except Exception:  # noqa: BLE001 — the report must survive a bad post
                 log.debug("background completion advisory failed", exc_info=True)
+
+    def _children_inflight(self, parent_id: str) -> list[str]:
+        with self._lock:
+            return [
+                a.id for a in self.agents.values() if a.parent_id == parent_id and a.id in self._bg_inflight
+            ]
+
+    def _await_children(self, sub: SubAgent, timeout: float = 900.0) -> str:
+        """Block until this coordinator's background workers report, or timeout.
+
+        A coordinator that background-dispatches and then ends its turn would
+        otherwise return to its leader before its workers finish, and their
+        reports would land on an agent nobody runs again.
+        """
+        deadline = time.monotonic() + timeout
+        notices: list[str] = []
+        while True:
+            notice = self._job_notice_for(sub)
+            if notice:
+                notices.append(notice)
+            if not self._children_inflight(sub.id) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        notice = self._job_notice_for(sub)
+        if notice:
+            notices.append(notice)
+        return "\n\n".join(notices)
 
     def _t_collect(self, inp: dict, caller_id: str | None) -> str:
         """Return (and clear) reports of finished background dispatches.
@@ -1058,6 +1114,22 @@ class AgentOrchestrator:
                         "content": [b for b in content if b.get("type") != "tool_use"]
                         or [{"type": "text", "text": last_text or ""}],
                     }
+                pending = self._children_inflight(sub.id)
+                late = self._await_children(sub) if pending else self._job_notice_for(sub)
+                if late:
+                    sub.messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": f"{late}\n\nYour workers have reported. Integrate their results "
+                                    "and give your final report.",
+                                }
+                            ],
+                        }
+                    )
+                    continue
                 return last_text or "(agent produced no final report)"
 
             tool_results = []
@@ -1312,7 +1384,9 @@ class AgentOrchestrator:
         recurse = (
             "You may delegate sub-work: agent_create defines a helper with its own "
             "system instructions (pass leader:true to make it a coordinator), "
-            "agent_dispatch runs tasks on helpers (in parallel)."
+            "agent_dispatch runs tasks on helpers (in parallel; with background:true their "
+            "[AGENT REPORT]s are delivered to you automatically, and you are held until "
+            "they arrive before your final report is returned)."
             if can_recurse
             else "You may NOT create further subagents — complete the work yourself."
         )

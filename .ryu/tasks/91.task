@@ -1,0 +1,25 @@
+title: 'Harness audit pass 2: cache/stub/context + full dispatch chain verification'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-28T21:52:54'
+updated_at: '2026-11-28T22:16:29'
+result: 'Fixed the remaining cache and dispatch-chain defects. (1) Prompt caching
+  on Venice and OpenRouter: the OpenAI dialect now sends explicit cache_control breakpoints
+  on the system message and the last 2 real messages before the status tail (profile
+  feature CACHE_MARKERS). Live Venice check: cache_read grows 8.5k->10.5k->12.5k per
+  round. Before, it stayed flat at tools+system, which matched real traces (12.6k
+  cached of 99k input, 15-26% hit rate). cache_write_tokens is now recorded. (2) Background
+  agent_dispatch reports are pushed to the dispatcher as [AGENT REPORT] on the completion
+  channel, scoped by session and owner, which wakes an idle leader; this replaces
+  advisory+agent_collect polling. (3) Coordinator subagents wait for their background
+  workers and synthesize their reports instead of returning early and orphaning them,
+  so orchestrator -> project -> coordinator -> worker reports all come back up. (4)
+  The TUI turn loop drains the project inbox at turn start and after each tool round,
+  so orchestrator briefs sent to a busy TUI project are delivered. Prompts updated
+  to say reports arrive automatically. 4 new tests in tests/test_dispatch_chain.py;
+  full suite and ruff pass.'
+description: Verify tasks 88-90 changes end-to-end, find remaining defects in caching/stub
+  substitution/context fill/system prompt, and in orchestrator->project agent->worker
+  dispatch and messaging. Fix, test, lint.
