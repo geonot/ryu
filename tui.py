@@ -398,14 +398,20 @@ class ToolBlock(Static):
         yield self._out_collapsible
 
     def update_output(self, output: str) -> None:
+        # Set the field first and unconditionally: a block whose mount is still
+        # pending composes from ``self.output`` later, so this is what keeps a
+        # fast (or prefetched) result from rendering as "running..." forever.
         self.output = output
-        if self._out_collapsible is not None:
-            self._out_collapsible.title = self._get_summary()
-        # Hold the widget directly: the Collapsible composes its children only
-        # once *it* is mounted, so a query_one(ToolOutput) here can still raise
-        # NoMatches for a block that has been mounted but not yet composed.
-        if self._out_widget is not None:
-            self._out_widget.update(output)
+        try:
+            if self._out_collapsible is not None:
+                self._out_collapsible.title = self._get_summary()
+            # Hold the widget directly: the Collapsible composes its children
+            # only once *it* is mounted, so a query_one(ToolOutput) here can
+            # still raise NoMatches for a block mounted but not yet composed.
+            if self._out_widget is not None:
+                self._out_widget.update(output)
+        except Exception:
+            pass
 
 
 class ConversationPane(ScrollableContainer):
@@ -3662,12 +3668,16 @@ class _TurnContext:
     be exclusive and why /start had to queue behind one worker.
     """
 
-    __slots__ = ("session", "streamed_text", "pause_resumes")
+    __slots__ = ("session", "streamed_text", "pause_resumes", "open_tools")
 
     def __init__(self, session: Any) -> None:
         self.session = session
         self.streamed_text = False
         self.pause_resumes = 0
+        #: Tool blocks painted by this turn that have not received a result.
+        #: Closed in the turn's ``finally`` so an exception, a cancel or an
+        #: early break can never leave a block reading "running..." forever.
+        self.open_tools: list[Any] = []
 
     @property
     def key(self) -> str:
@@ -6089,17 +6099,40 @@ SummaryCard {{
         }
         self._record(rec)
         block._record = rec
+        if output is None:
+            turn = _TURN_CONTEXT.get()
+            if turn is not None:
+                turn.open_tools.append(block)
         return block
 
+    def _close_open_tools(self, turn: _TurnContext) -> None:
+        """Give every still-pending tool block of *turn* a terminal state."""
+        for block in turn.open_tools:
+            if block.output is None:
+                self._update_tool(block, "(not run — turn ended before this call completed)")
+        turn.open_tools.clear()
+
     def _update_tool(self, block: ToolBlock, output: str) -> None:
-        # The block may be unmounted when the user navigated away mid-turn; the
-        # scrollback record below still gets the output, so returning to the
-        # project replays the finished block.
-        if block.is_mounted:
-            block.update_output(output)
+        # Always update the block, mounted or not. Gating on ``is_mounted`` lost
+        # every result that arrived before Textual finished the (async) mount,
+        # leaving the block stuck on "running...". An unmounted block (user
+        # navigated away) is harmless to update; the record below replays it.
+        block.update_output(output)
         rec = getattr(block, "_record", None)
-        if rec is not None:
-            rec["output"] = output
+        if rec is None:
+            return
+        rec["output"] = output
+        # Switching sessions mid-turn rebuilds the pane from records, so the
+        # block on screen is a *replica* of ``block``, not ``block`` itself.
+        # Update every live replica bound to the same record, or the visible
+        # one reads "running..." until the next full rebuild.
+        try:
+            pane = self.query_one("#conversation", ConversationPane)
+        except Exception:
+            return
+        for child in pane.children:
+            if child is not block and isinstance(child, ToolBlock) and getattr(child, "_record", None) is rec:
+                child.update_output(output)
 
     def _persist_scrollback(self) -> None:
         """Archive the active conversation (best-effort, never disturbs the UI).
@@ -6913,6 +6946,10 @@ SummaryCard {{
             # UI starts following the live active session again. If the user
             # navigated away, the finished turn is already recorded in the
             # pinned session's scrollback and replays when they return.
+            try:
+                self._close_open_tools(turn)
+            except Exception:
+                pass
             self.ryu.unbind_turn()
             _TURN_CONTEXT.set(None)
             self._turns_in_flight.discard(turn.key)

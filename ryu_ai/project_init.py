@@ -618,7 +618,9 @@ system_prompt requirements:
 - {words} words, second person ("You are ..."), specific to THIS project: its purpose, language,
   architecture and layout as evidenced by the scan, conventions visible in the manifest/README,
   how to build/test, and what "done" means here (tests pass, lint clean).{arch}
-- Do NOT list tools or describe tool usage — a tool section is appended automatically.
+- It is inserted as the "## Project" section of a global harness prompt that already covers
+  working style, reporting, task tracking, delegation to subagents, context and memory use.
+  Do NOT repeat any of that, and do NOT list tools or describe tool usage.
 - Every sentence must change behaviour. No generic filler ("be careful", "do your best"), no hype,
   no restating what the scan already shows, no methodology the assistant would follow anyway.
 - Do not tell the assistant to explain its reasoning or summarise its steps: it is to work quietly

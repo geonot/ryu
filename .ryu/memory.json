@@ -508,8 +508,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-22T23:11:32+00:00",
-      "ts_accessed": "2026-11-28T20:32:50+00:00",
-      "access_count": 5
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 6
     },
     "ryu-lint-tool-reporting-fix": {
       "key": "ryu-lint-tool-reporting-fix",
@@ -860,8 +860,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:20:21+00:00",
-      "ts_accessed": "2026-11-28T05:26:35+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 5
     },
     "prompt-concision-contract": {
       "key": "prompt-concision-contract",
@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-29T05:52:42+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 3
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",
@@ -1172,8 +1172,8 @@
       "source": "compaction",
       "pinned": false,
       "ts_created": "2026-11-28T20:43:43+00:00",
-      "ts_accessed": "2026-11-29T05:52:42+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 2
     },
     "dispatch-chain-design": {
       "key": "dispatch-chain-design",
@@ -1190,8 +1190,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-29T05:52:42+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 2
     },
     "venice-cache-markers": {
       "key": "venice-cache-markers",
@@ -1224,7 +1224,20 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-29T06:16:26+00:00",
-      "ts_accessed": "2026-11-29T06:16:26+00:00",
+      "ts_accessed": "2026-11-29T06:27:33+00:00",
+      "access_count": 1
+    },
+    "prompt-layering-project-mode": {
+      "key": "prompt-layering-project-mode",
+      "summary": "system_mode.txt 'project:<domain>' = /init prompt layered as ## Project into stock prompt; 'custom:' (set_system, orchestrator) replaces it",
+      "data": "core._build_system_parts: if .ryu/system_prompt.txt exists and system_mode.txt starts with 'project:', the file is inserted as a '## Project' section before {{ tool_guidance }} in the global stock template (keeps working style, reporting, delegation rules). 'custom:' keeps full replacement (domain prompts, orchestrator persona). /init now writes 'project:'. Old /init outputs written as 'custom:' still replace \u2014 re-run /init --force to migrate. enter_orchestration_space calls fleet.refresh_prompt on existing spaces.",
+      "kind": "decision",
+      "tags": [],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-29T06:42:40+00:00",
+      "ts_accessed": "2026-11-29T06:42:40+00:00",
       "access_count": 0
     }
   }

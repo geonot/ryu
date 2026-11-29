@@ -1,0 +1,17 @@
+title: 'Harness pass 3: running… UI, async/notify, prompt layering, dispatch chain'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-28T22:28:18'
+updated_at: '2026-11-28T22:42:43'
+result: Fixed stuck 'running...' tool blocks (unmounted-gate dropped results; switched-session
+  replicas never updated; turn-end now closes pending blocks). Async tool jobs now
+  inherit the caller's contextvars (session/project binding). /init project prompts
+  are layered onto the global prompt as '## Project' instead of replacing it (this
+  dropped delegation rules); orchestrator persona auto-refreshes on entry. Added tests/test_harness_pass3.py;
+  full suite and ruff clean.
+description: Fix persistent "running..." tool blocks; verify every async path (bash
+  background, async=true, agent_dispatch background, projects dispatch) pushes completion
+  + ryu-notify; review system prompt layering (global + project prompt kept fresh,
+  orchestrator, subagents); make delegation actually chosen. Tests + lint.

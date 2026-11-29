@@ -1809,7 +1809,13 @@ class ToolExecutor:
                 }
                 self._job_completions.append(entry)
 
-        thread = threading.Thread(target=_worker, daemon=True, name=f"ryu-{jid}-{name}")
+        import contextvars
+
+        # Run inside a copy of the caller's context: a bare Thread starts with
+        # an empty one, so the turn binding (session, project root) vanished
+        # and an async tool in project B silently ran against project A.
+        ctx = contextvars.copy_context()
+        thread = threading.Thread(target=ctx.run, args=(_worker,), daemon=True, name=f"ryu-{jid}-{name}")
         record["thread"] = thread
         thread.start()
         return (

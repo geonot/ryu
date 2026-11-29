@@ -1209,6 +1209,16 @@ class Ryu:
             if not ok:
                 return False, f"Could not scaffold {root}: {detail}", None
             created = True
+        else:
+            # The persona is copied at scaffold time; without this an existing
+            # space kept a stale orchestrator prompt forever. refresh_prompt
+            # leaves a hand-edited prompt alone.
+            from .fleet import refresh_prompt
+
+            try:
+                refresh_prompt(root)
+            except Exception:
+                log.debug("orchestrator prompt refresh failed", exc_info=True)
         ok, detail = self.switch_project(str(root))
         if not ok:
             return False, detail, None
@@ -2020,11 +2030,11 @@ class Ryu:
 
     def get_system_mode_display(self) -> str:
         mode_path = self.project_root / ".ryu" / "system_mode.txt"
-        if self.system_mode == "custom" and mode_path.exists():
+        if mode_path.exists():
             content = mode_path.read_text().strip()
-            if content.startswith("custom:"):
-                domain = content[7:][:12]
-                return f"custom:{domain}"
+            for prefix in ("custom:", "project:"):
+                if content.startswith(prefix) and (self.system_mode == "custom" or prefix == "project:"):
+                    return f"{prefix}{content[len(prefix):][:12]}"
         return self.system_mode
 
     def handle_slash_command(self, text: str, progress_callback=None) -> str | None:
@@ -4234,8 +4244,8 @@ class Ryu:
         data_root.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(str(data["system_prompt"]).strip() + "\n")
         domain = str(data.get("domain") or scan.project_type or "project").strip()
-        (data_root / "system_mode.txt").write_text(f"custom:{domain}")
-        self.system_mode = "custom"
+        (data_root / "system_mode.txt").write_text(f"project:{domain}")
+        self.system_mode = "code"
         self._system_prompt_cache = None
         self._system_prompt_mtime = 0.0
         report.append(f"✓ System prompt → {prompt_path}  (domain: {domain})")
@@ -4274,7 +4284,11 @@ class Ryu:
         elif not no_tasks:
             report.append("· Nothing evident to do — no tasks created.")
 
-        report += ["", "Review/edit .ryu/system_prompt.txt; tool-use rules are appended automatically."]
+        report += [
+            "",
+            "Review/edit .ryu/system_prompt.txt; it is layered onto the global prompt as its "
+            "## Project section, and tool-use rules are appended automatically.",
+        ]
         return "\n".join(report)
 
     def _cmd_reset(self, arg: str = "") -> str:
@@ -4667,6 +4681,18 @@ class Ryu:
 
         return f"Custom system prompt generated and saved to {prompt_path}. It will be used for all subsequent interactions in this project."
 
+    def _project_layered_prompt(self) -> bool:
+        """True when system_prompt.txt is a project layer over the stock prompt.
+
+        ``/init`` marks its output ``project:<domain>``; ``set_system`` and the
+        orchestrator persona keep ``custom:`` and replace the stock prompt.
+        """
+        mode_path = self.project_root / ".ryu" / "system_mode.txt"
+        try:
+            return mode_path.read_text().strip().startswith("project:")
+        except OSError:
+            return False
+
     def _read_custom_system_prompt(self, path: Path) -> str:
         """Return system_prompt.txt contents, using mtime-based cache to avoid
         redundant disk reads on every message in a long session."""
@@ -4728,12 +4754,29 @@ class Ryu:
         # full cache miss on the tools+system prefix of every session (trace:
         # calls 1 and 2 both cache_read=0). The planning guidance lives in the
         # stock prompt's Scale section and the first-turn kickoff message.
-        if custom_prompt_path.exists():
+        if custom_prompt_path.exists() and self._project_layered_prompt():
             from .project_init import strip_legacy_tools_section
 
-            # A custom prompt replaces the stock one entirely, including the
-            # "use the dedicated tool" rules. Those are re-attached below from
-            # the live set, so they cannot drift from what the model can see.
+            # Layered: the global stock prompt (working style, reporting,
+            # delegation, context discipline) stays, and the /init-generated
+            # project prompt is added as a project section. A generated coding
+            # prompt used to REPLACE the stock one, silently dropping every
+            # harness rule -- including when to delegate to agents.
+            layer = strip_legacy_tools_section(self._read_custom_system_prompt(custom_prompt_path)).strip()
+            stock = self.config.system_prompt_template or ""
+            section = f"## Project\n{layer}\n\n"
+            if "{{ tool_guidance }}" in stock:
+                base_system = stock.replace("{{ tool_guidance }}", section + "{{ tool_guidance }}", 1)
+            else:
+                base_system = f"{stock.rstrip()}\n\n{section}"
+            self.system_mode = "code"
+        elif custom_prompt_path.exists():
+            from .project_init import strip_legacy_tools_section
+
+            # A domain prompt (set_system, orchestrator persona) replaces the
+            # stock one entirely, including the "use the dedicated tool" rules.
+            # Those are re-attached below from the live set, so they cannot
+            # drift from what the model can see.
             base_system = strip_legacy_tools_section(self._read_custom_system_prompt(custom_prompt_path))
             self.system_mode = "custom"
         else:
