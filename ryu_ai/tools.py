@@ -5388,7 +5388,7 @@ print(json.dumps(info))
                 else:
                     results.append(r)
             if remote:
-                sent = proj.dispatch(remote, prompt)
+                sent = proj.dispatch(remote, prompt, reply_to=self._reply_address())
                 for t, r in zip(remote, sent, strict=False):
                     if not r.get("ok") and not r.get("skipped") and callable(local) and open_missing:
                         try:
@@ -5426,6 +5426,14 @@ print(json.dumps(info))
 
         if not target:
             return "Error: 'project' is required (a path, or a name from action='list')"
+        if action in ("status", "transcript") and hasattr(self.agent, "local_transcript"):
+            try:
+                limit = max(1, int(inp.get("limit") or (6 if action == "status" else 40)))
+            except (TypeError, ValueError):
+                limit = 40
+            local_view = self.agent.local_transcript(target, limit=limit)
+            if local_view is not None:
+                return local_view
         if action == "status":
             insts = [i for i in proj.discover() if i.path == target or i.name.lower() == target.lower()]
             if not insts:
@@ -5445,6 +5453,13 @@ print(json.dumps(info))
             "dispatch, task, queue, pending, drop, deliver, history, or mark."
         )
 
+    def _reply_address(self) -> dict[str, Any] | None:
+        """Where a sibling terminal should send its ``[PROJECT REPORT]``, or None."""
+        sock = getattr(self.agent, "reply_socket", None)
+        if not sock:
+            return None
+        return {"socket": str(sock), "session": self.current_session_id()}
+
     @staticmethod
     def _render_dispatch(results: list[dict[str, Any]]) -> str:
         if not results:
@@ -5462,6 +5477,8 @@ print(json.dumps(info))
                     )
                 else:
                     state = "queued as steering (mid-turn)" if r.get("busy") else "running"
+                    if r.get("reports"):
+                        state += "; its [PROJECT REPORT] arrives automatically — do not poll"
                 lines.append(f"  ✓ {name} — {state}")
             elif r.get("skipped"):
                 lines.append(f"  · {name} — skipped (this session)")

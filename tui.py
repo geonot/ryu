@@ -7,6 +7,7 @@ import json as _json
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -4910,6 +4911,7 @@ class RyuTUI(App):
         self.ryu.tool_executor.job_wakeup = True
         self.set_interval(4.0, self._reload_file_tree)
         self.ryu.orchestrator.on_event = self._on_agent_event
+        self.ryu.turn_host = self._host_dispatched_turn
         self._start_registry()
         self._refresh_panels()
         self.set_interval(30.0, self._persist_scrollback)
@@ -6955,9 +6957,32 @@ SummaryCard {{
             self._turns_in_flight.discard(turn.key)
             self.ryu.__dict__.setdefault("_busy_sessions", set()).discard(busy_sid)
             self._set_processing(False)
-            self._note_turn_finished()
+            try:
+                self.ryu.flush_replies(turn.session)
+            except Exception:
+                pass
+            self._note_turn_finished(turn.session)
 
-    def _note_turn_finished(self) -> None:
+    def _host_dispatched_turn(self, sess: Any, prompt: str, reply: Any) -> None:
+        """Run a prompt another project dispatched here as a visible turn.
+
+        ``Ryu.dispatch_local`` calls this from a tool worker thread. Running
+        it through ``_process_message`` (rather than core's headless thread)
+        paints the peer's turn into its own pane, so the user can watch and
+        steer it, and its permission prompts reach the modal.
+        """
+
+        def start() -> None:
+            self.ryu.expect_reply(sess, reply)
+            self._add_message(prompt, "user", session=sess)
+            self._process_message(prompt, session=sess)
+
+        try:
+            self.call_from_thread(start)
+        except RuntimeError:
+            start()
+
+    def _note_turn_finished(self, sess: Any | None = None) -> None:
         """Record that a project's turn ended, so the loop is visible.
 
         This is the transition the orchestration window exists to show: the
@@ -6968,11 +6993,12 @@ SummaryCard {{
         if self.ryu is None:
             return
         try:
+            sess = sess or self.ryu.sessions.active
             ledger = self.ryu.tool_executor.fleet
             ledger.note(
                 "turn_finished",
-                str(self.ryu.project_root),
-                f"{len(self.ryu.messages)} msgs — awaiting direction",
+                str(self.ryu._session_root(sess)),
+                f"{len(sess.messages)} msgs — awaiting direction",
             )
         except Exception:
             return
@@ -7027,6 +7053,8 @@ SummaryCard {{
             )
             return
         self._instance_registry = registry
+        if registry.serving and self.ryu is not None:
+            self.ryu.reply_socket = str(registry.socket)
         if registry.error and not registry.serving:
             self.notify(
                 f"Projects: control channel unavailable ({registry.error}). "
@@ -7090,11 +7118,21 @@ SummaryCard {{
                 return {"ok": False, "error": "empty prompt"}
             if self.ryu is None:
                 return {"ok": False, "error": "instance has no backend"}
+            reply_to = payload.get("reply_to") if isinstance(payload.get("reply_to"), dict) else None
             try:
-                self.call_from_thread(self._dispatch_remote_prompt, text)
+                self.call_from_thread(self._dispatch_remote_prompt, text, reply_to)
             except Exception as exc:  # noqa: BLE001 - app thread may be gone
                 return {"ok": False, "error": f"could not dispatch: {exc}"}
-            return {"ok": True, "queued": True, "busy": bool(self._processing)}
+            return {"ok": True, "queued": True, "busy": bool(self._processing), "reports": bool(reply_to)}
+        if op == "report":
+            text = str(payload.get("text") or "").strip()
+            if not text or self.ryu is None:
+                return {"ok": False, "error": "empty report"}
+            session = str(payload.get("session") or "")
+            if session and self._session_by_id(session) is None:
+                session = ""
+            self.ryu.tool_executor.push_completion(text, session=session, label="project report")
+            return {"ok": True}
         return {"ok": False, "error": f"unknown op {op!r}"}
 
     def _steer(self, text: str) -> None:
@@ -7141,13 +7179,32 @@ SummaryCard {{
         queue.clear()
         return taken
 
-    def _dispatch_remote_prompt(self, text: str) -> None:
-        """Run a prompt another terminal sent us, as a normal turn."""
+    def _dispatch_remote_prompt(self, text: str, reply_to: dict[str, Any] | None = None) -> None:
+        """Run a prompt another terminal sent us, as a normal turn.
+
+        With *reply_to*, the turn's final message goes back to the sender as
+        a ``[PROJECT REPORT]``, so an orchestrator driving separate terminals
+        is woken by the result exactly as it is for in-process projects.
+        """
         if self.ryu is None:
             return
         self._show_view("conversation")
         sess = self.ryu.sessions.active
         sid = str(getattr(sess, "id", ""))
+        if reply_to:
+            from ryu_ai.core import format_project_report
+            from ryu_ai.projects import send_report
+
+            name = self._project_name()
+
+            def _report(body: str, stop: str = "done", cost: float | None = None) -> None:
+                threading.Thread(
+                    target=send_report,
+                    args=(reply_to, format_project_report(name, body, stop, cost)),
+                    daemon=True,
+                ).start()
+
+            self.ryu.expect_reply(sess, _report)
         if self._processing and (not self._turns_in_flight or sid in self._turns_in_flight):
             # The conversation being addressed is the one working: fold it in as
             # steering. A turn running in a *different* project must not take

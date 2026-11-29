@@ -529,6 +529,64 @@ def test_discovery_pass_does_not_cancel_the_turn(tui_project, monkeypatch):
     asyncio.run(_test_discovery_pass_does_not_cancel_the_turn(tui_project, monkeypatch))
 
 
+async def _test_remote_prompt_reports_back(tui_project, monkeypatch):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "_process_message", lambda text: None)
+        sent: list[tuple] = []
+        monkeypatch.setattr(projects, "send_report", lambda reply_to, text, **_: sent.append((reply_to, text)) or True)
+        app._dispatch_remote_prompt("fix the build", {"socket": "/tmp/o.sock", "session": "7"})
+        await pilot.pause()
+        sess = app.ryu.sessions.active
+        sess.messages.append({"role": "assistant", "content": [{"type": "text", "text": "build fixed"}]})
+        assert app.ryu.flush_replies(sess) == 1
+        for _ in range(50):
+            if sent:
+                break
+            await asyncio.sleep(0.02)
+        assert sent[0][0]["socket"] == "/tmp/o.sock"
+        assert sent[0][1].startswith("[PROJECT REPORT]") and "build fixed" in sent[0][1]
+
+
+async def _test_report_op_wakes_the_dispatcher(tui_project):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        sid = str(app.ryu.sessions.active.id)
+        reply = app._handle_ipc_request({"op": "report", "session": sid, "text": "[PROJECT REPORT] api — done"})
+        assert reply == {"ok": True}
+        queued = app.ryu.tool_executor.peek_job_completions()
+        assert queued and queued[-1]["session"] == sid and "api" in queued[-1]["text"]
+        assert not app._handle_ipc_request({"op": "report", "text": ""})["ok"]
+
+
+async def _test_hosted_dispatch_runs_in_the_peer_pane(tui_project, monkeypatch):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        runs: list[tuple] = []
+        monkeypatch.setattr(app, "_process_message", lambda text, session=None: runs.append((text, session)))
+        sess = app.ryu.sessions.active
+        got: list[str] = []
+        app._host_dispatched_turn(sess, "[Dispatched by orchestration]\ngo", lambda body, stop="done", cost=None: got.append(body))
+        await pilot.pause()
+        assert runs and runs[0][1] is sess and "go" in runs[0][0]
+        assert app.ryu.flush_replies(sess) == 1
+
+
+def test_remote_prompt_reports_back(tui_project, monkeypatch):
+    asyncio.run(_test_remote_prompt_reports_back(tui_project, monkeypatch))
+
+
+def test_report_op_wakes_the_dispatcher(tui_project):
+    asyncio.run(_test_report_op_wakes_the_dispatcher(tui_project))
+
+
+def test_hosted_dispatch_runs_in_the_peer_pane(tui_project, monkeypatch):
+    asyncio.run(_test_hosted_dispatch_runs_in_the_peer_pane(tui_project, monkeypatch))
+
+
 def test_remote_prompt_runs_as_a_turn(tui_project, monkeypatch):
     asyncio.run(_test_remote_prompt_runs_as_a_turn(tui_project, monkeypatch))
 

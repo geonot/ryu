@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-28T20:35:23+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-29T09:34:34+00:00",
+      "access_count": 5
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1018,8 +1018,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T11:50:10+00:00",
-      "ts_accessed": "2026-11-25T23:32:56+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-29T09:34:34+00:00",
+      "access_count": 3
     },
     "ryu-slash-commands-per-project": {
       "key": "ryu-slash-commands-per-project",
@@ -1172,8 +1172,8 @@
       "source": "compaction",
       "pinned": false,
       "ts_created": "2026-11-28T20:43:43+00:00",
-      "ts_accessed": "2026-11-29T06:27:33+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-29T09:34:34+00:00",
+      "access_count": 3
     },
     "dispatch-chain-design": {
       "key": "dispatch-chain-design",
@@ -1190,8 +1190,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-29T06:27:33+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-29T09:34:33+00:00",
+      "access_count": 3
     },
     "venice-cache-markers": {
       "key": "venice-cache-markers",
@@ -1224,8 +1224,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-29T06:16:26+00:00",
-      "ts_accessed": "2026-11-29T06:27:33+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-29T09:34:34+00:00",
+      "access_count": 2
     },
     "prompt-layering-project-mode": {
       "key": "prompt-layering-project-mode",
@@ -1238,6 +1238,23 @@
       "pinned": false,
       "ts_created": "2026-11-29T06:42:40+00:00",
       "ts_accessed": "2026-11-29T06:42:40+00:00",
+      "access_count": 0
+    },
+    "dispatch-report-contract": {
+      "key": "dispatch-report-contract",
+      "summary": "Every project dispatch (in-process, busy-inbox, sibling socket) reports back as [PROJECT REPORT] via pending_replies + flush_replies at turn end.",
+      "data": "Ryu.dispatch_local claims the peer busy under _inbox_guard (no double-start race). With a TUI attached, Ryu.turn_host = RyuTUI._host_dispatched_turn runs the turn visibly in the peer pane (permission modal works); headless falls back to a thread. Busy peers get inbox + a pending reply. Every turn end (send_user_message finally, TUI _process_message finally) calls flush_replies(sess). Socket dispatch carries reply_to={socket,session}; peer sends op=report back; receiving TUI push_completion wakes the dispatcher. /projects dispatch delegates to tool_executor._exec_projects (one path). projects status/transcript read in-process sessions via Ryu.local_transcript.",
+      "kind": "decision",
+      "tags": [
+        "fleet",
+        "orchestrator",
+        "dispatch"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-29T09:55:32+00:00",
+      "ts_accessed": "2026-11-29T09:55:32+00:00",
       "access_count": 0
     }
   }

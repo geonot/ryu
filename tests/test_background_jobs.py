@@ -302,9 +302,11 @@ class TestStatusDigest:
             for i in range(1, 6):
                 te._exec_job({"id": f"job-{i}", "action": "kill"})
 
-    def test_status_tail_includes_the_digest(self, tmp_path):
+    def test_status_tail_includes_the_digest(self, tmp_path, monkeypatch):
         """End-to-end: the digest must reach the text the model actually reads."""
         from ryu_ai.core import Ryu
+
+        monkeypatch.chdir(tmp_path)
 
         te = _executor(tmp_path)
 

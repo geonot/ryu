@@ -291,7 +291,9 @@ def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[Proj
     return sorted(found.values(), key=lambda i: (not i.alive, i.name.lower()))
 
 
-def send_prompt(project: str, prompt: str, *, timeout: float = 3.0) -> dict[str, Any]:
+def send_prompt(
+    project: str, prompt: str, *, timeout: float = 3.0, reply_to: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Hand *prompt* to the instance for *project*.
 
     *project* may be a path or a project name (resolved against the live
@@ -303,13 +305,32 @@ def send_prompt(project: str, prompt: str, *, timeout: float = 3.0) -> dict[str,
         return {"ok": False, "error": f"No running instance for project {project!r}"}
     if not inst.socket:
         return {"ok": False, "error": f"Instance for {project!r} has no control socket"}
+    payload: dict[str, Any] = {"op": "send", "text": prompt}
+    if reply_to:
+        payload["reply_to"] = reply_to
     try:
-        return request(inst.socket, {"op": "send", "text": prompt}, timeout=timeout)
+        return request(inst.socket, payload, timeout=timeout)
     except IpcError as exc:
         return {"ok": False, "error": str(exc)}
 
 
-def dispatch(projects: list[str] | str, prompt: str, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+def send_report(reply_to: dict[str, Any], text: str, *, timeout: float = 3.0) -> bool:
+    """Deliver a finished turn's report to the terminal that dispatched it."""
+    sock = str((reply_to or {}).get("socket") or "")
+    if not sock:
+        return False
+    try:
+        reply = request(
+            sock, {"op": "report", "session": str(reply_to.get("session") or ""), "text": text}, timeout=timeout
+        )
+    except IpcError:
+        return False
+    return bool(reply.get("ok"))
+
+
+def dispatch(
+    projects: list[str] | str, prompt: str, *, timeout: float = 3.0, reply_to: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Hand *prompt* to each named project; return one result per target.
 
     Fan-out is the orchestration primitive: one instruction, several
@@ -346,7 +367,7 @@ def dispatch(projects: list[str] | str, prompt: str, *, timeout: float = 3.0) ->
                 "skipped": True,
                 "error": "this is the current terminal — act locally instead of dispatching to self",
             }
-        reply = send_prompt(target, prompt, timeout=timeout)
+        reply = send_prompt(target, prompt, timeout=timeout, reply_to=reply_to)
         return {"project": inst.name, "path": inst.path, **reply}
 
     threads = max(1, min(len(targets), 8))

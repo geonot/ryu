@@ -182,6 +182,101 @@ def test_coordinator_waits_for_its_background_workers(chdir_tmp):
     assert te.drain_job_completions(None, "") == []
 
 
+def _wait_report(te, session="orch"):
+    for _ in range(100):
+        done = te.drain_job_completions(None, session)
+        if done:
+            return done
+        threading.Event().wait(0.05)
+    return []
+
+
+def test_busy_peer_still_reports_back_when_its_turn_ends(tmp_path):
+    ryu, peer = _ryu(tmp_path, busy=True)
+    peer.messages = [{"role": "assistant", "content": [{"type": "text", "text": "docs checked"}]}]
+    assert ryu.dispatch_local("lib", "also check docs")["busy"]
+    assert ryu.tool_executor.drain_job_completions(None, "orch") == []
+    assert ryu.flush_replies(peer) == 1
+    text = ryu.tool_executor.drain_job_completions(None, "orch")[0]["text"]
+    assert text.startswith("[PROJECT REPORT] lib") and "docs checked" in text
+    assert ryu.flush_replies(peer) == 0
+
+
+def test_second_dispatch_to_idle_peer_queues_instead_of_racing(tmp_path):
+    ryu, peer = _ryu(tmp_path)
+    gate = threading.Event()
+    starts: list[str] = []
+
+    def fake_send(prompt, quiet=False):
+        starts.append(prompt)
+        gate.wait(5)
+        return SimpleNamespace(stop_reason="end_turn", text="ok", cost_usd=0.0)
+
+    ryu.send_user_message = fake_send
+    first = ryu.dispatch_local("lib", "one")
+    second = ryu.dispatch_local("lib", "two")
+    assert not first["busy"] and second["busy"]
+    assert "two" in peer.__dict__["inbox"][0]
+    gate.set()
+    assert _wait_report(ryu.tool_executor)
+    assert len(starts) == 1
+    assert "peer" not in ryu._busy_sessions
+
+
+def test_dispatch_uses_the_turn_host_when_a_ui_is_attached(tmp_path):
+    ryu, peer = _ryu(tmp_path)
+    hosted: list[tuple] = []
+    ryu.turn_host = lambda sess, prompt, reply: hosted.append((sess, prompt, reply))
+    res = ryu.dispatch_local("lib", "go")
+    assert res["ok"] and hosted and hosted[0][0] is peer
+    hosted[0][2]("hosted result", "end_turn")
+    text = ryu.tool_executor.drain_job_completions(None, "orch")[0]["text"]
+    assert "hosted result" in text and "end_turn" in text
+
+
+def test_failed_turn_host_releases_the_peer(tmp_path):
+    ryu, _ = _ryu(tmp_path)
+
+    def boom(*_a):
+        raise RuntimeError("no app")
+
+    ryu.turn_host = boom
+    res = ryu.dispatch_local("lib", "go")
+    assert not res["ok"] and "no app" in res["error"]
+    assert "peer" not in ryu._busy_sessions
+
+
+def test_local_transcript_reads_an_in_process_project(tmp_path):
+    ryu, peer = _ryu(tmp_path)
+    peer.messages = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi there"}]
+    out = ryu.local_transcript("lib")
+    assert out.startswith("lib (in-process, idle)") and "hi there" in out
+    assert ryu.local_transcript("nope") is None
+
+
+def test_project_report_is_capped():
+    from ryu_ai.core import format_project_report
+
+    text = format_project_report("lib", "x" * 9000, "end_turn", 0.5)
+    assert text.startswith("[PROJECT REPORT] lib — end_turn, $0.5000")
+    assert "report truncated" in text and len(text) < 6200
+    assert format_project_report("lib", "").endswith("(no final report)")
+
+
+def test_socket_dispatch_carries_a_reply_address(monkeypatch):
+    from ryu_ai import projects as proj
+
+    sent: list[dict] = []
+    inst = proj.ProjectInstance(path="/p/api", name="api", socket="/tmp/x.sock", alive=True)
+    monkeypatch.setattr(proj, "_resolve", lambda target: inst)
+    monkeypatch.setattr(proj, "request", lambda sock, payload, timeout=0: sent.append(payload) or {"ok": True})
+    proj.send_prompt("api", "go", reply_to={"socket": "/tmp/me.sock", "session": "s1"})
+    assert sent[-1]["reply_to"] == {"socket": "/tmp/me.sock", "session": "s1"}
+    assert proj.send_report({"socket": "/tmp/me.sock", "session": "s1"}, "[PROJECT REPORT] api")
+    assert sent[-1] == {"op": "report", "session": "s1", "text": "[PROJECT REPORT] api"}
+    assert not proj.send_report({}, "x")
+
+
 def test_dispatch_local_refuses_self(tmp_path):
     ryu, peer = _ryu(tmp_path)
     ryu.sessions.active = peer

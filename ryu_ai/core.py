@@ -273,6 +273,33 @@ def interpret_tool_result(result: str) -> ToolSignal:
     return ToolSignal(ToolAction.NORMAL, payload=result, raw=result)
 
 
+_REPORT_CAP = 6000
+
+
+def format_project_report(name: str, body: str, stop: str = "done", cost: float | None = None) -> str:
+    """The ``[PROJECT REPORT]`` message a dispatcher receives when a peer's turn ends."""
+    body = (body or "").strip() or "(no final report)"
+    if len(body) > _REPORT_CAP:
+        body = body[:_REPORT_CAP].rstrip() + "\n… [report truncated; projects(action='transcript') for the rest]"
+    spend = f", ${cost:.4f}" if cost is not None else ""
+    return f"[PROJECT REPORT] {name} — {stop}{spend}\n{body}"
+
+
+def final_assistant_text(messages: list[dict[str, Any]]) -> str:
+    """Text of the last assistant message, the turn's report."""
+    for msg in reversed(messages or []):
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        parts = [b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
+        text = "\n".join(p for p in parts if p).strip()
+        if text:
+            return text
+    return ""
+
+
 def _legacy_signal_from_text(result: str) -> ToolSignal | None:
     """Recognise a pre-v297 sentinel prefix, for plugin back-compat only.
 
@@ -1404,7 +1431,7 @@ class Ryu:
                 return {"project": Path(path).name, "path": path, "ok": False, "error": detail}
         name = Path(path).name or path
         caller = self._state_session
-        if sess is caller:
+        if sess is caller or (caller is None and sess is self.sessions.active):
             return {
                 "project": name,
                 "path": path,
@@ -1413,47 +1440,109 @@ class Ryu:
                 "error": "this is the current session — act locally instead of dispatching to self",
             }
         caller_name = Path(str(self._session_root(caller))).name if caller is not None else "orchestrator"
-        if self.session_busy(sess):
-            with self.__dict__.setdefault("_inbox_lock", threading.Lock()):
-                sess.__dict__.setdefault("inbox", []).append(f"[message from {caller_name}]\n{prompt}")
-            return {"project": name, "path": path, "ok": True, "busy": True, "local": True}
         caller_id = str(getattr(caller, "id", "") or "")
+        executor = self.tool_executor
+
+        def reply(body: str, stop: str = "done", cost: float | None = None) -> None:
+            executor.push_completion(
+                format_project_report(name, body, stop, cost), session=caller_id, label=f"dispatch {name}"
+            )
+
         framed = (
             f"[Dispatched by {caller_name}]\n{prompt}\n\n"
             "Work autonomously to completion; no human is watching this turn. Your final message is "
             f"returned verbatim to {caller_name}: outcome first, then the evidence (`path:line`, command, key output)."
         )
-        ctx = contextvars.copy_context()
-        threading.Thread(
-            target=ctx.run,
-            args=(self._run_dispatched_turn, sess, framed, name, caller_id),
-            name=f"ryu-dispatch-{name}",
-            daemon=True,
-        ).start()
+        busy = self.__dict__.setdefault("_busy_sessions", set())
+        sid = str(getattr(sess, "id", "") or "")
+        # Check-and-claim under one lock: two dispatchers racing for an idle
+        # peer must not both start a turn on the same conversation.
+        with self._inbox_guard():
+            if sid in busy:
+                sess.__dict__.setdefault("inbox", []).append(f"[message from {caller_name}]\n{prompt}")
+                sess.__dict__.setdefault("pending_replies", []).append(reply)
+                return {"project": name, "path": path, "ok": True, "busy": True, "local": True}
+            busy.add(sid)
+        host = getattr(self, "turn_host", None)
+        try:
+            if host is not None:
+                host(sess, framed, reply)
+            else:
+                ctx = contextvars.copy_context()
+                threading.Thread(
+                    target=ctx.run,
+                    args=(self._run_dispatched_turn, sess, framed, name, reply),
+                    name=f"ryu-dispatch-{name}",
+                    daemon=True,
+                ).start()
+        except Exception as exc:  # noqa: BLE001 - an unstartable turn must not leave the peer marked busy
+            busy.discard(sid)
+            return {"project": name, "path": path, "ok": False, "local": True, "error": f"could not start: {exc}"}
         return {"project": name, "path": path, "ok": True, "busy": False, "local": True}
 
-    def _run_dispatched_turn(self, sess: Any, prompt: str, name: str, caller_id: str) -> None:
-        """Thread body: run one dispatched turn and report it to the caller."""
+    def _inbox_guard(self) -> threading.Lock:
+        return self.__dict__.setdefault("_inbox_lock", threading.Lock())
+
+    def _run_dispatched_turn(self, sess: Any, prompt: str, name: str, reply: Callable[..., None]) -> None:
+        """Headless thread body: run one dispatched turn and report it back."""
         self.bind_turn(sess)
         try:
             result = self.send_user_message(prompt, quiet=True)
             stop = getattr(getattr(result, "stop_reason", None), "value", None) or str(
                 getattr(result, "stop_reason", "done")
             )
-            body = (getattr(result, "text", "") or "(no final report)").strip()
+            body = (getattr(result, "text", "") or "").strip()
             cost = float(getattr(result, "cost_usd", 0.0) or 0.0)
         except Exception as exc:  # noqa: BLE001 - a dispatched turn must report, never vanish
             log.exception("dispatched turn for %s failed", name)
             stop, body, cost = "error", f"Error: {exc}", 0.0
         finally:
             self.unbind_turn()
-        if len(body) > 6000:
-            body = body[:6000].rstrip() + "\n… [report truncated; projects(action='transcript') for the rest]"
-        text = f"[PROJECT REPORT] {name} — {stop}, ${cost:.4f}\n{body}"
+            self.__dict__.setdefault("_busy_sessions", set()).discard(str(getattr(sess, "id", "") or ""))
         try:
-            self.tool_executor.push_completion(text, session=caller_id, label=f"dispatch {name}")
+            reply(body, stop, cost)
         except Exception:
             log.debug("could not queue project report for %s", name, exc_info=True)
+
+    def expect_reply(self, sess: Any, reply: Callable[..., None]) -> None:
+        """Report *sess*'s current (or next) turn result through *reply*."""
+        with self._inbox_guard():
+            sess.__dict__.setdefault("pending_replies", []).append(reply)
+
+    def flush_replies(self, sess: Any, *, stop: str = "done", body: str | None = None) -> int:
+        """Send *sess*'s finished-turn result to everyone who dispatched into it.
+
+        Dispatches that arrived mid-turn were folded in as inbox or steering;
+        their senders still need the outcome, so each registers a reply and the
+        turn's end settles all of them. Returns how many were sent.
+        """
+        with self._inbox_guard():
+            box = sess.__dict__.get("pending_replies") if hasattr(sess, "__dict__") else None
+            if not box:
+                return 0
+            replies, box[:] = list(box), []
+        text = final_assistant_text(getattr(sess, "messages", [])) if body is None else body
+        for fn in replies:
+            try:
+                fn(text, stop)
+            except Exception:
+                log.debug("project reply failed", exc_info=True)
+        return len(replies)
+
+    def local_transcript(self, target: str, limit: int = 40) -> str | None:
+        """Recent turns of a project open in this process, or None if it is not."""
+        path = self.resolve_project_path(target)
+        sess = self._session_for_root(path) if path else None
+        if sess is None:
+            return None
+        from .agents import format_transcript
+
+        messages = list(sess.messages)
+        body = format_transcript(messages[-limit:]) or "(no messages yet)"
+        if len(messages) > limit:
+            body = f"… showing the last {limit} of {len(messages)} messages\n\n" + body
+        state = "working" if self.session_busy(sess) else "idle"
+        return f"{Path(path).name} (in-process, {state})\n{body}"
 
     def _drain_inbox(self) -> str:
         """Messages other projects sent this session while it was mid-turn."""
@@ -1461,7 +1550,7 @@ class Ryu:
         box = getattr(sess, "__dict__", {}).get("inbox")
         if not box:
             return ""
-        with self.__dict__.setdefault("_inbox_lock", threading.Lock()):
+        with self._inbox_guard():
             items, box[:] = list(box), []
         return "\n\n".join(items)
 
@@ -3907,6 +3996,9 @@ class Ryu:
             limit = 40
             if len(words) > 1 and words[1].strip().isdigit():
                 limit = max(1, int(words[1].strip()))
+            local_view = self.local_transcript(words[0], limit=limit)
+            if local_view is not None:
+                return local_view
             reply = proj.fetch_transcript(words[0], limit=limit)
             if not reply.get("ok"):
                 return f"Error: {reply.get('error', 'transcript unavailable')}"
@@ -3920,28 +4012,9 @@ class Ryu:
             prompt = words[1].strip()
             if not targets or not prompt:
                 return "Usage: /projects dispatch <name[,name]> <prompt>"
-            results = proj.dispatch(targets, prompt)
-            ledger = self.tool_executor.fleet
-            out = []
-            for r in results:
-                name = r.get("project") or "?"
-                if not r.get("skipped"):
-                    ledger.record(
-                        name,
-                        prompt,
-                        ok=bool(r.get("ok")),
-                        busy=bool(r.get("busy")),
-                        error=str(r.get("error") or ""),
-                    )
-                if r.get("ok"):
-                    state = "queued as steering (mid-turn)" if r.get("busy") else "running"
-                    out.append(f"  ✓ {name} — {state}")
-                elif r.get("skipped"):
-                    out.append(f"  · {name} — this terminal; run it locally instead")
-                else:
-                    out.append(f"  ✗ {name} — {r.get('error', 'send failed')}")
-            delivered = sum(1 for r in results if r.get("ok"))
-            return "\n".join([f"Dispatched to {delivered}/{len(results)} project(s):"] + out)
+            # One dispatch path for the human and the model: in-process
+            # projects first, then sibling terminals, with reports routed back.
+            return self.tool_executor._exec_projects({"action": "dispatch", "projects": targets, "prompt": prompt})
 
         # ── durable coordination: the per-project fleet ledger ──────────
         ledger = self.tool_executor.fleet
@@ -5041,10 +5114,13 @@ class Ryu:
         busy = self.__dict__.setdefault("_busy_sessions", set())
         sid = str(getattr(self._state_session, "id", "") or "")
         busy.add(sid)
+        sess = self._state_session
         try:
             return self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
         finally:
             busy.discard(sid)
+            if sess is not None:
+                self.flush_replies(sess)
             if not already_bound:
                 self.unbind_turn()
 
