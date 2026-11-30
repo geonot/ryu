@@ -182,6 +182,39 @@ def test_trace_reads_openai_cache_read_tokens_without_double_counting(base_confi
     assert m.cache_hit_rate == pytest.approx(0.8)
 
 
+def test_trace_api_openai_usage_does_not_double_count_cache_writes():
+    """Trace 2026-11-30: input 79,272 vs write 79,268 — writes counted twice."""
+    from ryu_ai.core import Ryu
+    from ryu_ai.effectiveness import SessionMetrics
+
+    events: list[dict[str, Any]] = []
+    ryu = Ryu.__new__(Ryu)
+    ryu._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
+    Ryu._trace_api(
+        ryu,
+        {
+            "usage": {
+                "input_tokens": 92963,
+                "output_tokens": 50,
+                "cache_read_tokens": 13691,
+                "cache_write_tokens": 79268,
+            },
+            "stop_reason": "end_turn",
+        },
+        0.5,
+    )
+    ev = events[0]
+    assert ev["input_tokens"] == 4
+    m = SessionMetrics(
+        session="s",
+        api_calls=1,
+        input_tokens=ev["input_tokens"],
+        cache_read_tokens=ev["cache_read_tokens"],
+        cache_write_tokens=ev["cache_write_tokens"],
+    )
+    assert m.prompt_tokens == 92963
+
+
 def test_install_trace_hook_captures_openai_cache_read_tokens(base_config):
     from collections import deque
     from types import SimpleNamespace

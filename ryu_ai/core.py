@@ -2018,11 +2018,12 @@ class Ryu:
                 or cost.get("cache_write", 0)
                 or 0
             )
-            # OpenAI-dialect usage reports prompt_tokens inclusive of cached
-            # tokens, whereas Anthropic input_tokens is uncached-only. Normalise
-            # to uncached input_tokens so trace consumers never double-count.
-            if "cache_read_tokens" in usage and "cache_read_input_tokens" not in usage and cache_read:
-                input_tokens = max(0, raw_in - cache_read)
+            # OpenAI-dialect usage reports prompt_tokens inclusive of cache reads
+            # AND writes, whereas Anthropic input_tokens is uncached-only.
+            # Normalise to uncached input_tokens so trace consumers never
+            # double-count either direction.
+            if "cache_read_tokens" in usage and "cache_read_input_tokens" not in usage:
+                input_tokens = max(0, raw_in - cache_read - cache_write)
             else:
                 input_tokens = raw_in
             self._emit_trace(
