@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from .locking import LockTimeout, atomic_write_text, file_lock
 
 log = logging.getLogger("ryu")
 
@@ -127,35 +130,45 @@ class MetadataStore:
 
     def __init__(self, cwd: Path | None = None) -> None:
         self._path = (cwd or Path.cwd()) / ".ryu" / "metadata.json"
-        self._entries: dict[str, MetaEntry] = {}
-        self._load()
+        self._lock = threading.RLock()
+        self._entries: dict[str, MetaEntry] = self._read() or {}
 
-    def _load(self) -> None:
+    def _read(self) -> dict[str, MetaEntry] | None:
+        """Entries on disk; ``{}`` when absent, ``None`` when unreadable."""
         if not self._path.exists():
-            return
+            return {}
         try:
             raw = json.loads(self._path.read_text())
         except (json.JSONDecodeError, OSError):
-            log.debug("metadata.json unreadable — starting fresh", exc_info=True)
-            return
+            log.debug("metadata.json unreadable", exc_info=True)
+            return None
         if not isinstance(raw, dict):
-            return
+            return None
         items = raw.get("entries") if isinstance(raw.get("entries"), dict) else raw
-        for key, data in items.items():
-            if key in ("version", "entries"):
-                continue
-            self._entries[key] = MetaEntry.from_any(key, data)
+        return {
+            key: MetaEntry.from_any(key, data) for key, data in items.items() if key not in ("version", "entries")
+        }
 
-    def _flush(self) -> None:
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "version": 2,
-                "entries": {k: e.to_dict() for k, e in self._entries.items()},
-            }
-            self._path.write_text(json.dumps(payload, indent=2) + "\n")
-        except OSError:
-            log.debug("Failed to persist metadata store", exc_info=True)
+    def _mutate(self, fn) -> Any:
+        """Apply *fn* to the on-disk entries and write them back, under one lock.
+
+        Writing the snapshot loaded at startup lost every key a sibling terminal
+        had added since; re-reading under the lock makes each write a merge.
+        """
+        with self._lock:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with file_lock(self._path):
+                    disk = self._read()
+                    if disk is not None:
+                        self._entries = disk
+                    result = fn(self._entries)
+                    payload = {"version": 2, "entries": {k: e.to_dict() for k, e in self._entries.items()}}
+                    atomic_write_text(self._path, json.dumps(payload, indent=2) + "\n")
+                    return result
+            except (OSError, LockTimeout):
+                log.debug("Failed to persist metadata store", exc_info=True)
+                return fn(self._entries)
 
     def set(
         self,
@@ -166,27 +179,30 @@ class MetadataStore:
         confidence: float | None = None,
         source: str | None = None,
     ) -> str:
-        existing = self._entries.get(key)
-        cat = (category or (existing.category if existing else _guess_category(key))).lower()
-        if cat not in _CATEGORIES:
-            cat = _DEFAULT_CATEGORY
-        entry = MetaEntry(
-            key=key,
-            value=value,
-            category=cat,
-            confidence=(confidence if confidence is not None else (existing.confidence if existing else 0.9)),
-            source=source or (existing.source if existing else "agent"),
-            ts_updated=_now_iso(),
-        )
-        self._entries[key] = entry
-        self._flush()
-        return f"Metadata '{key}' updated ({cat}, conf={entry.confidence:.2f})"
+        def _set(entries: dict[str, MetaEntry]) -> MetaEntry:
+            existing = entries.get(key)
+            cat = (category or (existing.category if existing else _guess_category(key))).lower()
+            if cat not in _CATEGORIES:
+                cat = _DEFAULT_CATEGORY
+            entries[key] = MetaEntry(
+                key=key,
+                value=value,
+                category=cat,
+                confidence=(confidence if confidence is not None else (existing.confidence if existing else 0.9)),
+                source=source or (existing.source if existing else "agent"),
+                ts_updated=_now_iso(),
+            )
+            return entries[key]
+
+        entry = self._mutate(_set)
+        return f"Metadata '{key}' updated ({entry.category}, conf={entry.confidence:.2f})"
 
     def delete(self, key: str) -> str:
-        if key not in self._entries:
+        def _delete(entries: dict[str, MetaEntry]) -> bool:
+            return entries.pop(key, None) is not None
+
+        if not self._mutate(_delete):
             return f"Metadata key {key!r} not found."
-        del self._entries[key]
-        self._flush()
         return f"Metadata key {key!r} deleted."
 
     def as_dict(self) -> dict[str, str]:

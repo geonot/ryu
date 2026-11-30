@@ -1,4 +1,5 @@
 # Changelog
+- **[547]** (2026-11-30 23:09) task 37: [Leverage] One concurrency test harness for every .ryu store (property/stress) — tests/test_store_concurrency.py runs one parametrised harness over 3 pro
 - **[546]** (2026-11-30 23:02) task 48: Refuse bare single-word delegator grants in /permissions allow and persist — Role of the set: _COMMAND_WRAPPERS is a UX guard on deliberate human gra
 - **[545]** (2026-11-30 22:57) task 47: Session grants approve the approved argv and its extensions, not the first word — permissions.py: new _argv(cmd) uses shlex.split(posix=True) and returns 
 - **[544]** (2026-11-30 22:49) task 46: Make deferred/blocked real non-actionable task statuses — tasks.py: new PARKED_STATUSES = {'deferred','blocked'} and is_actionable

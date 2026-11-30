@@ -417,6 +417,10 @@ class MemoryStore:
         kept only if the data is unchanged; otherwise it is re-derived so the
         summary never describes stale content.
         """
+        with self._lock:
+            return self._set_locked(key, data, summary, kind, tags, confidence, source, pinned)
+
+    def _set_locked(self, key, data, summary, kind, tags, confidence, source, pinned) -> str:
         existing = self._entries.get(key)
         norm_kind = (kind or (existing.kind if existing else _DEFAULT_KIND)).lower()
         if norm_kind not in _VALID_KINDS:
@@ -443,19 +447,21 @@ class MemoryStore:
         return f"Memory {verb} [{entry.kind}] {key}: {entry.summary}  ({len(data):,} chars)"
 
     def delete(self, key: str) -> str:
-        if key not in self._entries:
-            return f"Memory key {key!r} not found."
-        del self._entries[key]
-        self._index_dirty = True
-        self._flush()
+        with self._lock:
+            if key not in self._entries:
+                return f"Memory key {key!r} not found."
+            del self._entries[key]
+            self._index_dirty = True
+            self._flush()
         return f"Memory key {key!r} deleted."
 
     def pin(self, key: str, pinned: bool = True) -> str:
-        entry = self._entries.get(key)
-        if entry is None:
-            return f"Memory key {key!r} not found."
-        entry.pinned = pinned
-        self._flush()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return f"Memory key {key!r} not found."
+            entry.pinned = pinned
+            self._flush()
         return f"Memory key {key!r} {'pinned (listed first)' if pinned else 'unpinned'}."
 
     def clear(self) -> str:

@@ -1,14 +1,26 @@
 title: '[Leverage] One concurrency test harness for every .ryu store (property/stress)'
-status: deferred
+status: complete
 atomic: false
 priority: high
 blocked_by:
 - '30'
 - '31'
 created_at: '2026-11-30T14:01:40'
-updated_at: '2026-11-30T14:57:39'
-result: 'Deferred by the orchestrator: scope decision is the orchestrator''s, not
-  blocked on lane work.'
+updated_at: '2026-11-30T15:09:43'
+result: 'tests/test_store_concurrency.py runs one parametrised harness over 3 processes
+  × 4 threads × 3 writes (36 keys) against all six stores: memory, conversations,
+  tasks, projects, metadata and fleet. It asserts no lost keys, a parseable file,
+  and an empty locking._held in every child, and finishes in about 2.4s. It found
+  two real races, both fixed here. (1) metadata.py: MetadataStore._flush wrote its
+  load-time snapshot with no lock and no atomic write, losing 12-24 of 36 writes.
+  set/delete now go through _mutate, which re-reads under file_lock plus a threading.RLock
+  and writes with atomic_write_text. (2) memory.py: MemoryStore.set/delete/pin changed
+  self._entries outside self._lock, while a concurrent _flush on another thread replaced
+  self._entries with its merge, losing 1-3 of 36. Those mutations now happen under
+  the RLock. Mutation evidence: with memory.py and metadata.py reverted, 3 runs gave
+  memory 2/1/2 lost and metadata 21/12 lost. With task 30''s lock removed from tasks.py,
+  tasks lost 29 of 36. With the fixes, 3 of 3 runs passed 6/6. Full suite: 2244 passed,
+  EXIT=0, .ryu/jobs/verify-37.log.'
 description: 'Why: this review found two data-loss races in state stores (file_lock
   not excluding threads, fixed now; task-ID allocation, task 30) plus non-atomic task
   writes (fixed now). The existing multiprocess tests in tests/test_locking.py cover
