@@ -376,6 +376,10 @@ class AgentOrchestrator:
         #: it lets ``agent_collect`` tell "still running" from "ready to read"
         #: without a lost-update window at spawn time.
         self._bg_inflight: set[str] = set()
+        #: Background worker id -> owner its report goes to instead of its
+        #: dispatcher, set when the dispatcher stopped waiting for it (see
+        #: ``_await_children``). ``None`` is the session leader.
+        self._report_to: dict[str, str | None] = {}
         self.on_event: Callable[[dict[str, Any]], None] | None = None
 
     def snapshot(self) -> list[dict[str, Any]]:
@@ -665,13 +669,18 @@ class AgentOrchestrator:
             te = getattr(self.agent, "tool_executor", None)
             pushed = False
             push = getattr(te, "push_completion", None)
-            if push is not None:
-                try:
-                    push(text, session=session, owner=caller_id, label=f"agent {sub.id}")
-                    pushed = True
-                except Exception:  # noqa: BLE001 — fall back to collect
-                    log.debug("background report push failed for %s", sub.id, exc_info=True)
+            # Owner lookup, push and in-flight clear are one step under the
+            # lock: a dispatcher that gives up on this worker re-routes it under
+            # the same lock, so the report goes either to the dispatcher before
+            # its last drain or to the new owner, never to an agent that stopped.
             with self._lock:
+                owner = self._report_to.pop(sub.id, caller_id)
+                if push is not None:
+                    try:
+                        push(text, session=session, owner=owner, label=f"agent {sub.id}")
+                        pushed = True
+                    except Exception:  # noqa: BLE001 — fall back to collect
+                        log.debug("background report push failed for %s", sub.id, exc_info=True)
                 self._bg_inflight.discard(sub.id)
                 sub.bg_pending = not pushed
             try:
@@ -685,31 +694,48 @@ class AgentOrchestrator:
                 log.debug("background completion advisory failed", exc_info=True)
 
     def _children_inflight(self, parent_id: str) -> list[str]:
+        """Background workers whose report is owed to *parent_id*, re-routed ones included."""
         with self._lock:
             return [
-                a.id for a in self.agents.values() if a.parent_id == parent_id and a.id in self._bg_inflight
+                a.id
+                for a in self.agents.values()
+                if a.id in self._bg_inflight and self._report_to.get(a.id, a.parent_id) == parent_id
             ]
 
-    def _await_children(self, sub: SubAgent, timeout: float = 900.0) -> str:
+    #: How long a coordinator holds its final answer for background workers.
+    _AWAIT_CHILDREN_S = 900.0
+
+    def _await_children(self, sub: SubAgent, timeout: float | None = None) -> tuple[str, list[str]]:
         """Block until this coordinator's background workers report, or timeout.
 
         A coordinator that background-dispatches and then ends its turn would
         otherwise return to its leader before its workers finish, and their
-        reports would land on an agent nobody runs again.
+        reports would land on an agent nobody runs again. Returns the drained
+        notices and the ids still running at the deadline; those are re-routed
+        to this coordinator's own dispatcher, so their reports are delivered
+        instead of queued for an owner that never drains again.
         """
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + (self._AWAIT_CHILDREN_S if timeout is None else timeout)
         notices: list[str] = []
+        stragglers: list[str] = []
         while True:
             notice = self._job_notice_for(sub)
             if notice:
                 notices.append(notice)
-            if not self._children_inflight(sub.id) or time.monotonic() >= deadline:
+            if not self._children_inflight(sub.id):
+                break
+            if time.monotonic() >= deadline:
+                with self._lock:
+                    for a in self.agents.values():
+                        if a.id in self._bg_inflight and self._report_to.get(a.id, a.parent_id) == sub.id:
+                            self._report_to[a.id] = sub.parent_id
+                            stragglers.append(a.id)
                 break
             time.sleep(0.2)
         notice = self._job_notice_for(sub)
         if notice:
             notices.append(notice)
-        return "\n\n".join(notices)
+        return "\n\n".join(notices), stragglers
 
     def _t_collect(self, inp: dict, caller_id: str | None) -> str:
         """Return (and clear) reports of finished background dispatches.
@@ -1038,6 +1064,7 @@ class AgentOrchestrator:
 
     def _loop_inner(self, sub: SubAgent, tools: list[dict[str, Any]]) -> str:
         last_text = ""
+        rerouted: list[str] = []
         if sub.model or sub.backend:
             try:
                 _, _, client = self._backend_for(
@@ -1137,7 +1164,8 @@ class AgentOrchestrator:
                         or [{"type": "text", "text": last_text or ""}],
                     }
                 pending = self._children_inflight(sub.id)
-                late = self._await_children(sub) if pending else self._job_notice_for(sub)
+                late, stragglers = self._await_children(sub) if pending else (self._job_notice_for(sub), [])
+                rerouted.extend(stragglers)
                 if late:
                     sub.messages.append(
                         {
@@ -1152,6 +1180,13 @@ class AgentOrchestrator:
                         }
                     )
                     continue
+                if rerouted:
+                    to = f"agent {sub.parent_id}" if sub.parent_id else "the session leader"
+                    marker = (
+                        f"[INCOMPLETE: {len(rerouted)} worker(s) still running ({', '.join(rerouted)}); "
+                        f"their reports will be delivered to {to} as [AGENT REPORT] messages]"
+                    )
+                    return f"{last_text}\n\n{marker}" if last_text else marker
                 return last_text or "(agent produced no final report)"
 
             tool_results = []

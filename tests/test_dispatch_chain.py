@@ -319,6 +319,63 @@ def test_coordinator_gets_a_report_that_lands_before_its_next_tool_round(chdir_t
     assert te.drain_job_completions("a1", "") == [] and orch.agents["a2"].bg_pending is False
 
 
+def test_coordinator_timeout_reroutes_straggler_report_to_its_leader(chdir_tmp, monkeypatch):
+    """A worker still running at the coordinator's deadline is not lost.
+
+    The coordinator returns marked ``[INCOMPLETE: ...]`` and the worker's report,
+    when it lands, goes to the coordinator's dispatcher (the leader here),
+    not to the coordinator's id, which nothing drains again.
+    """
+    from ryu_ai.agents import AgentOrchestrator
+
+    release = threading.Event()
+    coord_turns: list[int] = []
+
+    class _Api:
+        def send_message(self, messages, system=None, tools_override=None):
+            if COORD_MARK not in (system or ""):
+                assert release.wait(10)
+                return {"content": [{"type": "text", "text": "late leaf result"}], "stop_reason": "end_turn"}
+            coord_turns.append(1)
+            n = len(coord_turns)
+            if n == 1:
+                return {"content": [{"type": "tool_use", "id": "u1", "name": "agent_create", "input": {
+                    "name": "leaf", "system_prompt": "leafy"}}], "stop_reason": "tool_use"}
+            if n == 2:
+                return {"content": [{"type": "tool_use", "id": "u2", "name": "agent_dispatch", "input": {
+                    "dispatches": [{"agent_id": "a2", "task": "t"}], "background": True}}],
+                    "stop_reason": "tool_use"}
+            return {"content": [{"type": "text", "text": "partial synthesis"}], "stop_reason": "end_turn"}
+
+    # Shrink the deadline through the signature default, which exists before
+    # and after the fix, so the pre-fix code fails on behaviour, not on a name.
+    monkeypatch.setattr(AgentOrchestrator._await_children, "__defaults__", (0.3,))
+    tools = [{"name": n} for n in ("agent_create", "agent_dispatch", "agent_collect")]
+    te = _executor()
+    te.current_session_id = lambda: ""
+    leader = SimpleNamespace(
+        api=_Api(), tool_executor=te, project_root=chdir_tmp,
+        config=SimpleNamespace(tools=tools, agent_dispatch_timeout=10, backend="", model=""),
+    )
+    orch = AgentOrchestrator(leader)
+    out = orch.handle_tool("agent_create", {"name": "coord", "system_prompt": COORD_MARK, "leader": True, "task": "do"})
+    assert "partial synthesis" in out
+    assert "[INCOMPLETE: 1 worker(s) still running (a2)" in out, "the leader must learn the coordinator returned short"
+    assert len(coord_turns) == 3
+
+    release.set()
+    done = []
+    for _ in range(200):
+        done = te.drain_job_completions(None, "")
+        if done:
+            break
+        threading.Event().wait(0.01)
+    assert done and done[0]["text"].startswith("[AGENT REPORT] a2 'leaf'"), "straggler report reaches the leader"
+    assert "late leaf result" in done[0]["text"]
+    assert te._job_completions == [], "nothing left queued for an owner that never drains"
+    assert orch._report_to == {} and orch._bg_inflight == set()
+
+
 def _wait_report(te, session="orch"):
     for _ in range(100):
         done = te.drain_job_completions(None, session)

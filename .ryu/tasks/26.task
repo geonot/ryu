@@ -1,0 +1,16 @@
+title: 'Coordinator timeout: reroute straggler reports, mark INCOMPLETE'
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-30T10:27:04'
+updated_at: '2026-11-30T10:32:24'
+result: 'On _await_children timeout, still-running workers are re-routed (under the
+  orchestrator lock, atomically with _bg_run''s owner lookup + push) to the coordinator''s
+  own dispatcher, and the coordinator''s return carries [INCOMPLETE: N worker(s) still
+  running (ids); reports delivered to <parent>]. _children_inflight counts re-routed
+  workers, so an outer coordinator waits for them. New test fails pre-fix on the missing
+  marker. 200/200 on the two coordinator tests; 2181 passed; ruff clean.'
+description: '_await_children timeout must not silently drop a worker''s report: re-route
+  stragglers to the coordinator''s dispatcher under the lock, return [INCOMPLETE:
+  N workers still running]. Test fails pre-fix. Scope agents.py + tests/test_dispatch_chain.py.'
