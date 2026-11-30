@@ -302,6 +302,7 @@ class MessageBlock(_CopyableMixin):
 
     def __init__(self, content: str, role: str = "user", **kwargs) -> None:
         super().__init__(content, read_only=True, show_line_numbers=False, soft_wrap=True, language=None, **kwargs)
+        self.role = role
         self.add_class(role)
 
     def get_content_height(self, container, viewport, width: int) -> int:
@@ -6378,6 +6379,49 @@ SummaryCard {{
             return block
         return None
 
+    @staticmethod
+    def _reuse_key(rec: dict) -> tuple | None:
+        """Pool bucket for *rec*; ``None`` means always build fresh.
+
+        Tool blocks compose collapsibles from their record, so they are never
+        re-pointed. Messages are bucketed by role so a reused block never
+        changes CSS class (a class change re-runs the stylesheet on it).
+        """
+        kind = rec.get("kind")
+        if kind == "message":
+            return ("message", rec.get("role"))
+        if kind in ("summary", "divider"):
+            return (kind,)
+        return None
+
+    @staticmethod
+    def _widget_key(widget: Any) -> tuple | None:
+        if type(widget) is MessageBlock:
+            return ("message", getattr(widget, "role", None))
+        if type(widget) is SummaryCard:
+            return ("summary",)
+        if type(widget) is Static and widget.has_class("context-divider"):
+            return ("divider",)
+        return None
+
+    @staticmethod
+    def _repoint(widget: Any, rec: dict) -> None:
+        """Show *rec* in a reused widget, resetting every field a record sets."""
+        kind = rec["kind"]
+        if kind == "divider":
+            widget.update(f"──────── {rec['label']} ────────")
+            return
+        if kind == "message":
+            widget.border_title = "user" if rec["role"] == "user" else "assistant"
+        else:
+            widget.border_title = rec.get("title", "complete")
+        widget._wrap_cache_key = None
+        if widget.text != rec["content"]:
+            widget.load_text(rec["content"])
+        else:
+            widget.move_cursor((0, 0))
+        widget.refresh(layout=True)
+
     def _rebuild_conversation(self) -> None:
         """Tear down the conversation pane and replay the newest records.
 
@@ -6390,18 +6434,57 @@ SummaryCard {{
         the generation and strands any backlog still pending.
         """
         pane = self.query_one("#conversation", ConversationPane)
-        pane.remove_children()
         self._rebuild_gen = getattr(self, "_rebuild_gen", 0) + 1
         self._backfill_inflight = False
         window = self._scrollback()[-self._MAX_MOUNTED_BLOCKS :]
         older, recent = window[: -self._REBUILD_EAGER], window[-self._REBUILD_EAGER :]
         self._backlog = older
-        widgets = [w for w in map(self._widget_for, recent) if w is not None]
-        if widgets:
-            pane.mount(*widgets)
+        self._reuse_children(pane, recent)
         pane.anchor()
         if older:
             self.set_timer(0.05, lambda gen=self._rebuild_gen: self._fill_viewport(gen))
+
+    def _reuse_children(self, pane: ConversationPane, recent: list) -> None:
+        """Make *pane* show exactly *recent*, re-pointing mounted widgets of the same kind.
+
+        Constructing and mounting 12 blocks (TextArea init, register, CSS) was
+        ~48ms of every switch and the discarded widgets were the cyclic garbage
+        behind gen-2 GC pauses. A live stream block is never reused: its turn
+        still paints into it while it is mounted.
+        """
+        streaming = {id(s.block) for s in self._streams.values() if s.block is not None}
+        pool: dict[tuple, list] = {}
+        for child in pane.children:
+            key = self._widget_key(child)
+            if key is not None and id(child) not in streaming:
+                pool.setdefault(key, []).append(child)
+        widgets = []
+        for rec in recent:
+            key = self._reuse_key(rec)
+            bucket = pool.get(key) if key is not None else None
+            if bucket:
+                widget = bucket.pop(0)
+                self._repoint(widget, rec)
+            else:
+                widget = self._widget_for(rec)
+            if widget is not None:
+                widgets.append(widget)
+        keep = {id(w) for w in widgets}
+        stale = [c for c in pane.children if id(c) not in keep]
+        if stale:
+            pane.remove_children(stale)
+        prev = None
+        for widget in widgets:
+            if widget.parent is pane:
+                if prev is None:
+                    pane.move_child(widget, before=0)
+                else:
+                    pane.move_child(widget, after=prev)
+            elif prev is None:
+                pane.mount(widget, before=0) if pane.children else pane.mount(widget)
+            else:
+                pane.mount(widget, after=prev)
+            prev = widget
 
     def _fill_viewport(self, gen: int) -> None:
         """Backfill a chunk per laid-out frame only while the pane cannot scroll yet."""

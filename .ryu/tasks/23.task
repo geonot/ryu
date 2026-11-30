@@ -1,0 +1,17 @@
+title: 3-pass lag probe, split switch cost, pool conversation widgets
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-30T09:14:24'
+updated_at: '2026-11-30T09:36:20'
+result: 'Conversation widgets are now pooled per kind/role across switches; tool blocks
+  and the live stream block are never reused. switch sync p50 57.6->13.5ms, max 280.8->71.2;
+  loop lag p95 29.0->22.2, max 305.9->257.7 (median of 3 passes). Probe made 3-pass
+  with a gc hook and a SPLIT mode. Suite: 2175 passed.'
+description: '1) tui_lag_probe: 3 passes over the switch loop, per-pass medians plus
+  median-of-max, and a gc hook. 2) Profile _rebuild_conversation and split it into
+  (a) construction, (b) CSS, (c) load_text. 3) If reuse would help, pool widgets per
+  class across switches. Hazards: _record live tool update, _rebuild_gen, keep_place/BACKFILL_MARGIN,
+  CostPanel/TaskPanel tests unchanged. Targets: switch sync max <100ms, loop lag max
+  <150ms, incl. layout p50 <300ms.'

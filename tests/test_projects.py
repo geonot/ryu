@@ -636,6 +636,65 @@ def test_rebuild_backfills_on_scroll_not_timer(tui_project):
     asyncio.run(_test_rebuild_backfills_on_scroll_not_timer(tui_project))
 
 
+async def _test_rebuild_reuses_widgets_per_kind(tui_project):
+    """A rebuild re-points mounted blocks of the same kind instead of constructing new ones.
+
+    Reuse is bucketed by kind and role: a user block never shows an assistant
+    record, a tool record is always built fresh from its (possibly mutated)
+    record, and the live stream block is never handed to another record.
+    """
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        pane = app.query_one("#conversation", tui.ConversationPane)
+        sess = app.ryu.sessions.active
+        a = [{"kind": "message", "role": "user" if i % 2 else "assistant", "content": f"a{i}"} for i in range(6)]
+        a.append({"kind": "divider", "label": "ctx A"})
+        tool = {"kind": "tool", "tool_name": "bash(ls)", "output": None, "full_command": "ls"}
+        a.append(tool)
+        sess.scrollback = a
+        app._rebuild_conversation()
+        await pilot.pause()
+        first = list(pane.children)
+        old_tool = first[-1]
+        assert isinstance(old_tool, tui.ToolBlock) and old_tool.output is None
+
+        b = [{"kind": "message", "role": "assistant", "content": f"b{i}"} for i in range(3)]
+        b.append({"kind": "message", "role": "user", "content": "b-user"})
+        b.append({"kind": "divider", "label": "ctx B"})
+        sess.scrollback = b
+        app._rebuild_conversation()
+        await pilot.pause()
+        kids = list(pane.children)
+        assert len(kids) == 5
+        assert all(k in first for k in kids), "same-kind widgets are reused, not rebuilt"
+        for k, rec in zip(kids[:4], b[:4], strict=True):
+            assert type(k) is tui.MessageBlock and k.text == rec["content"]
+            assert k.has_class(rec["role"]) and not k.has_class("user" if rec["role"] == "assistant" else "assistant")
+            assert str(k.border_title) == rec["role"]
+        assert "ctx B" in str(kids[4].render())
+        assert old_tool not in kids, "tool blocks are never pooled"
+
+        tool["output"] = "file.py"
+        stream = tui.MessageBlock("partial", "assistant")
+        pane.mount(stream)
+        app._stream().block = stream
+        sess.scrollback = a
+        app._rebuild_conversation()
+        await pilot.pause()
+        kids = list(pane.children)
+        assert [k.text for k in kids[:6]] == [f"a{i}" for i in range(6)]
+        assert stream not in kids and stream.text == "partial", "the live stream block is never re-pointed"
+        new_tool = kids[-1]
+        assert isinstance(new_tool, tui.ToolBlock) and new_tool is not old_tool
+        assert new_tool.output == "file.py" and new_tool._record is tool, "tool blocks rebuild from the mutated record"
+        app._stream().block = None
+
+
+def test_rebuild_reuses_widgets_per_kind(tui_project):
+    asyncio.run(_test_rebuild_reuses_widgets_per_kind(tui_project))
+
+
 async def _test_autosave_runs_off_the_event_loop(tui_project, monkeypatch):
     app = tui.RyuTUI()
     async with app.run_test(size=(160, 45)) as pilot:
