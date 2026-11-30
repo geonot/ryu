@@ -1,11 +1,22 @@
 title: Evaluate Ryu and create remediation & frontier next-gen improvement tasks
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-30T05:54:02'
-updated_at: '2026-11-30T05:54:02'
-result: ''
+updated_at: '2026-11-30T06:40:28'
+result: 'Baseline: suite green, ruff clean; ryu-effectiveness composite 0.740 (1d)
+  / 0.538 (7d), cache hit 86.6% (1d, 92.3% once double-counting is fixed) / 11.2%
+  (7d, dominated by pre-fix traces with cache_read=0), 57-67k prompt tok/tool call,
+  tool error rate 1.6%, bypass 28.5%. Three audit subagents (concurrency, tool surface,
+  cache/context). Remediation: 6 test summary lost under -qq, 13 schema/handler drift,
+  14 eviction cache busts (34-52% of cache writes), 15 metadata churn in system prompt,
+  16 double-counted cache writes, 17 background job results dir/cancel/timeout/locking,
+  18 busy-session replies misattributed, 19 thread-safety cleanups, 20 subagent iteration
+  cap loses report, 5 residual TUI stalls. Next-gen: 7 cache-miss attribution, 8 tokens
+  per tool call, 9 specialist regret, 10 verifier before finish, 11 fleet cost panel,
+  12 self-eval loop. Order: 16, 14, 17, 18, 6, 15, 20, 19, 13, 7, 9, 8, 10, 12, 5,
+  11.'
 description: "Perform a rigorous, evidence-based evaluation of Ryu end-to-end and\
   \ populate the task backlog with concrete, non-duplicate tasks covering both remediation\
   \ and frontier next-gen improvements.\n\nPart 1 — Full audit & remediation task\

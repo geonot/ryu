@@ -1329,6 +1329,24 @@
       "ts_created": "2026-11-30T08:25:32+00:00",
       "ts_accessed": "2026-11-30T08:35:25+00:00",
       "access_count": 1
+    },
+    "eviction-busts-cache": {
+      "key": "eviction-busts-cache",
+      "summary": "Any context_evict / task_complete eviction rewrites mid-history: cache_read drops to ~13.7k (tools+system), 40-90k rewritten. Don't evict below ~78%.",
+      "data": "Trace-confirmed 2026-11-30 (audit a3): every context_evict in session_20261130T082251Z and 135940Z was followed by cache_read=13,691 and cache_write 40-90k; 34-52% of all cache writes in long sessions. complete_effort (context.py:473) evicts file-read turns on task_complete with no pressure check. Freed X tokens only saves ~0.1X per later call, so early eviction rarely pays back. Fix tracked as task 14. Until fixed: avoid manual context_evict below the 78% auto trigger.",
+      "kind": "pitfall",
+      "tags": [
+        "cache",
+        "context",
+        "eviction",
+        "cost"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T14:36:34+00:00",
+      "ts_accessed": "2026-11-30T14:36:34+00:00",
+      "access_count": 0
     }
   }
 }

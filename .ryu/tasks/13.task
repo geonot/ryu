@@ -1,0 +1,19 @@
+title: 'Remove schema/handler drift: dead legacy params, dead memory branches, hidden
+  aliases'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-11-30T06:31:39'
+updated_at: '2026-11-30T06:31:39'
+result: ''
+description: 'From tool-surface audit (a2). Validator rejects undeclared args (ryu_ai/tools.py:774-783),
+  so these handler fallbacks are unreachable: context_evict reads `path` (tools.py:~4033;
+  evict_file alias at ~883 already maps it), memory reads `value` (tools.py:~5221),
+  advisory reads `message` (agents.py:~810). _exec_memory has a get/list/search branch
+  outside its enum (belongs to memory_get/memory_list). commands.py ALIAS_EXPANSIONS
+  has clear/compact/evict/new not in any Command.aliases, so help/completion/suggest
+  likely omit them (verify). Fix: delete unreachable fallbacks and dead branch (or
+  remap pre-validation if a legacy name is still emitted in traces — check .ryu/trace
+  first); add the four aliases to Command records. Verified fine: git mv/rm/revert/clean
+  → exec. DoD: test that completions include /clear etc.; full suite green.'

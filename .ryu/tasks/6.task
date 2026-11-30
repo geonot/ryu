@@ -1,0 +1,18 @@
+title: test tool loses pytest summary when addopts -q stacks with command -q
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T06:28:24'
+updated_at: '2026-11-30T06:28:24'
+result: ''
+description: 'Evidence: pyproject.toml:79 `addopts = "-q"` + preset test_command `python
+  -m pytest tests/ -q` = -qq, which suppresses pytest''s "N passed" line. `test` then
+  reports "No failures." with no counts on success, and on failure "[exit 1] — could
+  not parse a test summary" (seen 3x this session: ryu_ai/tools.py:3066). The model
+  loses pass counts and must re-run with bash (toolstats regret: test->bash 12x).
+  Fix in ryu_ai/tools.py `_exec_test`: for pytest commands, normalise verbosity so
+  a summary line is always produced (e.g. append `-o addopts=` when the command already
+  carries -q, or add `-rfE` and a net verbosity of -q), not by editing this repo''s
+  pyproject. DoD: regression test feeding a -qq-style output / command through _exec_test
+  shows counts; `test` on this repo prints "N passed".'

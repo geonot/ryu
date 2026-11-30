@@ -1,0 +1,20 @@
+title: '[Efficiency] Cut prompt tokens per tool call (57-67k) via batched-action nudges
+  and leaner stubs'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T06:29:23'
+updated_at: '2026-11-30T06:29:23'
+result: ''
+description: 'Rationale: ryu-effectiveness reports 57,352 prompt tok/tool call (7d),
+  67,638 (1d), 2.38 tool calls per turn; each round re-bills the whole window. Anchor:
+  ryu_ai/context.py (result stubs, eviction), core turn loop, tool guidance in project_init.py.
+  Design: measure in trace (a) share of window that is stale tool output already stubbed
+  vs not, (b) rounds with a single tool call that could have been batched (independent
+  reads/searches). Interventions to A/B via bench/harness_ab.py: earlier stubbing
+  of read results once a later edit to that file lands; stub search results after
+  the next turn; expose `sequence`/parallel calls more prominently. Success: ≥25%
+  fewer prompt tokens per solved task on harness_ab with resolve rate not lower. Verify:
+  harness_ab run before/after on the same instances; ryu-effectiveness prompt tok/tool
+  call.'

@@ -1,0 +1,17 @@
+title: Freeze project metadata in the cached system prompt per session
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T06:36:26'
+updated_at: '2026-11-30T06:36:26'
+result: ''
+description: 'From cache audit (a3), code-confirmed. ryu_ai/core.py:~5203 → :~5004
+  builds a fresh MetadataStore every request; ryu_ai/metadata.py:210-222 renders a
+  ''⚠stale'' flag computed from datetime.now() (cutoffs :57-58). An update_metadata
+  call, another agent writing .ryu/metadata.json, or an entry crossing the 45-day
+  cutoff mid-session changes the system prompt and rebills ~60-110k. Fix: snapshot
+  once per session (like _session_date); surface changes via the volatile status tail.
+  Read memory cache-stability-invariants first. DoD: test that two _build_system_parts
+  calls straddling a metadata write are byte-identical and the change appears in the
+  tail.'

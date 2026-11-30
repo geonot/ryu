@@ -1,0 +1,19 @@
+title: Busy-session dispatch replies answered with an unrelated turn's output
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T06:40:14'
+updated_at: '2026-11-30T06:40:14'
+result: ''
+description: 'From concurrency audit (a1). ryu_ai/core.py:1510-1513 queues a prompt
+  into the busy session''s inbox and its reply into pending_replies; the inbox is
+  drained only at turn start or after a tool round (:5558, :5836). If the running
+  turn is past its last tool round, flush_replies (:1563-1584) sends that turn''s
+  final text as the reply to the queued prompt, which is never addressed until some
+  later turn. Breaks the dispatch-report contract (memory dispatch-report-contract).
+  Fix: tag replies with their inbox message, settle only replies whose message was
+  consumed, and start a follow-up turn at turn end when the inbox is non-empty. DoD:
+  test in tests/test_project_nav.py style — queue to a busy session whose turn ends
+  with no tool round; the report must answer the queued prompt (follow-up turn runs),
+  not the previous turn.'

@@ -1,0 +1,20 @@
+title: '[Efficiency] Per-call cache-miss attribution in trace + effectiveness gate'
+status: pending
+atomic: false
+priority: high
+blocked_by:
+- '16'
+created_at: '2026-11-30T06:29:23'
+updated_at: '2026-11-30T06:36:34'
+result: ''
+description: 'Rationale: ryu-effectiveness cache_hit_rate is 86.6% (1d) but 11.2%
+  (7d), 62.9% (3d); nothing attributes a miss to its cause (system-prompt diff, tools-block
+  diff, eviction edit, compaction, model/backend switch, TTL expiry). Anchor: trace
+  writer in ryu_ai/core.py turn loop + ryu_ai/evalcli.py (ryu-effectiveness). Design:
+  record per API call a hash of tools block, stable system, and the first-divergent
+  message index vs the previous call; classify misses (prefix_changed:system|tools|history@N,
+  ttl_gap>5m, model_switch). Add a `## cache misses` section to ryu-effectiveness
+  with counts per cause and top offenders. Success: every miss in a fresh session
+  attributed; then fix the top cause and show 7d hit-rate ≥70% after a week. Verify:
+  unit test feeding synthetic trace records; before/after numbers from ryu-effectiveness
+  --days 1.'

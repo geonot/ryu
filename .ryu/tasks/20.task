@@ -1,0 +1,15 @@
+title: Subagents hit the iteration cap without reporting; force a final report
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T06:40:20'
+updated_at: '2026-11-30T06:40:20'
+result: ''
+description: 'Dogfood friction (2026-11-30): audit workers a2 and a3 halted at "[agent
+  halted: iteration cap reached]" (30 iters) with no findings in the report; recovering
+  them needed an extra agent_send round each. Anchor: ryu_ai/agents.py worker loop
+  / iteration cap. Fix: at cap-2 inject a status note ("2 rounds left: report now"),
+  and on cap do one final tool-less call asking for the report instead of returning
+  an empty halt. DoD: test with a fake API that never stops calling tools — the returned
+  report contains the model''s final text, not just the halt marker.'

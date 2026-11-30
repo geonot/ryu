@@ -1,0 +1,26 @@
+title: 'Stop cache-busting evictions: contiguous spans, hint only at trigger, no evict
+  on task_complete'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T06:36:26'
+updated_at: '2026-11-30T06:36:26'
+result: ''
+description: 'From cache audit (a3), trace-confirmed. Every mid-history edit re-bills
+  the whole suffix: cache_read falls to 13,691 (tools+system only) with 40-90k cache_write.
+  session_20261130T082251Z seq 149 (read 113,937→13,691, write 79,268), 179 (58,321),
+  341, 423, 494 (90,187), 524; session_20261130T135940Z 145/172/239; ~34-52% of all
+  cache writes in the longest sessions. Causes: (1) ryu_ai/context.py:244 EVICT_HINT_AT=0.70
+  < AUTO_EVICT_TRIGGER 0.78 and MANUAL_EVICT_FLOOR=0.55 (:248) invite early manual
+  eviction via Live Status ''Evictable turns'' (:1057-1082); (2) evict_auto_target/evict_files/evict_specific
+  (:753-762, :891-923, :1004-1027) pick scattered turns; (3) complete_effort (:473-525,
+  called tools.py:1396) evicts file-read turns on every task_complete with no pressure
+  check (session_20261130T025847Z seq 177: 104,763→13,691); (4) docstring :827-831/:864-873
+  wrongly claims oldest-span eviction keeps cache. Observed this session too: ''[context
+  evicted — turn N]'' after nearly every turn at 40-60% usage. Fix: hint + manual
+  floor at ≥ AUTO_EVICT_TRIGGER; complete_effort releases pins only; when evicting,
+  drop once to a low target (~0.40) so busts are rare; correct docstring. Note the
+  system prompt text ''auto-eviction runs at 78%'' must stay true. DoD: deterministic
+  tests (no eviction from complete_effort under trigger; hint absent below trigger);
+  before/after cache_write share from ryu-effectiveness --days 1.'
