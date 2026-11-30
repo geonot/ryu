@@ -1411,7 +1411,10 @@ class ToolExecutor:
                 commit_msg = f"task {task_id}: {task.get('title', '')} — {result_snippet}"
             else:
                 commit_msg = f"task {task_id}: {task.get('title', '')}"
-            new_version, full_commit = self._git_save(cwd, version_file, commit_msg)
+            # Same changelog contract as finish: every version-bumping commit gets
+            # its entry. Without it, task-landed work left VERSION 30 ahead of
+            # CHANGELOG.md (499 vs 529).
+            new_version, full_commit = self._git_save(cwd, version_file, commit_msg, changelog=True)
             commit_line = f"\nCommitted: {full_commit}"
             if is_ryu:
                 # A third self-install path, and it had the same flaw as finish

@@ -64,6 +64,34 @@ def test_changelog_entry_lands_in_the_same_commit(repo):
     assert "entry text" in (p / "CHANGELOG.md").read_text()
 
 
+def _complete_task(te, p, task_id="1"):
+    tasks_dir = p / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    (tasks_dir / f"{task_id}.task").write_text(
+        "title: 'tracked work'\nstatus: pending\npriority: medium\natomic: true\n"
+        "blocked_by: []\ndescription: 'do it'\n"
+    )
+    return te.exec_tool({"name": "task_complete", "input": {"task_id": task_id, "result": "did the thing"}})
+
+
+def test_task_complete_writes_its_changelog_entry_in_the_same_commit(repo):
+    """task_complete bumps VERSION, so it owes the version's CHANGELOG entry too.
+
+    It never passed ``changelog=True``; ryu's own work lands through it, and
+    CHANGELOG.md fell 30 versions behind VERSION (499 vs 529).
+    """
+    te, p = repo
+    out = _complete_task(te, p)
+    assert "Complete" in out, out
+    assert (p / "VERSION").read_text().strip() == "1"
+    text = (p / "CHANGELOG.md").read_text()
+    assert text.startswith("# Changelog\n- **[1]** ("), text
+    assert "task 1: tracked work — did the thing" in text
+    files = _git(p, "show", "--name-only", "--pretty=", "HEAD").stdout
+    assert "CHANGELOG.md" in files and "VERSION" in files, files
+    assert [ln for ln in _dirty(p) if ".ryu/" not in ln] == []
+
+
 def test_finish_without_version_file_makes_plain_commit(tmp_path, monkeypatch):
     """Outside versioned projects, `finish` commits without requiring VERSION."""
     monkeypatch.chdir(tmp_path)
