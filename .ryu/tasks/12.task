@@ -1,12 +1,18 @@
 title: '[Automation] Nightly self-eval loop: effectiveness baseline diff → auto-filed
   tasks'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-30T06:29:24'
-updated_at: '2026-11-30T06:29:24'
-result: ''
+updated_at: '2026-11-30T07:44:52'
+result: 'ryu-effectiveness --baseline X --file-tasks now writes one high-priority
+  task per component that dropped at least --regression-threshold (default 0.05).
+  Each task carries the numbers and the ## next advice. Dedup is by open-task title,
+  so re-running files nothing. The standing review prompt (templates/project_review_prompt.txt)
+  runs this when bench/effectiveness-baseline.json exists. Tests: tests/test_cache_attrib.py
+  (synthetic regression files exactly one task, the re-run files none, and a CLI end-to-end
+  case using tmp_path). Full suite 2147 passed.'
 description: 'Rationale: ryu-effectiveness already supports --save-baseline/--baseline
   and bench/effectiveness-baseline.json exists, but regressions are found only when
   someone looks (7d composite 0.538 vs 1d 0.740 went unflagged). Anchor: ryu_ai/evalcli.py,

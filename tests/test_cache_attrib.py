@@ -28,9 +28,7 @@ def test_causes_in_priority_order():
     assert ca.classify(None, base, None, 0, 1000) == "first_call"
     assert ca.classify(base, ca.fingerprint("m2", SYS, TOOLS, _msgs("a")), 1, 0, 1000) == "model_switch"
     assert ca.classify(base, ca.fingerprint("m", SYS, [], _msgs("a")), 1, 0, 1000) == "prefix_changed:tools"
-    assert ca.classify(base, ca.fingerprint("m", "other", TOOLS, _msgs("a")), 1, 0, 1000) == (
-        "prefix_changed:system"
-    )
+    assert ca.classify(base, ca.fingerprint("m", "other", TOOLS, _msgs("a")), 1, 0, 1000) == ("prefix_changed:system")
     edited = ca.fingerprint("m", SYS, TOOLS, _msgs("a", "B", "c"))
     assert ca.classify(base, edited, 1, 0, 1000) == "prefix_changed:history@1"
     assert ca.classify(base, grown, 400, 0, 1000) == "ttl_gap"
@@ -60,6 +58,39 @@ def test_trace_api_emits_miss_cause(base_config, chdir_tmp):
     assert "miss_cause" not in events[1] and "gap_s" in events[1]
     assert events[2]["miss_cause"] == "prefix_changed:system"
     assert events[2]["sys_hash"] == fp3["sys_hash"]
+
+
+def test_file_regression_tasks_files_once_per_component(tmp_path: Path):
+    from ryu_ai.tasks import TaskManager
+
+    old = {"composite": 0.7, "components": {"cache_hit_rate": 0.8, "success_rate": 0.9, "headroom": 0.5}}
+    new = {"composite": 0.6, "components": {"cache_hit_rate": 0.6, "success_rate": 0.88, "headroom": 0.6}}
+    advice = ["", "## next", "  cache hit 60%: prefix unstable"]
+    filed = eff.file_regression_tasks(old, new, advice, root=tmp_path)
+    assert [c for _, c in filed] == ["cache_hit_rate"]
+    tasks = TaskManager(tmp_path).get_all_tasks()
+    assert len(tasks) == 1 and "0.800 -> 0.600" in tasks[0]["description"]
+    assert "prefix unstable" in tasks[0]["description"] and tasks[0]["priority"] == "high"
+    assert eff.file_regression_tasks(old, new, advice, root=tmp_path) == []
+    assert len(TaskManager(tmp_path).get_all_tasks()) == 1
+
+
+def test_file_tasks_cli_end_to_end(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    trace = tmp_path / "trace"
+    trace.mkdir()
+    rows = [{"kind": "session_start", "model": "m", "max_context": 200_000}]
+    rows += [{"kind": "api_call", "ts": "2026-11-30T00:00:00+00:00", "input_tokens": 900, "cache_read_tokens": 100} for _ in range(3)]
+    (trace / "session_a.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    audit = tmp_path / "audit.log"
+    audit.write_text("")
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"composite": 1.0, "components": {"cache_hit_rate": 0.9}}))
+    argv = ["--trace-dir", str(trace), "--audit", str(audit), "--all-time", "--baseline", str(base), "--file-tasks"]
+    assert eff.main(argv) == 0
+    assert "filed task 1: cache_hit_rate regression" in capsys.readouterr().out
+    assert eff.main(argv) == 0
+    assert "no new regression tasks" in capsys.readouterr().out
 
 
 def test_effectiveness_counts_single_call_rounds(tmp_path: Path):

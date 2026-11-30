@@ -846,6 +846,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="machine-readable output for baselines")
     parser.add_argument("--save-baseline", default=None, help="write the JSON to this path")
     parser.add_argument("--baseline", default=None, help="compare against a saved JSON baseline")
+    parser.add_argument(
+        "--file-tasks",
+        action="store_true",
+        help="with --baseline: file one task per regressed component into .ryu/tasks (deduplicated)",
+    )
+    parser.add_argument(
+        "--regression-threshold",
+        type=float,
+        default=REGRESSION_THRESHOLD,
+        help="absolute component drop that counts as a regression",
+    )
+    parser.add_argument("--project-root", default=None, help="where .ryu/tasks lives (default: cwd)")
     args = parser.parse_args(argv)
 
     e = collect(
@@ -893,6 +905,18 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"baseline: {args.baseline} ({old.get('generated_at', 'undated')})")
         print(_diff_report(old, payload))
+        if args.file_tasks:
+            filed = file_regression_tasks(
+                old,
+                payload,
+                _advice(e),
+                root=Path(args.project_root) if args.project_root else None,
+                threshold=args.regression_threshold,
+            )
+            for tid, comp in filed:
+                print(f"filed task {tid}: {comp} regression")
+            if not filed:
+                print("no new regression tasks")
         if args.json:
             print(json.dumps(payload, indent=1))
         return 0
@@ -901,6 +925,65 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(render(e))
     return 0
+
+
+REGRESSION_THRESHOLD = 0.05
+_REGRESSION_TITLE = "[Regression] effectiveness: {}"
+
+
+def regressions(
+    old: dict[str, Any], new: dict[str, Any], threshold: float = REGRESSION_THRESHOLD
+) -> dict[str, tuple[float, float]]:
+    """Components that fell by at least ``threshold`` (all components are higher-is-better)."""
+    out: dict[str, tuple[float, float]] = {}
+    for key in WEIGHTS:
+        a = (old.get("components") or {}).get(key)
+        b = (new.get("components") or {}).get(key)
+        if a is None or b is None:
+            continue
+        if a - b >= threshold:
+            out[key] = (a, b)
+    return out
+
+
+def file_regression_tasks(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    advice: list[str],
+    root: Path | None = None,
+    threshold: float = REGRESSION_THRESHOLD,
+) -> list[tuple[str, str]]:
+    """Write one task per regressed component unless an open one already exists.
+
+    Dedup is by title, so a regression stays one task until someone completes
+    it; re-running the nightly check against the same baseline files nothing.
+    """
+    from .tasks import TaskManager
+
+    found = regressions(old, new, threshold)
+    if not found:
+        return []
+    tm = TaskManager(root)
+    open_titles = {t.get("title") for t in tm.get_all_tasks() if t.get("status") != "complete"}
+    advice_text = "\n".join(line for line in advice if line.strip())
+    filed: list[tuple[str, str]] = []
+    for comp, (a, b) in found.items():
+        title = _REGRESSION_TITLE.format(comp)
+        if title in open_titles:
+            continue
+        desc = (
+            f"ryu-effectiveness: {comp} fell {a:.3f} -> {b:.3f} (threshold {threshold:.3f}).\n"
+            f"Baseline {old.get('generated_at', 'undated')} ({old.get('window', '?')}); "
+            f"current {new.get('generated_at', '?')} ({new.get('window', '?')}).\n"
+            f"Composite {old.get('composite', 0):.3f} -> {new.get('composite', 0):.3f}.\n\n"
+            f"{advice_text}\n\n"
+            "Done when the component is back within the threshold of the baseline, or the "
+            "baseline is re-saved with the cause understood."
+        )
+        tid = tm.get_next_task_id()
+        tm.write_task_file(tid, title, desc, priority="high")
+        filed.append((tid, comp))
+    return filed
 
 
 def _diff_report(old: dict[str, Any], new: dict[str, Any]) -> str:
