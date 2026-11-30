@@ -251,6 +251,33 @@ def test_off_mode_search_from_home_is_unfiltered(tmp_path, monkeypatch):
     assert "id_rsa" in out
 
 
+def _overview_root_with_secret_link(tmp_path, monkeypatch) -> Path:
+    home = _fake_home_with_secrets(tmp_path, monkeypatch)
+    root = tmp_path / "browse"
+    root.mkdir()
+    (root / "keys").symlink_to(home / ".ssh")
+    (root / "readme.txt").write_text("hi\n")
+    return root
+
+
+def test_jail_file_overview_skips_secret_symlink(tmp_path, monkeypatch):
+    root = _overview_root_with_secret_link(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    te = _make_executor(tmp_path, "jail")
+    te.sandbox.project_root = tmp_path
+    out = te.exec_tool({"name": "file_overview", "input": {"path": str(root)}, "id": "t1"})
+    assert "readme.txt" in out
+    assert "id_rsa" not in out
+
+
+def test_off_mode_file_overview_is_unfiltered(tmp_path, monkeypatch):
+    root = _overview_root_with_secret_link(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    te = _make_executor(tmp_path, "off")
+    out = te.exec_tool({"name": "file_overview", "input": {"path": str(root)}, "id": "t1"})
+    assert "id_rsa" in out
+
+
 def test_exec_tool_jail_allows_inside_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     te = _make_executor(tmp_path, "jail")

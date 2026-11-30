@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re as _re
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -172,7 +173,9 @@ def generic_overview(content: str, header: str) -> str:
     return "\n".join(parts)
 
 
-def dir_overview(path: Path, depth: int = 2, include_structure: bool = True) -> str:
+def dir_overview(
+    path: Path, depth: int = 2, include_structure: bool = True, allow: Callable[[str], bool] | None = None
+) -> str:
     parts: list[str] = [f"## Directory: {path}"]
     file_count = 0
     max_files = 100
@@ -205,6 +208,8 @@ def dir_overview(path: Path, depth: int = 2, include_structure: bool = True) -> 
             if entry.name.startswith(".") and entry.name not in (".env",):
                 continue
             if entry.name in skip or entry.name.endswith((".egg-info", ".dist-info")):
+                continue
+            if allow is not None and not allow(str(entry)):
                 continue
             if entry.is_dir():
                 parts.append(f"{prefix}{entry.name}/")

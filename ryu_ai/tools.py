@@ -3573,7 +3573,8 @@ class ToolExecutor:
             return "Error: No path provided"
         p = self._resolve_user_path(path)
         if p.is_dir():
-            return dir_overview(p, inp.get("depth", 2), inp.get("include_structure", True))
+            allow = self.sandbox.read_allowed if getattr(self.sandbox, "mode", "off") != "off" else None
+            return dir_overview(p, inp.get("depth", 2), inp.get("include_structure", True), allow=allow)
         if not p.exists():
             return f"Error: '{p}' does not exist"
         return file_structure_overview(p)
