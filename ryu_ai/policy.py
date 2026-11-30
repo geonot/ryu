@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -28,6 +29,13 @@ RETRYABLE_STATUS = frozenset({500, 502, 503, 529})
 
 class RetryExhausted(RuntimeError):
     """Every attempt failed; carries the last underlying error."""
+
+
+# Observer for backoff sleeps, set by the agent around one send so a retry is
+# traced on the tracer of whoever is sending. A ContextVar rather than a
+# policy attribute: backends are shared and subagent threads run their own
+# sends in a copied context.
+retry_observer: ContextVar[Callable[..., None] | None] = ContextVar("retry_observer", default=None)
 
 
 @dataclass
@@ -108,6 +116,12 @@ class RetryPolicy:
                 if n >= self.max_retries:
                     break
                 wait = self.sleep_for(n)
+                observer = retry_observer.get()
+                if observer is not None:
+                    try:
+                        observer(label=self.label, attempt=n + 1, wait_s=wait, exc=exc)
+                    except Exception:
+                        log.debug("retry observer failed", exc_info=True)
                 log.warning(
                     "%s transient failure, retrying in %ds (attempt %d/%d): %s",
                     self.label,

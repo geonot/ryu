@@ -1974,6 +1974,46 @@ class Ryu:
         except Exception:
             log.debug("trace api emit failed", exc_info=True)
 
+    def _trace_api_error(self, label: str, exc: BaseException, duration_s: float) -> None:
+        """Emit one api_error event for a request the turn gave up on.
+
+        Emitted only at the turn's outermost send (``_send_next``), after every
+        inner recovery layer has run, so one failed request is one record.
+        The inner layers trace under their own kinds (``api_retry``,
+        ``free_model_cooldown``, ``free_failover``), so no kind counts the same
+        event twice.
+        """
+        try:
+            fields: dict[str, Any] = {
+                "label": label,
+                "duration_s": round(duration_s, 2),
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:500],
+                "transient": self._is_transient_error(exc),
+                "backend": getattr(self.config, "backend", ""),
+                "model": getattr(self.config, "model", ""),
+            }
+            status = getattr(exc, "status_code", None)
+            if status is not None:
+                fields["status_code"] = status
+            self._emit_trace("api_error", **fields)
+        except Exception:
+            log.debug("trace api_error emit failed", exc_info=True)
+
+    def _trace_retry(self, *, label: str, attempt: int, wait_s: float, exc: BaseException) -> None:
+        """RetryPolicy observer: one api_retry event per backoff sleep."""
+        fields: dict[str, Any] = {
+            "label": label,
+            "attempt": attempt,
+            "wait_s": wait_s,
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:500],
+        }
+        status = getattr(exc, "status_code", None)
+        if status is not None:
+            fields["status_code"] = status
+        self._emit_trace("api_retry", **fields)
+
     def _record_cost(self, resp: dict[str, Any]) -> None:
         cost = resp.get("cost", {})
         if cost:
@@ -2122,6 +2162,9 @@ class Ryu:
         turn -- the difference between a free-tier overnight drive finishing
         and dying at 3am.
         """
+        from .policy import retry_observer
+
+        token = retry_observer.set(self._trace_retry)
         try:
             resp = self.api.send_message(messages, system=system, tools_override=tools_override)
         except Exception as exc:
@@ -2131,14 +2174,57 @@ class Ryu:
             log.warning("free failover: %s", note)
             if on_fallback:
                 on_fallback(note)
-            return self._free_failover(messages, system, tools_override, primary_error=exc)
+            return self._traced_free_failover(
+                "primary_error", messages, system, tools_override, primary_error=exc
+            )
+        finally:
+            retry_observer.reset(token)
 
         if self._free_failover_available() and self._is_empty_response(resp):
             note = "primary backend returned an empty completion; failing over to ranked free models"
             log.warning("free failover: %s", note)
             if on_fallback:
                 on_fallback(note)
-            return self._free_failover(messages, system, tools_override)
+            return self._traced_free_failover("empty_completion", messages, system, tools_override)
+        return resp
+
+    def _traced_free_failover(
+        self,
+        reason: str,
+        messages: list[dict[str, Any]],
+        system: Any,
+        tools_override: list[dict[str, Any]] | None,
+        primary_error: BaseException | None = None,
+    ) -> dict[str, Any]:
+        """Run the waterfall and emit one free_failover event for the transition.
+
+        Emitted once the outcome is known, so the record names the model
+        switched to (``served``), or says nothing could serve (``exhausted``).
+        Per-model rotation inside the waterfall is ``free_model_cooldown``.
+        """
+        fields: dict[str, Any] = {
+            "reason": reason,
+            "primary_backend": getattr(self.config, "backend", ""),
+            "primary_model": getattr(self.config, "model", ""),
+        }
+        if primary_error is not None:
+            fields["primary_error_type"] = type(primary_error).__name__
+            status = getattr(primary_error, "status_code", None)
+            if status is not None:
+                fields["primary_status_code"] = status
+        try:
+            resp = self._free_failover(messages, system, tools_override, primary_error=primary_error)
+        except Exception as exc:
+            self._emit_trace("free_failover", outcome="exhausted", final_error_type=type(exc).__name__, **fields)
+            raise
+        meta = resp.get("_freebie") or {}
+        self._emit_trace(
+            "free_failover",
+            outcome="served",
+            model_used=meta.get("model_used") or resp.get("model") or "?",
+            tried=list(meta.get("tried") or []),
+            **fields,
+        )
         return resp
 
     def send_message(
@@ -2169,10 +2255,23 @@ class Ryu:
         from .freebie import FreebieClient, FreebieExhaustedError, to_ryu_response
 
         tools = tools_override if tools_override is not None else (self.config.tools or [])
+        def _on_model_failure(model_id: str, exc: BaseException, cooldown_s: float | None) -> None:
+            fields: dict[str, Any] = {
+                "model": model_id,
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:500],
+                "cooldown_s": cooldown_s,
+            }
+            status = getattr(exc, "status_code", None)
+            if status is not None:
+                fields["status_code"] = status
+            self._emit_trace("free_model_cooldown", **fields)
+
         client = FreebieClient(
             self._openrouter_key(),
             store=self._freebie_store(),
             tools_required=bool(tools),
+            on_model_failure=_on_model_failure,
         )
         budget = float(getattr(self.config, "free_max_wait", 0) or 0)
         deadline = _time.monotonic() + budget
@@ -2192,7 +2291,15 @@ class Ryu:
                     wait = exc.retry_in
                     remaining = deadline - _time.monotonic()
                     if wait is None or wait > remaining:
+                        self._emit_trace(
+                            "free_exhausted",
+                            action="stop",
+                            tried=list(exc.tried),
+                            retry_in_s=wait,
+                            budget_left_s=round(max(0.0, remaining), 1),
+                        )
                         raise
+                    self._emit_trace("free_exhausted", action="wait", tried=list(exc.tried), retry_in_s=wait)
                     log.warning("free failover: all models cooling; waiting %.0fs", wait)
                     _time.sleep(wait + 0.5)
         except FreebieExhaustedError as exc:
@@ -5325,6 +5432,7 @@ class Ryu:
             ``pause_turn`` a loop iteration rather than a third copy.
             """
             label = "API error while continuing after tool results" if after_tools else "API error"
+            _t0: float | None = None
             try:
                 # Built once here; both the cached prefix and the volatile tail
                 # read this same snapshot (see _system_prompt_ir).
@@ -5339,6 +5447,7 @@ class Ryu:
                 result.turns += 1
                 return resp
             except Exception as e:
+                self._trace_api_error(label, e, time.monotonic() - _t0 if _t0 is not None else 0.0)
                 log.error("%s: %s", label, e)
                 _emit(f"{label}: {e}")
                 result.error = str(e)

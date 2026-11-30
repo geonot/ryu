@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -72,6 +72,9 @@ class FreebieClient:
         Per-request timeout in seconds.
     tools_required:
         If True, only consider models that advertise tool/function calling.
+    on_model_failure:
+        Called as ``(model_id, exc, cooldown_s)`` each time a model is put on
+        cooldown, so the caller can trace every rotation step.
     """
 
     def __init__(
@@ -81,10 +84,12 @@ class FreebieClient:
         store: FreeModelStore | None = None,
         timeout: float = _DEFAULT_TIMEOUT,
         tools_required: bool = False,
+        on_model_failure: Callable[[str, BaseException, float | None], None] | None = None,
     ) -> None:
         self.api_key = api_key
         self.timeout = timeout
         self.tools_required = tools_required
+        self.on_model_failure = on_model_failure
 
         self._store = store or FreeModelStore()
         self._store.load()
@@ -133,7 +138,12 @@ class FreebieClient:
                 return result
             except _TransientError as exc:
                 log.info("freebie: %s transient failure (%s), advancing to next", model.id, exc)
-                self._store.mark_session_failure(model.id)
+                cooldown = self._store.mark_session_failure(model.id)
+                if self.on_model_failure is not None:
+                    try:
+                        self.on_model_failure(model.id, exc, cooldown)
+                    except Exception:
+                        log.debug("on_model_failure hook failed", exc_info=True)
                 continue
             except Exception as exc:
                 log.warning("freebie: hard error from %s: %s", model.id, exc)
@@ -327,7 +337,7 @@ class FreebieClient:
             msg = err.get("message", str(err))
             if _is_account_error(code, msg):
                 raise RuntimeError(f"API error {code}: {msg}")
-            raise _TransientError(f"API error {code}: {msg}")
+            raise _TransientError(f"API error {code}: {msg}", status_code=code if isinstance(code, int) else None)
 
         choices = data.get("choices") or []
         if not choices:
@@ -472,19 +482,23 @@ def to_ryu_response(result: dict[str, Any]) -> dict[str, Any]:
 class _TransientError(Exception):
     """Internal signal: this model should be skipped, try the next one."""
 
+    def __init__(self, msg: str, status_code: int | None = None) -> None:
+        super().__init__(msg)
+        self.status_code = status_code
+
 
 def _check_status(resp: httpx.Response) -> None:
     """Raise _TransientError on recoverable HTTP errors, RuntimeError on hard ones."""
     if resp.status_code in _TRANSIENT_HTTP:
-        raise _TransientError(f"HTTP {resp.status_code}")
+        raise _TransientError(f"HTTP {resp.status_code}", status_code=resp.status_code)
     if resp.status_code == 401:
         raise RuntimeError("OpenRouter: invalid API key (HTTP 401)")
     if resp.status_code == 402:
         raise RuntimeError(f"OpenRouter: account out of credit (HTTP 402): {resp.text[:200]}")
     if resp.status_code == 400:
-        raise _TransientError(f"HTTP 400: {resp.text[:200]}")
+        raise _TransientError(f"HTTP 400: {resp.text[:200]}", status_code=400)
     if resp.status_code != 200:
-        raise _TransientError(f"HTTP {resp.status_code}")
+        raise _TransientError(f"HTTP {resp.status_code}", status_code=resp.status_code)
 
 
 def _is_account_error(code: Any, msg: str) -> bool:

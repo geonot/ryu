@@ -487,3 +487,188 @@ def test_exhaustion_beyond_budget_raises(ryu, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: pytest.fail("must not wait past budget"))
     with pytest.raises(Transient):  # primary's original error is re-raised
         ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+# ---------------------------------------------------------------------------
+# Failure observability: every recovery path lands in the trace (task 97 prereq)
+# ---------------------------------------------------------------------------
+
+
+def _capture(r: Ryu) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    r._emit_trace = lambda kind, **kw: events.append({"kind": kind, **kw})  # type: ignore[method-assign]
+    return events
+
+
+def _turn_ryu(base_config, exc: BaseException | None = None, responses=None):
+    from .eval.conftest import make_eval_ryu
+
+    r = make_eval_ryu(base_config, responses or [])
+    if exc is not None:
+        r.api = FailingBackend(exc=exc)
+    return r, _capture(r)
+
+
+def test_failed_send_emits_one_transient_api_error(base_config, chdir_tmp, monkeypatch):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    r, events = _turn_ryu(base_config, Transient("429 Too Many Requests"))
+    result = r.send_user_message("hi")
+    assert result.error
+    errors = [e for e in events if e["kind"] == "api_error"]
+    assert len(errors) == 1
+    assert errors[0]["status_code"] == 429
+    assert errors[0]["transient"] is True
+    assert errors[0]["error_type"] == "Transient"
+    assert errors[0]["label"] == "API error"
+    assert {"duration_s", "backend", "model", "error"} <= set(errors[0])
+    assert not [e for e in events if e["kind"] == "api_call"]
+
+
+def test_non_transient_error_is_marked_not_transient(base_config, chdir_tmp, monkeypatch):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    r, events = _turn_ryu(base_config, ValueError("invalid API key"))
+    r.send_user_message("hi")
+    (err,) = [e for e in events if e["kind"] == "api_error"]
+    assert err["transient"] is False
+    assert "status_code" not in err
+
+
+def test_success_path_emits_api_call_and_no_api_error(base_config, chdir_tmp, monkeypatch):
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    r, events = _turn_ryu(
+        base_config, responses=[{"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}]
+    )
+    r.send_user_message("hi")
+    kinds = [e["kind"] for e in events]
+    assert "api_call" in kinds
+    assert "api_error" not in kinds
+
+
+def test_failover_on_429_emits_free_failover_record(ryu):
+    events = _capture(ryu)
+    FakeFreebieClient.response = {"content": "hi", "model_used": "free/model-a", "tried": ["free/model-a"]}
+    _enable(ryu)
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    (fo,) = [e for e in events if e["kind"] == "free_failover"]
+    assert fo["reason"] == "primary_error"
+    assert fo["outcome"] == "served"
+    assert fo["primary_error_type"] == "Transient"
+    assert fo["primary_status_code"] == 429
+    assert fo["model_used"] == "free/model-a"
+
+
+def test_empty_completion_failover_names_its_reason(ryu):
+    events = _capture(ryu)
+    ryu.api = EmptyBackend()
+    _enable(ryu)
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    (fo,) = [e for e in events if e["kind"] == "free_failover"]
+    assert fo["reason"] == "empty_completion"
+    assert "primary_error_type" not in fo
+
+
+def test_exhausted_failover_is_one_api_error_not_one_per_layer(base_config, chdir_tmp, monkeypatch):
+    """Primary 429 -> waterfall exhausted -> turn fails: each layer traces under
+    its own kind, and the failed request is exactly ONE api_error."""
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    monkeypatch.setattr(Ryu, "_build_system_blocks", lambda self: "SYSTEM")
+    monkeypatch.setattr("ryu_ai.freebie.FreebieClient", FakeFreebieClient)
+    monkeypatch.setattr(Ryu, "_openrouter_key", lambda self: "sk-or-test")
+    FakeFreebieClient.raises = FreebieExhaustedError(["free/model-a", "free/model-b"], retry_in=None)
+    try:
+        r, events = _turn_ryu(base_config, Transient("429"))
+        r._freebie_store_cache = FakeStore()
+        r.config.free_auto_failover = True
+        r.send_user_message("hi")
+    finally:
+        FakeFreebieClient.raises = None
+    kinds = [e["kind"] for e in events]
+    assert kinds.count("api_error") == 1
+    assert kinds.count("free_failover") == 1
+    assert kinds.count("free_exhausted") == 1
+    (fo,) = [e for e in events if e["kind"] == "free_failover"]
+    assert fo["outcome"] == "exhausted"
+    (ex,) = [e for e in events if e["kind"] == "free_exhausted"]
+    assert ex["action"] == "stop" and ex["tried"] == ["free/model-a", "free/model-b"]
+
+
+def test_exhaustion_wait_is_traced(ryu, monkeypatch):
+    from ryu_ai.freebie import FreebieExhaustedError
+
+    events = _capture(ryu)
+    _enable(ryu)
+    ryu.config.free_max_wait = 10
+    calls = {"n": 0}
+    orig = FakeFreebieClient.complete
+
+    def flaky(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FreebieExhaustedError(["free/model-a"], retry_in=1.0)
+        return orig(self, *a, **k)
+
+    monkeypatch.setattr(FakeFreebieClient, "complete", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    (ex,) = [e for e in events if e["kind"] == "free_exhausted"]
+    assert ex["action"] == "wait" and ex["retry_in_s"] == 1.0
+
+
+def test_waterfall_cooldown_is_traced_per_model(monkeypatch):
+    """Each model the waterfall puts on cooldown fires the hook once, with status."""
+    from ryu_ai.freebie import client as fc
+
+    class Store(FakeStore):
+        def get_ranked(self, tools_required: bool = False):
+            return [RankedFreeModel(id="free/a", composite_score=9.0), RankedFreeModel(id="free/b", composite_score=8.0)]
+
+        def mark_session_failure(self, model_id: str) -> float:
+            super().mark_session_failure(model_id)
+            return 30.0
+
+        def load(self) -> None:
+            pass
+
+    def fake_call(self, model_id, **kw):
+        if model_id == "free/a":
+            raise fc._TransientError("HTTP 429", status_code=429)
+        return {"content": "ok", "model_used": model_id}
+
+    monkeypatch.setattr(fc.FreebieClient, "_call", fake_call)
+    monkeypatch.setattr(fc, "_note_success", lambda store, mid: None)
+    seen: list[tuple[str, int | None, float | None]] = []
+    client = fc.FreebieClient(
+        "k", store=Store(), on_model_failure=lambda m, e, cd: seen.append((m, getattr(e, "status_code", None), cd))
+    )
+    out = client.complete([{"role": "user", "content": "hi"}])
+    assert out["model_used"] == "free/b"
+    assert seen == [("free/a", 429, 30.0)]
+
+
+def test_backend_retry_backoff_is_traced(ryu, monkeypatch):
+    """RetryPolicy sleeps inside the backend fire the observer the send installs."""
+    from ryu_ai.policy import RetryPolicy
+
+    events = _capture(ryu)
+    policy = RetryPolicy(max_retries=2, backoff=[0, 0], label="openrouter")
+    state = {"n": 0}
+
+    class RetryingBackend(FakeBackend):
+        def send_message(self, messages, system=None, tools_override=None):
+            def attempt(n):
+                state["n"] += 1
+                if n < 2:
+                    raise Transient("429")
+                return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+
+            return policy.run(attempt, classify=lambda e, n: "retry")
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    ryu.api = RetryingBackend()
+    ryu._send_message([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    retries = [e for e in events if e["kind"] == "api_retry"]
+    assert [r["attempt"] for r in retries] == [1, 2]
+    assert all(r["status_code"] == 429 and r["label"] == "openrouter" for r in retries)
+    policy.run(lambda n: "x")  # outside a send: no observer, no event
+    assert len([e for e in events if e["kind"] == "api_retry"]) == 2

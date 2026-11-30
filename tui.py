@@ -6825,7 +6825,11 @@ SummaryCard {{
 
     async def _send_round(self) -> dict[str, Any]:
         """Build the system IR once, stream one request, and record trace + cost."""
+        from ryu_ai.policy import retry_observer
+
         self.ryu._ir_cache = self.ryu._system_prompt_ir()
+        token = retry_observer.set(self.ryu._trace_retry)
+        t0 = time.monotonic()
         try:
             augmented_system = self.ryu._build_system_blocks()
             t0 = time.monotonic()
@@ -6833,7 +6837,11 @@ SummaryCard {{
             self.ryu._trace_api(resp, time.monotonic() - t0)
             self.ryu._record_cost(resp)
             return resp
+        except Exception as exc:
+            self.ryu._trace_api_error("API error", exc, time.monotonic() - t0)
+            raise
         finally:
+            retry_observer.reset(token)
             self.ryu._ir_cache = None
 
     async def _send_streaming(self, augmented_system: Any) -> dict[str, Any]:
