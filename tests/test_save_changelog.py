@@ -92,6 +92,25 @@ def test_task_complete_writes_its_changelog_entry_in_the_same_commit(repo):
     assert [ln for ln in _dirty(p) if ".ryu/" not in ln] == []
 
 
+def test_task_complete_twice_commits_once(repo):
+    """A second task_complete on a completed task must not commit or bump VERSION.
+
+    Task 56 was completed 71 times in one session; each call committed, giving
+    [550]..[620] with 69 duplicate CHANGELOG lines.
+    """
+    te, p = repo
+    assert "Complete" in _complete_task(te, p)
+    commits = _git(p, "rev-list", "--count", "HEAD").stdout.strip()
+    changelog = (p / "CHANGELOG.md").read_text()
+    (p / "f.txt").write_text("z")
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "again"}})
+    assert out.startswith("Error") and "already complete" in out, out
+    assert _git(p, "rev-list", "--count", "HEAD").stdout.strip() == commits
+    assert (p / "VERSION").read_text().strip() == "1"
+    assert (p / "CHANGELOG.md").read_text() == changelog
+    assert "did the thing" in (p / ".ryu" / "tasks" / "1.task").read_text()
+
+
 def test_finish_without_version_file_makes_plain_commit(tmp_path, monkeypatch):
     """Outside versioned projects, `finish` commits without requiring VERSION."""
     monkeypatch.chdir(tmp_path)

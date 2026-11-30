@@ -1402,6 +1402,8 @@ class ToolExecutor:
         if not path.exists():
             return f"Error: Task {task_id} not found"
         task = tm.parse_task_file(path)
+        if task.get("status") == "complete":
+            return f"Error: Task {task_id} is already complete; nothing committed. Use task_update(note=...) to amend its record."
         children = tm.get_child_tasks(task_id)
         if children and not all(c.get("status") == "complete" for c in children):
             return f"Error: Task {task_id} has incomplete subtasks. Complete those first."
