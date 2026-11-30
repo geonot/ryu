@@ -106,6 +106,8 @@ def _alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as fh:
             return fh.read().split()[2] != "Z"
+    except FileNotFoundError:
+        return False
     except OSError:
         return True
 
@@ -121,9 +123,9 @@ def test_foreground_timeout_kills_grandchildren(tmp_path):
         _run_group(f"sleep 60 & echo $! > {pidfile}; wait", timeout=1, cwd=str(tmp_path))
     pid = int(pidfile.read_text())
     deadline = time.monotonic() + 5
-    while _alive(pid) and time.monotonic() < deadline:
+    while (alive := _alive(pid)) and time.monotonic() < deadline:
         time.sleep(0.05)
-    if _alive(pid):
+    if alive:
         import os
 
         info = {}
