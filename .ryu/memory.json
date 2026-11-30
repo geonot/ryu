@@ -1392,6 +1392,23 @@
       "ts_created": "2026-11-30T15:25:19+00:00",
       "ts_accessed": "2026-11-30T16:11:43+00:00",
       "access_count": 1
+    },
+    "bg-job-pipe-masks-exit": {
+      "key": "bg-job-pipe-masks-exit",
+      "summary": "bash(background) with `| tail` reports tail's exit 0 and the log keeps only the tail; a pytest failure can look green. Use the `test` tool for verdicts.",
+      "data": "Seen on task 21: `timeout 1500 python -m pytest ... | tail -15` as a background job reported exit 0 even though it ended on a pytest failure (shown only by `-x`). The pushed completion notice uses the pipeline's exit status, which is tail's. Either drop the pipe and let the result-stub elide the output, use `set -o pipefail`, or confirm with the `test` tool, which parses the pass/fail summary. Possible harness improvement: warn when a background command ends in `| tail`/`| head` without pipefail.",
+      "kind": "pitfall",
+      "tags": [
+        "harness",
+        "jobs",
+        "testing"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T16:44:40+00:00",
+      "ts_accessed": "2026-11-30T16:44:40+00:00",
+      "access_count": 0
     }
   }
 }

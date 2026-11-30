@@ -417,7 +417,21 @@ class ToolBlock(Static):
 
 
 class ConversationPane(ScrollableContainer):
-    pass
+    #: Rows from the top at which scrolling up pulls in older records.
+    BACKFILL_MARGIN = 8
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value < old_value and new_value <= self.BACKFILL_MARGIN:
+            backfill = getattr(self.app, "_backfill_on_scroll", None)
+            if backfill is not None:
+                backfill()
+
+    def on_mouse_scroll_up(self, event) -> None:
+        if self.scroll_y <= self.BACKFILL_MARGIN:
+            backfill = getattr(self.app, "_backfill_on_scroll", None)
+            if backfill is not None:
+                backfill()
 
 
 class SummaryCard(_CopyableMixin):
@@ -6367,26 +6381,49 @@ SummaryCard {{
     def _rebuild_conversation(self) -> None:
         """Tear down the conversation pane and replay the newest records.
 
-        Mounting the full 200-record window in one go held the event loop for
-        ~0.9s (plus ~0.9s of layout) on every project switch. The newest
-        ``_REBUILD_EAGER`` records — what is on screen — mount now in one batch;
-        older ones are prepended a chunk per tick so typing stays live. A newer
-        rebuild bumps the generation and strands any backfill still pending.
+        Only the newest ``_REBUILD_EAGER`` records — what is on screen — mount
+        now. Older ones are prepended a chunk at a time when the user scrolls
+        near the top (or while the pane cannot yet scroll). Backfilling the
+        whole window on a timer cost a full relayout per chunk (~30 per
+        switch) and left ~200 widgets for the next switch to tear down, whose
+        garbage surfaced as 200-400ms gen-2 GC stalls. A newer rebuild bumps
+        the generation and strands any backlog still pending.
         """
         pane = self.query_one("#conversation", ConversationPane)
         pane.remove_children()
         self._rebuild_gen = getattr(self, "_rebuild_gen", 0) + 1
+        self._backfill_inflight = False
         window = self._scrollback()[-self._MAX_MOUNTED_BLOCKS :]
         older, recent = window[: -self._REBUILD_EAGER], window[-self._REBUILD_EAGER :]
+        self._backlog = older
         widgets = [w for w in map(self._widget_for, recent) if w is not None]
         if widgets:
             pane.mount(*widgets)
         pane.anchor()
         if older:
-            self.set_timer(0.05, lambda gen=self._rebuild_gen: self._backfill_conversation(gen, older))
+            self.set_timer(0.05, lambda gen=self._rebuild_gen: self._fill_viewport(gen))
+
+    def _fill_viewport(self, gen: int) -> None:
+        """Backfill a chunk per laid-out frame only while the pane cannot scroll yet."""
+        if gen != getattr(self, "_rebuild_gen", 0) or not getattr(self, "_backlog", None):
+            return
+        try:
+            pane = self.query_one("#conversation", ConversationPane)
+        except Exception:
+            return
+        if pane.max_scroll_y > pane.BACKFILL_MARGIN:
+            return
+        self._backfill_conversation(gen, self._backlog)
+        self.set_timer(0.05, lambda: self._fill_viewport(gen))
+
+    def _backfill_on_scroll(self) -> None:
+        """The user scrolled near the top: prepend the next older chunk."""
+        if getattr(self, "_backfill_inflight", False) or not getattr(self, "_backlog", None):
+            return
+        self._backfill_conversation(self._rebuild_gen, self._backlog)
 
     def _backfill_conversation(self, gen: int, pending: list) -> None:
-        """Prepend the newest chunk of *pending* records, then schedule the rest."""
+        """Prepend the newest chunk of *pending*, keeping the view where it was."""
         if gen != getattr(self, "_rebuild_gen", 0) or not pending:
             return
         try:
@@ -6394,14 +6431,30 @@ SummaryCard {{
         except Exception:
             return
         rest, chunk = pending[: -self._REBUILD_CHUNK], pending[-self._REBUILD_CHUNK :]
+        self._backlog = rest
         widgets = [w for w in map(self._widget_for, chunk) if w is not None]
-        if widgets:
-            if pane.children:
-                pane.mount(*widgets, before=pane.children[0])
-            else:
-                pane.mount(*widgets)
-        if rest:
-            self.set_timer(0.05, lambda: self._backfill_conversation(gen, rest))
+        if not widgets:
+            return
+        scrollable = pane.max_scroll_y > pane.BACKFILL_MARGIN
+        gap, before = pane.max_scroll_y - pane.scroll_y, pane.virtual_size.height
+        if pane.children:
+            pane.mount(*widgets, before=pane.children[0])
+        else:
+            pane.mount(*widgets)
+        if not scrollable:
+            return
+        self._backfill_inflight = True
+
+        def keep_place(tries: int = 20) -> None:
+            if gen != self._rebuild_gen:
+                return
+            if pane.virtual_size.height == before and tries:
+                self.set_timer(0.02, lambda: keep_place(tries - 1))
+                return
+            self._backfill_inflight = False
+            pane.scroll_to(y=max(0, pane.max_scroll_y - gap), animate=False)
+
+        self.call_after_refresh(keep_place)
 
     def _switch_session(self, session_id: str) -> None:
         """Make ``session_id`` the active session and swap the conversation view.

@@ -585,10 +585,13 @@ async def _test_rebuild_mounts_recent_then_backfills(tui_project):
         app._rebuild_conversation()
         pane = app.query_one("#conversation", tui.ConversationPane)
         assert len(pane.children) == app._REBUILD_EAGER, "switch must not mount the whole window"
-        for _ in range(200):
+        for _ in range(60):
             if len(pane.children) == 60:
                 break
-            await asyncio.sleep(0.02)
+            pane.scroll_end(animate=False)
+            await pilot.pause()
+            pane.scroll_home(animate=False)
+            await pilot.pause()
         assert [c.text for c in pane.children] == [f"m{i}" for i in range(60)], "backfill keeps record order"
 
         gen = app._rebuild_gen
@@ -598,6 +601,39 @@ async def _test_rebuild_mounts_recent_then_backfills(tui_project):
         app._backfill_conversation(gen, records[:5])
         assert app._rebuild_gen == gen + 1
         assert len(pane.children) == before, "a stale backfill is dropped"
+
+
+async def _test_rebuild_backfills_on_scroll_not_timer(tui_project):
+    """A switch mounts only what fills the viewport; older records wait for scroll-up.
+
+    Backfilling the whole window on a timer ran a full relayout per chunk for
+    ~1.5s after every switch and left ~200 widgets for the next switch to
+    tear down (gen-2 GC stalls of 200-400ms on the UI thread).
+    """
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        body = "line\n" * 10
+        records = [{"kind": "message", "role": "user", "content": f"m{i}\n{body}"} for i in range(150)]
+        app.ryu.sessions.active.scrollback = records
+        app._rebuild_conversation()
+        pane = app.query_one("#conversation", tui.ConversationPane)
+        await asyncio.sleep(0.6)
+        await pilot.pause()
+        settled = len(pane.children)
+        assert settled < 40, f"idle pane kept backfilling: {settled} mounted"
+        assert pane.max_scroll_y > pane.BACKFILL_MARGIN
+
+        pane.scroll_home(animate=False)
+        await pilot.pause()
+        await pilot.pause()
+        assert len(pane.children) == settled + app._REBUILD_CHUNK, "scroll to top pulls one older chunk"
+        assert pane.scroll_y > 0, "prepending keeps the reader's place instead of jumping to the new top"
+        assert pane.children[-1].text.startswith("m149")
+
+
+def test_rebuild_backfills_on_scroll_not_timer(tui_project):
+    asyncio.run(_test_rebuild_backfills_on_scroll_not_timer(tui_project))
 
 
 async def _test_autosave_runs_off_the_event_loop(tui_project, monkeypatch):
