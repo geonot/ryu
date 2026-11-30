@@ -1,11 +1,17 @@
 title: Foreground shell timeouts leave orphaned child processes
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-11-30T14:01:11'
-updated_at: '2026-11-30T14:01:11'
-result: ''
+updated_at: '2026-11-30T14:15:11'
+result: 'Added tools._run_group (tools.py, top of module): Popen(shell=True, start_new_session=True),
+  communicate(timeout), and on timeout os.killpg(SIGKILL) then re-raise TimeoutExpired
+  with partial output. All five foreground shell=True call sites now use it: bash
+  (both the dangerous-warn path and the normal path), build/run, test and lint. Tests:
+  tests/test_tool_refinements.py::test_foreground_timeout_kills_grandchildren (the
+  backgrounded sleep 60 grandchild is gone after a 1s timeout) and ::test_run_group_returns_output_and_code.
+  Two existing tests that monkeypatched subprocess.run now patch tools._run_group.'
 description: 'Why: subprocess.run(..., shell=True, timeout=) kills only /bin/sh. Its
   children are reparented and keep running and holding ports and files. Sites: tools.py:1570-1590
   (bash), :2958 and :3008 (test/build/run/lint), :3468. The background path already

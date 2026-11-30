@@ -64,13 +64,13 @@ class TestTestSummary:
     def test_pytest_quiet_flags_dropped_so_counts_survive_addopts(self, tmp_path, monkeypatch):
         te = _executor(tmp_path)
         seen: list[str] = []
-        import subprocess
+        from ryu_ai import tools
 
         def fake_run(cmd, **_k):
             seen.append(cmd)
             return SimpleNamespace(stdout="==== 3 passed in 0.1s ====", stderr="", returncode=0)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(tools, "_run_group", fake_run)
         te.config.get_effective_commands = lambda: {
             "build": "", "run": "", "test": "python -m pytest tests/ -q", "lint": "", "lint_fix": "",
         }
@@ -84,16 +84,53 @@ class TestTestSummary:
         monkeypatch.setattr(
             te, "_format_test_summary", lambda *a: pytest.fail("should not summarise when verbose")
         )
-        import subprocess
+        from ryu_ai import tools
 
         monkeypatch.setattr(
-            subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="RAW", stderr="", returncode=0)
+            tools, "_run_group", lambda *a, **k: SimpleNamespace(stdout="RAW", stderr="", returncode=0)
         )
         assert te._exec_test({"verbose": True}) == "RAW"
 
     def test_no_test_command_errors(self, tmp_path):
         te = _executor(tmp_path, commands={"build": "", "run": "", "test": "", "lint": "", "lint_fix": ""})
         assert te._exec_test({}).startswith("Error")
+
+
+def _alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().split()[2] != "Z"
+    except OSError:
+        return True
+
+
+def test_foreground_timeout_kills_grandchildren(tmp_path):
+    import subprocess
+    import time
+
+    from ryu_ai.tools import _run_group
+
+    pidfile = tmp_path / "pid"
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_group(f"sleep 60 & echo $! > {pidfile}; wait", timeout=1, cwd=str(tmp_path))
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid)
+
+
+def test_run_group_returns_output_and_code(tmp_path):
+    from ryu_ai.tools import _run_group
+
+    r = _run_group("echo out; echo err >&2; exit 3", timeout=10, cwd=str(tmp_path))
+    assert (r.stdout, r.stderr, r.returncode) == ("out\n", "err\n", 3)
 
 
 class TestSearchOutputModes:

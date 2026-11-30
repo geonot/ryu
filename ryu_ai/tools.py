@@ -32,6 +32,38 @@ from .redact import redact, redact_obj
 from .tasks import TaskManager
 
 
+def _run_group(cmd: str, *, timeout: float | None, cwd: Any = None) -> subprocess.CompletedProcess:
+    """``subprocess.run(cmd, shell=True, capture_output=True, text=True)`` that
+    kills the whole process group on timeout.
+
+    ``subprocess.run`` only kills ``/bin/sh``; its children are reparented and
+    keep running. A fresh session makes the shell a group leader, so one
+    ``killpg`` takes the grandchildren with it.
+    """
+    with subprocess.Popen(
+        cmd,
+        shell=True,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out, err = "", ""
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def _action() -> Any:
     """Lazy handle on ``core.ToolAction`` (core imports tools -> circular)."""
     from .core import ToolAction
@@ -1572,14 +1604,7 @@ class ToolExecutor:
                     if danger_mode == "block":
                         return f"Error: Command blocked by safety guardrail.\n{warning}"
                     try:
-                        result = subprocess.run(
-                            exec_cmd,
-                            shell=True,
-                            capture_output=True,
-                            text=True,
-                            timeout=timeout,
-                            cwd=run_cwd,
-                        )
+                        result = _run_group(exec_cmd, timeout=timeout, cwd=run_cwd)
                     except subprocess.TimeoutExpired as exc:
                         return self._timeout_output(exc, timeout)
                     out = self._format_bash_output(
@@ -1587,9 +1612,7 @@ class ToolExecutor:
                     )
                     return out
         try:
-            result = subprocess.run(
-                exec_cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=run_cwd
-            )
+            result = _run_group(exec_cmd, timeout=timeout, cwd=run_cwd)
         except subprocess.TimeoutExpired as exc:
             self._capture_final_cwd(cmd, run_cwd)
             return self._timeout_output(exc, timeout)
@@ -2961,14 +2984,7 @@ class ToolExecutor:
         full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
         timeout = self._call_timeout(inp)
         try:
-            result = subprocess.run(
-                full_cmd,
-                shell=True,
-                cwd=str(work_dir),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            result = _run_group(full_cmd, timeout=timeout, cwd=str(work_dir))
         except subprocess.TimeoutExpired as exc:
             return self._timeout_output(exc, timeout, f"'{cmd_name}' command: {full_cmd}\n")
         out = (result.stdout or "") + (result.stderr or "")
@@ -3011,14 +3027,7 @@ class ToolExecutor:
         full_cmd = self._normalise_pytest_quiet(self._build_test_command(base_cmd, extra_args, work_dir=work_dir))
         timeout = self._call_timeout(inp)
         try:
-            result = subprocess.run(
-                full_cmd,
-                shell=True,
-                cwd=str(work_dir),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            result = _run_group(full_cmd, timeout=timeout, cwd=str(work_dir))
         except subprocess.TimeoutExpired as exc:
             partial = self._timeout_partial(exc)
             if inp.get("verbose"):
@@ -3471,14 +3480,7 @@ class ToolExecutor:
         cmd = self._scoped_lint_cmd(base, paths)
         work_dir = cwd or self.project_root
         try:
-            r = subprocess.run(
-                cmd,
-                shell=True,
-                cwd=str(work_dir),
-                capture_output=True,
-                text=True,
-                timeout=self.config.shell_timeout,
-            )
+            r = _run_group(cmd, timeout=self.config.shell_timeout, cwd=str(work_dir))
         except subprocess.TimeoutExpired:
             return f"Error: lint timed out after {self.config.shell_timeout}s: {cmd}"
         return (r.stdout or "") + (r.stderr or "")
