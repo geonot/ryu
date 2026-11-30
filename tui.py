@@ -1886,18 +1886,38 @@ class TaskPanel(Vertical):
             pass
         lv = self.query_one("#task-list", ListView)
         prev_index = lv.index
-        lv.clear()
+        rows = []
         for t in tasks:
             depth = t["id"].count("-")
             status = t.get("status", "pending")
             glyph = self._STATUS_GLYPHS.get(status, "○")
             prefix = f"{'  ' * depth}{glyph} {t['id']} "
             title = _ellipsize(t.get("title", ""), max(4, avail - len(prefix)))
-            label = Label(f"{prefix}{title}", markup=False)
-            item = ListItem(label, classes=f"row-{status}")
-            if t.get("blocked_by"):
-                item.add_class("row-blocked")
-            item.task_id = t["id"]
+            classes = f"row-{status}" + (" row-blocked" if t.get("blocked_by") else "")
+            rows.append((t["id"], f"{prefix}{title}", classes))
+        # Reuse mounted rows in place: clear()+append re-ran widget init and a
+        # stylesheet pass per row on every change (~75 ms per project switch).
+        existing = [i for i in lv.children if isinstance(i, ListItem) and getattr(i, "task_id", None)]
+        if len(existing) != len(lv.children) or not rows:
+            lv.clear()
+            existing = []
+        for item, (tid, text, classes) in zip(existing[: len(rows)], rows[: len(existing)], strict=True):
+            item.task_id = tid
+            wanted = set(classes.split())
+            for cls in [c for c in item.classes if c.startswith("row-") and c != "row-active"]:
+                if cls not in wanted:
+                    item.remove_class(cls)
+            item.add_class(*wanted)
+            item.set_class(tid == self._open_task_id, "row-active")
+            try:
+                item.query_one(Label).update(text)
+            except Exception:
+                pass
+        for item in existing[len(rows) :]:
+            item.remove()
+        for tid, text, classes in rows[len(existing) :]:
+            item = ListItem(Label(text, markup=False), classes=classes)
+            item.task_id = tid
             lv.append(item)
         if not tasks:
             empty = ListItem(Label("no tasks yet", markup=False), classes="row-empty")

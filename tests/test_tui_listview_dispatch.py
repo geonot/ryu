@@ -152,6 +152,7 @@ def test_unchanged_refresh_does_not_reparse(task_project, monkeypatch):
 
     class _FakeList:
         index = None
+        children: list = []
 
         def clear(self):
             pass
@@ -257,6 +258,7 @@ def test_refresh_tasks_steady_state_is_fast(task_project, monkeypatch):
 
     class _FakeList:
         index = None
+        children: list = []
 
         def clear(self):
             pass
@@ -296,3 +298,30 @@ def test_click_other_row_swaps(task_project):
 
 def test_stale_click_is_dropped(task_project):
     asyncio.run(_test_stale_click_is_dropped(task_project))
+
+
+async def _test_refresh_updates_rows_in_place(task_project):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        panel = app.query_one("#task-panel", tui.TaskPanel)
+        lv = panel.query_one("#task-list", ListView)
+        before = list(lv.children)
+        assert len(before) == 30
+        (task_project / ".ryu" / "tasks" / "2.task").write_text(
+            "title: 'Renamed'\nstatus: complete\npriority: high\natomic: true\nblocked_by: []\ndescription: 'x'\n"
+        )
+        (task_project / ".ryu" / "tasks" / "30.task").unlink()
+        panel.refresh_tasks()
+        await pilot.pause()
+        after = list(lv.children)
+        assert after == before[:29], "rows were rebuilt instead of reused"
+        row = after[1]
+        assert row.task_id == "2" and row.has_class("row-complete") and not row.has_class("row-pending")
+        from textual.widgets import Label
+
+        assert "Renamed" in str(row.query_one(Label).render())
+
+
+def test_refresh_updates_rows_in_place(task_project):
+    asyncio.run(_test_refresh_updates_rows_in_place(task_project))

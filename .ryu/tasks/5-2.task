@@ -1,0 +1,14 @@
+title: TaskPanel reuses ListItem rows in place on refresh
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T07:58:04'
+updated_at: '2026-11-30T07:58:11'
+result: 'TaskPanel.refresh_tasks now updates the label and status classes of rows
+  that are already mounted, and only appends or removes the rows that differ. It used
+  to clear the list and rebuild every row. Probe at 6x400: switch sync p50 77->54ms,
+  loop-lag max 443->300ms. Test: test_refresh_updates_rows_in_place. Full suite 2149
+  passed.'
+description: refresh_tasks updates existing rows' label/classes and appends/removes
+  only the delta instead of clear()+append. Test tests/test_tui_listview_dispatch.py::test_refresh_updates_rows_in_place.
