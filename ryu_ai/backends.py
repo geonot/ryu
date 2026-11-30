@@ -237,10 +237,10 @@ class OpenAIBackend(Backend):
     policy = RetryPolicy(label="openai")
 
     def __init__(self, config: Config, profile: Any = None):
-        from .profiles import CATALOG, get_profile, with_base_url
+        from .profiles import CATALOG, PROFILES, get_profile, with_base_url
 
         self.config = config
-        self.profile = profile or get_profile(config.backend) or get_profile(config.provider) or get_profile("openai")
+        self.profile = profile or get_profile(config.backend) or get_profile(config.provider) or PROFILES["openai"]
         # ``base_url`` re-points the chosen backend rather than introducing a
         # backend per gateway: the backend still decides dialect + credential
         # shape, the URL decides where it goes.
