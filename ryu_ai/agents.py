@@ -1058,6 +1058,14 @@ class AgentOrchestrator:
             executor.set_job_owner(sub.id)
         try:
             return self._loop_inner(sub, tools)
+        except Exception as exc:
+            # A crashed run has no return to funnel, but its workers are still
+            # owed somewhere: hand them off now (no wait) and carry any report
+            # that already landed in the error the dispatcher sees.
+            settled = self._settle_exit(sub, "", [], timeout=0.0)
+            if settled:
+                raise RuntimeError(f"{exc}\n\n{settled}") from exc
+            raise
         finally:
             if executor is not None and hasattr(executor, "set_job_owner"):
                 executor.set_job_owner(prev_owner)
@@ -1155,7 +1163,8 @@ class AgentOrchestrator:
                     "context_exceeded": "context window exceeded",
                     "api_error": "provider returned an unrecognised stop reason",
                 }[stop]
-                return (last_text + f"\n\n[INCOMPLETE: {tag}]").strip() if last_text else f"[INCOMPLETE: {tag}]"
+                cut = (last_text + f"\n\n[INCOMPLETE: {tag}]").strip() if last_text else f"[INCOMPLETE: {tag}]"
+                return self._settle_exit(sub, cut, rerouted)
             if not tool_uses or stop in ("end_turn", "stop_sequence"):
                 if tool_uses:
                     sub.messages[-1] = {
@@ -1180,14 +1189,7 @@ class AgentOrchestrator:
                         }
                     )
                     continue
-                if rerouted:
-                    to = f"agent {sub.parent_id}" if sub.parent_id else "the session leader"
-                    marker = (
-                        f"[INCOMPLETE: {len(rerouted)} worker(s) still running ({', '.join(rerouted)}); "
-                        f"their reports will be delivered to {to} as [AGENT REPORT] messages]"
-                    )
-                    return f"{last_text}\n\n{marker}" if last_text else marker
-                return last_text or "(agent produced no final report)"
+                return self._settle_exit(sub, last_text or ("" if rerouted else "(agent produced no final report)"), rerouted)
 
             tool_results = []
             for tu in tool_uses:
@@ -1242,7 +1244,33 @@ class AgentOrchestrator:
                 )
             sub.messages.append({"role": "user", "content": tool_results})
 
-        return self._final_report_at_cap(sub, send, tools, last_text)
+        return self._settle_exit(sub, self._final_report_at_cap(sub, send, tools, last_text), rerouted)
+
+    def _settle_exit(self, sub: SubAgent, text: str, rerouted: list[str], timeout: float | None = None) -> str:
+        """The single exit funnel for a run: no background worker's report is left behind.
+
+        Every return from ``_loop_inner`` goes through here. Workers still owed
+        to *sub* are waited for (``_await_children``); those that report are
+        appended to *text*, because this agent will not run again to integrate
+        them, and those still running at the deadline are re-routed to *sub*'s
+        dispatcher. *rerouted* holds ids an earlier wait in this run already
+        handed off. Any hand-off adds the INCOMPLETE marker, so the dispatcher
+        knows reports are still on their way. *text*, which may be a real final
+        report, is always kept.
+        """
+        if self._children_inflight(sub.id):
+            late, stragglers = self._await_children(sub, **({} if timeout is None else {"timeout": timeout}))
+        else:
+            late, stragglers = self._job_notice_for(sub), []
+        ids = [*rerouted, *stragglers]
+        parts = [p for p in (text, late) if p]
+        if ids:
+            to = f"agent {sub.parent_id}" if sub.parent_id else "the session leader"
+            parts.append(
+                f"[INCOMPLETE: {len(ids)} worker(s) still running ({', '.join(ids)}); "
+                f"their reports will be delivered to {to} as [AGENT REPORT] messages]"
+            )
+        return "\n\n".join(parts)
 
     def _final_report_at_cap(self, sub: SubAgent, send: Any, tools: list[dict[str, Any]], last_text: str) -> str:
         """One last call asking for the report, so a capped agent's findings survive.

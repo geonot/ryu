@@ -376,6 +376,87 @@ def test_coordinator_timeout_reroutes_straggler_report_to_its_leader(chdir_tmp, 
     assert orch._report_to == {} and orch._bg_inflight == set()
 
 
+def _strand_probe(chdir_tmp, monkeypatch, later_turn, *, max_iterations=None):
+    """Coordinator background-dispatches a gated leaf, then exits via *later_turn*.
+
+    Returns (coordinator output, executor, orchestrator, release event). The
+    leaf is still running when the coordinator exits, so its report must be
+    re-routed to the leader and the return must say so.
+    """
+    from ryu_ai.agents import AgentOrchestrator
+
+    release = threading.Event()
+    coord_turns: list[int] = []
+
+    class _Api:
+        def send_message(self, messages, system=None, tools_override=None):
+            if COORD_MARK not in (system or ""):
+                assert release.wait(10)
+                return {"content": [{"type": "text", "text": "late leaf result"}], "stop_reason": "end_turn"}
+            coord_turns.append(1)
+            n = len(coord_turns)
+            if n == 1:
+                return {"content": [{"type": "tool_use", "id": "u1", "name": "agent_create", "input": {
+                    "name": "leaf", "system_prompt": "leafy"}}], "stop_reason": "tool_use"}
+            if n == 2:
+                return {"content": [{"type": "tool_use", "id": "u2", "name": "agent_dispatch", "input": {
+                    "dispatches": [{"agent_id": "a2", "task": "t"}], "background": True}}],
+                    "stop_reason": "tool_use"}
+            return later_turn(n)
+
+    monkeypatch.setattr(AgentOrchestrator._await_children, "__defaults__", (0.3,))
+    tools = [{"name": n} for n in ("agent_create", "agent_dispatch", "agent_collect", "agent_list")]
+    te = _executor()
+    te.current_session_id = lambda: ""
+    leader = SimpleNamespace(
+        api=_Api(), tool_executor=te, project_root=chdir_tmp,
+        config=SimpleNamespace(tools=tools, agent_dispatch_timeout=10, backend="", model=""),
+    )
+    kw = {} if max_iterations is None else {"max_iterations": max_iterations}
+    orch = AgentOrchestrator(leader, **kw)
+    out = orch.handle_tool("agent_create", {"name": "coord", "system_prompt": COORD_MARK, "leader": True, "task": "do"})
+    return out, te, orch, release
+
+
+def _assert_rerouted(out, te, orch, release):
+    assert "[INCOMPLETE: 1 worker(s) still running (a2)" in out, "the leader must learn a worker is still out"
+    release.set()
+    done = []
+    for _ in range(200):
+        done = te.drain_job_completions(None, "")
+        if done:
+            break
+        threading.Event().wait(0.01)
+    assert done and done[0]["text"].startswith("[AGENT REPORT] a2 'leaf'"), "straggler report reaches the leader"
+    assert te._job_completions == [], "nothing left queued for an owner that never drains"
+    assert orch._report_to == {} and orch._bg_inflight == set()
+
+
+def test_coordinator_cut_short_by_provider_reroutes_its_workers(chdir_tmp, monkeypatch):
+    """Exit A: a provider stop (max_tokens) after a background dispatch still hands workers off."""
+    out, te, orch, release = _strand_probe(
+        chdir_tmp, monkeypatch,
+        lambda n: {"content": [{"type": "text", "text": "truncated synth"}], "stop_reason": "max_tokens"},
+    )
+    assert "truncated synth" in out and "output cap reached" in out
+    _assert_rerouted(out, te, orch, release)
+
+
+def test_coordinator_at_iteration_cap_reroutes_its_workers_and_keeps_its_report(chdir_tmp, monkeypatch):
+    """Exit B: the cap path hands workers off and keeps the report the final call produced."""
+    cap = 4
+
+    def later(n):
+        if n <= cap:
+            return {"content": [{"type": "tool_use", "id": f"l{n}", "name": "agent_list", "input": {}}],
+                    "stop_reason": "tool_use"}
+        return {"content": [{"type": "text", "text": "capped final report"}], "stop_reason": "end_turn"}
+
+    out, te, orch, release = _strand_probe(chdir_tmp, monkeypatch, later, max_iterations=cap)
+    assert "capped final report" in out and "iteration cap reached" in out
+    _assert_rerouted(out, te, orch, release)
+
+
 def _wait_report(te, session="orch"):
     for _ in range(100):
         done = te.drain_job_completions(None, session)

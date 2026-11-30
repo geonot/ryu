@@ -1,0 +1,19 @@
+title: Funnel every coordinator exit through one reroute/marker helper
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-30T10:42:57'
+updated_at: '2026-11-30T10:48:19'
+result: All _loop_inner exits now go through _settle_exit (agents.py:1249). It runs
+  _await_children, appends reports that are already in, hands still-running workers
+  to the dispatcher via _report_to, adds the INCOMPLETE marker, and keeps the exit's
+  own text (including the report _final_report_at_cap produced). Provider-stop (:1167),
+  end_turn (:1192) and the cap (:1247) all route through it. A crash in _loop_inner
+  hands workers off with timeout=0 and puts any report that already landed in the
+  error text (:1065). Two new tests fail pre-fix with "the leader must learn a worker
+  is still out". 100/100 on the 4 coordinator tests; 2183 passed; ruff clean.
+description: Provider-stop (agents.py:1158) and iteration-cap (:1245) exits strand
+  background workers' reports. Route all _loop_inner returns through _settle_exit
+  (await, reroute, INCOMPLETE marker), keep the cap path's report. Tests per exit,
+  failing pre-fix. Scope agents.py + tests/test_dispatch_chain.py.
