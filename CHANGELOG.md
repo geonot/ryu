@@ -1,4 +1,5 @@
 # Changelog
+- **[548]** (2026-11-30 23:15) task 54: Metadata store: concurrent set/delete lose writes — Record only. Fixed in be21965 ([547]): ryu_ai/metadata.py:152 _mutate (R
 - **[547]** (2026-11-30 23:09) task 37: [Leverage] One concurrency test harness for every .ryu store (property/stress) — tests/test_store_concurrency.py runs one parametrised harness over 3 pro
 - **[546]** (2026-11-30 23:02) task 48: Refuse bare single-word delegator grants in /permissions allow and persist — Role of the set: _COMMAND_WRAPPERS is a UX guard on deliberate human gra
 - **[545]** (2026-11-30 22:57) task 47: Session grants approve the approved argv and its extensions, not the first word — permissions.py: new _argv(cmd) uses shlex.split(posix=True) and returns 

@@ -1,0 +1,21 @@
+title: 'Metadata store: concurrent set/delete lose writes'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T15:10:50'
+updated_at: '2026-11-30T15:15:43'
+result: 'Record only. Fixed in be21965 ([547]): ryu_ai/metadata.py:152 _mutate (RLock
+  + file_lock + re-read + atomic_write_text), with set :173 and delete :200 routed
+  through it. With the fix reverted, tests/test_store_concurrency.py[metadata] lost
+  21, 12 and 24 of 36 writes; with it, 3 of 3 runs passed. No code changed under this
+  id.'
+description: 'Why: MetadataStore._flush (metadata.py, pre-be21965) wrote the snapshot
+  it loaded at startup back to .ryu/metadata.json, with no file_lock and no atomic
+  write. Any key a sibling terminal or thread added after startup got overwritten,
+  and a crash mid-write could tear the file. Evidence: tests/test_store_concurrency.py[metadata]
+  (3 procs × 4 threads × 3 writes = 36 keys) with the fix reverted lost 21, 12 and
+  24 of 36 writes across runs. Fix: ryu_ai/metadata.py:152 _mutate re-reads disk under
+  threading.RLock + file_lock and writes with atomic_write_text. set (:173) and delete
+  (:200) go through it. Commit be21965 ([547]). DoD: `python -m pytest tests/test_store_concurrency.py
+  -k metadata -q` passes; it fails when metadata.py is reverted.'
