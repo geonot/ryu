@@ -1045,7 +1045,7 @@ class AgentOrchestrator:
             send = client.send_message
         else:
             send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
-        for _ in range(self.max_iterations):
+        for i in range(self.max_iterations):
             # Rebuilt per iteration, not hoisted: the tail carries the advisory
             # digest, which is how peer activity and "report ready" notices
             # reach the agent. Computing it once before the loop meant a
@@ -1180,9 +1180,47 @@ class AgentOrchestrator:
             notice = self._job_notice_for(sub)
             if notice:
                 tool_results.append({"type": "text", "text": notice})
+            if self.max_iterations - i - 1 == 2:
+                tool_results.append(
+                    {"type": "text", "text": "[2 rounds left before your iteration cap: write your final report now.]"}
+                )
             sub.messages.append({"role": "user", "content": tool_results})
 
-        return (last_text + "\n[agent halted: iteration cap reached]").strip()
+        return self._final_report_at_cap(sub, send, tools, last_text)
+
+    def _final_report_at_cap(self, sub: SubAgent, send: Any, tools: list[dict[str, Any]], last_text: str) -> str:
+        """One last call asking for the report, so a capped agent's findings survive.
+
+        Tools stay on the request (same cache prefix); any tool calls the model
+        still makes are dropped unexecuted.
+        """
+        marker = "[agent halted: iteration cap reached]"
+        ask = {
+            "type": "text",
+            "text": "[Iteration cap reached. Tools are disabled. Reply now with your final report: "
+            "findings, what you changed, and what is unfinished.]",
+        }
+        if sub.messages and sub.messages[-1].get("role") == "user":
+            last = sub.messages[-1]
+            content = last.get("content")
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            last["content"] = [*(content or []), ask]
+        else:
+            sub.messages.append({"role": "user", "content": [ask]})
+        try:
+            stable, _volatile = self._system_parts(sub)
+            resp = send(sub.messages, system=stable, tools_override=tools)
+            self._record_cost(resp)
+        except Exception:
+            log.debug("final report call failed for %s", sub.id, exc_info=True)
+            return (last_text + "\n" + marker).strip()
+        content = [b for b in resp.get("content", []) if b.get("type") != "tool_use"]
+        text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
+        sub.messages.append({"role": "assistant", "content": content or [{"type": "text", "text": text or ""}]})
+        sub.iterations += 1
+        sub.updated_at = _now()
+        return ((text or last_text) + "\n" + marker).strip()
 
     def _job_notice_for(self, sub: SubAgent) -> str:
         """This agent's background-job completions, or "".

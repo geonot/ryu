@@ -229,6 +229,36 @@ def test_iteration_cap_halts(chdir_tmp):
     assert "iteration cap" in out
 
 
+def test_iteration_cap_forces_final_report(chdir_tmp):
+    looping = [_tool_response("bash", {"command": "ls"}, f"t{i}") for i in range(4)]
+    final = {
+        "content": [
+            {"type": "text", "text": "FINDINGS: x is broken"},
+            {"type": "tool_use", "id": "tz", "name": "bash", "input": {"command": "ls"}},
+        ],
+        "stop_reason": "tool_use",
+    }
+    leader = _make_leader([*looping, final])
+    orch = AgentOrchestrator(leader, max_iterations=4)
+    orch.handle_tool("agent_create", {"name": "w", "system_prompt": "x"})
+    out = orch.handle_tool("agent_dispatch", {"dispatches": [{"agent_id": "a1", "task": "t"}]})
+    assert "FINDINGS: x is broken" in out
+    assert "iteration cap" in out
+    sent = leader.api.calls
+    assert len(sent) == 5
+    warned = [
+        b.get("text", "")
+        for m in sent[2]["messages"]
+        if m.get("role") == "user" and isinstance(m.get("content"), list)
+        for b in m["content"]
+    ]
+    assert any("2 rounds left" in t for t in warned)
+    last_user = [m for m in sent[4]["messages"] if m.get("role") == "user"][-1]
+    assert any("Tools are disabled" in b.get("text", "") for b in last_user["content"])
+    sub = orch.agents["a1"]
+    assert all(b.get("type") != "tool_use" for b in sub.messages[-1]["content"])
+
+
 def test_list_and_get(orch):
     assert "No agents" in orch.handle_tool("agent_list", {})
     orch.handle_tool("agent_create", {"name": "tester", "system_prompt": "secret-instructions"})
