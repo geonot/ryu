@@ -1,4 +1,8 @@
 # Changelog
+- **[499]** (2026-11-30 13:24) Remove all tasks from .ryu/tasks/ (user request): 121 tracked files incl. open tasks 7, 41, 97; untracked 98 deleted
+
+Authored-By: claude-opus-5-5
+Authored-Backend: venice
 - **[498]** (2026-11-30 09:21) ryu-effectiveness reads the v497 recovery trace kinds: raw.recovery JSON block + "## recovery" text section (api_error by status/transient, api_retry + wait, free_failover by outcome, free_model_cooldown by model, free_exhausted wait/stop); per-record windowing, composite and existing raw keys unchanged
 
 Authored-By: claude-opus-5-5

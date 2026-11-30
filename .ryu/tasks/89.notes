@@ -1,1 +1,0 @@
-{"ts": "2026-11-28T16:29:02+00:00", "note": "Done: stub excerpt previews (tools.py _stub_preview), anthropic 2nd message breakpoint (_mark_last_block). Next: drop planner->code system swap (fold into system_prompt Scale), freeze date per session, subagent auto_evict, tests."}
