@@ -2503,6 +2503,8 @@ class Ryu:
         cfg.model = getattr(self.config, "free_local_model", "") or ""
         try:
             backend = create_backend(cfg)
+            # No api_call here: the response returns through _send_message, whose
+            # callers trace it (_trace_api); wrapping it would count the call twice.
             resp = backend.send_message(messages, system=system, tools_override=tools_override)
             log.info("free failover: served by local fallback")
             return resp

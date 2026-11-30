@@ -415,6 +415,9 @@ class RyuClient:
             raise
         # Text-only SDK stream: chunks carry no usage, so the record counts the
         # call and its latency with zero tokens/cost rather than omitting it.
+        # Only examples/ryu_chat.py reaches RyuClient.stream; the agent loop,
+        # subagents and TUI streaming go through Backend.stream_message, whose
+        # final message carries real usage, so stream_options is not worth wiring.
         emit_api_call(getattr(self, "tracer", None), {"stop_reason": "end_turn"}, time.monotonic() - t0, "client.stream")
 
         self._messages.append(
