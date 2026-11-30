@@ -1255,7 +1255,7 @@ class ContextManager:
         if any(t in _CONFIG_TOOLS for t in tool_names):
             return "config"
 
-        _PLANNING_TOOLS = {"task_create", "task_expand", "task_update", "focus_task", "compact"}
+        _PLANNING_TOOLS = {"task_create", "task_update", "compact"}
         if any(t in _PLANNING_TOOLS for t in tool_names):
             return "planning"
 

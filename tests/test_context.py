@@ -319,9 +319,9 @@ def test_categorize_planning_for_task_tools(base_config, fake_backend):
         _user("expand task"),
         {
             "role": "assistant",
-            "content": [{"type": "tool_use", "id": "t1", "name": "task_expand", "input": {"task_id": "1"}}],
+            "content": [{"type": "tool_use", "id": "t1", "name": "task_update", "input": {"task_id": "1"}}],
         },
-        _tool_result("t1", "Task 1 expanded into 3 subtasks"),
+        _tool_result("t1", "Task 1 updated"),
     ]
     turns = mgr.index_turns(messages)
     assert turns[0].category == "planning"

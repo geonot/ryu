@@ -139,6 +139,50 @@ class TestTaskAutoEfforts:
         assert efforts[0].auto_track is False
         assert any(p.endswith("a.py") for p in efforts[0].pinned_files)
 
+    def test_task_create_without_files_does_not_pin_later_reads(self, tmp_path, monkeypatch):
+        """Filing a task for someone else must not capture the creator's reads (task 97)."""
+        monkeypatch.chdir(tmp_path)
+        te, cm = _make_effort_executor(tmp_path)
+        out = te._exec_task_create({"task_id": "97", "title": "Soak", "description": "later"})
+        assert "Context scope" not in out
+        te.agent.messages.extend(_read_turn("memo.md"))
+        te._exec_task_list({})
+        cm.index_turns(te.agent.messages)
+        assert cm.active_efforts() == []
+        assert not any(p.endswith("memo.md") for p in cm._pinned_files)
+
+    def test_task_create_with_files_pins_only_those(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        te, cm = _make_effort_executor(tmp_path)
+        out = te._exec_task_create({"task_id": "1", "title": "Feat", "description": "d", "files": ["x.py"]})
+        assert "manual pin only" in out
+        te.agent.messages.extend(_read_turn("unrelated.py"))
+        cm.index_turns(te.agent.messages)
+        (effort,) = cm.active_efforts()
+        assert effort.auto_track is False
+        assert any(p.endswith("x.py") for p in effort.pinned_files)
+        assert not any(p.endswith("unrelated.py") for p in effort.pinned_files)
+
+    def test_task_create_explicit_auto_track_still_pins_reads(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        te, cm = _make_effort_executor(tmp_path)
+        out = te._exec_task_create({"task_id": "1", "title": "Feat", "description": "d", "auto_track": True})
+        assert "auto-tracking reads" in out
+        te.agent.messages.extend(_read_turn("worked.py"))
+        cm.index_turns(te.agent.messages)
+        (effort,) = cm.active_efforts()
+        assert any(p.endswith("worked.py") for p in effort.pinned_files)
+
+    def test_task_update_pin_files_does_not_auto_track(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        te, cm = _make_effort_executor(tmp_path)
+        te._exec_task_create({"task_id": "1", "title": "Feat", "description": "d"})
+        te._exec_task_update({"task_id": "1", "pin_files": ["x.py"]})
+        te.agent.messages.extend(_read_turn("unrelated.py"))
+        cm.index_turns(te.agent.messages)
+        (effort,) = cm.active_efforts()
+        assert not any(p.endswith("unrelated.py") for p in effort.pinned_files)
+
     def test_task_update_pins_files_and_appends_note(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         te, cm = _make_effort_executor(tmp_path)

@@ -1,5 +1,6 @@
 # Changelog
 - **[495]** (2026-11-30 08:49) ROADMAP re-synced against the tree: shipped 11-1/11-2/11-3 moved to Closed, orphaned free-tier soak tracked as task 97, task citations unified to task `N`
+- **[495]** (2026-11-30) `b98a2a0`, a second commit that reused 495 without a VERSION bump: task 9 LSP decision memo, `docs/LSP-DECISION.md`, verdict KILL `find_references`. Doc only.
 - **[493]** (2026-11-30 08:38) Orchestrator re-dispatch: next task found for unsplit non-atomic tasks, no false "blocked" hint, prompt forbids redoing peer work; harness_ab out-dir lock + JSONL guards + enforced per-instance timeout; task 22 record corrected
 - **[487]** (2026-11-29 07:04) Ryu self-development project prompt (project-layered, tracked in git); home workspace prompt replaces stale hair-care persona
 - **[477]** (2026-11-26 11:54) Prune toolsets, permissions, sandbox, agents, prompts, and README for consolidated 42-tool surface

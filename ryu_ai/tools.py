@@ -1073,9 +1073,13 @@ class ToolExecutor:
                     return f"Error: Blocker task {blocker_id} does not exist"
         path = tm.write_task_file(task_id, title, description, atomic, "pending", "", priority, blocked_by)
         files = inp.get("files") or []
-        auto_track = inp.get("auto_track", True)
+        # Creating a task is planning, not starting it: a scope opens only when
+        # the caller names files or explicitly asks to auto-track. Defaulting to
+        # auto_track pinned every later read under a task the creator was only
+        # filing for someone else (task 97 captured an unrelated memo's reads).
+        auto_track = inp.get("auto_track") is True
         ctx_line = ""
-        if self.context_mgr is not None:
+        if self.context_mgr is not None and (files or auto_track):
             try:
                 self.context_mgr.begin_effort(
                     f"task:{task_id}",
@@ -1295,7 +1299,9 @@ class ToolExecutor:
                 effort_name = f"task:{task_id}"
                 added = self.context_mgr.pin_files(pin_files, name=effort_name)
                 if added == 0 and not any(e.name == effort_name for e in self.context_mgr.active_efforts()):
-                    self.context_mgr.begin_effort(effort_name, messages=self.messages, files=pin_files)
+                    self.context_mgr.begin_effort(
+                        effort_name, messages=self.messages, files=pin_files, auto_track=False
+                    )
                     added = len(pin_files)
                 if added:
                     changes.append(f"pinned {added} file(s)")

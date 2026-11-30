@@ -37,14 +37,17 @@ stale: three of its five "Kept" items had shipped and one had no task file.
 - **SWE-bench trajs/** — task `19`. RETIRED to this file. Only matters for a leaderboard submission, which
   `bench/LEADERBOARD.md` advises against — Verified is closed to non-academic submissions and the open
   split tests what Ryu is worst at. Reopen only if we take Path C (publish a report) or confirm Lite eligibility.
-- **LSP integration** — task `9`, open. UNBLOCKED at v380 — both recorded blockers (task `20`, task `21`) are complete, so it was
-  reading as blocked when it was merely open. Still low priority; build as ONE atomic structured-result
-  tool justified against the 20-4 specialist rule, not four composable ones.
 - **Global `MODEL_ALIASES` writes** (was 11.5, no live task). Now per-profile, and the registry is the intended writer.
   Test-isolation concern, not a production bug.
 
 ## Closed
 
+- **LSP integration** — task `9`, KILLED at v496 (`docs/LSP-DECISION.md`). `find_references` competes in the
+  search class (31.5% bypass), not read, and this codebase's cross-file links are string-keyed (tool
+  dispatch, `tools.json`, `toolsets.py`) or duck-typed, so an LSP answer looks complete while missing them.
+  Reopen only if the reference-miss rate (edit, then within 3 turns a test failure naming an unedited call
+  site of that symbol) reaches 1 in 20 multi-file edits. A build would also need a structured result type:
+  the DoD's `ToolResult` does not exist (task `21` shipped `ControlResult(str)`, loop signals only).
 - Task `11` (H3 self-modification safety) is all shipped:
   - task `11-1` `finish` verifies the INSTALLED package and rolls back on failure, `12c1c9d` [444];
   - task `11-2` eval guard 7 -> 11 scenarios (eviction, streaming, free-failover), `bcda999` [445] + `91885ae` [446];

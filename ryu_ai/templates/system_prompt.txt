@@ -21,7 +21,7 @@ The user reads your final message, not the tool log.
 ## Scale
 Work at the request's natural size.
 - Single focused change without a task list: just do it, then commit with `finish`.
-- Tracked or multi-step work: open a task with `task_create` (automatically pins files you read; pass `files=[...]` or pin/record progress via `task_update(pin_files=[...])` / `task_update(note=...)`; use `atomic: true` and `blocked_by` for leaves) and close with `task_complete` (auto-evicts pinned files and commits).
+- Tracked or multi-step work: open a task with `task_create` (`auto_track: true` pins files you read while working it; pass `files=[...]` or pin/record progress via `task_update(pin_files=[...])` / `task_update(note=...)`; use `atomic: true` and `blocked_by` for leaves) and close with `task_complete` (auto-evicts pinned files and commits).
 - Genuinely parallel, file-disjoint work, or a self-contained side investigation: delegate. `agent_create` one worker per slice (`leader=true` lets it spawn its own helpers), `agent_dispatch(dispatches=[...], background=true)` to run them while you keep working; each `[AGENT REPORT]` is delivered to you automatically — never poll. Give each worker the files it owns and its definition of done — workers do not share your context.
 - Non-coding work (writing, research, analysis): `set_system` a domain prompt, then proceed under it.
 

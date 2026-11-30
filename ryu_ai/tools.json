@@ -1,7 +1,7 @@
 [
   {
     "name": "task_create",
-    "description": "Create a task or subtask in .ryu/tasks/ (YAML, hierarchical IDs like '1', '1-2'). Automatically opens a task-scoped context block that protects files read while working on the task until `task_complete` releases them.",
+    "description": "Create a task or subtask in .ryu/tasks/ (YAML, hierarchical IDs like '1', '1-2'). Pass `files` or `auto_track: true` to open a task-scoped context block that protects those files (or every file read while it is open) until `task_complete` releases them; without either, nothing is pinned.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -42,7 +42,7 @@
         },
         "auto_track": {
           "type": "boolean",
-          "description": "Auto-pin files read while this task is open so they stay protected from eviction. Default: true."
+          "description": "True when you start work on this task now: auto-pin files read while it is open so they stay protected from eviction. Default: false (creating a task does not start it)."
         }
       },
       "required": [
