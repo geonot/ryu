@@ -1,11 +1,14 @@
 title: Run the min-vs-max tool-surface A/B (schema economics, needs live budget)
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-08-16T17:35:02'
-updated_at: '2026-11-29T15:21:07'
-result: ''
+updated_at: '2026-11-30T00:25:45'
+result: 'A/B run (nemotron-3.5-lightning:free, pytest first 8 Verified, 15 turns,
+  5 gens/arm/instance, n=40/arm). Patch: max 14/40, min 12/40 (p=0.81); resolved max
+  4/24, min 2/24 (p=0.67). No significant difference: lazy loading closed won''t-do,
+  min not made default. ROADMAP moved to Dropped; memory tool-surface-ab-result.'
 description: "SPUN OUT of task 20 Part 3 at v304. The INSTRUMENT is built and verified\
   \ present at v380; the EXPERIMENT is not run.\n\nWhat exists (re-verified v380):\
   \ `--tool-set` is live at ryu_ai/core.py:3780 and pinned by tests/test_toolsets.py:648\

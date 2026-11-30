@@ -1310,6 +1310,25 @@
       "ts_created": "2026-11-30T04:55:53+00:00",
       "ts_accessed": "2026-11-30T04:55:53+00:00",
       "access_count": 0
+    },
+    "tool-surface-ab-result": {
+      "key": "tool-surface-ab-result",
+      "summary": "Task 22 min-vs-max tool-set A/B (2026-11-29, n=40/arm): no significant difference; lazy loading won't-do, min not made default.",
+      "data": "Window: generations 2026-11-29 14:26-16:17 PST; baseline toolstats 2026-11-22..11-29 (6270 live records: bypass test 68.1%, lint 59.2%, list 43.2%, search 31.5%, read 9.1%, diff 1.9%).\nModel pinned: openrouter nvidia/nemotron-3.5-lightning:free. Instances: pytest-dev/pytest first 8 SWE-bench Verified. --max-turns 15, timeout 400s. Arms: max (default surface) vs min (--tool-set min, 8 tools).\nn = 5 generations per arm per instance = 40 per arm. Sources: two concurrent processes x reps 0,1 (rep2 of both lost to the free daily cap; api_error rows excluded) + one post-reset run per arm (rep2_max, rep2_min).\nNon-empty patch per instance (max/min of 5): 10051 4/4, 10081 0/0, 10356 0/0, 5262 3/3, 5631 5/2, 5787 0/0, 5809 2/3, 5840 0/0. Totals max 14/40 (35%), min 12/40 (30%), Fisher p=0.81.\nResolved (graded; only 3 prediction sets per arm survived overwrites, 24/arm): max 4 (5631 x3, 5809 x1), min 2 (5631 x1, 5809 x1), Fisher p=0.67.\nBash share of tool calls: max 137/314 = 43.6%, min 134/271 = 49.4%.\nDECISION: no significant difference at achievable n -> argument-level lazy loading closed won't-do; min is NOT shipped as the small-model default (point estimate slightly below max, unproven). Detecting a 10pp effect needs ~350 generations/arm (~15 requests each vs 1000 free requests/day => ~10 days of quota).\nArtifacts (gitignored): bench/results/t22/. Pitfall hit: two harness_ab processes sharing --out overwrite each other's runs.jsonl/predictions; give each process its own --out.",
+      "kind": "decision",
+      "tags": [
+        "toolsets",
+        "ab",
+        "bench",
+        "lazy-loading",
+        "decision"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T08:25:32+00:00",
+      "ts_accessed": "2026-11-30T08:25:32+00:00",
+      "access_count": 0
     }
   }
 }

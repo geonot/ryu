@@ -27,14 +27,19 @@ not been touched since 2026-08-14/18 — v304–v307 — and four carried items 
 
 ## Needs budget, not engineering
 
-- **Min-vs-max tool-set A/B** — task `22`. Needs live model budget. The instrument is verified present
-  and wired at v380 (`--tool-set` at `core.py:3780`, pinned by two tests). PRECONDITION: v341's generated
-  tool guidance changed the baseline, so re-measure post-v341 bypass rates with `ryu-toolstats` first.
 - **Paid model ranking, Part B** — task `41`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
   Part B needs podman, SWE-bench and real spend; it has never been run on real instances. The ceiling
   effect on Part A (11/12 score cap=10.0) is exactly why Part B has to run.
 
 ## Dropped / deferred (with reasons)
+
+- **Min-vs-max tool-set A/B + argument-level lazy loading** (22). RUN 2026-11-29, verdict: no significant
+  difference, so lazy loading is closed won't-do and `min` is NOT made the default. nemotron-3.5-lightning:free,
+  pytest-dev/pytest first 8 Verified instances, 15 turns, 5 generations per arm per instance (n=40/arm).
+  Non-empty patch: max 14/40, min 12/40 (Fisher p=0.81). Resolved (24/arm graded): max 4, min 2 (p=0.67).
+  Only discordant instances: 5631 (max 5/5 patch vs min 2/5) and 5809 (max 2/5 vs min 3/5). Bash share of
+  tool calls: max 43.6%, min 49.4%. A 10pp effect needs ~350 generations/arm, ~10 days of free quota.
+  Full matrix: memory `tool-surface-ab-result`.
 
 - **SWE-bench trajs/** (19). RETIRED to this file. Only matters for a leaderboard submission, which
   `bench/LEADERBOARD.md` advises against — Verified is closed to non-academic submissions and the open
