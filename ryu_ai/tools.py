@@ -5224,6 +5224,8 @@ print(json.dumps(info))
         MAX_CHARS = 8000
         MAX_FILE_BYTES = self._MAX_FILE_BYTES
 
+        jailed = getattr(self.sandbox, "mode", "off") != "off"
+
         def _iter_files(root: Path):
             if root.is_file():
                 yield root, None
@@ -5241,6 +5243,8 @@ print(json.dumps(info))
                 for entry in entries:
                     name = entry.name
                     try:
+                        if jailed and not self.sandbox.read_allowed(entry.path):
+                            continue
                         if entry.is_dir(follow_symlinks=False):
                             if name not in skip_dirs and not name.endswith(".egg-info"):
                                 dirs.append(Path(entry.path))

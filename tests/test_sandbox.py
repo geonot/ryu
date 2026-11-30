@@ -222,6 +222,35 @@ def test_exec_tool_jail_denies_outside_write(tmp_path, monkeypatch):
     assert te._session_tool_errors == 1
 
 
+def _fake_home_with_secrets(tmp_path, monkeypatch) -> Path:
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_rsa").write_text("BEGIN SECRETMARK\n")
+    (home / ".aws").mkdir()
+    (home / ".aws" / "credentials").write_text("SECRETMARK aws\n")
+    (home / "notes.txt").write_text("SECRETMARK public\n")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def test_jail_search_from_home_skips_secret_dirs(tmp_path, monkeypatch):
+    home = _fake_home_with_secrets(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    te = _make_executor(tmp_path, "jail")
+    te.sandbox.project_root = tmp_path
+    out = te.exec_tool({"name": "search_files", "input": {"query": "SECRETMARK", "path": str(home)}, "id": "t1"})
+    assert "notes.txt" in out
+    assert "id_rsa" not in out and "credentials" not in out
+
+
+def test_off_mode_search_from_home_is_unfiltered(tmp_path, monkeypatch):
+    home = _fake_home_with_secrets(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    te = _make_executor(tmp_path, "off")
+    out = te.exec_tool({"name": "search_files", "input": {"query": "SECRETMARK", "path": str(home)}, "id": "t1"})
+    assert "id_rsa" in out
+
+
 def test_exec_tool_jail_allows_inside_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     te = _make_executor(tmp_path, "jail")
