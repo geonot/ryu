@@ -1,5 +1,5 @@
 title: '[Leverage] One concurrency test harness for every .ryu store (property/stress)'
-status: pending
+status: deferred
 atomic: false
 priority: medium
 blocked_by:
@@ -7,7 +7,7 @@ blocked_by:
 - '31'
 created_at: '2026-11-30T14:01:40'
 updated_at: '2026-11-30T14:01:40'
-result: ''
+result: 'Deferred by the orchestrator: scope decision is the orchestrator''s, not blocked on lane work.'
 description: 'Why: this review found two data-loss races in state stores (file_lock
   not excluding threads, fixed now; task-ID allocation, task 30) plus non-atomic task
   writes (fixed now). The existing multiprocess tests in tests/test_locking.py cover
