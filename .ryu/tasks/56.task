@@ -1,0 +1,34 @@
+title: Backend ABC does not declare backend_name, though callers use it through the
+  ABC
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T15:20:26'
+updated_at: '2026-11-30T15:23:00'
+result: 'backends.py:71 Backend now declares `config: Config`, and :73-76 declare
+  an abstract `backend_name` property. Backend.__abstractmethods__ is now {send_message,
+  backend_name}. The other six (stream_message, supports_streaming, supports_thinking,
+  count_tokens, count_tokens_estimate, count_tokens_local) stay concrete on purpose:
+  each has a working base body (stream falls back to send_message, supports_* return
+  False, count_tokens returns None by contract, the estimate/local counters are shared
+  utilities). Making them abstract would break every minimal backend, including tests/conftest.py
+  FakeBackend and the test_token_counting _Bare backend, which inherit the counters.
+  Nothing broke: every existing subclass already defined backend_name. Tests in tests/test_backend_abc.py:
+  test_backend_abc_declares_backend_name, test_backend_subclass_missing_backend_name_cannot_instantiate,
+  test_backend_subclass_missing_send_message_cannot_instantiate. 3 passed; with HEAD''s
+  backends.py, 2 failed. Related suites (token_counting, new_features, concurrent_turns,
+  free_failover, free_backend_guard) give 114 passed. mypy ryu_ai: 61 -> 59 (setup_wizard.py:158
+  backend_name, backends.py:79 config).'
+description: 'Why: Backend (backends.py:68) is the ABC, but only OpenAIBackend (:333)
+  and AnthropicBackend (:552) define backend_name. core.py and setup_wizard.py:158
+  read api.backend_name through the ABC type (mypy attr-defined), so a third backend
+  that omits it fails at runtime, not at class creation. Backend also reads self.config
+  (:79) without declaring it. Only send_message is abstract. stream_message, supports_streaming,
+  supports_thinking, count_tokens, count_tokens_estimate and count_tokens_local are
+  documented defaults (stream falls back to send_message, supports_* return False,
+  count_tokens returns None by design, the estimate/local counters are concrete utilities),
+  so they stay concrete. DoD: backend_name is an abstract property on Backend, and
+  config is annotated. Tests: test_backend_abc_declares_backend_name, plus test_backend_subclass_missing_backend_name_cannot_instantiate.
+  `python -m pytest tests/test_token_counting.py -q` passes and mypy loses the backend_name/config
+  attr-defined errors.'

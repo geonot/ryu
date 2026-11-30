@@ -68,6 +68,13 @@ __all__ = [
 class Backend(ABC):
     """Abstract backend that speaks Anthropic message format internally."""
 
+    config: Config
+
+    @property
+    @abstractmethod
+    def backend_name(self) -> str:
+        """Provider identity (``"anthropic"``, ``"openrouter"``...) that core and the wizard branch on."""
+
     def _cache_enabled(self) -> bool:
         """Whether prompt-cache breakpoints should be emitted.
 

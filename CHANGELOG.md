@@ -1,4 +1,5 @@
 # Changelog
+- **[550]** (2026-11-30 23:23) task 56: Backend ABC does not declare backend_name, though callers use it through the ABC — backends.py:71 Backend now declares `config: Config`, and :73-76 declare
 - **[549]** (2026-11-30 23:15) task 55: Memory store: set/delete/pin race the flush thread lock and lose writes — Record only. Fixed in be21965 ([547]): ryu_ai/memory.py:420 set runs _se
 - **[548]** (2026-11-30 23:15) task 54: Metadata store: concurrent set/delete lose writes — Record only. Fixed in be21965 ([547]): ryu_ai/metadata.py:152 _mutate (R
 - **[547]** (2026-11-30 23:09) task 37: [Leverage] One concurrency test harness for every .ryu store (property/stress) — tests/test_store_concurrency.py runs one parametrised harness over 3 pro
