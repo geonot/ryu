@@ -123,7 +123,37 @@ def test_foreground_timeout_kills_grandchildren(tmp_path):
     deadline = time.monotonic() + 5
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert not _alive(pid)
+    if _alive(pid):
+        import os
+
+        info = {}
+        for name in ("stat", "cmdline", "status"):
+            try:
+                info[name] = open(f"/proc/{pid}/{name}", "rb").read()[:400]
+            except OSError as exc:
+                info[name] = repr(exc)
+        info["pgid"] = os.getpgid(pid)
+        os.kill(pid, 9)
+        pytest.fail(f"grandchild {pid} survived: {info}")
+
+
+def test_no_shell_subprocess_run_in_tools():
+    """``subprocess.run(shell=True, timeout=)`` orphans grandchildren on timeout;
+    every foreground shell call in tools.py must go through ``_run_group``."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parent.parent / "ryu_ai" / "tools.py"
+    offenders = []
+    for node in ast.walk(ast.parse(src.read_text())):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if not (isinstance(fn, ast.Attribute) and fn.attr == "run" and getattr(fn.value, "id", "") == "subprocess"):
+            continue
+        if any(k.arg == "shell" and getattr(k.value, "value", False) is True for k in node.keywords):
+            offenders.append(node.lineno)
+    assert offenders == [], f"subprocess.run(shell=True) at tools.py lines {offenders}; use _run_group"
 
 
 def test_run_group_returns_output_and_code(tmp_path):
