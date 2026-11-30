@@ -1412,18 +1412,18 @@
     },
     "flaky-dispatch-chain-coordinator-wait": {
       "key": "flaky-dispatch-chain-coordinator-wait",
-      "summary": "tests/test_dispatch_chain.py::test_coordinator_waits_for_its_background_workers fails intermittently in the full suite and passes in isolation",
-      "data": "Seen failing in full-suite runs during v523 and v524 work (TUI-only changes); passes 3/3 alone, both with and without the change under test. Timing-sensitive under load. Re-run before attributing a failure to your change; it deserves its own fix.",
+      "summary": "RESOLVED v525: test_coordinator_waits_for_its_background_workers flake was a test bug (substring role match + reading only content[0]), not lost reports",
+      "data": "Root cause (v525): the fake API classified callers with `\"coord\" in system`. The leaf worker's system prompt also contains \"coordinator\" (\"pass leader:true to make it a coordinator\"), so the worker was scripted as a coordinator: its 0.3s sleep never ran and it answered at once. Whenever its push landed before the coordinator's post-dispatch tool-round drain (agents.py:1201), the report was appended as a text block after the tool_result, and the script read only content[0], so it answered \"synth:\" with no report. In production the report was delivered and integrated. _bg_run pushes before it clears _bg_inflight, so the `if pending` gate at agents.py:1139 is safe; the test now pins that ordering. Lesson: in fake APIs, match roles with an exact unique marker, never a substring.",
       "kind": "pitfall",
       "tags": [
         "tests",
-        "flaky"
+        "agents"
       ],
       "confidence": 0.9,
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-30T17:54:18+00:00",
-      "ts_accessed": "2026-11-30T17:54:18+00:00",
+      "ts_accessed": "2026-11-30T18:11:18+00:00",
       "access_count": 0
     }
   }

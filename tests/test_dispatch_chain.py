@@ -185,19 +185,47 @@ def test_background_agent_report_is_pushed_to_the_dispatcher(chdir_tmp):
     assert orch.agents["a1"].bg_pending is False
 
 
-def test_coordinator_waits_for_its_background_workers(chdir_tmp):
+COORD_MARK = "ROLE-COORD-7F3A"
+
+
+def _report_in(message) -> str:
+    """The ``[AGENT REPORT]`` text block in *message*, wherever it sits, or ""."""
+    for block in message.get("content") or []:
+        text = block.get("text", "") if isinstance(block, dict) else ""
+        if text.startswith("[AGENT REPORT]"):
+            return text
+    return ""
+
+
+def _coordinator_run(chdir_tmp, *, worker_gate, before_drain=None):
+    """Coordinator creates one leaf, background-dispatches it, then ends its turn.
+
+    The script answers ``synth:<report>`` as soon as a report reaches the newest
+    message, so it is correct whichever path delivered it. ``worker_gate`` and
+    ``before_drain`` let each test pin one interleaving instead of racing the
+    scheduler. The old version matched ``"coord" in system``, which the leaf's
+    prompt also contains, so its 0.3s sleep never ran and the leaf answered at
+    once; whenever its push beat the coordinator's post-dispatch drain, the
+    report rode in after the tool_result and the script, reading only
+    ``content[0]``, missed it.
+    """
     from ryu_ai.agents import AgentOrchestrator
 
     calls: list[str] = []
+    seen: list[list] = []
 
     class _Api:
         def send_message(self, messages, system=None, tools_override=None):
-            who = "coord" if "coord" in (system or "") else "worker"
+            # An exact marker: the leaf's own system prompt says "coordinator"
+            # (it may delegate), so the old ``"coord" in system`` check counted
+            # the worker's call as a coordinator turn.
+            who = "coord" if COORD_MARK in (system or "") else "worker"
             calls.append(who)
             if who == "worker":
-                threading.Event().wait(0.3)
+                assert worker_gate.wait(10)
                 return {"content": [{"type": "text", "text": "leaf result"}], "stop_reason": "end_turn"}
             n = calls.count("coord")
+            seen.append(list(messages))
             if n == 1:
                 return {
                     "content": [{"type": "tool_use", "id": "u1", "name": "agent_create", "input": {
@@ -210,20 +238,85 @@ def test_coordinator_waits_for_its_background_workers(chdir_tmp):
                         "dispatches": [{"agent_id": "a2", "task": "t"}], "background": True}}],
                     "stop_reason": "tool_use",
                 }
-            last = messages[-1]["content"][0].get("text", "") if n > 3 else ""
-            return {"content": [{"type": "text", "text": f"synth:{last[:40]}"}], "stop_reason": "end_turn"}
+            on_coord_turn(n)
+            report = _report_in(messages[-1])
+            return {"content": [{"type": "text", "text": f"synth:{report[:40]}"}], "stop_reason": "end_turn"}
+
+    def on_coord_turn(n):
+        if n == 3:
+            worker_gate.set()
 
     tools = [{"name": n} for n in ("agent_create", "agent_dispatch", "agent_collect")]
     te = _executor()
     te.current_session_id = lambda: ""
+    if before_drain is not None:
+        real_drain = te.drain_job_completions
+
+        def drain(owner=None, session=None):
+            before_drain(te, owner, calls.count("coord"))
+            return real_drain(owner, session)
+
+        te.drain_job_completions = drain
+    orch_box: list = []
+    real_push = te.push_completion
+
+    def push(text, **kw):
+        # The ordering that makes the end-of-turn ``if pending`` gate safe: a
+        # worker is still marked in flight while its report is published, so
+        # "nothing in flight" always implies "report already queued". Recorded,
+        # not asserted: _bg_run swallows exceptions from push.
+        te.push_order.append("a2" in orch_box[0]._bg_inflight)
+        return real_push(text, **kw)
+
+    te.push_order = []
+
+    te.push_completion = push
     leader = SimpleNamespace(
         api=_Api(), tool_executor=te, project_root=chdir_tmp,
         config=SimpleNamespace(tools=tools, agent_dispatch_timeout=10, backend="", model=""),
     )
     orch = AgentOrchestrator(leader)
-    out = orch.handle_tool("agent_create", {"name": "coord", "system_prompt": "coord", "leader": True, "task": "do"})
+    orch_box.append(orch)
+    out = orch.handle_tool("agent_create", {"name": "coord", "system_prompt": COORD_MARK, "leader": True, "task": "do"})
+    return out, calls, seen, te, orch
+
+
+def test_coordinator_waits_for_its_background_workers(chdir_tmp):
+    """Worker finishes only after the coordinator ends its turn: ``_await_children`` must hold it."""
+    out, calls, seen, te, _ = _coordinator_run(chdir_tmp, worker_gate=threading.Event())
+    assert te.push_order == [True], "report published while the worker was still marked in flight"
+    assert calls.count("coord") == 4, "the end-of-turn wait reopened the loop for one more turn"
+    assert _report_in(seen[2][-1]) == "", "gated: the report cannot reach turn 3"
     assert "synth:[AGENT REPORT] a2 'leaf'" in out
     assert te.drain_job_completions(None, "") == []
+
+
+def test_coordinator_gets_a_report_that_lands_before_its_next_tool_round(chdir_tmp):
+    """Worker reports before the dispatch tool round drains: it rides in with the tool result.
+
+    This is the interleaving the old test misread as a lost report; it must be
+    integrated on the very next turn and never delivered twice.
+    """
+    gate = threading.Event()
+    gate.set()
+    pushed = threading.Event()
+
+    def before_drain(te, owner, coord_turns):
+        if owner == "a1" and coord_turns == 2:
+            for _ in range(500):
+                with te._lock:
+                    if any(c.get("owner") == "a1" for c in te._job_completions):
+                        pushed.set()
+                        return
+                threading.Event().wait(0.01)
+
+    out, calls, seen, te, orch = _coordinator_run(chdir_tmp, worker_gate=gate, before_drain=before_drain)
+    assert pushed.is_set(), "the worker's push landed before the coordinator's post-dispatch drain"
+    assert te.push_order == [True]
+    assert calls.count("coord") == 3, "delivered with the tool result, so no extra wait turn"
+    assert _report_in(seen[2][-1]).startswith("[AGENT REPORT] a2 'leaf'")
+    assert "synth:[AGENT REPORT] a2 'leaf'" in out
+    assert te.drain_job_completions("a1", "") == [] and orch.agents["a2"].bg_pending is False
 
 
 def _wait_report(te, session="orch"):
