@@ -217,6 +217,13 @@ def test_completion_of_subcommand():
     assert "/free reset " in out
 
 
+@pytest.mark.parametrize("alias", ["clear", "compact", "evict", "new"])
+def test_expansion_only_aliases_complete_and_suggest(alias):
+    assert f"/{alias} " in dict(cmdreg.completions(f"/{alias[:3]}", limit=100))
+    assert f"/{alias}" in cmdreg.suggest(alias[:-1], limit=5)
+    assert cmdreg.resolve(f"/{alias}").command is not None
+
+
 def test_completion_ignores_non_slash_input():
     assert cmdreg.completions("hello") == []
 

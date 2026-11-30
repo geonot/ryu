@@ -807,7 +807,7 @@ class AgentOrchestrator:
         return "\n".join(lines)
 
     def _t_advisory(self, inp: dict, caller_id: str | None) -> str:
-        text = (inp.get("text") or inp.get("message") or "").strip()
+        text = (inp.get("text") or "").strip()
         if not text:
             digest = self.advisories.digest(max_items=12, max_chars=1200)
             return digest or "Advisory board is empty."

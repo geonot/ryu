@@ -1030,6 +1030,14 @@ def suggest(token: str, limit: int = 3, cutoff: float = 0.5) -> list[str]:
             ratio = max(ratio, 0.75)
         if ratio >= cutoff:
             scored.append((ratio, canonical))
+    for name in ALIAS_EXPANSIONS:
+        if name in _INDEX:
+            continue
+        ratio = SequenceMatcher(None, token, name).ratio()
+        if name.startswith(token):
+            ratio = max(ratio, 0.9)
+        if ratio >= cutoff:
+            scored.append((ratio, name))
     best: dict[str, float] = {}
     for ratio, canonical in scored:
         best[canonical] = max(best.get(canonical, 0.0), ratio)
@@ -1060,6 +1068,9 @@ def completions(prefix: str, limit: int = 12) -> list[tuple[str, str]]:
                 seen.add(cmd.name)
                 mark = "✦ " if cmd.frontier else ""
                 out.append((cmd.slash + " ", mark + cmd.summary))
+        for name, expansion in sorted(ALIAS_EXPANSIONS.items()):
+            if name not in _INDEX and name.startswith(token):
+                out.append((f"/{name} ", f"= /{expansion}"))
         return out[:limit]
 
     head, _, tail = body.partition(" ")

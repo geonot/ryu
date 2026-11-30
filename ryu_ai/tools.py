@@ -4101,7 +4101,7 @@ class ToolExecutor:
         refusal = self._evict_refusal(inp)
         if refusal:
             return refusal
-        files = inp.get("files") or ([inp["path"]] if inp.get("path") else [])
+        files = inp.get("files") or []
         if files:
             self.messages, freed = self.context_mgr.evict_files(self.messages, files)
             names = ", ".join(Path(str(f)).name for f in files)
@@ -5288,8 +5288,6 @@ print(json.dumps(info))
             if not key:
                 return "Error: key is required for 'set'"
             data = inp.get("data")
-            if data is None:
-                data = inp.get("value")  # tolerate the pre-v3 argument name
             if data is None or not str(data).strip():
                 return "Error: data is required for 'set'"
             tags = inp.get("tags")
@@ -5323,8 +5321,6 @@ print(json.dumps(info))
             return f"Consolidated memory: merged {removed} near-duplicate entr{'y' if removed == 1 else 'ies'}."
         if action == "clear":
             return mem.clear(**scoped)
-        if action in ("get", "list", "search"):
-            return f"Error: '{action}' moved — use memory_list (key + summary) or memory_get (full data)."
         return f"Error: Unknown action {action!r}. Use 'set', 'delete', 'pin', 'unpin', 'consolidate', or 'clear'."
 
     def _exec_memory_list(self, inp: dict) -> str:

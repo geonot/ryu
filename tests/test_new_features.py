@@ -13,6 +13,13 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 
+def _tool_def(name: str) -> dict:
+    import json
+
+    tools = json.loads((Path(__file__).resolve().parent.parent / "ryu_ai" / "tools.json").read_text())
+    return next(t for t in tools if t["name"] == name)
+
+
 def _make_tool_executor(tmp_path: Path):
     """Build a minimal ToolExecutor wired to a throwaway directory."""
     from ryu_ai.memory import MemoryStore
@@ -597,10 +604,10 @@ class TestMemoryTool:
         got = te._exec_memory_get({"key": "foo"})
         assert "bar body" in got and "foo summary" in got
 
-    def test_legacy_value_argument_still_accepted(self, tmp_path):
+    def test_legacy_value_argument_is_rejected_with_a_hint(self, tmp_path):
         te = _make_tool_executor(tmp_path)
-        te._exec_memory({"action": "set", "key": "foo", "value": "bar"})
-        assert "bar" in te._exec_memory_get({"key": "foo"})
+        out = te._validate_args("memory", _tool_def("memory"), {"action": "set", "key": "foo", "value": "bar"})
+        assert out.startswith("Error") and "value" in out and "data" in out
 
     def test_list_shows_key_and_summary_only(self, tmp_path):
         te = _make_tool_executor(tmp_path)
@@ -633,8 +640,8 @@ class TestMemoryTool:
     def test_old_read_actions_point_to_new_tools(self, tmp_path):
         te = _make_tool_executor(tmp_path)
         for action in ("get", "list", "search"):
-            out = te._exec_memory({"action": action, "key": "x"})
-            assert out.startswith("Error") and "memory_get" in out
+            out = te._validate_args("memory", _tool_def("memory"), {"action": action, "key": "x"})
+            assert out.startswith("Error") and "action" in out
 
     def test_set_missing_key_is_error(self, tmp_path):
         te = _make_tool_executor(tmp_path)
