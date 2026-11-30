@@ -6543,7 +6543,7 @@ SummaryCard {{
         self._add_message(detail, "assistant")
         self._refresh_projects()
 
-        kickoff = goal or self._next_task_prompt()
+        kickoff = self.ryu.kickoff_prompt(self._project_root(), goal)
         if not kickoff:
             self.notify(detail.splitlines()[-1], timeout=3.0)
             return
@@ -6554,18 +6554,6 @@ SummaryCard {{
         self._add_message(kickoff, "user", session=self.ryu.sessions.active)
         self._update_status()
         self._process_message(kickoff)
-
-    def _next_task_prompt(self) -> str:
-        """The first unblocked atomic task in the active project, as a prompt.
-
-        `/start` with no goal is "get going on whatever is next here": the task
-        store is the only thing that knows what next means, and a project the
-        user just created has none — hence the empty string rather than an
-        invented instruction.
-        """
-        from ryu_ai.core import Ryu
-
-        return Ryu.next_task_prompt(self._project_root())
 
     def _check_watches(self) -> None:
         """Timer tick: report transitions for projects a `/start` set working.
@@ -7210,11 +7198,16 @@ SummaryCard {{
             from ryu_ai.projects import send_report
 
             name = self._project_name()
+            root = self._project_root()
 
             def _report(body: str, stop: str = "done", cost: float | None = None) -> None:
+                try:
+                    hint = self.ryu.next_step_hint(root)
+                except Exception:
+                    hint = ""
                 threading.Thread(
                     target=send_report,
-                    args=(reply_to, format_project_report(name, body, stop, cost)),
+                    args=(reply_to, format_project_report(name, body, stop, cost, hint)),
                     daemon=True,
                 ).start()
 

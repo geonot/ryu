@@ -1374,7 +1374,7 @@ class Ryu:
         # later would report that nothing happened — which is true, unhelpful,
         # and exactly the kind of check-in people learn to ignore.
         done, total = self._task_progress(path)
-        if not head and not total:
+        if not head and not total and not self._has_content(path):
             return True, (
                 f"{lead}{detail}{task_note}\n"
                 "Nothing to run yet — send the goal as your next message."
@@ -1629,6 +1629,22 @@ class Ryu:
         head = f"Work on task {task['id']}: {task.get('title', '')}".strip()
         return f"{head}\n\n{body}" if body else head
 
+    @staticmethod
+    def _has_content(root: str | Path) -> bool:
+        """True when *root* holds anything besides ryu's own state — something to review."""
+        try:
+            return any(p.name not in (".ryu", ".git") for p in Path(root).iterdir())
+        except OSError:
+            return False
+
+    def _review_spent(self, root: str | Path) -> bool:
+        """True when the standing review already ran and the task store has not moved since."""
+        seen = self.__dict__.get("_reviewed", {}).get(str(Path(root).resolve()))
+        return seen is not None and seen == self._task_progress(root)
+
+    def _mark_reviewed(self, root: str | Path) -> None:
+        self.__dict__.setdefault("_reviewed", {})[str(Path(root).resolve())] = self._task_progress(root)
+
     def next_step_hint(self, root: str | Path) -> str:
         """Task state appended to a project report, naming the orchestrator's next move."""
         done, total = self._task_progress(root)
@@ -1636,20 +1652,52 @@ class Ryu:
         nxt = self.next_task_prompt(root)
         call = f"projects(action='next', project='{name}')"
         if nxt:
-            return f"Tasks: {done}/{total} complete. Next open — {nxt.splitlines()[0]}. {call} dispatches it."
-        if total > done:
-            return f"Tasks: {done}/{total} complete; every open task is blocked. {call} starts the standing review."
-        return f"Tasks: {done}/{total} complete, none open. {call} starts the standing review."
+            return f"Tasks: {done}/{total} complete. Next open — {nxt.splitlines()[0]}. Call {call} now to dispatch it."
+        state = (
+            f"Tasks: {done}/{total} complete; every open task is blocked."
+            if total > done
+            else f"Tasks: {done}/{total} complete, none open."
+        )
+        if self._review_spent(root):
+            return f"{state} The standing review already ran and added no tasks — settle this project."
+        return f"{state} Call {call} now to dispatch the standing review."
 
     def next_dispatch_prompt(self, target: str, *, review: bool = False) -> tuple[str | None, str]:
-        """``(path, prompt)`` for *target*'s next unit: its next open task, else the review."""
+        """``(path, prompt)`` for *target*'s next unit: its next open task, else the review.
+
+        The fallback review runs once per task-store state: a review that adds
+        no tasks returns ``(path, '')`` on the next call instead of looping.
+        ``review=True`` always forces one.
+        """
         from .fleet import review_prompt
 
         path = self.resolve_project_path(target)
         if path is None:
             return None, ""
         prompt = "" if review else self.next_task_prompt(path)
-        return path, prompt or review_prompt()
+        if prompt:
+            return path, prompt
+        if not review and self._review_spent(path):
+            return path, ""
+        self._mark_reviewed(path)
+        return path, review_prompt()
+
+    def kickoff_prompt(self, root: str | Path, goal: str = "") -> str:
+        """What `/start` runs: the goal, else the next open task, else the standing review.
+
+        An empty, freshly created project gets '' — there is nothing to review.
+        """
+        from .fleet import review_prompt
+
+        if goal.strip():
+            return goal.strip()
+        nxt = self.next_task_prompt(root)
+        if nxt:
+            return nxt
+        if not self._task_progress(root)[1] and not self._has_content(root):
+            return ""
+        self._mark_reviewed(root)
+        return review_prompt()
 
     def local_transcript(self, target: str, limit: int = 40) -> str | None:
         """Recent turns of a project open in this process, or None if it is not."""

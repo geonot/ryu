@@ -1,0 +1,54 @@
+title: Eliminate major lag across projects and orchestration
+status: pending
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-30T05:54:02'
+updated_at: '2026-11-30T05:54:02'
+result: ''
+description: 'Users experience severe lag across projects and during orchestration,
+  making the TUI frustrating and nearly unusable.
+
+
+  Scope & investigation:
+
+  - Instrument and profile main-thread/event-loop stalls in `tui.py` and orchestration
+  paths (`ryu_ai/core.py`, `ryu_ai/fleet.py`, `ryu_ai/ipc.py`, `ryu_ai/sessions.py`,
+  `ryu_ai/tasks.py`) while multiple projects and the orchestrator are open and running
+  concurrent turns.
+
+  - Audit all periodic timers and UI-thread work in `tui.py` (e.g., `_tick_header`
+  0.4s, `_check_jobs` 1.0s, `_refresh_panels` 2.0s running `TaskPanel.refresh_tasks`,
+  `refresh_open_detail`, `orchestrator.snapshot`, `sessions.snapshot(count_tokens_estimate)`,
+  `_refresh_projects`, `_reload_file_tree` 4.0s, `_check_watches`, `_persist_scrollback`
+  30s), plus token streaming renders, markdown/syntax re-rendering, synchronous disk/IPC/git/stat
+  calls, and cross-project polling.
+
+  - Measure concrete before/after timings (p50/p95/max UI event-loop block time, input
+  latency, CPU usage, panel refresh cost) with multiple active projects and concurrent
+  turns.
+
+
+  Remediation:
+
+  - Offload blocking disk, git, IPC, and token-counting work off the Textual event
+  loop (background threads/async workers with caching and mtime/change fingerprinting).
+
+  - Coalesce/throttle streaming and widget updates; avoid rebuilding or re-rendering
+  inactive project panes or unchanged panels.
+
+  - Eliminate lock contention or redundant snapshots across concurrent project turns
+  and orchestration.
+
+
+  Definition of done:
+
+  - Root causes documented with before/after latency measurements.
+
+  - UI input and project switching remain smooth under multi-project concurrent turns
+  and active orchestration (no multi-hundred-ms event-loop stalls).
+
+  - Deterministic regression/performance tests added covering timer/refresh non-blocking
+  behavior and multi-project responsiveness.
+
+  - `ruff check .` and full `pytest` suite pass.'

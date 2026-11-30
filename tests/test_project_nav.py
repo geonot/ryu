@@ -336,6 +336,46 @@ def test_no_open_tasks_points_at_the_standing_review(ryu, tmp_path, monkeypatch)
     assert ryu.next_dispatch_prompt("finished", review=True)[1] == review_prompt()
 
 
+def test_review_fallback_runs_once_per_task_state(ryu, tmp_path, monkeypatch):
+    """A review that adds no tasks must not be re-dispatched forever."""
+    from ryu_ai.fleet import review_prompt
+
+    _with_orchestrator(ryu, monkeypatch)
+    ryu.start_project("looping", "goal")
+    root = (tmp_path / "workspace" / "looping").resolve()
+    _complete_first_task(root)
+    assert ryu.next_dispatch_prompt("looping")[1] == review_prompt()
+    assert ryu.next_dispatch_prompt("looping") == (str(root), "")
+    assert "already ran" in ryu.next_step_hint(root)
+    assert ryu.next_dispatch_prompt("looping", review=True)[1] == review_prompt()
+    TaskManager(root).write_task_file("2", "found", "", atomic=True, status="complete")
+    assert ryu.next_dispatch_prompt("looping")[1] == review_prompt(), "new task state re-arms the review"
+
+
+def test_start_without_goal_kicks_off_review_when_nothing_open(ryu, tmp_path):
+    """The reported bug: `/start` on a finished or task-less project did nothing."""
+    from ryu_ai.fleet import review_prompt
+
+    finished = tmp_path / "workspace" / "finished"
+    finished.mkdir(parents=True)
+    TaskManager(finished).write_task_file("1", "old", "", atomic=True, status="complete")
+    assert ryu.kickoff_prompt(finished) == review_prompt()
+
+    untracked = tmp_path / "workspace" / "untracked"
+    untracked.mkdir()
+    (untracked / "main.py").write_text("print(1)\n")
+    ok, detail = ryu.start_project("untracked")
+    assert ok and "Nothing to run yet" not in detail
+    assert str(untracked.resolve()) in ryu._watches, "the review turn must report back"
+    assert ryu.kickoff_prompt(untracked) == review_prompt()
+
+    assert ryu.kickoff_prompt(finished, "explicit goal") == "explicit goal"
+
+    empty = tmp_path / "workspace" / "empty"
+    empty.mkdir()
+    assert ryu.kickoff_prompt(empty) == "", "a brand-new empty project has nothing to review"
+
+
 def test_unsplit_open_task_is_dispatched_not_reported_blocked(ryu, tmp_path, monkeypatch):
     _with_orchestrator(ryu, monkeypatch)
     ryu.start_project("big", "goal")

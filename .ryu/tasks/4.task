@@ -1,0 +1,40 @@
+title: Evaluate Ryu and create remediation & frontier next-gen improvement tasks
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T05:54:02'
+updated_at: '2026-11-30T05:54:02'
+result: ''
+description: "Perform a rigorous, evidence-based evaluation of Ryu end-to-end and\
+  \ populate the task backlog with concrete, non-duplicate tasks covering both remediation\
+  \ and frontier next-gen improvements.\n\nPart 1 — Full audit & remediation task\
+  \ creation:\n- Run baseline checks: full test suite, `ruff check .`, `ryu-effectiveness`,\
+  \ `ryu-toolstats`, and inspect recent `.ryu/trace/` data if present.\n- Audit core\
+  \ architecture and subsystems (`core.py`, `tools.py`, `context.py`, `agents.py`,\
+  \ `fleet.py`, `tui.py`, `dialects/`, `permissions.py`, `sandbox.py`, `backends.py`,\
+  \ `templates/`, `docs/`):\n  - Bugs, edge cases, race conditions, contextvars/thread-safety\
+  \ hazards, resource leaks, error handling gaps.\n  - Tool surface consistency (`tools.json`,\
+  \ `tools.py`, `toolsets.py`, permissions, tests).\n  - Prompt cache stability, token\
+  \ accounting, eviction/compaction quality, and prompt concision contracts.\n  -\
+  \ Gaps, shortcomings, UX friction, flaky/untested paths, and doc drift.\n- Confirm\
+  \ every defect with `path:line` and reasoning or a reproducer; create one prioritized\
+  \ task per confirmed issue (do not duplicate existing tasks 1–3).\n\nPart 2 — Frontier,\
+  \ cutting-edge, next-gen improvement tasks:\nCreate concrete, grounded tasks (each\
+  \ with rationale, codebase anchor, expected measurable impact, and verification/benchmark\
+  \ plan) across four pillars:\n1. **Model performance**: harness & tool ergonomics,\
+  \ better context curation/retrieval, verification loops, eval-driven prompt/tool\
+  \ optimization, smarter multi-agent delegation and critic/verifier patterns.\n2.\
+  \ **User experience**: responsive TUI, observability into fleet/subagents/costs/cache,\
+  \ effortless workflows, better diffs/approvals/navigation, onboarding.\n3. **Resource\
+  \ efficiency**: prompt-cache hit-rate maximization, token/cost reduction per solved\
+  \ task, lower CPU/memory/I/O overhead, smarter model routing and tiered execution.\n\
+  4. **Automation & self-directed improvement**: autonomous fleet orchestration, telemetry-driven\
+  \ self-diagnosis (`trace`/`effectiveness`/`toolstats`), automated regression & A/B\
+  \ harness benchmarking (`bench/harness_ab.py`), safe self-healing and closed-loop\
+  \ improvement workflows.\n\nDefinition of done:\n- Baseline audit completed with\
+  \ quantitative metrics recorded.\n- Remediation tasks created for all confirmed\
+  \ issues/gaps/shortcomings (with evidence, priority, `atomic`, and `blocked_by`\
+  \ where applicable).\n- High-leverage next-gen tasks created across all four pillars\
+  \ with concrete designs and measurable success criteria.\n- Summary report produced\
+  \ linking all created task IDs and recommending execution order."

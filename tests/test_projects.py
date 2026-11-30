@@ -547,6 +547,7 @@ async def _test_remote_prompt_reports_back(tui_project, monkeypatch):
             await asyncio.sleep(0.02)
         assert sent[0][0]["socket"] == "/tmp/o.sock"
         assert sent[0][1].startswith("[PROJECT REPORT]") and "build fixed" in sent[0][1]
+        assert "Tasks: " in sent[0][1] and "projects(action='next'" in sent[0][1], "sibling reports carry the next step"
 
 
 async def _test_report_op_wakes_the_dispatcher(tui_project):

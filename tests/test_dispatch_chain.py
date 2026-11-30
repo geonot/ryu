@@ -117,6 +117,19 @@ def test_projects_next_dispatches_next_task_else_review(tmp_path):
     assert capability_of("projects", {"action": "review"}) == "spawn"
 
 
+def test_projects_next_with_spent_review_dispatches_nothing(tmp_path):
+    sent: list[str] = []
+    agent = SimpleNamespace(
+        config=SimpleNamespace(tools=[], data_root=tmp_path / ".ryu", plugin_handlers={}),
+        api=None, messages=[], context_mgr=None, _undo_history={},
+        next_dispatch_prompt=lambda target, review=False: (str(tmp_path / target), ""),
+        dispatch_local=lambda *a, **k: sent.append(a) or {},
+    )
+    out = ToolExecutor(agent)._exec_projects({"action": "next", "project": "lib"})
+    assert "nothing to dispatch" in out and "action='review'" in out
+    assert sent == []
+
+
 def test_openai_dialect_cache_markers_grow_with_the_conversation():
     from ryu_ai.dialects.openai import OpenAIDialect
     from ryu_ai.ir import STATUS_MESSAGE_KEY

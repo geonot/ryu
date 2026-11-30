@@ -5406,6 +5406,11 @@ print(json.dumps(info))
             path, prompt = pick(target, review=action == "review")
             if path is None:
                 return f"Error: no project matching {target!r}"
+            if not prompt:
+                return (
+                    f"{Path(path).name}: no open task, and the standing review already ran without adding "
+                    "any — nothing to dispatch. Settle it, or force one with action='review'."
+                )
             inp = {**inp, "prompt": prompt, "projects": [path]}
             action = "dispatch"
         if action == "dispatch":
