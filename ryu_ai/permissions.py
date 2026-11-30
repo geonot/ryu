@@ -48,6 +48,7 @@ Persistent policy lives in ``<data_root>/permissions.yml``::
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import threading
 from dataclasses import dataclass, field
@@ -285,6 +286,10 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
 
 _COMMAND_TOOLS = frozenset({"bash"})
 
+#: Shell syntax that runs a second command or redirects output. A grant for
+#: the first word never covers what follows it.
+_SHELL_CHAINING = re.compile(r"[;&|`<>\n]|\$\(")
+
 
 def _summarize_call(name: str, inp: dict) -> str:
     """One-line human description of a tool call for the approval prompt."""
@@ -400,13 +405,14 @@ class PermissionManager:
 
     def _command_allowed(self, cmd: str) -> bool:
         cmd = cmd.strip()
-        if not cmd:
+        if not cmd or _SHELL_CHAINING.search(cmd):
             return False
-        first = cmd.split()[0] if cmd.split() else ""
+        first = cmd.split()[0]
         if first in self.session_grants:
             return True
         for prefix in self.allow_commands:
-            if cmd.startswith(prefix.strip()):
+            p = prefix.strip()
+            if p and (cmd == p or cmd.startswith(p + " ")):
                 return True
         return False
 

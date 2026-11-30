@@ -1,0 +1,18 @@
+title: Remove or move unrelated payloads in tree (examples/mnem.txt, bip39 example,
+  props/)
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-11-30T14:01:41'
+updated_at: '2026-11-30T14:01:41'
+result: ''
+description: 'Why: the harness repo (github remote geonot/ryu) tracks examples/mnem.txt:
+  7 lines of 12 BIP-39 words, committed in 61a050f. I checked them: none has a valid
+  checksum, so they are not live wallet seeds. Even so, a tracked mnemonic file trips
+  secret scanners and makes the public repo look as though it leaks wallets. Alongside
+  it, examples/bip39_complete.py and the untracked props/, scalpel-output/ and model/
+  are unrelated to the harness''s purpose. DoD: git rm examples/mnem.txt (and decide
+  whether to move bip39_complete.py/words.txt out of the repo), make sure .gitignore
+  covers scratch dirs, and `git ls-files examples` shows only harness examples. Optionally
+  run gitleaks over the history.'

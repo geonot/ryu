@@ -75,6 +75,16 @@ def test_bash_result_is_returned_in_full(tmp_path):
     assert "bytes omitted" not in inline
 
 
+def test_persisted_result_is_redacted_and_private(tmp_path):
+    te = _executor(tmp_path)
+    secret = "sk-ant-api03-" + "A" * 40
+    rid, path = te.persist_result(f"ANTHROPIC_API_KEY={secret}\nok\n", "bash")
+    stored = Path(path)
+    assert secret not in stored.read_text()
+    assert "ok" in stored.read_text()
+    assert stored.stat().st_mode & 0o777 == 0o600
+
+
 def test_bash_result_is_persisted_under_tool_results(tmp_path):
     te = _executor(tmp_path)
     body = _big()

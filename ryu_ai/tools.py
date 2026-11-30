@@ -2782,7 +2782,8 @@ class ToolExecutor:
             d.mkdir(parents=True, exist_ok=True)
             path = d / f"{rid}.txt"
             if not path.exists():
-                path.write_text(text)
+                path.write_text(redact(text))
+                path.chmod(0o600)
                 self._prune_results(d)
             return rid, str(path)
         except OSError:

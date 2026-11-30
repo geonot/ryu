@@ -30,8 +30,10 @@ import copy
 import json
 import logging
 import math
+import os
 import re
 import threading
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -305,7 +307,17 @@ class MemoryStore:
                         disk = self._disk_entries()
                         if disk is None:
                             # Unknown disk state: writing a merge would invent
-                            # deletions we never made.
+                            # deletions we never made. Keep the unreadable file
+                            # aside so the write below cannot destroy it.
+                            if self._path.exists():
+                                backup = self._path.with_name(
+                                    f"{self._path.stem}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}{self._path.suffix}"
+                                )
+                                try:
+                                    os.replace(self._path, backup)
+                                    log.warning("memory file unreadable; moved aside to %s", backup)
+                                except OSError:
+                                    log.warning("memory file unreadable and could not be backed up", exc_info=True)
                             merged = dict(self._entries)
                         else:
                             merged = dict(disk)

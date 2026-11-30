@@ -11,6 +11,8 @@ from typing import Any
 
 import yaml
 
+from .locking import atomic_write_text
+
 try:
     _YamlLoader: Any = yaml.CSafeLoader
 except AttributeError:  # pragma: no cover - pure-Python PyYAML build
@@ -104,7 +106,8 @@ class TaskManager:
             if task:
                 log.warning("Repaired malformed task file %s (%s)", path, str(e).splitlines()[0])
                 try:
-                    path.write_text(
+                    atomic_write_text(
+                        path,
                         yaml.dump(
                             {k: task[k] for k in TASK_KEYS if k in task},
                             default_flow_style=False,
@@ -155,7 +158,7 @@ class TaskManager:
             "result": result,
             "description": description,
         }
-        path.write_text(yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
+        atomic_write_text(path, yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
         return path
 
     def get_next_task_id(self, parent_id: str | None = None) -> str:

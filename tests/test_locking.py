@@ -104,6 +104,35 @@ def test_file_lock_is_reentrant_in_one_process(tmp_path):
     assert target.read_text() == "ok"
 
 
+def test_file_lock_excludes_other_threads_in_one_process(tmp_path):
+    import threading
+    import time
+
+    target = tmp_path / "x.json"
+    inside = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def worker():
+        nonlocal inside, peak
+        for _ in range(5):
+            with locking.file_lock(target):
+                with guard:
+                    inside += 1
+                    peak = max(peak, inside)
+                time.sleep(0.005)
+                with guard:
+                    inside -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1
+    assert locking._held == {}
+
+
 def test_file_lock_releases_so_the_next_holder_proceeds(tmp_path):
     target = tmp_path / "state.json"
     with locking.file_lock(target):
@@ -229,6 +258,8 @@ def test_corrupt_memory_json_still_degrades_to_empty(tmp_path):
     assert "not found" in store.get("anything")
     store.set("recovered", "value")
     assert json.loads((tmp_path / "memory.json").read_text())["entries"]["recovered"]
+    backups = list(tmp_path.glob("memory.corrupt-*.json"))
+    assert [b.read_text() for b in backups] == ["{not json"]
 
 
 # ── conversations ───────────────────────────────────────────────────────

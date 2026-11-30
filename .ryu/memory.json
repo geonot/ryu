@@ -248,8 +248,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-12T01:47:47+00:00",
-      "ts_accessed": "2026-11-22T23:12:03+00:00",
-      "access_count": 2
+      "ts_accessed": "2026-11-30T21:55:33+00:00",
+      "access_count": 3
     },
     "ryu-claude-stop-reason-swallowing": {
       "key": "ryu-claude-stop-reason-swallowing",
@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-30T15:06:18+00:00",
-      "access_count": 6
+      "ts_accessed": "2026-11-30T21:55:33+00:00",
+      "access_count": 7
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",
@@ -1424,6 +1424,25 @@
       "pinned": false,
       "ts_created": "2026-11-30T17:54:18+00:00",
       "ts_accessed": "2026-11-30T18:11:18+00:00",
+      "access_count": 0
+    },
+    "file-lock-per-thread": {
+      "key": "file-lock-per-thread",
+      "summary": "locking.file_lock re-entrancy is per (path, thread); was per-process, which let concurrent threads both enter. Corrupt memory.json is now moved aside, not over\u2026",
+      "data": "Review 2026-11-30: file_lock's _held map was keyed by path only, so a second thread in the same process took the 'nested' no-op branch and skipped flock. 4 threads were all inside at once, and MemoryStore lost 122/150 keys across threads. Now keyed (path, threading.get_ident()); test test_file_lock_excludes_other_threads_in_one_process. Same review: MemoryStore._flush moves an unreadable memory.json to memory.corrupt-<ts>.json before writing; persist_result redacts and chmods 600; task files are written via atomic_write_text; bash allow-grants reject shell chaining (_SHELL_CHAINING in permissions.py) and match whole words. Open follow-ups: tasks 30-40.",
+      "kind": "pitfall",
+      "tags": [
+        "locking",
+        "concurrency",
+        "memory",
+        "permissions",
+        "review"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T22:01:48+00:00",
+      "ts_accessed": "2026-11-30T22:01:48+00:00",
       "access_count": 0
     }
   }

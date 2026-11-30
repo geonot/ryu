@@ -52,11 +52,12 @@ except ImportError:  # pragma: no cover - exercised only on Windows
 
 __all__ = ["LockTimeout", "file_lock", "atomic_write_text", "atomic_write_bytes"]
 
-#: ``file_lock`` paths already held by *this* process (path -> depth).  flock
-#: guards an open file description, not a process, so a second fd on the same
-#: file blocks forever instead of being granted.  This map turns the nested
-#: case into a counter.
-_held: dict[str, int] = {}
+#: ``file_lock`` paths already held by *this thread* ((path, thread) -> depth).
+#: flock guards an open file description, not a process, so a second fd on the
+#: same file blocks forever instead of being granted.  This map turns the nested
+#: case into a counter.  It is keyed per thread: another thread must open its
+#: own fd and wait on flock, or it would walk into a lock it does not hold.
+_held: dict[tuple[str, int], int] = {}
 _held_lock = threading.Lock()
 
 
@@ -79,20 +80,21 @@ def file_lock(target: str | Path, *, timeout: float = 10.0, poll: float = 0.01) 
     dead holder is noticed before the user assumes the UI has hung.
     """
     path = str(_lock_path(target))
+    key = (path, threading.get_ident())
     with _held_lock:
-        depth = _held.get(path, 0)
-        _held[path] = depth + 1
+        depth = _held.get(key, 0)
+        _held[key] = depth + 1
     if depth:
-        # Already held by this process: nesting is a no-op, not a deadlock.
+        # Already held by this thread: nesting is a no-op, not a deadlock.
         try:
             yield
         finally:
             with _held_lock:
-                remaining = _held.get(path, 1) - 1
+                remaining = _held.get(key, 1) - 1
                 if remaining > 0:
-                    _held[path] = remaining
+                    _held[key] = remaining
                 else:
-                    _held.pop(path, None)
+                    _held.pop(key, None)
         return
 
     fd: int | None = None
@@ -132,11 +134,11 @@ def file_lock(target: str | Path, *, timeout: float = 10.0, poll: float = 0.01) 
             except OSError:
                 pass
         with _held_lock:
-            remaining = _held.get(path, 1) - 1
+            remaining = _held.get(key, 1) - 1
             if remaining > 0:
-                _held[path] = remaining
+                _held[key] = remaining
             else:
-                _held.pop(path, None)
+                _held.pop(key, None)
 
 
 def _scratch_path(path: Path) -> Path:

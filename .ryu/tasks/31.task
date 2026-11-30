@@ -1,0 +1,19 @@
+title: 'Conversation index: don''t wipe history on a malformed index; guard non-dict
+  JSON'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T14:01:11'
+updated_at: '2026-11-30T14:01:11'
+result: ''
+description: 'Why: ryu_ai/conversations.py:333-339 returns {} on any parse error,
+  and _save_locked (:439, :464) then rewrites index.json with only the new entry.
+  Every earlier conversation drops out of the list even though its payload *.json
+  is still on disk. Separately, raw.get at :339 sits outside the try, so a valid-JSON
+  non-object index (e.g. []) raises AttributeError in list/resolve/save. Evidence:
+  a2 repro /tmp/a2repro/conv.py: before [''3'',''2'',''1''], after [''4'']. DoD: when
+  the index is unreadable or not an object, rebuild it from the payload meta blocks
+  (or move it aside to index.corrupt-<ts>.json before writing). Regression tests for
+  both cases in tests/test_conversations.py; `python -m pytest tests/test_conversations.py
+  tests/test_locking.py -q` passes.'
