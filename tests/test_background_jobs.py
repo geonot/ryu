@@ -697,7 +697,7 @@ class TestUniversalAsyncTools:
 
             # Cancel the tool job cleanly via job(action='kill')
             killed = te._exec_job({"id": "job-2", "action": "kill"})
-            assert "terminated" in killed
+            assert "abandoned" in killed and "cannot be interrupted" in killed
             assert te._jobs["job-2"]["cancel_event"].is_set()
         finally:
             gate.set()
@@ -725,4 +725,106 @@ class TestUniversalAsyncTools:
         ]
         te.prefetch_readonly(calls)
         assert te._prefetch == {}
+
+
+class TestJobLifecycleSafety:
+    def test_tool_job_result_stored_in_spawning_projects_dir(self, tmp_path):
+        import threading
+
+        te = _executor(tmp_path / "a")
+        gate = threading.Event()
+        te._handlers["slow_probe"] = lambda inp: (gate.wait(5), "B-result " * 400)[1]
+        te.exec_tool({"name": "slow_probe", "input": {"async": True}})
+        te.config.data_root = tmp_path / "b"
+        gate.set()
+        te._jobs["job-1"]["thread"].join(5)
+        rpath = te._jobs["job-1"]["result_path"]
+        assert rpath and Path(rpath).is_relative_to(tmp_path / "a")
+
+    def test_killed_tool_job_discards_late_result_and_notifies_once(self, tmp_path):
+        import threading
+
+        te = _executor(tmp_path)
+        gate = threading.Event()
+        te._handlers["slow_probe"] = lambda inp: (gate.wait(5), "late")[1]
+        te.exec_tool({"name": "slow_probe", "input": {"async": True}})
+        rec = te._jobs["job-1"]
+        assert te._kill_job(rec) is True
+        assert te._kill_job(rec) is False
+        assert te._job_rc(rec) == -15
+        gate.set()
+        rec["thread"].join(5)
+        assert rec["rc"] == -15 and rec["result_id"] is None
+        assert te.peek_job_completions() == []
+
+    def test_tool_job_timeout_watchdog_pushes_notice(self, tmp_path):
+        import threading
+
+        te = _executor(tmp_path)
+        gate = threading.Event()
+        te._handlers["slow_probe"] = lambda inp: (gate.wait(10), "late")[1]
+        try:
+            te.exec_tool({"name": "slow_probe", "input": {"async": True, "timeout": 1}})
+            rec = te._jobs["job-1"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not te.peek_job_completions():
+                time.sleep(0.05)
+            done = te.peek_job_completions()
+            assert len(done) == 1 and done[0]["rc"] == -15
+            assert rec["killed"] and rec["cancel_event"].is_set()
+            assert "watchdog" in done[0]["text"]
+        finally:
+            gate.set()
+        rec["thread"].join(5)
+        assert len(te.peek_job_completions()) == 1
+
+    def test_job_list_survives_concurrent_spawns(self, tmp_path):
+        import threading
+
+        te = _executor(tmp_path)
+        stop = threading.Event()
+
+        def churn():
+            i = 100
+            while not stop.is_set():
+                with te._lock:
+                    te._jobs[f"job-{i}"] = {
+                        "id": f"job-{i}", "kind": "tool", "cmd": "c", "done": True, "rc": 0,
+                        "started": time.monotonic(), "log": tmp_path / "l",
+                    }
+                    te._jobs.pop(f"job-{i - 50}", None)
+                i += 1
+
+        t = threading.Thread(target=churn, daemon=True)
+        t.start()
+        try:
+            for _ in range(200):
+                assert te._exec_job({"action": "list"}).startswith(("Background jobs", "No background"))
+        finally:
+            stop.set()
+            t.join(5)
+        te._jobs["job-9"] = {
+            "id": "job-9", "kind": "tool", "cmd": "x", "done": True, "rc": 0,
+            "started": time.monotonic(), "log": tmp_path / "l",
+        }
+        assert "job-9" in te._exec_job({"action": "list"})
+
+    def test_monitor_sweep_failure_does_not_lose_notice(self, tmp_path, monkeypatch):
+        te = _executor(tmp_path)
+        calls = {"n": 0}
+        real = te._job_completion_text
+
+        def flaky(rec):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return real(rec)
+
+        monkeypatch.setattr(te, "_job_completion_text", flaky)
+        te._exec_bash({"command": "true", "background": True})
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not te.peek_job_completions():
+            time.sleep(0.05)
+        assert len(te.peek_job_completions()) == 1
+        assert te._jobs["job-1"]["notified"] is True
 

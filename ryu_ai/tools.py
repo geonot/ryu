@@ -1708,7 +1708,7 @@ class ToolExecutor:
     def _job_rc(rec: dict[str, Any]) -> int | None:
         """Exit code if the job has finished, or None if still running."""
         if rec.get("kind") == "tool":
-            return rec.get("rc") if rec.get("done") else None
+            return rec.get("rc") if rec.get("done") or rec.get("killed") else None
         proc = rec.get("proc")
         if proc is None:
             return rec.get("rc")
@@ -1759,6 +1759,7 @@ class ToolExecutor:
             "cancel_event": cancel_event,
             "owner": owner,
             "session": session,
+            "results_dir": self._results_dir_or_none(),
         }
         with self._lock:
             self._jobs[jid] = record
@@ -1794,7 +1795,7 @@ class ToolExecutor:
             rid: str | None = None
             rpath: str | None = None
             if text:
-                rid, rpath = self.persist_result(text, name)
+                rid, rpath = self.persist_result(text, name, results_dir=record.get("results_dir"))
 
             with self._lock:
                 if record.get("killed") or record.get("notified"):
@@ -1804,21 +1805,7 @@ class ToolExecutor:
                 record["rc"] = rc
                 record["result_id"] = rid
                 record["result_path"] = rpath
-                record["notified"] = True
-                entry = {
-                    "id": jid,
-                    "kind": "tool",
-                    "tool": name,
-                    "cmd": label,
-                    "rc": rc,
-                    "elapsed": self._elapsed(record),
-                    "log": str(log_path),
-                    "result_id": rid,
-                    "owner": owner,
-                    "session": session,
-                    "text": self._job_completion_text(record),
-                }
-                self._job_completions.append(entry)
+                self._queue_tool_completion(record)
 
         import contextvars
 
@@ -1829,6 +1816,13 @@ class ToolExecutor:
         thread = threading.Thread(target=ctx.run, args=(_worker,), daemon=True, name=f"ryu-{jid}-{name}")
         record["thread"] = thread
         thread.start()
+        if timeout:
+            threading.Thread(
+                target=self._tool_job_watchdog,
+                args=(record, timeout),
+                daemon=True,
+                name=f"ryu-{jid}-watchdog",
+            ).start()
         return (
             f"Started background {jid} (tool {name}): {label[:120]}\n"
             f"  log {log_path}\n"
@@ -1914,6 +1908,7 @@ class ToolExecutor:
             #: filed in that project's scrollback rather than whichever one the
             #: terminal happens to be showing when the process exits.
             "session": self.current_session_id(),
+            "results_dir": self._results_dir_or_none(),
         }
         with self._lock:
             self._jobs[jid] = record
@@ -2179,6 +2174,44 @@ class ToolExecutor:
             self._job_monitor_thread = t
             t.start()
 
+    def _queue_tool_completion(self, record: dict[str, Any]) -> None:
+        """Push a finished tool job's notice. Caller holds ``self._lock``."""
+        record["notified"] = True
+        self._job_completions.append(
+            {
+                "id": record["id"],
+                "kind": "tool",
+                "tool": record.get("tool"),
+                "cmd": record["cmd"],
+                "rc": record["rc"],
+                "elapsed": self._elapsed(record),
+                "log": str(record["log"]),
+                "result_id": record.get("result_id"),
+                "owner": record.get("owner"),
+                "session": record.get("session"),
+                "text": self._job_completion_text(record),
+            }
+        )
+
+    def _tool_job_watchdog(self, record: dict[str, Any], timeout: int) -> None:
+        """Abandon a tool job that outlives its ``timeout`` and push a notice.
+
+        A Python handler cannot be interrupted; the job is marked killed, its
+        eventual result is discarded, and the model hears about it now.
+        """
+        thread = record.get("thread")
+        if thread is not None:
+            thread.join(timeout)
+        with self._lock:
+            if record.get("done") or record.get("notified"):
+                return
+            record["killed"] = True
+            record["rc"] = -15
+            ev = record.get("cancel_event")
+            if ev is not None:
+                ev.set()
+            self._queue_tool_completion(record)
+
     def _job_monitor(self) -> None:
         """Queue a notice the moment a background job exits.
 
@@ -2195,58 +2228,12 @@ class ToolExecutor:
         ask a question the kernel would have answered unprompted.
         """
         while True:
-            with self._lock:
-                recs = list(self._jobs.values())
-            running = [
-                r for r in recs if r.get("kind", "bash") != "tool" and not r.get("notified")
-            ]
-            if running:
-                self._wait_for_exit(running)
-            with self._lock:
-                recs = list(self._jobs.values())
-            finished: list[dict[str, Any]] = []
-            busy = False
-            for rec in recs:
-                if rec.get("kind") == "tool":
-                    continue
-                rc = self._job_rc(rec)
-                if rc is None:
-                    busy = True
-                    continue
-                if rec.get("notified"):
-                    continue
-                rec["notified"] = True
-                rec["rc"] = rc
-                finished.append(rec)
-            if finished:
-                entries = []
-                for rec in finished:
-                    try:
-                        log_text = rec["log"].read_text(errors="replace")
-                    except OSError:
-                        log_text = ""
-                    if log_text and len(log_text) > self._STUB_MIN_BYTES:
-                        rid, rpath = self.persist_result(log_text, "bash")
-                        rec["result_id"] = rid
-                        rec["result_path"] = rpath
-                    entries.append(
-                        {
-                            "id": rec["id"],
-                            "kind": "bash",
-                            "cmd": rec["cmd"],
-                            "rc": rec["rc"],
-                            "elapsed": self._elapsed(rec),
-                            "log": str(rec["log"]),
-                            "result_id": rec.get("result_id"),
-                            "owner": rec.get("owner"),
-                            "session": rec.get("session") or "",
-                            "text": self._job_completion_text(rec),
-                        }
-                    )
-                with self._lock:
-                    self._job_completions.extend(entries)
-                for rec in finished:
-                    self._close_pidfd(rec)
+            try:
+                busy = self._job_monitor_sweep()
+            except Exception:
+                log.warning("job monitor sweep failed", exc_info=True)
+                time.sleep(0.5)
+                continue
             if not busy:
                 with self._lock:
                     # Re-check under the lock: a job can be spawned between the
@@ -2260,6 +2247,61 @@ class ToolExecutor:
                     else:
                         self._job_monitor_thread = None
                         return
+
+    def _job_monitor_sweep(self) -> bool:
+        """Wait for a bash job exit, queue notices; True while any still runs.
+
+        ``notified`` is set only once the notice is queued, so a failure part
+        way through retries on the next sweep instead of losing the notice.
+        """
+        with self._lock:
+            recs = list(self._jobs.values())
+        running = [r for r in recs if r.get("kind", "bash") != "tool" and not r.get("notified")]
+        if running:
+            self._wait_for_exit(running)
+        with self._lock:
+            recs = list(self._jobs.values())
+        finished: list[dict[str, Any]] = []
+        busy = False
+        for rec in recs:
+            if rec.get("kind") == "tool":
+                continue
+            rc = self._job_rc(rec)
+            if rc is None:
+                busy = True
+                continue
+            if rec.get("notified"):
+                continue
+            rec["rc"] = rc
+            finished.append(rec)
+        for rec in finished:
+            try:
+                log_text = rec["log"].read_text(errors="replace")
+            except OSError:
+                log_text = ""
+            if log_text and len(log_text) > self._STUB_MIN_BYTES:
+                rid, rpath = self.persist_result(log_text, "bash", results_dir=rec.get("results_dir"))
+                rec["result_id"] = rid
+                rec["result_path"] = rpath
+            entry = {
+                "id": rec["id"],
+                "kind": "bash",
+                "cmd": rec["cmd"],
+                "rc": rec["rc"],
+                "elapsed": self._elapsed(rec),
+                "log": str(rec["log"]),
+                "result_id": rec.get("result_id"),
+                "owner": rec.get("owner"),
+                "session": rec.get("session") or "",
+                "text": self._job_completion_text(rec),
+            }
+            with self._lock:
+                if rec.get("notified"):
+                    continue
+                self._job_completions.append(entry)
+                rec["notified"] = True
+            self._close_pidfd(rec)
+        return busy
 
     def _job_completion_text(self, rec: dict[str, Any]) -> str:
         """One finished job rendered as a result the model can act on.
@@ -2416,19 +2458,18 @@ class ToolExecutor:
         except Exception:
             log.debug("background watchdog kill failed", exc_info=True)
 
-    @staticmethod
-    def _kill_job(record: dict[str, Any]) -> bool:
-        """Terminate a job (process group for bash, cancel flag for tool). False if already done."""
+    def _kill_job(self, record: dict[str, Any]) -> bool:
+        """Terminate a job (process group for bash; abandon a tool job). False if already done."""
         if record.get("kind") == "tool":
-            if record.get("done"):
-                return False
-            record["killed"] = True
-            ev = record.get("cancel_event")
-            if ev is not None:
-                ev.set()
-            record["done"] = True
-            record["rc"] = -15
-            record["notified"] = True
+            with self._lock:
+                if record.get("done") or record.get("notified"):
+                    return False
+                record["killed"] = True
+                ev = record.get("cancel_event")
+                if ev is not None:
+                    ev.set()
+                record["rc"] = -15
+                record["notified"] = True
             return True
         proc = record["proc"]
         if proc.poll() is not None:
@@ -2533,10 +2574,12 @@ class ToolExecutor:
             action = "status" if jid else "list"
 
         if action == "list":
-            if not self._jobs:
+            with self._lock:
+                recs = list(self._jobs.values())
+            if not recs:
                 return "No background jobs. Start one with bash(command=..., background=true) or pass async=true to any tool."
             rows = ["Background jobs:"]
-            for rec in self._jobs.values():
+            for rec in recs:
                 rc = self._job_rc(rec)
                 kind = rec.get("kind", "bash")
                 state = "running" if rc is None else f"finished(exit {rc})"
@@ -2557,6 +2600,11 @@ class ToolExecutor:
             rc = self._job_rc(record)
             if rc is None and self._kill_job(record):
                 record["inspected"] = True
+                if record.get("kind") == "tool":
+                    return (
+                        f"Job {jid}: abandoned. A running tool handler cannot be interrupted; "
+                        "it may still finish its side effects, but its result will be discarded."
+                    )
                 return f"Job {jid}: terminated."
             rc = self._job_rc(record)
             record["inspected"] = True
@@ -2694,6 +2742,14 @@ class ToolExecutor:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def _results_dir_or_none(self) -> Path | None:
+        """Results dir of the spawning project, pinned into a job record so a
+        completion filed after a project switch lands where its fetch looks."""
+        try:
+            return self._results_dir()
+        except Exception:
+            return None
+
     @staticmethod
     def _result_id(text: str) -> str:
         """A content-addressed id: a duplicate body reuses one file."""
@@ -2708,11 +2764,14 @@ class ToolExecutor:
         except OSError:
             pass
 
-    def persist_result(self, text: str, tool_name: str = "tool") -> tuple[str, str]:
+    def persist_result(
+        self, text: str, tool_name: str = "tool", results_dir: Path | None = None
+    ) -> tuple[str, str]:
         """Store a full result under ``.ryu/out/tool_results/`` → ``(id, path)``."""
         rid = self._result_id(text)
         try:
-            d = self._results_dir()
+            d = results_dir if results_dir is not None else self._results_dir()
+            d.mkdir(parents=True, exist_ok=True)
             path = d / f"{rid}.txt"
             if not path.exists():
                 path.write_text(text)
