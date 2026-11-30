@@ -1259,22 +1259,21 @@
     },
     "pitfall-relative-paths-vs-bash-cwd": {
       "key": "pitfall-relative-paths-vs-bash-cwd",
-      "summary": "2026-11-29: multi_file_edit/multi_file_read/file_overview/search_files resolved relative paths against $HOME, not the project/bash cwd",
-      "data": "Seen 2026-11-29 during task 22. bash cwd was /home/rome/Mosaic/ryu, but `multi_file_edit` path 'bench/results/t22/run.sh' CREATED /home/rome/bench/results/t22/run.sh, and the project copy was left unchanged. `file_overview('bench/harness_ab.py')`, `multi_file_read` and `search_files(path='ryu_ai')` all returned not-found for relative paths; absolute paths worked. Effect: an A/B script edit silently missed and the stale script ran twice in parallel, which burned the OpenRouter free daily quota. Likely cause: the file tools resolve against a ContextVar/session project root that was unset or defaulted to $HOME, not the working directory. Workaround: use absolute paths. Needs a regression test: the file tools must resolve relative paths against the same root as bash cwd, or refuse loudly.",
+      "summary": "FIXED task 94: file tools used Path(p).expanduser() and resolved relative paths against the process cwd ($HOME); they now use ToolExecutor._resolve_user_path.",
+      "data": "Root cause: multi_file_read, multi_file_edit, file_overview, search_files and _resident_reads all called Path(path).expanduser() with no root, so relative paths resolved against the PROCESS cwd (the directory the terminal booted in, e.g. $HOME). Bash resolved against self.project_root, the session's root. Fix: ToolExecutor._resolve_user_path(path) joins relative paths onto self.project_root, the same root the sandbox gate checks. It deliberately ignores the sticky bash cwd. Empty paths are now refused ('no path provided'); before, they resolved to cwd '.'. Regression test: tests/test_relative_paths.py (chdir to a fake home while project_root points elsewhere). Rule: any new file-facing tool must resolve through _resolve_user_path, never through bare Path().",
       "kind": "pitfall",
       "tags": [
         "tools",
         "paths",
-        "contextvars",
         "harness-bug",
-        "friction"
+        "fixed"
       ],
       "confidence": 0.9,
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-29T23:20:58+00:00",
-      "ts_accessed": "2026-11-29T23:20:58+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-30T04:33:46+00:00",
+      "access_count": 1
     },
     "single-orchestrator-boot": {
       "key": "single-orchestrator-boot",

@@ -1,11 +1,15 @@
 title: File tools resolve relative paths against $HOME instead of project/bash cwd
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-29T15:21:07'
-updated_at: '2026-11-29T15:21:07'
-result: ''
+updated_at: '2026-11-29T20:33:48'
+result: 'File tools (multi_file_read/edit, file_overview, search_files, read-dedup
+  residency) now resolve relative paths via ToolExecutor._resolve_user_path against
+  the session project_root, the same root as bash and the sandbox, instead of the
+  process cwd. Empty paths are refused loudly. Regression: tests/test_relative_paths.py
+  fails 4/5 without the fix and passes with it; the full suite is green.'
 description: 'Seen during task 22 on 2026-11-29. bash cwd was /home/rome/Mosaic/ryu,
   but multi_file_edit(''bench/results/t22/run.sh'') created /home/rome/bench/... instead.
   file_overview, multi_file_read and search_files(path=''ryu_ai'') returned not-found

@@ -1508,6 +1508,18 @@ class ToolExecutor:
         # booted in — wrong for any other session.
         return str(self.project_root), None
 
+    def _resolve_user_path(self, path: str) -> Path:
+        """Resolve a file-tool path against the session's project root.
+
+        Never the process cwd: a terminal booted in $HOME would read and
+        *create* files there while bash runs in the project. The project root
+        (not the sticky bash cwd) is also what the sandbox gate checks.
+        """
+        p = Path(path).expanduser()
+        if p.is_absolute():
+            return p
+        return self.project_root / p
+
     def _exec_bash(self, inp: dict) -> str:
         cmd = inp.get("command", "")
         if not cmd:
@@ -3467,7 +3479,7 @@ class ToolExecutor:
         path = inp.get("path", "")
         if not path:
             return "Error: No path provided"
-        p = Path(path).expanduser()
+        p = self._resolve_user_path(path)
         if p.is_dir():
             return dir_overview(p, inp.get("depth", 2), inp.get("include_structure", True))
         if not p.exists():
@@ -3508,7 +3520,10 @@ class ToolExecutor:
         resident = self._resident_reads() if getattr(self.config, "read_dedup", True) else {}
         parts: list[str] = []
         for f in files:
-            fp = Path(f.get("path", "")).expanduser()
+            if not f.get("path"):
+                parts.append("--- ? ---\nError: no path provided")
+                continue
+            fp = self._resolve_user_path(f["path"])
             if not fp.exists():
                 parts.append(f"--- {fp} ---\nError: file not found")
                 continue
@@ -3714,7 +3729,7 @@ class ToolExecutor:
                     vr = spec.get("view_range")
                     window = f"{vr[0]}-{vr[1]}" if isinstance(vr, (list, tuple)) and len(vr) == 2 else ""
                     try:
-                        norm = str(Path(path).expanduser().resolve())
+                        norm = str(self._resolve_user_path(path).resolve())
                     except OSError:
                         continue
                     out[(norm, window)] = (section, last - i)
@@ -3781,7 +3796,12 @@ class ToolExecutor:
                 if not continue_on_error:
                     break
                 continue
-            ep = Path(edit.get("path", "")).expanduser()
+            if not edit.get("path"):
+                results.append(f"Edit {i + 1}: Error: no path provided")
+                if not continue_on_error:
+                    break
+                continue
+            ep = self._resolve_user_path(edit["path"])
             op = str(edit.get("command") or "").strip().lower()
             if not op:
                 if "file_text" in edit:
@@ -4963,7 +4983,7 @@ print(json.dumps(info))
         raw_paths = inp.get("paths") or []
         if isinstance(raw_paths, str):
             raw_paths = [raw_paths]
-        roots = [Path(p or ".").expanduser() for p in (raw_paths or [inp.get("path") or "."])]
+        roots = [self._resolve_user_path(p or ".") for p in (raw_paths or [inp.get("path") or "."])]
         missing = [str(r) for r in roots if not r.exists()]
         if missing:
             return (
