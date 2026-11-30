@@ -1,0 +1,37 @@
+title: 'Live free-tier soak: overnight $0 drive with free_auto_failover through a
+  real 429 storm'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T00:46:34'
+updated_at: '2026-11-30T00:46:34'
+result: ''
+description: 'Orphaned in docs/ROADMAP.md "Kept" item 5 (was the DoD for task 12)
+  with no task file until v495. The free-failover code paths are unit-tested and covered
+  by the eval guard (task 11-2, [445]/[446]), but no live overnight run has ever been
+  done.
+
+
+  NEEDS: an unattended overnight window and the OpenRouter free daily quota (1000
+  requests/day). $0 spend: no paid backend may be reached.
+
+
+  DoD:
+
+  - One supervised drive (`drive_start` or autodrive) runs for at least 6h of wall
+  clock with `free_auto_failover: true` and only free models configured, on a real
+  task in a scratch project (not this repo).
+
+  - The run hits at least one real 429 or quota storm. If none happens, say so and
+  leave this open; a quiet night does not count.
+
+  - Record from `.ryu/trace/` and the drive log: the 429/5xx count, each recovery
+  path that fired and how often (retry/backoff, failover to the next free model, blacklist/cooldown,
+  cap-exhausted stop), the models used, total requests, and the final state (still
+  running, stopped cleanly, crashed or wedged).
+
+  - Billed cost confirmed at $0.0000 from the trace.
+
+  - Result recorded as memory `free-soak-result` with the window and counts. Any defect
+  found gets its own task with the trace excerpt, not an in-place fix.'
