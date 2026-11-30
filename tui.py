@@ -117,25 +117,23 @@ global
               (collapsing the last pane minimises it automatically;
                click a vertical rail label to pop that pane back out)
   alt+p       projects pane — every project you can reach
-  alt+o       open another project folder in THIS terminal
-  alt+t       give the selected project a task (no switch, no new process)
+  alt+o       open another project folder in the orchestrator
+  alt+t       give the selected project a task (no switch)
 
 projects
   /open <name|path>   open a project here, stay on the current one
   /goto <name|path>   switch to it — open or CREATE it if ryu does not know it
   /start <name> [goal]  /goto, write the goal as a task, run it, keep tabs on it
+  /close [name]        close a project (default: this one), back to the orchestrator
   /orchestrate [msg]   switch to the orchestrator (~/.ryu/orchestration, its own
                        tasks, agents and memory) and send it msg, if given
   unknown names are created under the workspace dir (config workspace_dir,
   else $RYU_WORKSPACE, else ~/projects); a path needs its parent to exist.
-  one terminal holds many project folders. alt+o opens another; selection:
-    ▸ / ·  open here — enter SWITCHES this terminal to it (conversation,
-           config, tasks and .ryu all move with the switch)
-    ●      a sibling ryu terminal — enter reads its transcript and dispatches
-    ○      known but not running — enter opens it here, no new process
+  ryu starts on the orchestrator and runs once; every project opens inside it.
+    ▸ / ·  open here — enter SWITCHES to it (conversation, config, tasks and
+           .ryu all move with the switch)
+    ○      known but not open — enter opens it here
   alt+t writes a task into the selected project without switching to it.
-  The prompt box in the transcript view dispatches THAT terminal, which runs
-  it as its own turn under its own permission gate.
 
 editor
   ctrl+s      save             ctrl+w    close tab (prompts if unsaved)
@@ -4702,12 +4700,15 @@ class RyuTUI(App):
     _RIGHT_MAX_WIDTH = 80
     _RIGHT_STEP = 4
 
-    def __init__(self) -> None:
+    def __init__(self, boot_root: str | Path | None = None) -> None:
         super().__init__()
         self._startup_error: str | None = None
         self._tui_settings: dict = _load_tui_settings()
+        #: Where this process is rooted: the orchestration space for a real
+        #: launch (see ``main``), the cwd when constructed bare (tests).
+        self._boot_root = Path(boot_root).expanduser().resolve() if boot_root else Path.cwd().resolve()
         try:
-            self.ryu: Ryu | None = Ryu(config_mutator=self._apply_tui_config_defaults)
+            self.ryu: Ryu | None = Ryu(config_mutator=self._apply_tui_config_defaults, project_root=self._boot_root)
             self.ryu.tool_executor.permissions.approver = self._permission_approver
         except Exception as e:
             self.ryu = None
@@ -6362,7 +6363,7 @@ SummaryCard {{
             self._add_message(text, "user")
             self._handle_orchestrate_command(_res.arg)
             return
-        if _res.ok and _res.command.name in ("open", "goto", "start"):
+        if _res.ok and _res.command.name in ("open", "goto", "start", "close"):
             # These three change which project the terminal is on. The
             # front-end owns the view swap and the turn machinery, so core
             # cannot drive them -- same rule as /session and /orchestrate.
@@ -6471,6 +6472,19 @@ SummaryCard {{
         task file behind and nothing running.
         """
         if self.ryu is None:
+            return
+        if name == "close":
+            before = self.ryu.sessions.active_id
+            ok, detail = self.ryu.close_project(arg)
+            if not ok:
+                self.notify(detail, severity="error", timeout=4.0)
+                self._add_message(f"Error: {detail}", "assistant")
+                return
+            if self.ryu.sessions.active_id != before:
+                self._project_path = None
+                self._after_session_swap()
+            self._add_message(detail, "assistant")
+            self._refresh_projects()
             return
         if name == "open":
             if not arg.strip():
@@ -7028,9 +7042,9 @@ SummaryCard {{
 
     def _project_name(self) -> str:
         try:
-            return str(self.ryu.config.project_name or Path.cwd().name) if self.ryu else Path.cwd().name
+            return str(self.ryu.config.project_name or self._boot_root.name) if self.ryu else self._boot_root.name
         except Exception:
-            return Path.cwd().name
+            return self._boot_root.name
 
     def _start_registry(self) -> None:
         """Publish this instance and start serving sibling requests.
@@ -7040,7 +7054,7 @@ SummaryCard {{
         than refusing to open a terminal.
         """
         try:
-            registry = InstanceRegistry(Path.cwd(), name=self._project_name())
+            registry = InstanceRegistry(self._boot_root, name=self._project_name())
             registry.start(self._handle_ipc_request)
         except Exception as exc:  # noqa: BLE001 - registry is best-effort
             # Silent failure here reads to the user as "projects never work".
@@ -7080,7 +7094,7 @@ SummaryCard {{
                 out["model"] = self.ryu.config.model
                 out["session"] = self.ryu.sessions.active.name
                 out["messages"] = len(self.ryu.messages)
-                out["cwd"] = str(Path.cwd())
+                out["cwd"] = str(self._boot_root)
                 # Active session memoises by message signature; counting afresh
                 # here would run on every peer poll.
                 out["tokens"] = self.ryu.sessions.active.summary(
@@ -7912,7 +7926,8 @@ def main() -> None:
         _apply_modes(r)
         r.send_user_message(prompt)
     else:
-        app = RyuTUI()
+        boot_root = _orchestrator_boot_root()
+        app = RyuTUI(boot_root=boot_root)
         if app.ryu is not None:
             # Detach FIRST: it installs the <data_root>/logs/ryu.log sink, and
             # verbose needs somewhere to echo that is not the tty the UI owns.
@@ -7922,6 +7937,33 @@ def main() -> None:
             _detach_console_logging(app.ryu)
             _apply_modes(app.ryu, verbose_stream=_log_sink())
         app.run()
+
+
+def _orchestrator_boot_root() -> Path:
+    """Ready the orchestration space and claim it, or exit if it is taken.
+
+    ryu always opens on the orchestrator, and there is exactly one: every
+    project is opened inside it (``/open``, ``/goto``, ``projects dispatch``),
+    so a second terminal would only be a rival orchestrator fighting over the
+    same ledger, tasks and control socket.
+    """
+    from ryu_ai.fleet import ensure_orchestration_space, orchestration_root
+    from ryu_ai.ipc import ping
+    from ryu_ai.projects import socket_path_for
+
+    root = orchestration_root()
+    if ping(socket_path_for(root)):
+        print(
+            f"ryu is already running (orchestrator at {root}).\n"
+            "Use that terminal: /open or /goto a project there instead of starting another ryu.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    ok, detail, _created = ensure_orchestration_space()
+    if not ok:
+        print(f"ryu: {detail}", file=sys.stderr)
+        raise SystemExit(1)
+    return Path(detail)
 
 
 def _log_sink():

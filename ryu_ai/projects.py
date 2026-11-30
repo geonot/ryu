@@ -83,6 +83,12 @@ def instance_key(project_path: str | Path) -> str:
     return hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:12]
 
 
+def _orchestration_root() -> Path:
+    from .fleet import orchestration_root
+
+    return orchestration_root()
+
+
 def socket_path_for(project_path: str | Path) -> Path:
     return instances_dir() / f"{instance_key(project_path)}.sock"
 
@@ -359,7 +365,7 @@ def dispatch(
         # enough to say that: a duplicate instance in the same project shares
         # our pid, and so does any in-process registry a test constructs — the
         # path names *which* project this process is actually running.
-        if inst.pid == my_pid and Path(inst.path) == Path.cwd().resolve():
+        if inst.pid == my_pid and Path(inst.path) in (Path.cwd().resolve(), _orchestration_root()):
             return {
                 "project": inst.name,
                 "path": inst.path,

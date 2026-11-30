@@ -5337,6 +5337,14 @@ print(json.dumps(info))
                 return "Error: opening local projects is unavailable in this context"
             ok, detail = self.agent.open_project(open_target)
             return detail if ok else f"Error: {detail}"
+        if action == "close":
+            close_target = str(inp.get("project") or "").strip()
+            if not close_target:
+                return "Error: 'project' (path or name) is required for close"
+            if not hasattr(self.agent, "close_project"):
+                return "Error: closing local projects is unavailable in this context"
+            ok, detail = self.agent.close_project(close_target)
+            return detail if ok else f"Error: {detail}"
         if action == "drop":
             drop_target = str(inp.get("project") or "").strip()
             if not drop_target:

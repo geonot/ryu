@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-29T09:34:34+00:00",
-      "access_count": 5
+      "ts_accessed": "2026-11-30T03:01:43+00:00",
+      "access_count": 6
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1190,8 +1190,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-29T09:34:33+00:00",
-      "access_count": 3
+      "ts_accessed": "2026-11-30T03:01:43+00:00",
+      "access_count": 4
     },
     "venice-cache-markers": {
       "key": "venice-cache-markers",
@@ -1254,7 +1254,44 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-29T09:55:32+00:00",
-      "ts_accessed": "2026-11-29T09:55:32+00:00",
+      "ts_accessed": "2026-11-30T03:01:43+00:00",
+      "access_count": 1
+    },
+    "pitfall-relative-paths-vs-bash-cwd": {
+      "key": "pitfall-relative-paths-vs-bash-cwd",
+      "summary": "2026-11-29: multi_file_edit/multi_file_read/file_overview/search_files resolved relative paths against $HOME, not the project/bash cwd",
+      "data": "Seen 2026-11-29 during task 22. bash cwd was /home/rome/Mosaic/ryu, but `multi_file_edit` path 'bench/results/t22/run.sh' CREATED /home/rome/bench/results/t22/run.sh, and the project copy was left unchanged. `file_overview('bench/harness_ab.py')`, `multi_file_read` and `search_files(path='ryu_ai')` all returned not-found for relative paths; absolute paths worked. Effect: an A/B script edit silently missed and the stale script ran twice in parallel, which burned the OpenRouter free daily quota. Likely cause: the file tools resolve against a ContextVar/session project root that was unset or defaulted to $HOME, not the working directory. Workaround: use absolute paths. Needs a regression test: the file tools must resolve relative paths against the same root as bash cwd, or refuse loudly.",
+      "kind": "pitfall",
+      "tags": [
+        "tools",
+        "paths",
+        "contextvars",
+        "harness-bug",
+        "friction"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-29T23:20:58+00:00",
+      "ts_accessed": "2026-11-29T23:20:58+00:00",
+      "access_count": 0
+    },
+    "single-orchestrator-boot": {
+      "key": "single-orchestrator-boot",
+      "summary": "`ryu` boots rooted in ~/.ryu/orchestration (not cwd), exactly one instance; /close [project] archives+drops a project back to orchestrator.",
+      "data": "tui.main -> _orchestrator_boot_root(): pings socket_path_for(orchestration_root()); live -> stderr msg + exit 1; else fleet.ensure_orchestration_space() (scaffold/refresh) and RyuTUI(boot_root=...) -> Ryu(project_root=...). RyuTUI() with no arg still roots at cwd (tests rely on that). Registry/presence use self._boot_root. Ryu.close_project(target='') refuses orchestrator root, busy sessions, MAIN_ID; archives each session to the project's own ConversationStore, switches to orchestrator_session if active was closed, sessions.close, drops watch, WorkspaceRegistry.close(root). Surfaces: /close (commands.py, tui _handle_project_command), projects(action=close) (tools.json enum, tools.py, permissions 'state'). Tests: tests/test_project_switching.py orch_ryu fixture. Pitfall: the `test` tool runs /home/rome/venv/bin/python which lacks pytest; use venv/bin/python -m pytest in repo. test_dispatch_chain::test_coordinator_waits_for_its_background_workers is timing-flaky (~1 in 10, pre-existing).",
+      "kind": "decision",
+      "tags": [
+        "orchestrator",
+        "tui",
+        "projects",
+        "close"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T03:21:18+00:00",
+      "ts_accessed": "2026-11-30T03:21:18+00:00",
       "access_count": 0
     }
   }

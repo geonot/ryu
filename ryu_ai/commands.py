@@ -546,6 +546,19 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="close",
+        group="project",
+        summary="Close a project and return to the orchestrator",
+        handler="_cmd_close",
+        usage="[project]",
+        detail=(
+            "Inside a project, /close closes it and puts you back on the\n"
+            "orchestrator. From the orchestrator, /close <project> closes that\n"
+            "one. Its conversation is archived to the project's own .ryu first.\n"
+            "A project mid-turn is refused; the orchestrator cannot be closed."
+        ),
+    ),
+    Command(
         name="start",
         group="project",
         summary="Go to a project, put it to work on a goal, and keep checking in on it",

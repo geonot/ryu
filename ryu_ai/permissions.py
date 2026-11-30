@@ -256,11 +256,11 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
         return "read" if is_git_readonly(inp) else "exec"
     if name == "projects" and inp is not None:
         # Reading the fleet is inspection. Dispatch/deliver start turns in peer
-        # processes (spawn); queue/drop/mark/task/open mutate fleet/task state.
+        # processes (spawn); queue/drop/mark/task/open/close mutate fleet/task state.
         action = str(inp.get("action") or "list").lower()
         if action in ("dispatch", "deliver"):
             return "spawn"
-        if action in ("queue", "drop", "mark", "task", "open"):
+        if action in ("queue", "drop", "mark", "task", "open", "close"):
             return "state"
         return "read"
     if name == "orchestrate" and inp is not None:

@@ -4,7 +4,7 @@ atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-08-16T17:35:02'
-updated_at: '2026-11-11T17:46:05'
+updated_at: '2026-11-29T15:21:07'
 result: ''
 description: "SPUN OUT of task 20 Part 3 at v304. The INSTRUMENT is built and verified\
   \ present at v380; the EXPERIMENT is not run.\n\nWhat exists (re-verified v380):\

@@ -389,6 +389,88 @@ def test_task_store_follows_the_turn_not_the_visible_project(ryu, tmp_path):
     assert ryu.tool_executor.task_mgr.get_tasks_dir() == alpha.resolve() / ".ryu" / "tasks"
 
 
+@pytest.fixture()
+def orch_ryu(tmp_path, monkeypatch):
+    """A Ryu booted the way `ryu` launches: rooted in the orchestration space."""
+    from ryu_ai.fleet import ensure_orchestration_space
+
+    home = tmp_path / "home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text(
+        "backend: openrouter\nmodel: test-model\nopenrouter_api_key: test-key\n"
+    )
+    for name in ("alpha", "beta"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / "alpha")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(projects, "_root", lambda: home / ".ryu")
+    ok, root, created = ensure_orchestration_space()
+    assert ok and created, root
+    return Ryu(allow_user_input=False, project_root=root)
+
+
+def test_boot_root_is_the_orchestration_space_not_the_cwd(orch_ryu, tmp_path):
+    space = (tmp_path / "home" / ".ryu" / "orchestration").resolve()
+    assert orch_ryu.project_root == space
+    assert Path(orch_ryu.config.data_root) == space / ".ryu"
+    assert orch_ryu.config.tool_set == "orchestrator"
+    assert orch_ryu.orchestrator_session() is orch_ryu.sessions.active
+    ok, again, _ = orch_ryu.enter_orchestration_space()
+    assert ok and again.startswith("Already on"), again
+
+
+def test_close_from_inside_a_project_returns_to_the_orchestrator(orch_ryu, tmp_path):
+    alpha = (tmp_path / "alpha").resolve()
+    assert orch_ryu.switch_project(str(alpha))[0]
+    orch_ryu.messages.append({"role": "user", "content": "remember me"})
+    ok, detail = orch_ryu.close_project()
+    assert ok, detail
+    assert orch_ryu.sessions.active is orch_ryu.orchestrator_session()
+    assert {e["name"] for e in orch_ryu.local_projects()} == {"orchestration"}
+    assert orch_ryu._workspaces.get(alpha) is None, "a closed project must reload its config on reopen"
+    from ryu_ai.conversations import ConversationStore
+
+    assert ConversationStore(alpha / ".ryu" / "conversations").list(), "conversation archived in the project"
+
+
+def test_close_named_project_from_the_orchestrator(orch_ryu, tmp_path):
+    assert orch_ryu.open_project(str(tmp_path / "alpha"))[0]
+    assert orch_ryu.open_project(str(tmp_path / "beta"))[0]
+    before = orch_ryu.sessions.active_id
+    assert "Closed alpha" in orch_ryu._cmd_close("alpha")
+    assert orch_ryu.sessions.active_id == before
+    assert {e["name"] for e in orch_ryu.local_projects()} == {"orchestration", "beta"}
+    out = orch_ryu.tool_executor._exec_projects({"action": "close", "project": "beta"})
+    assert out == "Closed beta.", out
+
+
+def test_close_refuses_the_orchestrator_and_busy_projects(orch_ryu, tmp_path):
+    assert orch_ryu._cmd_close("").startswith("Error: The orchestrator cannot be closed")
+    assert orch_ryu.open_project(str(tmp_path / "alpha"))[0]
+    sess = orch_ryu._session_for_root((tmp_path / "alpha").resolve())
+    orch_ryu.__dict__.setdefault("_busy_sessions", set()).add(sess.id)
+    assert "mid-turn" in orch_ryu._cmd_close("alpha")
+    assert orch_ryu._session_for_root((tmp_path / "alpha").resolve()) is sess
+    assert orch_ryu._cmd_close("nope").startswith("Error: No open project")
+
+
+def test_launch_refuses_a_second_orchestrator(tmp_path, monkeypatch):
+    import tui
+    from ryu_ai.ipc import ControlServer
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tui._orchestrator_boot_root()
+    assert root == (tmp_path / "home" / ".ryu" / "orchestration").resolve()
+    server = ControlServer(projects.socket_path_for(root), lambda payload: {"ok": True})
+    server.start()
+    try:
+        with pytest.raises(SystemExit) as exc:
+            tui._orchestrator_boot_root()
+        assert exc.value.code == 1
+    finally:
+        server.stop()
+
+
 def test_orchestration_space_becomes_the_orchestrator_session(ryu, tmp_path, monkeypatch):
     """Check-ins are addressed to the meta project, so the space must be findable.
 

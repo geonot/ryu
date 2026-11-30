@@ -421,6 +421,7 @@ class Ryu:
         config_path: Path | None = None,
         allow_user_input: bool = True,
         config_mutator: Callable[[Config], None] | None = None,
+        project_root: str | Path | None = None,
     ):
         self.allow_user_input = allow_user_input
         #: Suppresses project-config writes until construction finishes — see
@@ -433,7 +434,7 @@ class Ryu:
         self._workspaces = WorkspaceRegistry(
             mutator=config_mutator, allow_user_input=allow_user_input
         )
-        self._boot_root = str(Path.cwd())
+        self._boot_root = str(Path(project_root).expanduser().resolve()) if project_root else str(Path.cwd())
         #: Per-turn binding. ``.session`` is the session a turn works on and
         #: ``.context`` the project bundle it works in. Held in a ContextVar
         #: (see ``_TurnState``) rather than on the instance: two turns on
@@ -1211,7 +1212,9 @@ class Ryu:
         folder ryu was launched from meant its tasks, agents and ``.ryu`` were
         mixed into that project's.
         """
-        return (Path.home() / ".ryu" / "orchestration").resolve()
+        from .fleet import orchestration_root
+
+        return orchestration_root()
 
     def enter_orchestration_space(self) -> tuple[bool, str, Any | None]:
         """Create-if-needed and switch to the orchestration space.
@@ -1223,29 +1226,12 @@ class Ryu:
         — losing a prompt somebody edited is not something a navigation verb
         may do.
         """
-        from .fleet import is_meta_project, scaffold
+        from .fleet import ensure_orchestration_space
 
-        root = self.orchestration_space_root()
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return False, f"Could not create {root}: {exc}", None
-        created = False
-        if not is_meta_project(root):
-            ok, detail = scaffold(root)
-            if not ok:
-                return False, f"Could not scaffold {root}: {detail}", None
-            created = True
-        else:
-            # The persona is copied at scaffold time; without this an existing
-            # space kept a stale orchestrator prompt forever. refresh_prompt
-            # leaves a hand-edited prompt alone.
-            from .fleet import refresh_prompt
-
-            try:
-                refresh_prompt(root)
-            except Exception:
-                log.debug("orchestrator prompt refresh failed", exc_info=True)
+        ok, value, created = ensure_orchestration_space()
+        if not ok:
+            return False, value, None
+        root = Path(value)
         ok, detail = self.switch_project(str(root))
         if not ok:
             return False, detail, None
@@ -1284,6 +1270,60 @@ class Ryu:
             except Exception:
                 continue
         return None
+
+    def close_project(self, target: str = "") -> tuple[bool, str]:
+        """Close *target* (default: the project on screen) and return to the orchestrator.
+
+        Every session rooted there is archived to the project's own
+        conversation store, then dropped along with its watch and cached
+        bundle. The orchestration space itself and a project mid-turn are
+        refused: closing either would silently lose live work.
+        """
+        raw = (target or "").strip()
+        if raw:
+            path = self.resolve_project_path(raw)
+            if path is None:
+                return False, f"No open project matching {raw!r}. `/projects local` lists what is open."
+            root = Path(path).resolve()
+        else:
+            root = self._session_root(self.sessions.active)
+        name = root.name or str(root)
+        if root == self.orchestration_space_root():
+            return False, "The orchestrator cannot be closed; quit ryu instead."
+        doomed = [s for s in self.sessions.ordered() if self._session_root(s) == root]
+        if not doomed:
+            return False, f"{name} is not open."
+        busy = self.__dict__.setdefault("_busy_sessions", set())
+        if any(str(s.id) in busy for s in doomed):
+            return False, f"{name} is mid-turn; wait for its report, then close it."
+        if any(s.id == self.sessions.MAIN_ID for s in doomed):
+            return False, f"{name} is the project ryu booted in and cannot be closed."
+        was_active = any(s.id == self.sessions.active_id for s in doomed)
+        ctx = self._workspaces.get(root)
+        for sess in doomed:
+            if ctx is not None and sess.messages:
+                try:
+                    ctx.conversations.save(
+                        messages=sess.messages,
+                        scrollback=sess.scrollback if isinstance(sess.scrollback, list) else [],
+                        conv_id=self._active_conversation_id if sess.id == self.sessions.active_id else None,
+                        session_name=sess.name,
+                    )
+                except Exception:  # noqa: BLE001 - archiving is best-effort, closing is not
+                    log.debug("could not archive %s before close", sess.id, exc_info=True)
+        if was_active:
+            self._active_conversation_id = None
+            orch = self.orchestrator_session()
+            if orch is None or orch in doomed:
+                self.enter_orchestration_space()
+            else:
+                self.sessions.switch(orch.id)
+        for sess in doomed:
+            self.sessions.close(sess.id)
+        self.__dict__.get("_watches", {}).pop(str(root), None)
+        if ctx is not None and ctx is not self._context:
+            self._workspaces.close(root)
+        return True, f"Closed {name}."
 
     @staticmethod
     def _task_progress(root: str | Path) -> tuple[int, int]:
@@ -3885,6 +3925,11 @@ class Ryu:
                 f"Unknown names are created under {self.workspace_root()}."
             )
         ok, detail = self.open_project_any(target)
+        return detail if ok else f"Error: {detail}"
+
+    def _cmd_close(self, arg: str = "") -> str:
+        """``/close [project]`` — close a project, back to the orchestrator."""
+        ok, detail = self.close_project(arg)
         return detail if ok else f"Error: {detail}"
 
     def _cmd_goto(self, arg: str = "") -> str:

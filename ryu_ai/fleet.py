@@ -40,7 +40,15 @@ from typing import Any
 
 from .locking import LockTimeout, atomic_write_text, file_lock
 
-__all__ = ["Dispatch", "LoopEvent", "PendingItem", "FleetLedger", "refresh_prompt"]
+__all__ = [
+    "Dispatch",
+    "LoopEvent",
+    "PendingItem",
+    "FleetLedger",
+    "refresh_prompt",
+    "orchestration_root",
+    "ensure_orchestration_space",
+]
 
 #: Bound both files. This is a working record, not an archive — an orchestrator
 #: that has dispatched 500 things does not need the first 400 in context.
@@ -392,6 +400,35 @@ META_MARKER = "orchestrator"
 def is_meta_project(root: str | Path) -> bool:
     """True if *root* was scaffolded as an orchestrator."""
     return (Path(root).expanduser().resolve() / ".ryu" / f"{META_MARKER}.json").is_file()
+
+
+def orchestration_root() -> Path:
+    """``~/.ryu/orchestration``: the orchestrator's own project, outside every checkout."""
+    return (Path.home() / ".ryu" / "orchestration").resolve()
+
+
+def ensure_orchestration_space() -> tuple[bool, str, bool]:
+    """Create, scaffold or refresh the orchestration space.
+
+    Returns ``(ok, root-or-error, created)``. Runs before the space's config is
+    loaded at boot, so the orchestrator toolset and persona are in place for the
+    very first turn rather than only after a switch.
+    """
+    root = orchestration_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, f"Could not create {root}: {exc}", False
+    if not is_meta_project(root):
+        ok, detail = scaffold(root)
+        if not ok:
+            return False, f"Could not scaffold {root}: {detail}", False
+        return True, str(root), True
+    try:
+        refresh_prompt(root)
+    except Exception:  # noqa: BLE001 - a stale persona must not block boot
+        pass
+    return True, str(root), False
 
 
 def scaffold(root: str | Path, *, force: bool = False) -> tuple[bool, str]:

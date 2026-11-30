@@ -450,9 +450,11 @@ class AgentOrchestrator:
         leader = bool(inp.get("leader", False))
         template_name = (inp.get("template") or "").strip()
         if template_name:
-            tpl = get_template(template_name)
+            tpl = get_template(template_name, self._project_root())
             if tpl is None:
-                return None, f"Error: unknown template '{template_name}'.\n" + format_template_table()
+                return None, f"Error: unknown template '{template_name}'.\n" + format_template_table(
+                    self._project_root()
+                )
             name = name or tpl.name
             system_prompt = system_prompt or tpl.system_prompt
             if "leader" not in inp:

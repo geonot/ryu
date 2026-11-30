@@ -1,0 +1,16 @@
+title: File tools resolve relative paths against $HOME instead of project/bash cwd
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-29T15:21:07'
+updated_at: '2026-11-29T15:21:07'
+result: ''
+description: 'Seen during task 22 on 2026-11-29. bash cwd was /home/rome/Mosaic/ryu,
+  but multi_file_edit(''bench/results/t22/run.sh'') created /home/rome/bench/... instead.
+  file_overview, multi_file_read and search_files(path=''ryu_ai'') returned not-found
+  for relative paths, while absolute paths worked. Likely cause: a project-root ContextVar
+  is unset in this session, so the tools fall back to $HOME. DoD: find the root-resolution
+  path the file tools use, make them agree with the bash cwd/project root (or refuse
+  loudly when the root is unset), and add a deterministic regression test using tmp_path
+  + monkeypatch.chdir. See memory pitfall-relative-paths-vs-bash-cwd.'

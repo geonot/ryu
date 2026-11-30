@@ -1,0 +1,22 @@
+title: Boot into orchestration space, /close, single orchestrator instance
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-29T19:15:04'
+updated_at: '2026-11-29T19:21:36'
+result: ryu boots into ~/.ryu/orchestration (single instance, second launch exits
+  1); /close [project] and projects(action=close) archive and drop a project, returning
+  to the orchestrator; help text drops sibling-terminal workflow. Tests in tests/test_project_switching.py;
+  full suite green.
+description: 'Plan: (1) core: module fn prepare_orchestration_space() (scaffold/refresh,
+  used by enter_orchestration_space); Ryu(project_root=) param replaces Path.cwd()
+  boot root. tui main() boots RyuTUI(boot_root=orch root); RyuTUI(boot_root=None)
+  default keeps cwd for tests. _start_registry uses sessions.default_root not cwd.
+  (2) single instance: main() pings socket_path_for(orch root); alive -> print + exit
+  1. projects.py self-skip uses registry path too. (3) core close_project(target)
+  + _cmd_close; refuses orchestrator/busy; closes every session at root, switches
+  to orchestrator; commands.py Command close; tui routes close via _handle_project_command;
+  projects tool action=close (tools.json enum + tools.py). (4) agent_templates callers
+  pass project_root. (5) help text in tui.py ~L119-138 drop sibling-terminal wording,
+  add /close. Tests in tests/test_project_switching.py (+ main single-instance test).'

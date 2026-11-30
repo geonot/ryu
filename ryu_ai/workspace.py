@@ -179,6 +179,10 @@ class WorkspaceRegistry:
         self._contexts[key] = ctx
         return ctx
 
+    def close(self, root: str | Path) -> ProjectContext | None:
+        """Forget *root*'s bundle so a later open reloads its config."""
+        return self._contexts.pop(self._key(root), None)
+
     def roots(self) -> list[Path]:
         return [Path(k) for k in self._contexts]
 
