@@ -207,22 +207,21 @@ class TestTaskAutoEfforts:
         got = te._exec_task_get({"task_id": "1"})
         assert "Important finding" in got
 
-    def test_task_complete_closes_effort_and_reports_freed_tokens(self, tmp_path, monkeypatch):
+    def test_task_complete_closes_effort_without_evicting(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         te, cm = _make_effort_executor(tmp_path)
         te.agent.project_root = tmp_path
         te._exec_task_create(
             {"task_id": "1", "title": "Feat", "description": "desc", "files": ["old.py"], "auto_track": False}
         )
-        # Turn 0 is always protected, and the last PROTECTED_TAIL (4) turns are protected.
-        # Put old.py at turn 1 so it is eligible for eviction once task:1 closes.
         for name in ("intro.py", "old.py", "t2.py", "t3.py", "t4.py", "t5.py"):
             te.agent.messages.extend(_read_turn(name, payload_size=4000))
+        before = [dict(m) for m in te.agent.messages]
 
         out = te._exec_task_complete({"task_id": "1", "result": "finished"})
         assert cm.active_efforts() == []
-        assert "Context: freed ~" in out
-        assert "tokens" in out
+        assert "freed" not in out
+        assert te.agent.messages == before
 
 
 class TestContextEvictFilesAndLiveStatus:
@@ -239,16 +238,16 @@ class TestContextEvictFilesAndLiveStatus:
         out2 = te._exec_context_evict({"files": ["target.py"], "force": True})
         assert "No evictable turns found" in out2
 
-    def test_live_status_lines_shows_pinned_always_and_evictable_at_55_pct(self, tmp_path):
+    def test_live_status_lines_shows_pinned_always_and_evictable_at_trigger(self, tmp_path):
         te, cm = _make_effort_executor(tmp_path)
         cm.begin_effort("task:7", messages=te.agent.messages, files=["core.py", "tools.py"], auto_track=False)
 
-        # Low usage (< 55%): pinned context shown, evictable turns omitted.
+        # Below the auto-evict trigger: pinned context shown, evictable turns omitted.
         low_lines = cm.live_status_lines(te.agent.messages)
         assert any("Pinned context:" in ln and "task:7" in ln and "core.py" in ln for ln in low_lines)
         assert not any("Evictable turns" in ln for ln in low_lines)
 
-        # High usage (>= 55%): both pinned context and evictable turn breakdown appear.
+        # At/above the trigger: both pinned context and evictable turn breakdown appear.
         cm.config.max_context_token_count = 16_000
         cm.config.max_response_token_count = 4_000  # usable = 12,000
         for name in ("intro.py", "big1.py", "big2.py", "big3.py", "big4.py", "big5.py"):
@@ -291,16 +290,16 @@ class TestContextEvictFilesAndLiveStatus:
         out = te._exec_context_evict({"files": ["target.py"]})
         assert "Evicted turns containing [target.py]" in out
 
-    def test_evictable_hint_hidden_between_target_and_hint_threshold(self, tmp_path):
+    def test_evictable_hint_hidden_below_auto_trigger(self, tmp_path):
         te, cm = _make_effort_executor(tmp_path)
         from ryu_ai.context import ContextUsage
 
         for name in ("intro.py", "a.py", "b.py", "c.py", "d.py", "e.py"):
             te.agent.messages.extend(_read_turn(name, payload_size=4000))
         usable = 100_000 - 8_000
-        mid = ContextUsage.from_config(cm.config, used=int(usable * 0.60))
+        mid = ContextUsage.from_config(cm.config, used=int(usable * 0.75))
         assert not any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, mid))
-        high = ContextUsage.from_config(cm.config, used=int(usable * 0.72))
+        high = ContextUsage.from_config(cm.config, used=int(usable * 0.80))
         assert any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, high))
 
 

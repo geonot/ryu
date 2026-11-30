@@ -1,0 +1,2 @@
+{"ts": "2026-11-30T14:43:54+00:00", "note": "Started."}
+{"ts": "2026-11-30T14:51:37+00:00", "note": "Before (ryu-effectiveness --days 1, old code): cache_hit_rate 87.6%, 67,638 prompt tokens/tool call. After-measurement needs a session on the reinstalled build (this process runs the old code)."}

@@ -3722,7 +3722,7 @@ class Ryu:
             valid = ("auto", "aggressive", "ultra")
             if strategy not in valid:
                 return f"Unknown strategy '{strategy}'. Valid: {', '.join(valid)}"
-            targets = {"auto": 0.55, "aggressive": 0.40, "ultra": 0.30}
+            targets = {"auto": 0.40, "aggressive": 0.30, "ultra": 0.20}
             before = self._context_usage()
             self.messages, freed = self.context_mgr.evict_auto_target(self.messages, target_pct=targets[strategy])
             after = self._context_usage()

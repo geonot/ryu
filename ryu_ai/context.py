@@ -229,23 +229,23 @@ class ContextManager:
     #: the trigger the model is told about can never drift from the one the
     #: machinery actually uses.
     AUTO_EVICT_TRIGGER = 0.78
-    AUTO_EVICT_TARGET = 0.55
+    #: Every eviction rebills the whole history after the first evicted turn
+    #: (traces: cache_read drops to the tools+system floor, 40-90k written).
+    #: The cost is per eviction, not per token freed, so drop far in one shot
+    #: and make the next bust a long way off.
+    AUTO_EVICT_TARGET = 0.40
     AUTO_EVICT_MIN_FREE = 8_000
 
-    #: Usage (fraction of usable) at which Live Status starts listing
-    #: evictable turns. It used to be the eviction TARGET (55%), so the list
-    #: appeared as soon as usage was back where auto-eviction leaves it. Measured
-    #: (trace session_20261128T104433Z): the model then called ``context_evict``
-    #: on ~every turn, each call rewrote the history behind the cache marker,
-    #: and ``cache_read`` sat at the 8.5k tools+system floor for ~40 calls while
-    #: ~80k tokens per call billed at full price. The hint now appears only just
-    #: below the automatic trigger, where a manual choice actually beats the
-    #: automatic one.
-    EVICT_HINT_AT = 0.70
+    #: Usage (fraction of usable) at which Live Status lists evictable turns.
+    #: At 0.55 and later 0.70 the list invited a manual ``context_evict`` on
+    #: ~every turn (traces session_20261128T104433Z, session_20261130T082251Z),
+    #: each one rebilling the history. Below the automatic trigger there is no
+    #: pressure to relieve, so the hint appears only at the trigger.
+    EVICT_HINT_AT = AUTO_EVICT_TRIGGER
 
     #: Manual ``context_evict`` below this usage is refused unless forced: it
     #: frees nothing the budget needs and rebills every turn after the edit.
-    MANUAL_EVICT_FLOOR = AUTO_EVICT_TARGET
+    MANUAL_EVICT_FLOOR = AUTO_EVICT_TRIGGER
 
     #: Turns an effort may go without reading/writing one of its files before
     #: it is auto-closed. Overridable per config (``effort_idle_turns``); 0
@@ -470,59 +470,24 @@ class ContextManager:
             )
         return closed
 
-    def complete_effort(
-        self,
-        messages: list[dict[str, Any]],
-        name: str | None = None,
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Close an effort and evict file context that is no longer needed.
+    def complete_effort(self, name: str | None = None) -> set[str]:
+        """Close an effort and release its pins; returns the released files.
 
-        A file-read turn inside the closing effort's span is evicted only when
-        **every** file it touched is now *releasable* — i.e. not pinned by any
-        still-active effort and not in the protected tail. This guarantees we
-        never drop context the ongoing conversation still depends on.
-
-        Returns (messages, freed_tokens).
+        Nothing is evicted here. Evicting on every close rewrote mid-history
+        with no budget pressure (trace session_20261130T025847Z seq 177:
+        cache_read 104,763 -> 13,691). Released turns simply become eligible
+        for the next auto-eviction at ``AUTO_EVICT_TRIGGER``.
         """
         effort = self._get_effort(name)
         if effort is None:
-            return messages, 0
-
+            return set()
         effort.active = False
         still_needed: set[str] = set()
         for other in self._efforts:
             if other.active:
                 still_needed |= other.pinned_files
-        releasable = effort.pinned_files - still_needed
         self._recompute_pins()
-
-        if not releasable:
-            return messages, 0
-
-        self.index_turns(messages)
-        evict_ids: list[int] = []
-        for turn in self.turns:
-            if turn.evicted or turn.start_idx < effort.start_msg_idx:
-                continue
-            if self.score_turn(turn) >= 1.0:
-                continue
-            if turn.category != "file_read":
-                continue
-            if not turn.file_paths:
-                continue
-            if all(p in releasable for p in turn.file_paths):
-                evict_ids.append(turn.turn_id)
-
-        if not evict_ids:
-            return messages, 0
-        freed = sum(t.token_cost for t in self.turns if t.turn_id in evict_ids)
-        log.info(
-            "Effort '%s' closed — evicting %d scoped file-read turn(s), freeing ~%d tokens",
-            effort.name,
-            len(evict_ids),
-            freed,
-        )
-        return self._do_evict(messages, evict_ids), freed
+        return effort.pinned_files - still_needed
 
     @staticmethod
     def _messages_signature(messages: list[dict[str, Any]]) -> int:
@@ -824,11 +789,11 @@ class ContextManager:
            (near the hard ceiling), or when we're within one compaction budget
            of the hard limit. Below that we leave the conversation untouched so
            the cache keeps paying off turn after turn.
-        2. **Free a big contiguous chunk** — down to ``AUTO_EVICT_TARGET`` in
-           one shot, preferring the *oldest contiguous run* of evictable turns.
-           Evicting the oldest prefix span (rather than scattered mid-stream
-           turns) moves the cache breakpoint forward cleanly and only once,
-           instead of fragmenting the prefix and re-invalidating every turn.
+        2. **Free a big chunk once** — down to ``AUTO_EVICT_TARGET`` in one
+           shot, oldest evictable turns first. Any eviction rebills every
+           message after the first evicted turn, whichever turns are picked;
+           what keeps the cost down is evicting rarely, so each eviction
+           frees enough that the next one is far away.
         3. **Skip trivial evictions** — if we can't free at least
            ``AUTO_EVICT_MIN_FREE`` tokens, do nothing (a few-hundred-token
            rewrite would cost more in lost cache than it saves).
@@ -862,14 +827,11 @@ class ContextManager:
         return self._do_evict(messages, evict_ids), freed
 
     def _select_oldest_contiguous(self, to_free: int) -> tuple[list[int], int]:
-        """Pick the oldest contiguous run of evictable turns summing to
-        ``to_free`` tokens.
+        """Pick the oldest evictable turns (skipping pinned ones, stopping at
+        the protected tail) until ``to_free`` tokens are covered.
 
-        Walking oldest→newest and stopping at the first protected/pinned turn
-        keeps the evicted region a single prefix block. This is the
-        cache-friendly choice: the surviving suffix stays byte-identical, so
-        the moving cache breakpoint simply advances past the collapsed prefix
-        instead of the prefix being riddled with placeholder holes.
+        Old turns are the least likely to be needed again. This does not save
+        cache: the history after the first evicted turn is rebilled anyway.
         """
         total = len(self.turns)
         tail_start = total - self.PROTECTED_TAIL
@@ -901,7 +863,7 @@ class ContextManager:
         return self._do_evict(messages, valid), freed
 
     def evict_auto_target(
-        self, messages: list[dict[str, Any]], target_pct: float = 0.55
+        self, messages: list[dict[str, Any]], target_pct: float = AUTO_EVICT_TARGET
     ) -> tuple[list[dict[str, Any]], int]:
         self.index_turns(messages)
         current = self.count_tokens(messages) + self.fixed_overhead()
@@ -910,14 +872,7 @@ class ContextManager:
         to_free = current - target
         if to_free <= 0:
             return messages, 0
-        candidates = self.get_eviction_candidates()
-        evict_ids: list[int] = []
-        freed = 0
-        for turn, _score in candidates:
-            if freed >= to_free:
-                break
-            evict_ids.append(turn.turn_id)
-            freed += turn.token_cost
+        evict_ids, freed = self._select_oldest_contiguous(to_free)
         if not evict_ids:
             return messages, 0
         return self._do_evict(messages, evict_ids), freed

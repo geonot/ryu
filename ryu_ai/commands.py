@@ -166,8 +166,8 @@ COMMANDS: list[Command] = [
             Sub("budget", "Show token budget and cache posture"),
         ),
         detail=(
-            "Eviction targets: auto ~55% of the window, aggressive ~40%,\n"
-            "ultra ~30% (emergency). Eviction preserves a protected tail and\n"
+            "Eviction targets: auto ~40% of the window, aggressive ~30%,\n"
+            "ultra ~20% (emergency). Eviction preserves a protected tail and\n"
             "any files pinned by an active task, so a mid-task evict will not\n"
             "strip the files you are actively editing."
         ),

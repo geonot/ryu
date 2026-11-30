@@ -162,7 +162,7 @@
   },
   {
     "name": "task_complete",
-    "description": "Mark a task as complete, release its task-scoped file context (evicting turns only this task needed), and commit changes (on ryu itself also runs lint/smoke/eval guards and verified `pip install -e .`). Fails if task has incomplete subtasks or is blocked. Parent tasks auto-complete when all children are done.",
+    "description": "Mark a task as complete, release its task-scoped file pins (nothing is evicted), and commit changes (on ryu itself also runs lint/smoke/eval guards and verified `pip install -e .`). Fails if task has incomplete subtasks or is blocked. Parent tasks auto-complete when all children are done.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -560,7 +560,7 @@
   },
   {
     "name": "context_evict",
-    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below ~55% usage unless force=true. Auto-eviction already runs at 78%.",
+    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below 78% usage (where auto-eviction runs) unless force=true.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -574,7 +574,7 @@
         "strategy": {
           "type": "string",
           "enum": ["auto", "aggressive", "ultra", "manual"],
-          "description": "auto (~55%, default), aggressive (~40%), ultra (~30%), or manual (uses turn_ids)."
+          "description": "auto (~40%, default), aggressive (~30%), ultra (~20%), or manual (uses turn_ids)."
         },
         "turn_ids": {
           "type": "array",

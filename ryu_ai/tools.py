@@ -1390,16 +1390,9 @@ class ToolExecutor:
         )
         tm.update_parent_status(task_id)
 
-        context_line = ""
         if self.context_mgr is not None:
             try:
-                self.messages, freed = self.context_mgr.complete_effort(
-                    self.messages,
-                    name=f"task:{task_id}",
-                )
-                if freed:
-                    usage = self.context_mgr.context_usage(self.messages)
-                    context_line = f"\nContext: freed ~{freed:,} tokens (now {usage.short()})"
+                self.context_mgr.complete_effort(name=f"task:{task_id}")
             except Exception:
                 pass
 
@@ -1427,7 +1420,7 @@ class ToolExecutor:
         except RuntimeError:
             pass
 
-        summary = self._build_task_summary(task_id, task, result, new_version, commit_line + context_line)
+        summary = self._build_task_summary(task_id, task, result, new_version, commit_line)
         return _control(f"__TASK_DONE__:{summary}", _action().TASK_DONE, summary)
 
     def _build_task_summary(
@@ -4053,19 +4046,19 @@ class ToolExecutor:
 
         if strategy == "auto":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.55)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.40)
             if freed:
                 return _report(freed, turns_before)
             return "No turns eligible for eviction."
         elif strategy == "aggressive":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.40)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.30)
             if freed:
                 return _report(freed, turns_before)
             return "No turns eligible for eviction."
         elif strategy == "ultra":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.30)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.20)
             if freed:
                 return _report(freed, turns_before)
             return "No turns eligible for eviction (already minimal)."

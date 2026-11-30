@@ -7,6 +7,8 @@ pairs cause hard API failures on Bedrock/Anthropic).
 
 from __future__ import annotations
 
+import copy
+
 from ryu_ai.context import ContextManager
 
 
@@ -404,15 +406,18 @@ def test_begin_effort_pins_read_file(base_config, fake_backend):
     assert mgr.score_turn(read_turn) == 1.0
 
 
-def test_complete_effort_evicts_scoped_read(base_config, fake_backend):
+def test_complete_effort_releases_pins_without_evicting(base_config, fake_backend):
     mgr = _mgr(base_config, fake_backend)
     msgs = _build_effort_convo()
+    snapshot = copy.deepcopy(msgs)
     mgr.begin_effort("feature-x", messages=msgs[:2])
     mgr.index_turns(msgs)
-    new_msgs, freed = mgr.complete_effort(msgs, name="feature-x")
-    assert freed > 0
-    assert not any("alpha contents" in str(m) for m in new_msgs)
-    assert any("context evicted" in str(m) for m in new_msgs)
+    released = mgr.complete_effort(name="feature-x")
+    assert any(p.endswith("alpha.py") for p in released)
+    assert msgs == snapshot
+    mgr.index_turns(msgs)
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert not read_turn.evicted and mgr.score_turn(read_turn) < 1.0
 
 
 def test_complete_effort_keeps_file_needed_by_other_effort(base_config, fake_backend):
@@ -421,9 +426,18 @@ def test_complete_effort_keeps_file_needed_by_other_effort(base_config, fake_bac
     mgr.begin_effort("feature-x", messages=msgs[:2])
     mgr.begin_effort("feature-y", messages=msgs[:2], files=["alpha.py"])
     mgr.index_turns(msgs)
-    new_msgs, freed = mgr.complete_effort(msgs, name="feature-x")
-    assert freed == 0
-    assert any("alpha contents" in str(m) for m in new_msgs)
+    released = mgr.complete_effort(name="feature-x")
+    assert not any(p.endswith("alpha.py") for p in released)
+    read_turn = next(t for t in mgr.turns if any("alpha.py" in p for p in t.file_paths))
+    assert mgr.score_turn(read_turn) == 1.0
+
+
+def test_evict_thresholds_sit_at_auto_trigger():
+    from ryu_ai.context import ContextManager
+
+    assert ContextManager.EVICT_HINT_AT == ContextManager.AUTO_EVICT_TRIGGER
+    assert ContextManager.MANUAL_EVICT_FLOOR == ContextManager.AUTO_EVICT_TRIGGER
+    assert ContextManager.AUTO_EVICT_TARGET <= 0.40
 
 
 def test_pin_files_protects_extra_file(base_config, fake_backend):
@@ -448,15 +462,13 @@ def test_active_efforts_tracks_open_close(base_config, fake_backend):
     mgr.begin_effort("a", messages=[])
     mgr.begin_effort("b", messages=[])
     assert {e.name for e in mgr.active_efforts()} == {"a", "b"}
-    mgr.complete_effort([], name="a")
+    mgr.complete_effort(name="a")
     assert {e.name for e in mgr.active_efforts()} == {"b"}
 
 
 def test_complete_unknown_effort_is_noop(base_config, fake_backend):
     mgr = _mgr(base_config, fake_backend)
-    msgs = _build_effort_convo()
-    out, freed = mgr.complete_effort(msgs, name="nope")
-    assert freed == 0 and out is msgs
+    assert mgr.complete_effort(name="nope") == set()
 
 
 def test_extract_file_paths_multi_file_read(base_config, fake_backend):
