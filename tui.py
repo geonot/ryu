@@ -7030,13 +7030,19 @@ SummaryCard {{
             self.ryu.unbind_turn()
             _TURN_CONTEXT.set(None)
             self._turns_in_flight.discard(turn.key)
-            self.ryu.__dict__.setdefault("_busy_sessions", set()).discard(busy_sid)
             self._set_processing(False)
+            follow = ""
             try:
                 self.ryu.flush_replies(turn.session)
+                follow = self.ryu.take_inbox_followup(turn.session, release_sid=busy_sid)
             except Exception:
-                pass
+                self.ryu.__dict__.setdefault("_busy_sessions", set()).discard(busy_sid)
             self._note_turn_finished(turn.session)
+            if follow:
+                # Dispatches that arrived after this turn's last tool round
+                # were never seen; their senders await a turn that answers them.
+                self._add_message(follow, "user", session=turn.session)
+                self._process_message(follow, session=turn.session)
 
     def _host_dispatched_turn(self, sess: Any, prompt: str, reply: Any) -> None:
         """Run a prompt another project dispatched here as a visible turn.

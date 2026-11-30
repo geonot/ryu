@@ -240,10 +240,49 @@ def test_busy_peer_still_reports_back_when_its_turn_ends(tmp_path):
     peer.messages = [{"role": "assistant", "content": [{"type": "text", "text": "docs checked"}]}]
     assert ryu.dispatch_local("lib", "also check docs")["busy"]
     assert ryu.tool_executor.drain_job_completions(None, "orch") == []
+    assert ryu.flush_replies(peer) == 0, "an unseen dispatch must not get this turn's answer"
+    ryu.sessions.active = peer
+    assert "also check docs" in ryu._drain_inbox()
     assert ryu.flush_replies(peer) == 1
     text = ryu.tool_executor.drain_job_completions(None, "orch")[0]["text"]
     assert text.startswith("[PROJECT REPORT] lib") and "docs checked" in text
     assert ryu.flush_replies(peer) == 0
+
+
+def test_dispatch_queued_after_last_tool_round_gets_its_own_followup_turn(tmp_path):
+    ryu, peer = _ryu(tmp_path)
+    ryu.sessions.active = peer
+    peer.messages = []
+    prompts: list[str] = []
+
+    def fake_run_turn(text, **_kw):
+        prompts.append(text)
+        if len(prompts) == 1:
+            # A peer dispatches while this turn is wrapping up with no tool round left.
+            ryu.sessions.active = SimpleNamespace(id="orch", name="orchestration")
+            assert ryu.dispatch_local("lib", "also check docs")["busy"]
+            ryu.sessions.active = peer
+            return SimpleNamespace(stop_reason="end_turn", text="parser fixed", cost_usd=0.0)
+        return SimpleNamespace(stop_reason="end_turn", text="docs checked", cost_usd=0.0)
+
+    ryu._run_turn = fake_run_turn
+    ryu.send_user_message("fix the parser")
+    assert len(prompts) == 2 and "also check docs" in prompts[1]
+    reports = [d["text"] for d in ryu.tool_executor.drain_job_completions(None, "orch")]
+    assert len(reports) == 1
+    assert "docs checked" in reports[0] and "parser fixed" not in reports[0]
+    assert "peer" not in ryu._busy_sessions
+    assert peer.__dict__["inbox"] == [] and peer.__dict__["queued_replies"] == []
+
+
+def test_dispatched_turn_reports_its_own_result_once(tmp_path):
+    ryu, peer = _ryu(tmp_path)
+    ryu.sessions.active = peer
+    peer.messages = []
+    ryu._run_turn = lambda text, **_kw: SimpleNamespace(stop_reason="end_turn", text="done: " + text[-4:], cost_usd=0.0)
+    ryu._run_dispatched_turn(peer, "go go", "lib", lambda body, stop="done", cost=None: ryu.tool_executor.push_completion(body, session="orch"))
+    reports = [d["text"] for d in ryu.tool_executor.drain_job_completions(None, "orch")]
+    assert reports == ["done: o go"]
 
 
 def test_second_dispatch_to_idle_peer_queues_instead_of_racing(tmp_path):

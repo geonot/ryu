@@ -1509,7 +1509,7 @@ class Ryu:
         with self._inbox_guard():
             if sid in busy:
                 sess.__dict__.setdefault("inbox", []).append(f"[message from {caller_name}]\n{prompt}")
-                sess.__dict__.setdefault("pending_replies", []).append(reply)
+                sess.__dict__.setdefault("queued_replies", []).append(reply)
                 return {"project": name, "path": path, "ok": True, "busy": True, "local": True}
             busy.add(sid)
         host = getattr(self, "turn_host", None)
@@ -1536,36 +1536,50 @@ class Ryu:
         """Headless thread body: run one dispatched turn and report it back."""
         self.bind_turn(sess)
         sess.__dict__["_dispatched_turn"] = True
+        # Registered as a pending reply so send_user_message settles it with
+        # THIS turn's result, before any follow-up turn for queued messages.
+        self.expect_reply(sess, reply)
         try:
             result = self.send_user_message(prompt, quiet=True)
-            stop = getattr(getattr(result, "stop_reason", None), "value", None) or str(
-                getattr(result, "stop_reason", "done")
-            )
-            body = (getattr(result, "text", "") or "").strip()
-            cost = float(getattr(result, "cost_usd", 0.0) or 0.0)
+            # No-op when send_user_message already settled it (the normal path).
+            self._settle_pending(sess, result)
         except Exception as exc:  # noqa: BLE001 - a dispatched turn must report, never vanish
             log.exception("dispatched turn for %s failed", name)
-            stop, body, cost = "error", f"Error: {exc}", 0.0
+            self._settle_pending(sess, None, error=f"Error: {exc}")
         finally:
             sess.__dict__.pop("_dispatched_turn", None)
             self.unbind_turn()
             self.__dict__.setdefault("_busy_sessions", set()).discard(str(getattr(sess, "id", "") or ""))
-        try:
-            reply(body, stop, cost)
-        except Exception:
-            log.debug("could not queue project report for %s", name, exc_info=True)
+
+    def _settle_pending(self, sess: Any, result: Any, error: str | None = None) -> int:
+        """Flush *sess*'s pending replies with *result* (or *error*); 0 if none wait."""
+        with self._inbox_guard():
+            if not sess.__dict__.get("pending_replies"):
+                return 0
+        if error is not None:
+            return self.flush_replies(sess, stop="error", body=error, cost=0.0)
+        return self.flush_replies(
+            sess,
+            stop=getattr(getattr(result, "stop_reason", None), "value", None)
+            or str(getattr(result, "stop_reason", "done")),
+            body=(getattr(result, "text", "") or "").strip(),
+            cost=float(getattr(result, "cost_usd", 0.0) or 0.0),
+        )
 
     def expect_reply(self, sess: Any, reply: Callable[..., None]) -> None:
         """Report *sess*'s current (or next) turn result through *reply*."""
         with self._inbox_guard():
             sess.__dict__.setdefault("pending_replies", []).append(reply)
 
-    def flush_replies(self, sess: Any, *, stop: str = "done", body: str | None = None) -> int:
+    def flush_replies(
+        self, sess: Any, *, stop: str = "done", body: str | None = None, cost: float | None = None
+    ) -> int:
         """Send *sess*'s finished-turn result to everyone who dispatched into it.
 
-        Dispatches that arrived mid-turn were folded in as inbox or steering;
-        their senders still need the outcome, so each registers a reply and the
-        turn's end settles all of them. Returns how many were sent.
+        Only replies whose message this turn actually saw are settled: a
+        dispatch still sitting in the inbox stays in ``queued_replies`` until
+        a turn consumes it (see :meth:`take_inbox_followup`). Returns how many
+        were sent.
         """
         with self._inbox_guard():
             box = sess.__dict__.get("pending_replies") if hasattr(sess, "__dict__") else None
@@ -1578,7 +1592,10 @@ class Ryu:
         text = final_assistant_text(getattr(sess, "messages", [])) if body is None else body
         for fn in replies:
             try:
-                fn(text, stop)
+                if cost is None:
+                    fn(text, stop)
+                else:
+                    fn(text, stop, cost)
             except Exception:
                 log.debug("project reply failed", exc_info=True)
         return len(replies)
@@ -1717,12 +1734,40 @@ class Ryu:
     def _drain_inbox(self) -> str:
         """Messages other projects sent this session while it was mid-turn."""
         sess = self._state_session
-        box = getattr(sess, "__dict__", {}).get("inbox")
-        if not box:
+        if not getattr(sess, "__dict__", {}).get("inbox"):
             return ""
         with self._inbox_guard():
-            items, box[:] = list(box), []
+            return self._consume_inbox(sess)
+
+    @staticmethod
+    def _consume_inbox(sess: Any) -> str:
+        """Empty *sess*'s inbox; its senders now await this turn. Hold the inbox guard."""
+        d = sess.__dict__
+        box = d.get("inbox") or []
+        items, box[:] = list(box), []
+        queued = d.get("queued_replies") or []
+        if queued:
+            d.setdefault("pending_replies", []).extend(queued)
+            queued[:] = []
         return "\n\n".join(items)
+
+    def take_inbox_followup(self, sess: Any, release_sid: str | None = None) -> str:
+        """Messages queued for *sess* that no turn has seen yet, as a prompt.
+
+        Called when a turn ends. Non-empty means the caller must run a
+        follow-up turn with it (the session stays busy). Empty releases
+        *release_sid* from the busy set in the same critical section a
+        dispatcher checks, so a message can never land in an inbox no turn
+        will drain.
+        """
+        if not hasattr(sess, "__dict__"):
+            return ""
+        with self._inbox_guard():
+            if sess.__dict__.get("inbox"):
+                return self._consume_inbox(sess)
+            if release_sid is not None:
+                self.__dict__.setdefault("_busy_sessions", set()).discard(release_sid)
+            return ""
 
     def give_task(self, target: str, title: str, description: str = "") -> tuple[bool, str]:
         """Write a task into *target*'s task store without switching to it.
@@ -5420,11 +5465,27 @@ class Ryu:
         sid = str(getattr(self._state_session, "id", "") or "")
         busy.add(sid)
         sess = self._state_session
+        settled = False
         try:
-            return self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
+            result = self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
+            first = result
+            settled = True
+            while sess is not None:
+                if not self._settle_pending(sess, result):
+                    self._report_watched_turn(sess)
+                follow = self.take_inbox_followup(sess, release_sid=sid)
+                if not follow:
+                    break
+                result = self._run_turn(follow, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=True)
+            return first
+        except Exception as exc:
+            if sess is not None:
+                self._settle_pending(sess, None, error=f"Error: {exc}")
+            settled = True
+            raise
         finally:
             busy.discard(sid)
-            if sess is not None:
+            if sess is not None and not settled:
                 self.flush_replies(sess)
             if not already_bound:
                 self.unbind_turn()

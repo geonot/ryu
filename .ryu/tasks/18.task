@@ -1,11 +1,17 @@
 title: Busy-session dispatch replies answered with an unrelated turn's output
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-30T06:40:14'
-updated_at: '2026-11-30T06:40:14'
-result: ''
+updated_at: '2026-11-30T07:02:41'
+result: 'Busy-session dispatches now park their reply in queued_replies; it moves
+  to pending_replies only when a turn drains the inbox. Turn end (core send_user_message
+  and TUI _process_message) settles pending replies with that turn''s result, then
+  take_inbox_followup either runs a follow-up turn on unseen inbox messages or releases
+  the busy flag under the inbox lock. _run_dispatched_turn registers its reply via
+  expect_reply. Tests: follow-up turn answers the queued prompt; unseen dispatch not
+  answered by prior turn; dispatched turn reports once. 2123 passed, ruff clean.'
 description: 'From concurrency audit (a1). ryu_ai/core.py:1510-1513 queues a prompt
   into the busy session''s inbox and its reply into pending_replies; the inbox is
   drained only at turn start or after a tool round (:5558, :5836). If the running
