@@ -65,6 +65,7 @@ from typing import Any, Callable
 
 from .agent_templates import format_template_table, get_template
 from .backends import create_backend
+from .fleet_stats import phase_for_tool, usage_numbers
 
 log = logging.getLogger("ryu")
 
@@ -1011,6 +1012,7 @@ class AgentOrchestrator:
             sub.error = str(e)
             return f"Error: agent {sub.id} failed: {e}"
         finally:
+            self._fleet(sub, "phase", "idle")
             self.file_claims.release(f"{sub.id}:{sub.name[:16]}")
             sub.updated_at = _now()
             self._persist(sub)
@@ -1066,7 +1068,10 @@ class AgentOrchestrator:
                     *outgoing,
                     {"role": "user", "content": [{"type": "text", "text": volatile}], STATUS_MESSAGE_KEY: True},
                 ]
+            self._fleet(sub, "phase", "model")
+            _t0 = time.monotonic()
             resp = send(outgoing, system=stable, tools_override=tools)
+            self._fleet(sub, "call", resp, time.monotonic() - _t0)
             # The inbox was rendered into the system prompt this request carried,
             # so it is delivered once the call returns. Drained here rather than
             # at render time (a failed send would lose it), and only the messages
@@ -1139,6 +1144,7 @@ class AgentOrchestrator:
                 name = tu.get("name", "")
                 tinp = tu.get("input", {}) or {}
                 conflicts: list[str] = []
+                self._fleet(sub, "phase", phase_for_tool(name), name)
                 if name in AGENT_TOOL_NAMES:
                     out = self.handle_tool(name, tinp, caller_id=sub.id)
                 else:
@@ -1468,6 +1474,25 @@ class AgentOrchestrator:
             f"{sub.system_prompt}"
         )
         return stable, "\n\n".join(tail)
+
+    def _fleet(self, sub: SubAgent, what: str, *args: Any) -> None:
+        """Mirror a subagent's call or phase into the leader's fleet stats."""
+        stats = getattr(self.agent, "__dict__", {}).get("fleet_stats")
+        if stats is None:
+            return
+        key, label = f"agent:{sub.id}", f"{sub.id} {sub.name}"
+        try:
+            if what == "call":
+                resp, dur = args
+                inp, read, write, cost = usage_numbers(resp or {})
+                stats.record_call(
+                    key, label=label, kind="agent", cost=cost, input_tokens=inp,
+                    cache_read=read, cache_write=write, duration_s=dur,
+                )
+            else:
+                stats.set_phase(key, args[0], args[1] if len(args) > 1 else "", label=label, kind="agent")
+        except Exception:
+            log.debug("fleet stats update failed for %s", sub.id, exc_info=True)
 
     def _record_cost(self, resp: dict[str, Any]) -> None:
         rc = getattr(self.agent, "_record_cost", None)

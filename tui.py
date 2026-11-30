@@ -46,6 +46,9 @@ from ryu_ai.core import (
     ToolAction,
     interpret_tool_result,
 )
+from ryu_ai.fleet_stats import IDLE as _FLEET_IDLE
+from ryu_ai.fleet_stats import phase_for_tool
+from ryu_ai.fleet_stats import render as render_fleet_stats
 from ryu_ai.projects import InstanceRegistry, discover, fetch_transcript, send_prompt
 
 _SETTINGS_PATH = Path.home() / ".ryu" / "tui_settings.json"
@@ -2257,6 +2260,63 @@ class ProjectPanel(Vertical):
             lv.index = prev_index
 
 
+class CostPanel(Vertical):
+    """Live spend, cache hit rate, prompt size and current wait, per session.
+
+    Reads :class:`ryu_ai.fleet_stats.FleetStats`, which every API call and
+    tool dispatch writes into from its own thread. A refresh is an in-memory
+    snapshot plus string formatting -- no disk -- and repaints only when the
+    stats changed or a row is mid-phase (its elapsed-seconds counter moves).
+    Rows are sorted most expensive first, so the top row answers "who is
+    burning tokens".
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._version: int = -1
+        self._text: str = ""
+        self._width: int = 0
+        self._live: bool = False
+
+    def compose(self) -> ComposeResult:
+        yield PaneHeader("cost", "cost-panel", glyph="$", classes="pane-header")
+        yield Static("", id="cost-body", markup=False)
+
+    def on_resize(self, event) -> None:  # type: ignore[override]
+        self.relayout_content()
+
+    def relayout_content(self) -> None:
+        self._version = -1
+        self.refresh_stats()
+
+    def refresh_stats(self, stats: Any = None) -> None:
+        if stats is None:
+            stats = getattr(getattr(self.app, "ryu", None), "fleet_stats", None)
+        if stats is None:
+            return
+        width = _pane_content_width(self)
+        version = stats.version
+        if version == self._version and width == self._width and not self._live:
+            return
+        rows = stats.snapshot()
+        self._version, self._width = version, width
+        self._live = any(r["phase"] != _FLEET_IDLE for r in rows)
+        text = "\n".join(render_fleet_stats(rows, width))
+        try:
+            total = sum(r["total_cost"] for r in rows)
+            badge = f"${total:.2f}" + (" ▸" if self._live else "")
+            self.query_one(PaneHeader).set_badge(badge if rows else "")
+        except Exception:
+            pass
+        if text == self._text:
+            return
+        self._text = text
+        try:
+            self.query_one("#cost-body", Static).update(text)
+        except Exception:
+            pass
+
+
 class ProjectView(Vertical):
     """Center-pane view of one project instance: status, transcript, prompt.
 
@@ -4143,6 +4203,7 @@ class RyuTUI(App):
     #right-panels.rail FileTreePanel,
     #right-panels.rail TaskPanel,
     #right-panels.rail AgentPanel,
+    #right-panels.rail CostPanel,
     #right-panels.rail ProjectPanel {
         height: 1fr;
         min-height: 3;
@@ -4214,6 +4275,23 @@ class RyuTUI(App):
         height: 2fr;
     }
 
+    CostPanel {
+        height: 1fr;
+        border-top: solid #252535;
+    }
+
+    #cost-body {
+        height: 1fr;
+        background: #0a0a12;
+        color: #888899;
+        padding: 0 1;
+    }
+
+    #right-panels.rail #cost-body,
+    CostPanel.collapsed #cost-body {
+        display: none;
+    }
+
     ProjectPanel {
         height: 2fr;
         border-top: solid #252535;
@@ -4227,6 +4305,7 @@ class RyuTUI(App):
     FileTreePanel.collapsed,
     TaskPanel.collapsed,
     AgentPanel.collapsed,
+    CostPanel.collapsed,
     ProjectPanel.collapsed {
         height: 2;
         min-height: 2;
@@ -4766,6 +4845,7 @@ class RyuTUI(App):
             "files-panel": False,
             "task-panel": False,
             "agent-panel": False,
+            "cost-panel": False,
             "projects-panel": False,
         }
         self._project_path: str | None = None
@@ -4905,6 +4985,7 @@ class RyuTUI(App):
                 yield FileTreePanel(id="files-panel")
                 yield TaskPanel(id="task-panel")
                 yield AgentPanel(id="agent-panel")
+                yield CostPanel(id="cost-panel")
                 yield ProjectPanel(id="projects-panel")
         with Vertical(id="input-container"):
             yield ChatInput(id="user-input")
@@ -4971,6 +5052,10 @@ class RyuTUI(App):
             if self._viewing_agent:
                 transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
                 self.query_one("#agent-view", AgentTranscript).show(transcript)
+        except Exception:
+            pass
+        try:
+            self.query_one("#cost-panel", CostPanel).refresh_stats()
         except Exception:
             pass
         self._refresh_projects()
@@ -5211,6 +5296,7 @@ class RyuTUI(App):
         "files-panel",
         "task-panel",
         "agent-panel",
+        "cost-panel",
         "projects-panel",
     )
 
@@ -5436,6 +5522,7 @@ class RyuTUI(App):
         for selector, kind in (
             ("#task-panel", TaskPanel),
             ("#agent-panel", AgentPanel),
+            ("#cost-panel", CostPanel),
             ("#projects-panel", ProjectPanel),
         ):
             try:
@@ -6925,6 +7012,7 @@ SummaryCard {{
         t0 = time.monotonic()
         try:
             augmented_system = self.ryu._build_system_blocks()
+            self.ryu.fleet_phase("model")
             t0 = time.monotonic()
             resp = await self._send_streaming(augmented_system)
             self.ryu._trace_api(resp, time.monotonic() - t0)
@@ -7057,6 +7145,10 @@ SummaryCard {{
             # pinned session's scrollback and replays when they return.
             try:
                 self._close_open_tools(turn)
+            except Exception:
+                pass
+            try:
+                self.ryu.fleet_phase("idle")
             except Exception:
                 pass
             self.ryu.unbind_turn()
@@ -7717,6 +7809,7 @@ SummaryCard {{
                 tool_desc, tool_full = self._tool_desc(tool_name, tool_input)
                 tb = self._add_tool(tool_desc, full_command=tool_full)
 
+                self.ryu.fleet_phase(phase_for_tool(tool_name), tool_name)
                 _tt0 = time.monotonic()
                 result = await asyncio.to_thread(self.ryu.tool_executor.exec_tool, tool_use)
                 self.ryu._emit_trace(

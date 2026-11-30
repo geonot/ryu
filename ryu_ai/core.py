@@ -31,6 +31,7 @@ from .config import (
     Package,
 )
 from .context import ContextManager, ContextUsage
+from .fleet_stats import FleetStats, phase_for_tool
 from .ir import SystemPrompt
 from .limits import ModelLimit, resolve_limit
 from .limits import apply_limits as _apply_limits
@@ -458,6 +459,8 @@ class Ryu:
         # read by the status bar. Process-level, not per project: the operator
         # wants one running total for the session they are in.
         self.session_cost: float = 0.0
+        #: Live per-session cost/cache/latency rows for the TUI fleet pane.
+        self.fleet_stats = FleetStats()
         self.tool_executor = ToolExecutor(self)
         if allow_user_input:
             self.tool_executor.permissions.approver = self._terminal_approver
@@ -2055,29 +2058,11 @@ class Ryu:
         event also names the cause of a cache miss against the previous call.
         """
         try:
+            from .fleet_stats import usage_numbers
+
             usage = resp.get("usage", {}) or {}
-            cost = resp.get("cost", {}) or {}
-            raw_in = int(usage.get("input_tokens", 0) or 0)
-            cache_read = int(
-                usage.get("cache_read_input_tokens")
-                or usage.get("cache_read_tokens")
-                or cost.get("cache_read", 0)
-                or 0
-            )
-            cache_write = int(
-                usage.get("cache_creation_input_tokens")
-                or usage.get("cache_write_tokens")
-                or cost.get("cache_write", 0)
-                or 0
-            )
-            # OpenAI-dialect usage reports prompt_tokens inclusive of cache reads
-            # AND writes, whereas Anthropic input_tokens is uncached-only.
-            # Normalise to uncached input_tokens so trace consumers never
-            # double-count either direction.
-            if "cache_read_tokens" in usage and "cache_read_input_tokens" not in usage:
-                input_tokens = max(0, raw_in - cache_read - cache_write)
-            else:
-                input_tokens = raw_in
+            input_tokens, cache_read, cache_write, total_cost = usage_numbers(resp)
+            self._fleet_record(input_tokens, cache_read, cache_write, total_cost, duration_s)
             extra: dict[str, Any] = {}
             if fp is not None:
                 from . import cache_attrib
@@ -2107,11 +2092,47 @@ class Ryu:
                 cache_read_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 stop_reason=resp.get("stop_reason", ""),
-                cost=round(cost.get("total_cost", 0.0), 6),
+                cost=round(total_cost, 6),
                 **extra,
             )
         except Exception:
             log.debug("trace api emit failed", exc_info=True)
+
+    def _fleet_row(self) -> tuple[str, str] | None:
+        """``(key, label)`` of the session this turn belongs to, for :mod:`fleet_stats`."""
+        try:
+            sess = self._state_session
+        except Exception:
+            return None
+        if sess is None:
+            return None
+        sid = str(getattr(sess, "id", "") or "")
+        root = getattr(sess, "project_root", None) or getattr(self.sessions, "default_root", None) or ""
+        name = Path(root).name if root else (getattr(sess, "name", "") or sid)
+        return sid, (name if sid in ("", "0") else f"{name}#{sid}")
+
+    def _fleet_record(
+        self, input_tokens: int, cache_read: int, cache_write: int, cost: float, duration_s: float
+    ) -> None:
+        stats = self.__dict__.get("fleet_stats")
+        row = self._fleet_row() if stats is not None else None
+        if row is not None:
+            stats.record_call(
+                row[0],
+                label=row[1],
+                cost=cost,
+                input_tokens=input_tokens,
+                cache_read=cache_read,
+                cache_write=cache_write,
+                duration_s=duration_s,
+            )
+
+    def fleet_phase(self, phase: str, detail: str = "") -> None:
+        """Tell the fleet pane what this turn is waiting on (model/tool/agent/idle)."""
+        stats = self.__dict__.get("fleet_stats")
+        row = self._fleet_row() if stats is not None else None
+        if row is not None:
+            stats.set_phase(row[0], phase, detail, label=row[1])
 
     def _cache_fingerprint(self, system: Any, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
         try:
@@ -5553,6 +5574,7 @@ class Ryu:
             raise
         finally:
             busy.discard(sid)
+            self.fleet_phase("idle")
             if sess is not None and not settled:
                 self.flush_replies(sess)
             if not already_bound:
@@ -5640,6 +5662,7 @@ class Ryu:
                 augmented_system = self._build_system_blocks()
                 outgoing = self.messages_with_status()
                 fp = self._cache_fingerprint(augmented_system, outgoing)
+                self.fleet_phase("model")
                 _t0 = time.monotonic()
                 resp = self._send_message(outgoing, system=augmented_system, on_fallback=_emit)
                 self._trace_api(resp, time.monotonic() - _t0, fp=fp)
@@ -5864,6 +5887,7 @@ class Ryu:
                 log.info("Tool: %s", tool_desc)
                 _emit(f"[tool] {tool_desc}")
 
+                self.fleet_phase(phase_for_tool(tool_name), tool_name)
                 _tt0 = time.monotonic()
                 tool_out = te.exec_tool(tool_use)
                 result.tool_calls += 1

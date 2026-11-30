@@ -110,6 +110,23 @@ async def main():
             sync = sorted(a for a, _ in sw)
             total = sorted(b for _, b in sw)
             print(f"switch sync p50={statistics.median(sync):.1f}ms max={sync[-1]:.1f}  incl. layout p50={statistics.median(total):.1f}ms max={total[-1]:.1f}")
+        from ryu_ai.fleet_stats import TOOL
+
+        for i, sid in enumerate(ids):
+            for c in range(20):
+                app.ryu.fleet_stats.record_call(sid, label=f"p{i}", cost=0.01 * (i + 1), input_tokens=2000, cache_read=40000, duration_s=5 + c)
+        if ids:
+            app.ryu.fleet_stats.set_phase(ids[0], TOOL, "bash")
+        cost_panel = app.query_one("#cost-panel", tui.CostPanel)
+        cost = []
+        for _ in range(15):
+            app.ryu.fleet_stats.record_call(ids[0] if ids else "0", cost=0.001)
+            t0 = time.perf_counter()
+            cost_panel.refresh_stats()
+            cost.append((time.perf_counter() - t0) * 1000)
+            await pilot.pause()
+        cost.sort()
+        print(f"{'CostPanel.refresh':22s} p50={statistics.median(cost):7.2f}ms  max={cost[-1]:7.2f}ms  (dirty every call)")
         names = ["_tick_header", "_refresh_panels", "_check_watches", "_check_jobs",
                  "_reload_file_tree", "_update_status", "_persist_scrollback"]
         print(f"projects={N} msgs/session={MSGS*2} sessions={len(app.ryu.sessions.snapshot(lambda m: 0))}")

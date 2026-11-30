@@ -1,12 +1,21 @@
 title: '[UX] Fleet cost/cache/latency panel in the TUI'
-status: pending
+status: complete
 atomic: false
 priority: low
 blocked_by:
 - '5'
 created_at: '2026-11-30T06:29:24'
-updated_at: '2026-11-30T06:29:24'
-result: ''
+updated_at: '2026-11-30T08:27:35'
+result: 'New TUI "cost" pane (CostPanel) fed by in-memory ryu_ai/fleet_stats.FleetStats:
+  per session and subagent it shows total spend (sorted most expensive first, top
+  row marked $), last-turn cost, cache hit %, prompt tokens, p95 latency and the current
+  phase (model / tool <name> / wait <agent tool> plus elapsed seconds). Rows are written
+  from _trace_api (usage parsing factored into usage_numbers), from the core and TUI
+  turn loops, and from the subagent loop. No disk reads; the pane repaints only when
+  the stats version changes or a row is mid-phase. Probe at 6x400: CostPanel.refresh
+  p50 0.22ms, _refresh_panels p50 0.86ms / max 1.05ms. tests/test_fleet_stats.py has
+  10 tests, including a render snapshot and a mounted-pane check. Full suite: 2159
+  passed.'
 description: 'Rationale: users cannot see which project/agent is burning tokens or
   missing cache; numbers exist only via ryu-effectiveness after the fact. latency
   p95 is 38-47s with no in-UI indication of what a turn is waiting on. Anchor: tui.py
