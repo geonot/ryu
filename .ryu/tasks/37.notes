@@ -1,0 +1,1 @@
+{"ts": "2026-11-30T22:57:39+00:00", "note": "Stays deferred, now high priority (orchestration decision). This lane found three real races: file_lock was keyed by thread, task-id allocation (30), and the conversation index (31/43). That makes this harness the highest-value remaining item, and orchestration is scheduling it as the next lane."}
