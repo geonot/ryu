@@ -674,8 +674,12 @@ class ToolExecutor:
         pollution). Any usage analytics built on this log would otherwise
         train on ryu's own test suite. Tagging is cheaper and more honest than
         trying to stop every test from touching the store.
+
+        Keyed on ``PYTEST_CURRENT_TEST``, not ``"pytest" in sys.modules``: the
+        eval guard imports pytest into the live process (evalcli.py:46), after
+        which every live call was tagged ``test`` for the rest of the session.
         """
-        return "test" if "pytest" in sys.modules else "live"
+        return "test" if "PYTEST_CURRENT_TEST" in os.environ else "live"
 
     @staticmethod
     def _upgrade_legacy_signal(result: Any) -> Any:
