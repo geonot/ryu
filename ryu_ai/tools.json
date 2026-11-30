@@ -1146,7 +1146,7 @@
   },
   {
     "name": "projects",
-    "description": "Drive other projects, open in this process or in sibling ryu terminals. Actions: `list` (default), `local`, `open`, `close` (archive and drop an open project), `status`, `transcript` (both work for in-process and sibling projects), `dispatch` (one or many peers; each peer's final report is delivered back to you as [PROJECT REPORT] automatically — never poll; a busy peer folds it in mid-turn and still reports), `task` (write directly to peer's .ryu/tasks), `queue`/`pending`/`drop`/`deliver` (offline work), `history`, `mark` (close open dispatch).",
+    "description": "Drive other projects, open in this process or in sibling ryu terminals. Actions: `list` (default), `local`, `open`, `close` (archive and drop an open project), `status`, `transcript` (both work for in-process and sibling projects), `dispatch` (one or many peers; each peer's final report is delivered back to you as [PROJECT REPORT] automatically, with its task status — never poll; a busy peer folds it in mid-turn and still reports), `next` (dispatch the project's next open task, or the standing review when none is open), `review` (dispatch the standing review: find issues, fix, create tasks), `task` (write directly to peer's .ryu/tasks), `queue`/`pending`/`drop`/`deliver` (offline work), `history`, `mark` (close open dispatch).",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1160,6 +1160,8 @@
             "status",
             "transcript",
             "dispatch",
+            "next",
+            "review",
             "task",
             "queue",
             "pending",

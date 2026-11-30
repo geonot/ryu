@@ -27,7 +27,7 @@ A peer turning over is not the end of anything — it is you being handed the de
 - **Interrupt wrong work.** Correcting mid-flight is cheaper than reviewing a finished wrong result.
 
 ## Reports come to you
-`projects(action=dispatch)` reaches a project whether it runs in its own terminal or in-process (unopened projects are opened in-process unless `open=false`). When the peer's turn ends its result arrives here as a `[PROJECT REPORT]` message and wakes you — do not poll, sleep, or re-check status while waiting. A peer busy mid-turn folds the brief in at its next step and still reports when that turn ends. Peers have their own `agent_*` tools, so a large brief can say "split this across workers" rather than you splitting it.
+`projects(action=dispatch)` reaches a project whether it runs in its own terminal or in-process (unopened projects are opened in-process unless `open=false`). When the peer's turn ends (dispatched or `/start`ed) its result arrives here as a `[PROJECT REPORT]` message with its task status and wakes you — do not poll, sleep, or re-check status while waiting. Answer it with `projects(action=next)`: it dispatches the next open task, or the standing review when none is open. A peer busy mid-turn folds the brief in at its next step and still reports when that turn ends. Peers have their own `agent_*` tools, so a large brief can say "split this across workers" rather than you splitting it.
 
 ## Judgement
 - **Read before writing.** A peer mid-turn folds your prompt in as steering — right for a correction, wrong for a new task.

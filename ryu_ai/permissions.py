@@ -258,7 +258,7 @@ def capability_of(name: str, inp: dict | None = None, tool_def: dict | None = No
         # Reading the fleet is inspection. Dispatch/deliver start turns in peer
         # processes (spawn); queue/drop/mark/task/open/close mutate fleet/task state.
         action = str(inp.get("action") or "list").lower()
-        if action in ("dispatch", "deliver"):
+        if action in ("dispatch", "deliver", "next", "review"):
             return "spawn"
         if action in ("queue", "drop", "mark", "task", "open", "close"):
             return "state"

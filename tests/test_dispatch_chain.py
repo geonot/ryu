@@ -84,6 +84,37 @@ def test_dispatch_local_idle_peer_runs_turn_and_reports_back(tmp_path):
     text = done[0]["text"]
     assert text.startswith("[PROJECT REPORT] lib — end_turn, $0.2500")
     assert "parser fixed" in text
+    assert "Tasks: 0/0 complete, none open" in text and "projects(action='next', project='lib')" in text
+
+
+def test_projects_next_dispatches_next_task_else_review(tmp_path):
+    from ryu_ai.fleet import review_prompt
+    from ryu_ai.permissions import capability_of
+
+    sent: list[tuple[str, str]] = []
+    picks: list[bool] = []
+
+    def pick(target, review=False):
+        picks.append(review)
+        return (str(tmp_path / target), review_prompt() if review else "Work on task 3: x")
+
+    def local(target, prompt, open_if_missing=False):
+        sent.append((target, prompt))
+        return {"project": "lib", "ok": True, "busy": False, "local": True}
+
+    agent = SimpleNamespace(
+        config=SimpleNamespace(tools=[], data_root=tmp_path / ".ryu", plugin_handlers={}),
+        api=None, messages=[], context_mgr=None, _undo_history={},
+        next_dispatch_prompt=pick, dispatch_local=local,
+    )
+    te = ToolExecutor(agent)
+    assert "lib" in te._exec_projects({"action": "next", "project": "lib"})
+    te._exec_projects({"action": "review", "project": "lib"})
+    assert picks == [False, True]
+    assert sent == [(str(tmp_path / "lib"), "Work on task 3: x"), (str(tmp_path / "lib"), review_prompt())]
+    assert te._exec_projects({"action": "next"}).startswith("Error:")
+    assert capability_of("projects", {"action": "next"}) == "spawn"
+    assert capability_of("projects", {"action": "review"}) == "spawn"
 
 
 def test_openai_dialect_cache_markers_grow_with_the_conversation():

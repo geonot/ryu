@@ -6563,17 +6563,9 @@ SummaryCard {{
         user just created has none — hence the empty string rather than an
         invented instruction.
         """
-        try:
-            from ryu_ai.tasks import TaskManager
+        from ryu_ai.core import Ryu
 
-            task = TaskManager(self._project_root()).find_next_atomic_task()
-        except Exception:
-            return ""
-        if not task:
-            return ""
-        body = (task.get("description") or "").strip()
-        head = f"Work on task {task['id']}: {task.get('title', '')}".strip()
-        return f"{head}\n\n{body}" if body else head
+        return Ryu.next_task_prompt(self._project_root())
 
     def _check_watches(self) -> None:
         """Timer tick: report transitions for projects a `/start` set working.

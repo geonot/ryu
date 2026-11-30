@@ -5391,6 +5391,17 @@ print(json.dumps(info))
             return f"Task {tid} added to {target_path.resolve().name}: {title}"
 
         target = str(inp.get("project") or "").strip()
+        if action in ("next", "review"):
+            if not target:
+                return f"Error: 'project' is required for {action}"
+            pick = getattr(self.agent, "next_dispatch_prompt", None)
+            if not callable(pick):
+                return f"Error: '{action}' is unavailable in this context"
+            path, prompt = pick(target, review=action == "review")
+            if path is None:
+                return f"Error: no project matching {target!r}"
+            inp = {**inp, "prompt": prompt, "projects": [path]}
+            action = "dispatch"
         if action == "dispatch":
             prompt = str(inp.get("prompt") or "").strip()
             if not prompt:

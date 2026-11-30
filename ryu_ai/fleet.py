@@ -489,6 +489,11 @@ def scaffold(root: str | Path, *, force: bool = False) -> tuple[bool, str]:
     return True, str(base)
 
 
+def review_prompt() -> str:
+    """The standing review brief dispatched to a project with no open tasks."""
+    return (Path(__file__).parent / "templates" / "project_review_prompt.txt").read_text().strip()
+
+
 def prompt_digest(text: str) -> str:
     """Stable fingerprint of a prompt body, for telling ours from a hand edit."""
     import hashlib

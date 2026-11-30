@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-30T03:01:43+00:00",
-      "access_count": 6
+      "ts_accessed": "2026-11-30T04:43:12+00:00",
+      "access_count": 7
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1190,8 +1190,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-30T03:01:43+00:00",
-      "access_count": 4
+      "ts_accessed": "2026-11-30T04:43:12+00:00",
+      "access_count": 5
     },
     "venice-cache-markers": {
       "key": "venice-cache-markers",
@@ -1254,8 +1254,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-29T09:55:32+00:00",
-      "ts_accessed": "2026-11-30T03:01:43+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-11-30T04:43:12+00:00",
+      "access_count": 2
     },
     "pitfall-relative-paths-vs-bash-cwd": {
       "key": "pitfall-relative-paths-vs-bash-cwd",
@@ -1291,6 +1291,24 @@
       "pinned": false,
       "ts_created": "2026-11-30T03:21:18+00:00",
       "ts_accessed": "2026-11-30T03:21:18+00:00",
+      "access_count": 0
+    },
+    "orchestrator-next-step-loop": {
+      "key": "orchestrator-next-step-loop",
+      "summary": "Project turn end \u2192 [PROJECT REPORT] with task status \u2192 orchestrator calls projects(action=next): next open task, else the standing review template",
+      "data": "Task 96, 2026-11-30. Before: a /start'ed project's turn had no pending reply, so the orchestrator only got a passive \"[check-in] no movement ~30s\" painted as an assistant message, and nothing started a turn. Now: flush_replies with no replies calls Ryu._report_watched_turn, which pushes a [PROJECT REPORT] to the orchestrator session through tool_executor.push_completion; the TUI _check_jobs tick starts the orchestrator turn. Dispatched turns set sess._dispatched_turn so they are not reported twice. Every report gets next_step_hint (Tasks: done/total, next open task, or the standing review). projects(action='next'|'review') (gated as spawn) resolves Ryu.next_dispatch_prompt to the next atomic task, falling back to templates/project_review_prompt.txt (fleet.review_prompt), and dispatches it. A finished watch is no longer retired: the review creates new tasks and its turn must still report back.",
+      "kind": "decision",
+      "tags": [
+        "fleet",
+        "orchestrator",
+        "dispatch",
+        "watch"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T04:55:53+00:00",
+      "ts_accessed": "2026-11-30T04:55:53+00:00",
       "access_count": 0
     }
   }

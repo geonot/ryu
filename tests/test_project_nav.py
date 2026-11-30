@@ -269,8 +269,80 @@ def test_watch_reports_completion_once_then_stops(ryu, tmp_path):
     _complete_first_task(root)
     first = ryu.poll_watch()
     assert any("looks finished" in text for _, text in first), first
-    assert ryu.poll_watch() == [], "a finished watch must be retired, not repeat itself"
-    assert str(root) not in ryu._watches
+    assert ryu.poll_watch() == [], "a finished watch must not repeat itself"
+    assert str(root) in ryu._watches, "the watch stays so the review's next turn still reports"
+
+
+def _with_orchestrator(ryu, monkeypatch):
+    orch = type("Sess", (), {"id": "orch", "messages": []})()
+    monkeypatch.setattr(ryu, "orchestrator_session", lambda: orch)
+    return orch
+
+
+def _finish_turn(ryu, root: Path, text: str):
+    sess = ryu._session_for_root(root)
+    sess.messages.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    return sess
+
+
+def test_started_turn_end_reports_to_orchestrator_with_next_task(ryu, tmp_path, monkeypatch):
+    """The reported stall: a /start turn ended and the orchestrator only got
+    "no movement for ~30s" instead of a report it could act on."""
+    _with_orchestrator(ryu, monkeypatch)
+    ryu.start_project("worker", "build the parser")
+    root = (tmp_path / "workspace" / "worker").resolve()
+    TaskManager(root).write_task_file("2", "write docs", "", atomic=True)
+    _complete_first_task(root)
+    ryu.poll_watch()
+    sess = _finish_turn(ryu, root, "parser built, tests green")
+    ryu.flush_replies(sess)
+    done = ryu.tool_executor.drain_job_completions(None, "orch")
+    assert len(done) == 1
+    text = done[0]["text"]
+    assert text.startswith("[PROJECT REPORT] worker")
+    assert "parser built, tests green" in text
+    assert "Tasks: 1/2 complete" in text and "Work on task 2: write docs" in text
+    assert "projects(action='next', project='worker')" in text
+    for _ in range(core._WATCH_QUIET_TICKS * 2):
+        assert ryu.poll_watch() == [], "a reported turn end must not be followed by a stall notice"
+
+
+def test_dispatched_turn_is_not_double_reported(ryu, tmp_path, monkeypatch):
+    _with_orchestrator(ryu, monkeypatch)
+    ryu.start_project("disp", "goal")
+    root = (tmp_path / "workspace" / "disp").resolve()
+    sess = _finish_turn(ryu, root, "ok")
+    sess.__dict__["_dispatched_turn"] = True
+    ryu.flush_replies(sess)
+    assert ryu.tool_executor.drain_job_completions(None, "orch") == []
+
+
+def test_no_open_tasks_points_at_the_standing_review(ryu, tmp_path, monkeypatch):
+    from ryu_ai.fleet import review_prompt
+
+    _with_orchestrator(ryu, monkeypatch)
+    ryu.start_project("finished", "goal")
+    root = (tmp_path / "workspace" / "finished").resolve()
+    _complete_first_task(root)
+    assert any("looks finished" in t for _, t in ryu.poll_watch())
+    ryu.flush_replies(_finish_turn(ryu, root, "all done"))
+    text = ryu.tool_executor.drain_job_completions(None, "orch")[0]["text"]
+    assert "none open" in text and "standing review" in text
+    path, prompt = ryu.next_dispatch_prompt("finished")
+    assert Path(path) == root and prompt == review_prompt()
+    # The review writes new tasks: the watch must pick the project up again.
+    TaskManager(root).write_task_file("2", "found bug", "", atomic=True)
+    assert ryu.next_dispatch_prompt("finished")[1].startswith("Work on task 2: found bug")
+    assert ryu.next_dispatch_prompt("finished", review=True)[1] == review_prompt()
+
+
+def test_review_prompt_is_rigorous_and_ends_in_tasks():
+    from ryu_ai.fleet import review_prompt
+
+    text = review_prompt()
+    for must in ("task_create", "regression test", "path:line", "definition of done", "subagents"):
+        assert must in text, must
+    assert len(text.split()) < 450, "the review brief is word-budgeted"
 
 
 def test_watch_reports_a_stall_exactly_once(ryu, tmp_path):

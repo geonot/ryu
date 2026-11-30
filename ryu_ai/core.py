@@ -276,13 +276,16 @@ def interpret_tool_result(result: str) -> ToolSignal:
 _REPORT_CAP = 6000
 
 
-def format_project_report(name: str, body: str, stop: str = "done", cost: float | None = None) -> str:
+def format_project_report(
+    name: str, body: str, stop: str = "done", cost: float | None = None, next_step: str = ""
+) -> str:
     """The ``[PROJECT REPORT]`` message a dispatcher receives when a peer's turn ends."""
     body = (body or "").strip() or "(no final report)"
     if len(body) > _REPORT_CAP:
         body = body[:_REPORT_CAP].rstrip() + "\n… [report truncated; projects(action='transcript') for the rest]"
     spend = f", ${cost:.4f}" if cost is not None else ""
-    return f"[PROJECT REPORT] {name} — {stop}{spend}\n{body}"
+    tail = f"\n\n{next_step}" if next_step else ""
+    return f"[PROJECT REPORT] {name} — {stop}{spend}\n{body}{tail}"
 
 
 def final_assistant_text(messages: list[dict[str, Any]]) -> str:
@@ -1414,12 +1417,16 @@ class Ryu:
             # Finished first, and only once: checking the increment first made
             # the last task tick produce "1/1 complete" *and* "all complete"
             # in the same breath.
+            # Finished is a state, not the end of the watch: the orchestrator
+            # answers it with a review that writes new tasks, and that next
+            # turn must still report back.
             if total and done >= total:
                 if not watch.reported_done:
                     watch.reported_done = True
                     notes.append((root, f"{watch.name}: all {total} task(s) complete — looks finished."))
-                self._watches.pop(root, None)
+                watch.last_tasks_done = done
                 continue
+            watch.reported_done = False
 
             if done != watch.last_tasks_done:
                 watch.last_tasks_done = done
@@ -1485,7 +1492,9 @@ class Ryu:
 
         def reply(body: str, stop: str = "done", cost: float | None = None) -> None:
             executor.push_completion(
-                format_project_report(name, body, stop, cost), session=caller_id, label=f"dispatch {name}"
+                format_project_report(name, body, stop, cost, self.next_step_hint(path)),
+                session=caller_id,
+                label=f"dispatch {name}",
             )
 
         framed = (
@@ -1526,6 +1535,7 @@ class Ryu:
     def _run_dispatched_turn(self, sess: Any, prompt: str, name: str, reply: Callable[..., None]) -> None:
         """Headless thread body: run one dispatched turn and report it back."""
         self.bind_turn(sess)
+        sess.__dict__["_dispatched_turn"] = True
         try:
             result = self.send_user_message(prompt, quiet=True)
             stop = getattr(getattr(result, "stop_reason", None), "value", None) or str(
@@ -1537,6 +1547,7 @@ class Ryu:
             log.exception("dispatched turn for %s failed", name)
             stop, body, cost = "error", f"Error: {exc}", 0.0
         finally:
+            sess.__dict__.pop("_dispatched_turn", None)
             self.unbind_turn()
             self.__dict__.setdefault("_busy_sessions", set()).discard(str(getattr(sess, "id", "") or ""))
         try:
@@ -1558,9 +1569,12 @@ class Ryu:
         """
         with self._inbox_guard():
             box = sess.__dict__.get("pending_replies") if hasattr(sess, "__dict__") else None
-            if not box:
-                return 0
-            replies, box[:] = list(box), []
+            replies = list(box) if box else []
+            if box:
+                box[:] = []
+        if not replies:
+            self._report_watched_turn(sess, stop)
+            return 0
         text = final_assistant_text(getattr(sess, "messages", [])) if body is None else body
         for fn in replies:
             try:
@@ -1568,6 +1582,74 @@ class Ryu:
             except Exception:
                 log.debug("project reply failed", exc_info=True)
         return len(replies)
+
+    def _report_watched_turn(self, sess: Any, stop: str = "done") -> bool:
+        """Wake the orchestrator when a project it started finishes a turn.
+
+        A `/start`ed turn has no dispatcher waiting on it, so without this the
+        orchestrator only ever saw a passive "no movement" check-in and the
+        project sat idle. Dispatched turns report through their own reply.
+        """
+        if getattr(sess, "__dict__", {}).get("_dispatched_turn"):
+            return False
+        try:
+            root = Path(self._session_root(sess))
+        except Exception:
+            return False
+        watches = self.__dict__.get("_watches") or {}
+        watch = watches.get(str(root)) or watches.get(str(root.resolve()))
+        if watch is None:
+            return False
+        orch = self.orchestrator_session()
+        if orch is None or orch is sess:
+            return False
+        text = final_assistant_text(getattr(sess, "messages", []))
+        self.tool_executor.push_completion(
+            format_project_report(watch.name, text, stop, None, self.next_step_hint(root)),
+            session=str(getattr(orch, "id", "") or ""),
+            label=f"turn {watch.name}",
+        )
+        watch.last_messages = len(getattr(sess, "messages", []))
+        watch.quiet = 0
+        watch.reported_quiet = True
+        return True
+
+    @staticmethod
+    def next_task_prompt(root: str | Path) -> str:
+        """The next unblocked atomic task in *root* as a work prompt, or ''."""
+        from .tasks import TaskManager
+
+        try:
+            task = TaskManager(Path(root)).find_next_atomic_task()
+        except Exception:  # noqa: BLE001 - a broken task file must not stop a report
+            return ""
+        if not task:
+            return ""
+        body = (task.get("description") or "").strip()
+        head = f"Work on task {task['id']}: {task.get('title', '')}".strip()
+        return f"{head}\n\n{body}" if body else head
+
+    def next_step_hint(self, root: str | Path) -> str:
+        """Task state appended to a project report, naming the orchestrator's next move."""
+        done, total = self._task_progress(root)
+        name = Path(root).name
+        nxt = self.next_task_prompt(root)
+        call = f"projects(action='next', project='{name}')"
+        if nxt:
+            return f"Tasks: {done}/{total} complete. Next open — {nxt.splitlines()[0]}. {call} dispatches it."
+        if total > done:
+            return f"Tasks: {done}/{total} complete; the rest are blocked. {call} starts the standing review."
+        return f"Tasks: {done}/{total} complete, none open. {call} starts the standing review."
+
+    def next_dispatch_prompt(self, target: str, *, review: bool = False) -> tuple[str | None, str]:
+        """``(path, prompt)`` for *target*'s next unit: its next open task, else the review."""
+        from .fleet import review_prompt
+
+        path = self.resolve_project_path(target)
+        if path is None:
+            return None, ""
+        prompt = "" if review else self.next_task_prompt(path)
+        return path, prompt or review_prompt()
 
     def local_transcript(self, target: str, limit: int = 40) -> str | None:
         """Recent turns of a project open in this process, or None if it is not."""

@@ -1,0 +1,11 @@
+[Standing review: no open tasks]
+This project's task queue is empty. Review it rigorously, fix what is certain, and turn everything else into tasks. No human is watching, so finish on your own.
+
+1. **Orient.** Read the README and docs, `task_list(show_all=true)` and `memory_list`. Write down in one line what this project is for and who it serves; judge everything below against that.
+2. **Baseline.** Run the build, tests, lint and any type checker. Every failure, warning, skip or flaky test is a finding.
+3. **Hunt defects.** Correctness (edge cases, error paths, concurrency, resource leaks), security (injection, secrets, unsafe deserialisation, permission gaps), data integrity, performance hot paths, dead code, untested paths, and docs that contradict the code. On a large codebase, split disjoint areas across subagents. Confirm each finding with a reproducer, or a `path:line` plus the exact reasoning. Drop anything you cannot confirm.
+4. **Fix the certain ones.** A finding with a contained fix gets the fix, a regression test and a commit now.
+5. **Find leverage.** Name the 3-5 changes that would most raise this project's value: capabilities a state-of-the-art version would have; current techniques, libraries or architectures that would replace hand-rolled parts; measurable gains in speed, cost, reliability or UX; automation that removes recurring work. Ground each idea in what you read here, not generic advice, and state the expected gain and how to measure it.
+6. **Write the backlog.** `task_create` one task per remaining finding or idea, each with why it matters, the evidence, and a definition of done that includes the verifying command. Set priority by impact over effort, mark it `atomic` when one session can finish it, and set `blocked_by` where order matters. Do not duplicate existing tasks.
+
+Report: a one-line verdict on project health; the fixes you made (commit, test); the top issues with `path:line`; the tasks you created (id, title, priority); and the one task you recommend next.
