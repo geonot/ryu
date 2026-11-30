@@ -139,23 +139,30 @@ def test_foreground_timeout_kills_grandchildren(tmp_path):
         pytest.fail(f"grandchild {pid} survived: {info}")
 
 
-def test_no_shell_subprocess_run_in_tools():
-    """``subprocess.run(shell=True, timeout=)`` orphans grandchildren on timeout;
-    every foreground shell call in tools.py must go through ``_run_group``."""
+def test_no_ungrouped_shell_subprocess_in_package():
+    """A ``shell=True`` child killed on timeout leaves its own children running
+    unless it leads a fresh session. Foreground calls go through ``_run_group``;
+    a ``Popen(shell=True)`` must pass ``start_new_session=True``."""
     import ast
     from pathlib import Path
 
-    src = Path(__file__).resolve().parent.parent / "ryu_ai" / "tools.py"
+    pkg = Path(__file__).resolve().parent.parent / "ryu_ai"
+    blocking = {"run", "call", "check_call", "check_output"}
+
+    def kw_true(node, name):
+        return any(k.arg == name and getattr(k.value, "value", False) is True for k in node.keywords)
+
     offenders = []
-    for node in ast.walk(ast.parse(src.read_text())):
-        if not isinstance(node, ast.Call):
-            continue
-        fn = node.func
-        if not (isinstance(fn, ast.Attribute) and fn.attr == "run" and getattr(fn.value, "id", "") == "subprocess"):
-            continue
-        if any(k.arg == "shell" and getattr(k.value, "value", False) is True for k in node.keywords):
-            offenders.append(node.lineno)
-    assert offenders == [], f"subprocess.run(shell=True) at tools.py lines {offenders}; use _run_group"
+    for src in sorted(pkg.rglob("*.py")):
+        for node in ast.walk(ast.parse(src.read_text())):
+            if not isinstance(node, ast.Call) or not kw_true(node, "shell"):
+                continue
+            fn = node.func
+            if not (isinstance(fn, ast.Attribute) and getattr(fn.value, "id", "") == "subprocess"):
+                continue
+            if fn.attr in blocking or (fn.attr == "Popen" and not kw_true(node, "start_new_session")):
+                offenders.append(f"{src.relative_to(pkg)}:{node.lineno}")
+    assert offenders == [], f"ungrouped shell=True subprocess at {offenders}; use tools._run_group"
 
 
 def test_run_group_returns_output_and_code(tmp_path):

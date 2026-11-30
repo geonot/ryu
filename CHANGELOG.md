@@ -1,4 +1,5 @@
 # Changelog
+- **[543]** (2026-11-30 22:47) task 45: core.py `! command` path orphans children; widen shell=True guard to ryu_ai/ — core.py `! command` path (line 5109) now runs _run_group(cmd, timeout=12
 - **[542]** (2026-11-30 22:47) task 44: Diagnose test_foreground_timeout_kills_grandchildren one-off failure — Branch (a): the test's sampling was wrong, not _run_group. The old _aliv
 - **[541]** (2026-11-30 22:42) task 43: Conversation index: missing index.json with payloads on disk must rebuild — conversations.py _read_index: on FileNotFoundError it now returns self._
 - **[540]** (2026-11-30 22:42) task 42: file_overview: per-entry sandbox read check in jail mode (534 fix for dir walker) — file_overview.py: dir_overview gained an `allow: Callable[[str], bool] |

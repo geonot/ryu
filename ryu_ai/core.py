@@ -39,7 +39,7 @@ from .limits import budget_report as _budget_report
 from .memory import MemoryHub, MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
-from .tools import ToolExecutor
+from .tools import ToolExecutor, _run_group
 from .trace import traced_send
 from .workspace import ProjectContext, WorkspaceRegistry, global_root
 
@@ -5106,7 +5106,7 @@ class Ryu:
             if line.startswith("! "):
                 cmd = line[len("! ") :]
                 try:
-                    proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
+                    proc = _run_group(cmd, timeout=120)
                     out = (proc.stdout or "") + (proc.stderr or "")
                     print(out.strip() if out.strip() else "(no output)")
                 except subprocess.TimeoutExpired:
