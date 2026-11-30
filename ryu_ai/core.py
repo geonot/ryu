@@ -40,6 +40,7 @@ from .memory import MemoryHub, MemoryStore
 from .metadata import MetadataStore
 from .sessions import SessionManager
 from .tools import ToolExecutor
+from .trace import traced_send
 from .workspace import ProjectContext, WorkspaceRegistry, global_root
 
 log = logging.getLogger("ryu")
@@ -2042,10 +2043,17 @@ class Ryu:
 
         return cmdreg.help_text("conversations")
 
+    def _tracer_or_none(self) -> Any:
+        """The session tracer, or ``None`` on a partially constructed instance."""
+        try:
+            return getattr(self, "tracer", None)
+        except Exception:
+            return None
+
     def _emit_trace(self, kind: str, **fields: Any) -> None:
         """Defensive trace emit — tolerates partially constructed instances
         (tests, crashover) where the tracer is not yet attached."""
-        tracer = getattr(self, "tracer", None)
+        tracer = self._tracer_or_none()
         if tracer is not None:
             tracer.emit(kind, **fields)
 
@@ -2059,8 +2067,8 @@ class Ryu:
         """
         try:
             from .fleet_stats import usage_numbers
+            from .trace import api_call_fields
 
-            usage = resp.get("usage", {}) or {}
             input_tokens, cache_read, cache_write, total_cost = usage_numbers(resp)
             self._fleet_record(input_tokens, cache_read, cache_write, total_cost, duration_s)
             extra: dict[str, Any] = {}
@@ -2084,17 +2092,7 @@ class Ryu:
                     extra["miss_cause"] = cause
                 self.__dict__["_last_cache_fp"] = fp
                 self.__dict__["_last_cache_ts"] = now
-            self._emit_trace(
-                "api_call",
-                duration_s=round(duration_s, 2),
-                input_tokens=input_tokens,
-                output_tokens=usage.get("output_tokens", 0),
-                cache_read_tokens=cache_read,
-                cache_write_tokens=cache_write,
-                stop_reason=resp.get("stop_reason", ""),
-                cost=round(total_cost, 6),
-                **extra,
-            )
+            self._emit_trace("api_call", **api_call_fields(resp, duration_s), **extra)
         except Exception:
             log.debug("trace api emit failed", exc_info=True)
 
@@ -2153,18 +2151,12 @@ class Ryu:
         event twice.
         """
         try:
-            fields: dict[str, Any] = {
-                "label": label,
-                "duration_s": round(duration_s, 2),
-                "error_type": type(exc).__name__,
-                "error": str(exc)[:500],
-                "transient": self._is_transient_error(exc),
-                "backend": getattr(self.config, "backend", ""),
-                "model": getattr(self.config, "model", ""),
-            }
-            status = getattr(exc, "status_code", None)
-            if status is not None:
-                fields["status_code"] = status
+            from .trace import api_error_fields
+
+            cfg = self.config
+            fields = api_error_fields(
+                label, exc, duration_s, backend=getattr(cfg, "backend", ""), model=getattr(cfg, "model", "")
+            )
             self._emit_trace("api_error", **fields)
         except Exception:
             log.debug("trace api_error emit failed", exc_info=True)
@@ -4629,13 +4621,16 @@ class Ryu:
         # empty contextvars context, so reading self.config inside them would
         # resolve the active project's config, not this bound turn's.
         base_cfg = self.config
+        tracer = self._tracer_or_none()
 
         def _ask(model: str) -> tuple[str, str, float]:
             try:
                 cfg = copy.copy(base_cfg)
                 cfg.model = model
                 backend = create_backend(cfg)
-                resp = backend.send_message(messages, system=None, tools_override=[])
+                resp = traced_send(
+                    tracer, "compare", backend.send_message, messages, system=None, tools_override=[], config=cfg
+                )
                 text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
                 spend = float((resp.get("cost") or {}).get("total_cost", 0.0) or 0.0)
                 return model, text or "(empty response)", spend
@@ -4713,10 +4708,14 @@ class Ryu:
         _p("Generating system prompt…")
         data, err = None, ""
         try:
-            resp = self.api.send_message(
+            resp = traced_send(
+                self._tracer_or_none(),
+                "init",
+                self.api.send_message,
                 [{"role": "user", "content": [{"type": "text", "text": pi.build_init_prompt(scan, focus)}]}],
                 system="You configure AI coding agents. Output only the requested JSON.",
                 tools_override=[],
+                config=self.config,
             )
             text = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
             data = pi.parse_init_response(text)
@@ -5154,10 +5153,14 @@ class Ryu:
         )
 
         try:
-            resp = self.api.send_message(
+            resp = traced_send(
+                self._tracer_or_none(),
+                "set_system",
+                self.api.send_message,
                 [{"role": "user", "content": [{"type": "text", "text": meta_prompt}]}],
                 system="You are an expert prompt engineer. Generate only the requested system prompt, nothing else.",
                 tools_override=[],
+                config=self.config,
             )
         except Exception as e:
             return f"Error calling API to generate system prompt: {e}"
@@ -6131,7 +6134,10 @@ class Ryu:
             base_system = self.config.system_prompt_template or ""
             crashover_context = self._build_crashover_context()
 
-            resp = self.api.send_message(
+            resp = traced_send(
+                self._tracer_or_none(),
+                "crashover",
+                self.api.send_message,
                 [
                     {"role": "user", "content": [{"type": "text", "text": prompt}]},
                     {
@@ -6141,6 +6147,7 @@ class Ryu:
                     {"role": "user", "content": [{"type": "text", "text": crashover_context}]},
                 ],
                 system=base_system,
+                config=self.config,
             )
         except Exception as e:
             log.error("Crashover API error: %s", e)

@@ -66,6 +66,7 @@ from typing import Any, Callable
 from .agent_templates import format_template_table, get_template
 from .backends import create_backend
 from .fleet_stats import phase_for_tool, usage_numbers
+from .trace import traced_send
 
 log = logging.getLogger("ryu")
 
@@ -1045,8 +1046,14 @@ class AgentOrchestrator:
             except Exception as e:
                 return f"Error: agent {sub.id} backend unavailable: {e}"
             send = client.send_message
+            send_cfg = getattr(client, "config", None)
         else:
             send = getattr(self.agent, "_send_message", None) or self.agent.api.send_message
+            send_cfg = getattr(self.agent, "config", None)
+        try:
+            tracer = getattr(self.agent, "tracer", None)
+        except Exception:
+            tracer = None
         for i in range(self.max_iterations):
             # Rebuilt per iteration, not hoisted: the tail carries the advisory
             # digest, which is how peer activity and "report ready" notices
@@ -1070,7 +1077,15 @@ class AgentOrchestrator:
                 ]
             self._fleet(sub, "phase", "model")
             _t0 = time.monotonic()
-            resp = send(outgoing, system=stable, tools_override=tools)
+            resp = traced_send(
+                tracer,
+                f"agent:{sub.id}",
+                send,
+                outgoing,
+                system=stable,
+                tools_override=tools,
+                config=send_cfg,
+            )
             self._fleet(sub, "call", resp, time.monotonic() - _t0)
             # The inbox was rendered into the system prompt this request carried,
             # so it is delivered once the call returns. Drained here rather than

@@ -17,9 +17,12 @@ Design constraints enforced here:
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Iterator
+
+from .trace import config_ids, emit_api_call, emit_api_error, traced_send
 
 log = logging.getLogger("ryu.client")
 
@@ -238,6 +241,7 @@ class RyuClient:
     def __init__(
         self,
         settings: Settings | None = None,
+        tracer: Any = None,
         **kwargs: Any,
     ) -> None:
         """Construct a RyuClient.
@@ -260,6 +264,9 @@ class RyuClient:
         self._settings: Settings = settings
         self._messages: list[dict[str, Any]] = []
         self._backend: Any = None
+        #: Optional :class:`ryu_ai.trace.SessionTracer`; every send records an
+        #: ``api_call``/``api_error`` to it. ``None`` (default) disables tracing.
+        self.tracer: Any = tracer
 
     def _ensure_backend(self) -> Any:
         """Lazy-initialise and return the backend, constructing it if needed."""
@@ -315,9 +322,13 @@ class RyuClient:
         backend = self._ensure_backend()
         self._messages.append({"role": "user", "content": prompt})
 
-        raw = backend.send_message(
+        raw = traced_send(
+            getattr(self, "tracer", None),
+            "client",
+            backend.send_message,
             messages=self._messages,
             system=self._effective_system(system),
+            config=getattr(backend, "config", None),
         )
 
         assistant_content = raw.get("content", [{"type": "text", "text": ""}])
@@ -385,6 +396,7 @@ class RyuClient:
         kwargs["stream"] = True
 
         collected: list[str] = []
+        t0 = time.monotonic()
         try:
             with backend.client.chat.completions.create(**kwargs) as stream_resp:
                 for chunk in stream_resp:
@@ -392,12 +404,18 @@ class RyuClient:
                     if delta and delta.content:
                         collected.append(delta.content)
                         yield delta.content
-        except Exception:
+        except Exception as exc:
+            emit_api_error(
+                getattr(self, "tracer", None), exc, time.monotonic() - t0, "client.stream", **config_ids(getattr(backend, "config", None))
+            )
             # Drop the unanswered user turn so a failed stream does not leave
             # the history in a state where an assistant reply is missing.
             if self._messages and self._messages[-1]["role"] == "user":
                 self._messages.pop()
             raise
+        # Text-only SDK stream: chunks carry no usage, so the record counts the
+        # call and its latency with zero tokens/cost rather than omitting it.
+        emit_api_call(getattr(self, "tracer", None), {"stop_reason": "end_turn"}, time.monotonic() - t0, "client.stream")
 
         self._messages.append(
             {

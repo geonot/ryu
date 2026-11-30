@@ -138,11 +138,21 @@ def verify_config(config_home: Path | None = None) -> tuple[bool, str]:
         api = create_backend(cfg)
     except Exception as e:
         return False, f"config/backend construction failed: {e}"
+    from .trace import SessionTracer, traced_send
+
     try:
-        resp = api.send_message(
+        tracer = SessionTracer(Path(cfg.data_root) / "trace")
+    except Exception:
+        tracer = None
+    try:
+        resp = traced_send(
+            tracer,
+            "setup_wizard",
+            api.send_message,
             [{"role": "user", "content": [{"type": "text", "text": "Reply with the single word: ok"}]}],
             system="You are a connectivity probe. Reply with one word.",
             tools_override=[],
+            config=cfg,
         )
         text = " ".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
         return True, f"backend '{api.backend_name}' responded: {text[:80] or '(empty)'}"

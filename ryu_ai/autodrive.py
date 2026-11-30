@@ -39,6 +39,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from .trace import traced_send
+
 log = logging.getLogger("ryu")
 
 _ACHIEVED = re.compile(r"\[\[\s*GOAL\s+ACHIEVED\s*\]\]", re.IGNORECASE)
@@ -52,6 +54,13 @@ def extract_leader_report(driver_text: str) -> str | None:
     if not m:
         return None
     return (m.group(1) or "").strip() or "(driver pushed an empty report)"
+
+
+def _tracer_of(ryu: Any) -> Any:
+    try:
+        return getattr(ryu, "tracer", None)
+    except Exception:
+        return None
 
 
 class _Speaker(Protocol):
@@ -164,6 +173,7 @@ class AutoDriver:
         on_turn: Callable[[DriveTurn], None] | None = None,
         on_report: Callable[[str], None] | None = None,
         record_cost: Callable[[dict[str, Any]], None] | None = None,
+        tracer: Any = None,
     ) -> None:
         """
         Args:
@@ -184,6 +194,7 @@ class AutoDriver:
         self.on_turn = on_turn
         self.on_report = on_report
         self._record_cost = record_cost
+        self.tracer = tracer
 
         self._driver_msgs: list[dict[str, Any]] = []
         self._worker_msgs: list[dict[str, Any]] = []
@@ -248,7 +259,15 @@ class AutoDriver:
         )
 
     def _driver_says(self) -> str:
-        resp = self.backend.send_message(self._driver_msgs, system=self.driver_system, tools_override=[])
+        resp = traced_send(
+            self.tracer,
+            "drive.driver",
+            self.backend.send_message,
+            self._driver_msgs,
+            system=self.driver_system,
+            tools_override=[],
+            config=getattr(self.backend, "config", None),
+        )
         self._cost(resp)
         text = _extract_text(resp) or "(driver produced no text)"
         self._driver_msgs.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
@@ -264,7 +283,15 @@ class AutoDriver:
                 return f"(worker error: {e})"
 
         self._worker_msgs.append({"role": "user", "content": [{"type": "text", "text": driver_directive}]})
-        resp = self.backend.send_message(self._worker_msgs, system=self.worker_system, tools_override=[])
+        resp = traced_send(
+            self.tracer,
+            "drive.worker",
+            self.backend.send_message,
+            self._worker_msgs,
+            system=self.worker_system,
+            tools_override=[],
+            config=getattr(self.backend, "config", None),
+        )
         self._cost(resp)
         text = _extract_text(resp) or "(worker produced no text)"
         self._worker_msgs.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
@@ -355,6 +382,7 @@ def run_auto_drive(
         on_turn=on_turn,
         on_report=on_report,
         record_cost=getattr(ryu, "_record_cost", None),
+        tracer=_tracer_of(ryu),
     )
     result = driver.run(goal)
     if transcript_path is not None:

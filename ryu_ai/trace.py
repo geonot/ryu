@@ -12,6 +12,11 @@ Kinds emitted by the core loop:
   * ``compaction`` / ``crashover`` / ``context_evict`` — lifecycle events
 
 Read back via ``/trace`` (recent events) and ``/stats`` (aggregates).
+
+Every backend send records itself through :func:`emit_api_call` /
+:func:`emit_api_error` (or the field builders under ``Ryu._trace_api``), so
+no model round-trip is missing from trace-derived numbers. Sends outside the
+main turn carry a ``source`` field naming the caller.
 """
 
 from __future__ import annotations
@@ -25,6 +30,109 @@ from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("ryu")
+
+
+def api_call_fields(resp: dict[str, Any], duration_s: float, source: str | None = None) -> dict[str, Any]:
+    """Fields of one ``api_call`` record for backend response *resp*."""
+    from .fleet_stats import usage_numbers
+
+    usage = resp.get("usage", {}) or {}
+    input_tokens, cache_read, cache_write, total_cost = usage_numbers(resp)
+    fields: dict[str, Any] = {
+        "duration_s": round(duration_s, 2),
+        "input_tokens": input_tokens,
+        "output_tokens": usage.get("output_tokens", 0),
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "stop_reason": resp.get("stop_reason", ""),
+        "cost": round(total_cost, 6),
+    }
+    if source:
+        fields["source"] = source
+    return fields
+
+
+def api_error_fields(
+    label: str,
+    exc: BaseException,
+    duration_s: float,
+    *,
+    backend: str = "",
+    model: str = "",
+    source: str | None = None,
+) -> dict[str, Any]:
+    """Fields of one ``api_error`` record for a send that raised *exc*."""
+    from .core import Ryu
+
+    fields: dict[str, Any] = {
+        "label": label,
+        "duration_s": round(duration_s, 2),
+        "error_type": type(exc).__name__,
+        "error": str(exc)[:500],
+        "transient": Ryu._is_transient_error(exc),
+        "backend": backend,
+        "model": model,
+    }
+    status = getattr(exc, "status_code", None)
+    if status is not None:
+        fields["status_code"] = status
+    if source:
+        fields["source"] = source
+    return fields
+
+
+def emit_api_call(tracer: Any, resp: dict[str, Any], duration_s: float, source: str) -> None:
+    """Record one successful send. No-op without a tracer; never raises."""
+    if tracer is None:
+        return
+    try:
+        tracer.emit("api_call", **api_call_fields(resp or {}, duration_s, source))
+    except Exception:
+        log.debug("trace api_call emit failed (%s)", source, exc_info=True)
+
+
+def emit_api_error(
+    tracer: Any, exc: BaseException, duration_s: float, source: str, *, backend: str = "", model: str = ""
+) -> None:
+    """Record one failed send. No-op without a tracer; never raises."""
+    if tracer is None:
+        return
+    try:
+        tracer.emit(
+            "api_error",
+            **api_error_fields(f"API error ({source})", exc, duration_s, backend=backend, model=model, source=source),
+        )
+    except Exception:
+        log.debug("trace api_error emit failed (%s)", source, exc_info=True)
+
+
+def traced_send(
+    tracer: Any,
+    source: str,
+    send: Any,
+    *args: Any,
+    config: Any = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Call ``send(*args, **kwargs)`` and record exactly one api_call or api_error.
+
+    The send itself is untouched: its result is returned and its exception
+    re-raised. *config* names the backend/model on an error record.
+    """
+    t0 = time.monotonic()
+    try:
+        resp = send(*args, **kwargs)
+    except BaseException as exc:
+        if isinstance(exc, Exception):
+            emit_api_error(tracer, exc, time.monotonic() - t0, source, **config_ids(config))
+        raise
+    emit_api_call(tracer, resp if isinstance(resp, dict) else {}, time.monotonic() - t0, source)
+    return resp
+
+
+def config_ids(config: Any) -> dict[str, str]:
+    """``backend``/``model`` kwargs for :func:`emit_api_error` from a config-like object."""
+    return {"backend": str(getattr(config, "backend", "") or ""), "model": str(getattr(config, "model", "") or "")}
 
 
 class SessionTracer:
