@@ -1,4 +1,5 @@
 # Changelog
+- **[493]** (2026-11-30 08:38) Orchestrator re-dispatch: next task found for unsplit non-atomic tasks, no false "blocked" hint, prompt forbids redoing peer work; harness_ab out-dir lock + JSONL guards + enforced per-instance timeout; task 22 record corrected
 - **[487]** (2026-11-29 07:04) Ryu self-development project prompt (project-layered, tracked in git); home workspace prompt replaces stale hair-care persona
 - **[477]** (2026-11-26 11:54) Prune toolsets, permissions, sandbox, agents, prompts, and README for consolidated 42-tool surface
 - **[472]** (2026-11-26 09:50) Speed up search_files with pruned os.scandir traversal and byte prefiltering

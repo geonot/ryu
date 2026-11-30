@@ -42,6 +42,7 @@ import collections
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -204,9 +205,42 @@ def read_trace(work: Path) -> dict[str, Any]:
     }
 
 
+def run_bounded(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess:
+    """Run *cmd* and kill its whole process group at *timeout*.
+
+    ``subprocess.run(timeout=)`` kills only the direct child, then waits for
+    the pipes to close; a grandchild still holding them (a shell the agent
+    started) stretched a 400s budget to 1253s.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=max(timeout, 0.001))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def run_instance(
     inst: dict[str, Any], root: Path, cache: Path, timeout: int, extra_args: list[str]
 ) -> tuple[InstanceResult, str]:
+    """One agent run; *timeout* bounds the whole instance, setup included."""
     iid = inst["instance_id"]
     res = InstanceResult(instance_id=iid, repo=inst["repo"], ok=False, empty_patch=True)
     t0 = time.time()
@@ -227,15 +261,7 @@ def run_instance(
 
     cmd = ["ryu-cli", "--format", "json", *extra_args, "-x", prompt]
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=work,
-            env=env,
-            timeout=timeout,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
+        proc = run_bounded(cmd, work, env, timeout - (time.time() - t0))
         res.exit_code = proc.returncode
         res.ok = proc.returncode == 0
         try:

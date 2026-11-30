@@ -131,6 +131,13 @@ def test_find_next_atomic_descends_into_children(tm):
     assert nxt["id"] == "1-1"
 
 
+def test_find_next_atomic_returns_childless_non_atomic_task(tm):
+    tm.write_task_file("1", "done", "d", atomic=True, status="complete")
+    tm.write_task_file("2", "unsplit", "d", atomic=False)
+    nxt = tm.find_next_atomic_task()
+    assert nxt["id"] == "2"
+
+
 def test_find_next_atomic_skips_completed(tm):
     tm.write_task_file("1", "done", "d", atomic=True, status="complete")
     tm.write_task_file("2", "todo", "d", atomic=True)

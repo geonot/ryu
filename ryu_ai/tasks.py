@@ -290,6 +290,8 @@ class TaskManager:
                 continue
             if child.get("atomic"):
                 return child
+            if not self.get_child_tasks(child["id"]):
+                return child
             subtask = self.find_next_atomic_task(child["id"])
             if subtask:
                 return subtask

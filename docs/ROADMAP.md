@@ -35,8 +35,9 @@ not been touched since 2026-08-14/18 — v304–v307 — and four carried items 
 
 - **Min-vs-max tool-set A/B + argument-level lazy loading** (22). RUN 2026-11-29, verdict: no significant
   difference, so lazy loading is closed won't-do and `min` is NOT made the default. nemotron-3.5-lightning:free,
-  pytest-dev/pytest first 8 Verified instances, 15 turns, 5 generations per arm per instance (n=40/arm).
-  Non-empty patch: max 14/40, min 12/40 (Fisher p=0.81). Resolved (24/arm graded): max 4, min 2 (p=0.67).
+  pytest-dev/pytest first 8 Verified instances, 15 turns, 5 generations per arm per instance (n=40/arm), composed
+  from `--repeats 1` runs. Non-empty patch: max 14/40, min 12/40 by run log (p=0.81; other artifacts disagree, see
+  memory). Resolved, graded only: max 4/24, min 1/16 (p=0.63); min's 5809 patch was never graded.
   Only discordant instances: 5631 (max 5/5 patch vs min 2/5) and 5809 (max 2/5 vs min 3/5). Bash share of
   tool calls: max 43.6%, min 49.4%. A 10pp effect needs ~350 generations/arm, ~10 days of free quota.
   Full matrix: memory `tool-surface-ab-result`.

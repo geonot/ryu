@@ -1638,7 +1638,7 @@ class Ryu:
         if nxt:
             return f"Tasks: {done}/{total} complete. Next open — {nxt.splitlines()[0]}. {call} dispatches it."
         if total > done:
-            return f"Tasks: {done}/{total} complete; the rest are blocked. {call} starts the standing review."
+            return f"Tasks: {done}/{total} complete; every open task is blocked. {call} starts the standing review."
         return f"Tasks: {done}/{total} complete, none open. {call} starts the standing review."
 
     def next_dispatch_prompt(self, target: str, *, review: bool = False) -> tuple[str | None, str]:

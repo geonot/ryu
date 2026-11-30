@@ -336,6 +336,24 @@ def test_no_open_tasks_points_at_the_standing_review(ryu, tmp_path, monkeypatch)
     assert ryu.next_dispatch_prompt("finished", review=True)[1] == review_prompt()
 
 
+def test_unsplit_open_task_is_dispatched_not_reported_blocked(ryu, tmp_path, monkeypatch):
+    _with_orchestrator(ryu, monkeypatch)
+    ryu.start_project("big", "goal")
+    root = (tmp_path / "workspace" / "big").resolve()
+    _complete_first_task(root)
+    TaskManager(root).write_task_file("2", "epic", "plan it", atomic=False)
+    hint = ryu.next_step_hint(root)
+    assert "blocked" not in hint and "Work on task 2: epic" in hint
+    assert ryu.next_dispatch_prompt("big")[1].startswith("Work on task 2: epic")
+
+
+def test_orchestrator_prompt_forbids_redoing_peer_work():
+    from ryu_ai import fleet
+
+    text = (Path(fleet.__file__).parent / "templates" / "orchestrator_prompt.txt").read_text()
+    assert "never redo a peer's work with your own shell" in text
+
+
 def test_review_prompt_is_rigorous_and_ends_in_tasks():
     from ryu_ai.fleet import review_prompt
 

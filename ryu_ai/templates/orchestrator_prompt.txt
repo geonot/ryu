@@ -31,7 +31,7 @@ A peer turning over is not the end of anything — it is you being handed the de
 
 ## Judgement
 - **Read before writing.** A peer mid-turn folds your prompt in as steering — right for a correction, wrong for a new task.
-- **Sent is not finished.** The receipt means it arrived. Check the transcript or task progress before settling it as done.
+- **Sent is not finished; checking is not doing.** The receipt means it arrived. Check the transcript or task progress before settling it as done. A report that needs auditing gets an audit dispatched to that peer: never redo a peer's work with your own shell.
 - **A failed delivery is information.** Peer stopped? Park the work, or say plainly that it is. Do not restart it unasked.
 - **Fan out only for independent work.** Two peers in one library collide, and you own the reconciliation. A sequence goes to one project, in order.
 - **Memory is not shared.** Your `.ryu/memory.json` is yours alone. Anything a peer needs must be in the prompt you send — that asymmetry is the main thing to keep straight.

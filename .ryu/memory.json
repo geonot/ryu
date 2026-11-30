@@ -997,8 +997,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-25T05:39:31+00:00",
-      "ts_accessed": "2026-11-30T04:43:12+00:00",
-      "access_count": 7
+      "ts_accessed": "2026-11-30T08:29:30+00:00",
+      "access_count": 8
     },
     "ryu-agent-thread-context-leak": {
       "key": "ryu-agent-thread-context-leak",
@@ -1190,8 +1190,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T20:47:56+00:00",
-      "ts_accessed": "2026-11-30T04:43:12+00:00",
-      "access_count": 5
+      "ts_accessed": "2026-11-30T08:29:30+00:00",
+      "access_count": 6
     },
     "venice-cache-markers": {
       "key": "venice-cache-markers",
@@ -1313,8 +1313,8 @@
     },
     "tool-surface-ab-result": {
       "key": "tool-surface-ab-result",
-      "summary": "Task 22 min-vs-max tool-set A/B (2026-11-29, n=40/arm): no significant difference; lazy loading won't-do, min not made default.",
-      "data": "Window: generations 2026-11-29 14:26-16:17 PST; baseline toolstats 2026-11-22..11-29 (6270 live records: bypass test 68.1%, lint 59.2%, list 43.2%, search 31.5%, read 9.1%, diff 1.9%).\nModel pinned: openrouter nvidia/nemotron-3.5-lightning:free. Instances: pytest-dev/pytest first 8 SWE-bench Verified. --max-turns 15, timeout 400s. Arms: max (default surface) vs min (--tool-set min, 8 tools).\nn = 5 generations per arm per instance = 40 per arm. Sources: two concurrent processes x reps 0,1 (rep2 of both lost to the free daily cap; api_error rows excluded) + one post-reset run per arm (rep2_max, rep2_min).\nNon-empty patch per instance (max/min of 5): 10051 4/4, 10081 0/0, 10356 0/0, 5262 3/3, 5631 5/2, 5787 0/0, 5809 2/3, 5840 0/0. Totals max 14/40 (35%), min 12/40 (30%), Fisher p=0.81.\nResolved (graded; only 3 prediction sets per arm survived overwrites, 24/arm): max 4 (5631 x3, 5809 x1), min 2 (5631 x1, 5809 x1), Fisher p=0.67.\nBash share of tool calls: max 137/314 = 43.6%, min 134/271 = 49.4%.\nDECISION: no significant difference at achievable n -> argument-level lazy loading closed won't-do; min is NOT shipped as the small-model default (point estimate slightly below max, unproven). Detecting a 10pp effect needs ~350 generations/arm (~15 requests each vs 1000 free requests/day => ~10 days of quota).\nArtifacts (gitignored): bench/results/t22/. Pitfall hit: two harness_ab processes sharing --out overwrite each other's runs.jsonl/predictions; give each process its own --out.",
+      "summary": "Task 22 min-vs-max tool-set A/B (2026-11-29): no significant difference; lazy loading won't-do, min not made default. Graded resolve max 4/24, min 1/16.",
+      "data": "Window: generations 2026-11-29 14:26-16:17 PST; baseline toolstats 2026-11-22..11-29 (6270 live records: bypass test 68.1%, lint 59.2%, list 43.2%, search 31.5%, read 9.1%, diff 1.9%).\nModel pinned: openrouter nvidia/nemotron-3.5-lightning:free. Instances: pytest-dev/pytest first 8 SWE-bench Verified. --max-turns 15, timeout 400s (NOT enforced: min rep0 on 5631 ran wall_s=1253 at api=13; that one row supplies min's whole deficit on 5631). Arms: max (default surface) vs min (--tool-set min, 8 tools).\nNOT a clean repeat series: every process ran --repeats 1 (the DoD asked for --repeats >= 3). The \"5 generations per arm per instance\" figure is a composition: two concurrent processes x run_ids rep0,rep1 (their rep2 was lost to the free daily cap; api_error rows excluded) + one post-reset run per arm (rep2_max, rep2_min).\nPatch totals are SOURCE-DEPENDENT because the two concurrent processes wrote the same --out/run_id: predictions.*.jsonl are last-writer-wins and rep0|rep1|rep2/runs.jsonl are spliced mid-record. Run logs 14/40 vs 12/40 (p=0.81); prediction files 10/32 vs 8/32 (p=0.78); parseable run records 9/29 vs 6/26 (p=0.56). Run-log per-instance (max/min of 5): 10051 4/4, 10081 0/0, 10356 0/0, 5262 3/3, 5631 5/2, 5787 0/0, 5809 2/3, 5840 0/0.\nResolved (graded report JSONs that exist): max 4/24 (rep0,rep1,rep2; 5631 x3, 5809 x1); min 1/16 (rep0,rep1; 5631 x1). min's 5809 patch from rep2_min was NEVER graded: that evaluation aborted at 50% and wrote no report JSON, so it is unverified. Fisher p=0.63.\nBash share of tool calls: max 137/314 = 43.6%, min 134/271 = 49.4%.\nDECISION: no significant difference at achievable n -> argument-level lazy loading closed won't-do; min is NOT shipped as the small-model default (point estimate slightly below max, unproven). Detecting a 10pp effect needs ~350 generations/arm (~15 requests each vs 1000 free requests/day => ~10 days of quota).\nArtifacts (gitignored): bench/results/t22/. Pitfall hit: two harness_ab processes sharing --out overwrite each other's runs.jsonl/predictions; give each process its own --out. Fixed after the run: harness_ab now flocks <out>/<run_id>/.lock, refuses an unparseable runs.jsonl or existing predictions, appends records with one O_APPEND write, and swebench_run kills the agent's whole process group at the per-instance --timeout (setup included).",
       "kind": "decision",
       "tags": [
         "toolsets",
@@ -1327,8 +1327,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-30T08:25:32+00:00",
-      "ts_accessed": "2026-11-30T08:25:32+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-11-30T08:35:25+00:00",
+      "access_count": 1
     }
   }
 }

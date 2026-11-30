@@ -33,7 +33,9 @@ visible per problem, not just in aggregate.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import statistics
 import sys
 import time
@@ -52,6 +54,52 @@ def parse_arm(spec: str) -> tuple[str, list[str]]:
     name, _, rest = spec.partition("=")
     flags = [f for f in rest.split(",") if f]
     return name, flags
+
+
+class OutDirBusy(RuntimeError):
+    pass
+
+
+def lock_outdir(outdir: Path) -> int:
+    """Hold an exclusive flock on ``<outdir>/.lock`` for the life of the process.
+
+    Two runs sharing an out dir spliced ``runs.jsonl`` mid-record and
+    overwrote each other's predictions (task 22).
+    """
+    fd = os.open(outdir / ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        holder = os.pread(fd, 32, 0).decode(errors="replace").strip() or "?"
+        os.close(fd)
+        raise OutDirBusy(f"{outdir} is in use by pid {holder}") from None
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, str(os.getpid()).encode(), 0)
+    return fd
+
+
+def bad_jsonl_lines(path: Path) -> list[int]:
+    """1-based numbers of lines in *path* that are not one JSON object each."""
+    if not path.exists():
+        return []
+    data = path.read_bytes()
+    bad = []
+    lines = data.split(b"\n")
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            ok = isinstance(json.loads(line), dict)
+        except ValueError:
+            ok = False
+        if not ok or (n == len(lines) and data and not data.endswith(b"\n")):
+            bad.append(n)
+    return bad
+
+
+def append_record(fd: int, rec: dict) -> None:
+    """One ``write()`` on an O_APPEND fd: a concurrent writer cannot splice a line."""
+    os.write(fd, (json.dumps(rec) + "\n").encode())
 
 
 def main() -> int:
@@ -81,6 +129,24 @@ def main() -> int:
     ap.add_argument("--cache", default=str(Path.home() / ".cache" / "ryu-bench" / "repos"))
     args = ap.parse_args()
 
+    arms = [parse_arm(a) for a in args.arm]
+    outdir = Path(args.out) / args.run_id
+    outdir.mkdir(parents=True, exist_ok=True)
+    try:
+        lock_fd = lock_outdir(outdir)
+    except OutDirBusy as exc:
+        print(f"refusing to start: {exc}", file=sys.stderr)
+        return 3
+    runs_path = outdir / "runs.jsonl"
+    bad = bad_jsonl_lines(runs_path)
+    if bad:
+        print(f"refusing to start: {runs_path} is not valid JSONL (lines {bad})", file=sys.stderr)
+        return 3
+    clash = [a for a, _ in arms if (outdir / f"predictions.{a}.jsonl").exists()]
+    if clash:
+        print(f"refusing to start: {outdir} already has predictions for {clash}; use a new --run-id", file=sys.stderr)
+        return 3
+
     try:
         from datasets import load_dataset
     except ImportError:
@@ -99,9 +165,6 @@ def main() -> int:
         print("no instances selected", file=sys.stderr)
         return 2
 
-    arms = [parse_arm(a) for a in args.arm]
-    outdir = Path(args.out) / args.run_id
-    outdir.mkdir(parents=True, exist_ok=True)
     import tempfile
 
     root = Path(tempfile.mkdtemp(prefix="ryuab_"))
@@ -116,8 +179,7 @@ def main() -> int:
     #: (the likeliest failure on a slow free model) used to discard every
     #: completed run with it, which for a budget-limited experiment means the
     #: spend buys nothing. Appending makes a killed run still analysable.
-    runs_path = outdir / "runs.jsonl"
-    runs_fh = runs_path.open("w")
+    runs_fd = os.open(runs_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
 
     for arm_name, flags in arms:
         for rep in range(args.repeats):
@@ -128,8 +190,7 @@ def main() -> int:
                 res, patch = run_instance(inst, root, cache, args.timeout, flags)
                 rec = {"arm": arm_name, "rep": rep, **asdict(res)}
                 recs.append(rec)
-                runs_fh.write(json.dumps(rec) + "\n")
-                runs_fh.flush()
+                append_record(runs_fd, rec)
                 per_arm_preds[arm_name].append(
                     {
                         "instance_id": iid,
@@ -142,10 +203,11 @@ def main() -> int:
                     f" {res.wall_s:.0f}s api={res.api_calls}",
                 )
 
-    runs_fh.close()
+    os.close(runs_fd)
     for arm_name, preds in per_arm_preds.items():
         p = outdir / f"predictions.{arm_name}.jsonl"
         p.write_text("\n".join(json.dumps(x) for x in preds))
+    os.close(lock_fd)
 
     def agg(arm: str, key: str) -> float:
         v = [r[key] for r in recs if r["arm"] == arm]
