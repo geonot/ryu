@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import re as _re
 from datetime import datetime
@@ -22,6 +23,9 @@ def _yaml_load(text: str) -> Any:
 
 
 log = logging.getLogger("ryu")
+
+#: str(path) -> ((mtime_ns, size), parsed task). See TaskManager._parse_cached.
+_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
 TASK_FIELDS: dict[str, type] = {
@@ -255,10 +259,31 @@ class TaskManager:
         except OSError:
             return ()
 
+    def _parse_cached(self, path: Path) -> dict[str, Any]:
+        """``parse_task_file`` memoised on (path, mtime_ns, size).
+
+        The TUI re-lists tasks on the UI thread whenever any file changes; a
+        full YAML re-parse of every task cost ~45 ms at 30 tasks. With this,
+        one changed file costs one parse.
+        """
+        try:
+            st = path.stat()
+        except OSError:
+            return self.parse_task_file(path)
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _PARSE_CACHE.get(str(path))
+        if hit is not None and hit[0] == key:
+            return copy.deepcopy(hit[1])
+        task = self.parse_task_file(path)
+        if len(_PARSE_CACHE) > 4096:
+            _PARSE_CACHE.clear()
+        _PARSE_CACHE[str(path)] = (key, copy.deepcopy(task))
+        return task
+
     def get_all_tasks(self) -> list[dict[str, Any]]:
         """Return every task file as a parsed dict, sorted by ID."""
         tasks_dir = self.get_tasks_dir()
-        tasks = [self.parse_task_file(f) for f in tasks_dir.glob("*.task")]
+        tasks = [self._parse_cached(f) for f in tasks_dir.glob("*.task")]
 
         def _sort_key(t: dict[str, Any]) -> tuple[int, ...]:
             try:

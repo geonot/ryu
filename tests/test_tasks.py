@@ -206,3 +206,20 @@ def test_parse_non_mapping_document_falls_back(tm):
     task = tm.parse_task_file(path)
     assert task["title"] == "Untitled"
     assert task["status"] == "pending"
+
+
+def test_get_all_tasks_reparses_only_changed_files(tm, monkeypatch):
+    for i in range(3):
+        tm.write_task_file(str(i + 1), f"t{i}", "d")
+    tm.get_all_tasks()
+    calls: list[str] = []
+    real = TaskManager.parse_task_file
+    monkeypatch.setattr(TaskManager, "parse_task_file", lambda self, p: calls.append(p.name) or real(self, p))
+    first = tm.get_all_tasks()
+    assert calls == []
+    first[0]["blocked_by"].append("x")
+    tm.write_task_file("2", "changed title", "d2")
+    tasks = tm.get_all_tasks()
+    assert calls == ["2.task"]
+    assert [t["title"] for t in tasks] == ["t0", "changed title", "t2"]
+    assert tasks[0]["blocked_by"] == []
