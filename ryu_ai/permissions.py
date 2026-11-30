@@ -306,6 +306,14 @@ _COMMAND_WRAPPERS = frozenset(
 )
 
 
+def _argv(cmd: str) -> list[str] | None:
+    """POSIX argv of *cmd*, or None when it does not tokenise (unbalanced quote)."""
+    try:
+        return shlex.split(cmd, posix=True)
+    except ValueError:
+        return None
+
+
 def _summarize_call(name: str, inp: dict) -> str:
     """One-line human description of a tool call for the approval prompt."""
     if name == "bash":
@@ -422,9 +430,15 @@ class PermissionManager:
         cmd = cmd.strip()
         if not cmd or _SHELL_CHAINING.search(cmd):
             return False
-        first = cmd.split()[0]
-        if first in self.session_grants and first not in _COMMAND_WRAPPERS:
-            return True
+        tokens = _argv(cmd)
+        if not tokens:
+            return False
+        for grant in self.session_grants:
+            approved = _argv(grant)
+            if not approved or (len(approved) == 1 and approved[0] in _COMMAND_WRAPPERS):
+                continue
+            if tokens[: len(approved)] == approved:
+                return True
         for prefix in self.allow_commands:
             p = prefix.strip()
             if p in _COMMAND_WRAPPERS:
@@ -465,7 +479,8 @@ class PermissionManager:
             )
         if name in _COMMAND_TOOLS:
             cmd = (inp.get("command") or "").strip()
-            grant = cmd.split()[0] if cmd.split() else name
+            argv = _argv(cmd)
+            grant = shlex.join(argv) if argv else name
         else:
             grant = name
         request = ApprovalRequest(

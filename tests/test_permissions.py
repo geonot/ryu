@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from ryu_ai.permissions import (
     GATED_CAPABILITIES,
     MODES,
@@ -108,13 +110,51 @@ def test_gated_approver_deny_returns_error():
     assert denial is not None and denial.startswith("Error: permission denied")
 
 
-def test_gated_session_grant_covers_command_token():
+def test_gated_session_grant_covers_approved_argv_and_extensions():
     answers = iter(["allow_session"])
     pm = PermissionManager(mode="gated", approver=lambda r: next(answers))
     assert pm.gate("bash", {"command": "pytest -q"}) is None
-    assert "pytest" in pm.session_grants
-    assert pm.gate("bash", {"command": "pytest tests/test_x.py"}) is None
+    assert pm.session_grants == {"pytest -q"}
+    assert pm.gate("bash", {"command": "pytest -q tests/test_x.py"}) is None
+    assert pm.gate("bash", {"command": "pytest tests/test_x.py"}) is not None
     assert pm.gate("bash", {"command": "rm -rf /"}) is not None
+
+
+def test_session_grant_is_argv_prefix_not_first_word():
+    pm = PermissionManager(mode="gated", approver=lambda r: "allow_session")
+    assert pm.gate("bash", {"command": "timeout 30 pytest -q"}) is None
+    assert pm.session_grants == {"timeout 30 pytest -q"}
+    pm.approver = None
+    assert pm.check("bash", {"command": "timeout 30 pytest -q tests/test_x.py"})[0] == "allow"
+    assert pm.check("bash", {"command": "timeout 5 rm -rf /tmp/x"})[0] == "ask"
+    assert pm.check("bash", {"command": "timeout 30 pytest"})[0] == "ask"
+
+
+@pytest.mark.parametrize(
+    "approved, probe",
+    [
+        ("time pytest -q", "time rm -rf /tmp/x"),
+        ("flock /tmp/l pytest -q", "flock /tmp/l rm -rf /tmp/x"),
+        ("script -qc 'pytest -q' /dev/null", "script -qc 'rm -rf /tmp/x' /dev/null"),
+        ("parallel pytest ::: tests", "parallel rm -rf ::: /tmp/x"),
+        ("busybox ls", "busybox echo hi"),
+        ("command ls", "command echo hi"),
+        ("exec ls", "exec echo hi"),
+    ],
+)
+def test_delegator_grant_does_not_cover_a_different_argv(approved, probe):
+    pm = PermissionManager(mode="gated", approver=lambda r: "allow_session")
+    assert pm.gate("bash", {"command": approved}) is None
+    pm.approver = None
+    assert pm.check("bash", {"command": approved})[0] == "allow"
+    assert pm.check("bash", {"command": probe})[0] == "ask"
+
+
+def test_untokenisable_command_asks_and_grants_nothing_usable():
+    pm = PermissionManager(mode="gated")
+    pm.session_grants |= {"echo", "echo 'x"}
+    assert pm.check("bash", {"command": "echo 'unbalanced"})[0] == "ask"
+    assert pm.check("bash", {"command": "echo ok"})[0] == "allow"
 
 
 def test_command_grant_does_not_extend_to_chained_commands(tmp_path):

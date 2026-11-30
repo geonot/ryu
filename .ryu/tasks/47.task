@@ -1,0 +1,30 @@
+title: Session grants approve the approved argv and its extensions, not the first
+  word
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T14:56:30'
+updated_at: '2026-11-30T14:57:06'
+result: 'permissions.py: new _argv(cmd) uses shlex.split(posix=True) and returns None
+  on ValueError. gate() now records shlex.join(argv) as request.session_grant instead
+  of cmd.split()[0]. _command_allowed tokenises the command; an untokenisable or empty
+  command returns False (ask). It allows only when tokens[:len(approved)] == approved
+  for some grant; a bare single-token wrapper grant is still skipped. _COMMAND_WRAPPERS
+  is unchanged and still used for allow_commands. Container: session_grants stays
+  set[str], holding shlex.join(argv), so /permissions allow|revoke, describe() and
+  persist() keep working unchanged and the TUI prompt shows the exact invocation.
+  Tests (tests/test_permissions.py): test_session_grant_is_argv_prefix_not_first_word,
+  test_delegator_grant_does_not_cover_a_different_argv[7 rows], test_untokenisable_command_asks_and_grants_nothing_usable,
+  and test_gated_session_grant_covers_approved_argv_and_extensions (replaces the first-word
+  test). All construct PermissionManager(mode="gated"). With permissions.py reverted:
+  10 failed, 29 passed. With the fix: 39 passed.'
+description: 'Why: with a first-word session grant, any program that execs its remaining
+  argv (time, flock, script, parallel, busybox, command, exec) bypasses gated mode.
+  A denylist (_COMMAND_WRAPPERS) cannot be complete. Fix: gate() records shlex.join(shlex.split(cmd))
+  as the grant. _command_allowed auto-approves only when the new argv starts with
+  the approved argv. A command that does not tokenise asks. _COMMAND_WRAPPERS stays
+  for allow_commands, and still blocks a bare single-token wrapper grant. DoD: `python
+  -m pytest tests/test_permissions.py` passes, including: `timeout 30 pytest -q` approved
+  → `timeout 30 pytest -q tests/test_x.py` allows and `timeout 5 rm -rf /tmp/x` asks;
+  the seven delegator rows ask.'
