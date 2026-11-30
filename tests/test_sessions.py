@@ -395,3 +395,71 @@ def test_cmd_session_new_accepts_a_root(base_config, tmp_path):
     assert "rooted at" in out
     assert ryu.project_root == b
     assert ryu.sessions.active.name == "api"
+
+
+def _display_session(n=400):
+    from ryu_ai.sessions import Session
+
+    msgs = [{"role": "user", "content": "lorem ipsum " * 40} for _ in range(n)]
+    return Session(id="7", name="cold", context_mgr=None, messages=msgs)
+
+
+def test_display_tokens_never_tokenises_on_caller_thread():
+    import threading
+
+    sess = _display_session()
+    seen = []
+    gate = threading.Event()
+
+    def count(msgs):
+        seen.append(threading.current_thread() is threading.main_thread())
+        gate.wait(5)
+        return 12345
+
+    first = sess.display_tokens(count)
+    assert first > 1000, "an uncounted 400-message session shows a provisional figure, not 0"
+    gate.set()
+    sess._token_thread.join(5)
+    assert seen == [False], "the tokeniser ran off the caller's thread, exactly once"
+    assert sess.display_tokens(count) == 12345
+
+
+def test_display_tokens_drops_result_for_a_stale_signature():
+    import threading
+
+    sess = _display_session()
+    started, gate = threading.Event(), threading.Event()
+
+    def count(msgs):
+        started.set()
+        gate.wait(5)
+        return 999
+
+    sess.display_tokens(count)
+    started.wait(5)
+    sess.messages.append({"role": "assistant", "content": "new"})
+    gate.set()
+    sess._token_thread.join(5)
+    assert sess._token_memo[0] is None, "a count of an older history is never filed under the new one"
+    assert sess._token_memo[1] != 999
+
+
+def test_display_tokens_holds_last_accurate_figure_while_recounting():
+    import threading
+
+    sess = _display_session()
+    sess.display_tokens(lambda m: 5000)
+    sess._token_thread.join(5)
+    gate = threading.Event()
+    sess.messages.append({"role": "assistant", "content": "x" * 10})
+    shown = sess.display_tokens(lambda m: (gate.wait(5), 5003)[1])
+    assert shown == 5000, "no flicker back to the char heuristic once a real count exists"
+    gate.set()
+    sess._token_thread.join(5)
+    assert sess.display_tokens(lambda m: 0) == 5003
+
+
+def test_summary_default_stays_synchronous_and_exact():
+    sess = _display_session(3)
+    assert sess.summary(lambda m: 42)["tokens"] == 42
+    assert sess._token_thread is None

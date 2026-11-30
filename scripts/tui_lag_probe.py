@@ -162,6 +162,41 @@ async def main():
                 "total_p50": statistics.median(total), "total_max": total[-1],
             }
 
+        async def cold_pass():
+            """Switch with every session's token memo cleared: the first look at a session."""
+            sessions = list(app.ryu.sessions._sessions.values())
+            count = app.ryu.api.count_tokens_estimate
+            t0 = time.perf_counter()
+            for s in sessions:
+                count(s.messages)
+            tok_ms = (time.perf_counter() - t0) * 1000
+            lags, sync = [], []
+            stop = False
+
+            async def monitor():
+                while not stop:
+                    t = time.perf_counter()
+                    await asyncio.sleep(0.005)
+                    lags.append((time.perf_counter() - t) * 1000 - 5)
+
+            mon = asyncio.get_running_loop().create_task(monitor())
+            for k in range(len(ids)):
+                await asyncio.sleep(0.6)
+                for s in sessions:
+                    s._token_memo = None
+                t0 = time.perf_counter()
+                app._switch_session(ids[(k + 1) % len(ids)])
+                sync.append((time.perf_counter() - t0) * 1000)
+                await pilot.pause()
+            await asyncio.sleep(0.6)
+            stop = True
+            await mon
+            sync.sort()
+            lags.sort()
+            print(f"cold switch (all {len(sessions)} memos cleared): sync p50={statistics.median(sync):.1f}ms max={sync[-1]:.1f}  "
+                  f"lag max={lags[-1]:.1f}  [tokeniser alone, all sessions: {tok_ms:.1f}ms]")
+
+        await cold_pass()
         PASSES = 3
         gc.callbacks.append(gc_hook)
         passes = []

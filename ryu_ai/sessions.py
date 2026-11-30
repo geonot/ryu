@@ -46,8 +46,27 @@ Session 0 is always the original primary ("main") and cannot be closed.
 
 from __future__ import annotations
 
+import contextvars
+import threading
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def _content_chars(content: Any) -> int:
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(_content_chars(b.get("text") or b.get("content") or "") if isinstance(b, dict) else 0 for b in content)
+    return 0
+
+
+def _char_estimate(messages: list) -> int:
+    """Provisional count for a session nobody has tokenised yet: ~4 chars/token.
+
+    Sums text lengths instead of ``str()``-ing each message: this runs on the
+    UI thread, and serialising nested tool blocks cost ~20ms per refresh.
+    """
+    return sum(_content_chars(m.get("content")) if isinstance(m, dict) else 0 for m in messages) // 4
 
 
 @dataclass
@@ -64,7 +83,11 @@ class Session:
     #: Directory this session works in. ``None`` inherits the process root, so
     #: an unconfigured session behaves exactly as before this field existed.
     project_root: str | None = None
+    #: ``(signature, tokens)`` of the last *accurate* count. A display read may
+    #: return it for an older signature while a recount runs off-thread.
     _token_memo: tuple[Any, int] | None = field(default=None, repr=False, compare=False)
+    #: Background recount in flight, or ``None``.
+    _token_thread: Any = field(default=None, repr=False, compare=False)
 
     def _token_signature(self) -> tuple:
         """Cheap proxy for 'has the conversation changed'.
@@ -80,10 +103,55 @@ class Session:
         content = last.get("content", "") if isinstance(last, dict) else last
         return (len(msgs), len(str(content)))
 
-    def summary(self, count_tokens) -> dict[str, Any]:
-        """Lightweight view for UI panels."""
+    def display_tokens(self, count_tokens) -> int:
+        """Token count for a UI surface, never tokenising on the caller's thread.
+
+        Stale-while-revalidate over ``_token_memo``: a miss returns the last
+        accurate count (or a char estimate if there is none) and starts one
+        background recount. That keeps a long turn from flickering between the
+        heuristic and the real figure: once counted, a session only ever shows
+        accurate numbers, at most one recount behind.
+        """
         sig = self._token_signature()
-        if self._token_memo is not None and self._token_memo[0] == sig:
+        memo = self._token_memo
+        if memo is not None and memo[0] == sig:
+            return memo[1]
+        if memo is None:
+            # Provisional: filed under no signature, so it is shown but never
+            # mistaken for an accurate count of any history.
+            memo = self._token_memo = (None, _char_estimate(self.messages))
+        thread = self._token_thread
+        if thread is None or not thread.is_alive():
+            snapshot = list(self.messages)
+
+            def run() -> None:
+                try:
+                    tokens = int(count_tokens(snapshot))
+                except Exception:
+                    return
+                # The conversation moved on while we counted: this figure
+                # describes an older history, so it must not be filed under
+                # the new signature (or any signature but the one counted).
+                if self._token_signature() == sig:
+                    self._token_memo = (sig, tokens)
+
+            ctx = contextvars.copy_context()
+            thread = threading.Thread(target=ctx.run, args=(run,), daemon=True, name=f"ryu-tokens-{self.id}")
+            self._token_thread = thread
+            thread.start()
+        return memo[1]
+
+    def summary(self, count_tokens, *, background: bool = False) -> dict[str, Any]:
+        """Lightweight view for UI panels.
+
+        ``background=True`` is the display path (see :meth:`display_tokens`);
+        the default counts synchronously so a headless caller gets an exact
+        figure.
+        """
+        sig = self._token_signature()
+        if background:
+            tokens = self.display_tokens(count_tokens)
+        elif self._token_memo is not None and self._token_memo[0] == sig:
             tokens = self._token_memo[1]
         else:
             try:
@@ -221,11 +289,11 @@ class SessionManager:
     def ordered(self) -> list[Session]:
         return [self._sessions[sid] for sid in self._order]
 
-    def snapshot(self, count_tokens) -> list[dict[str, Any]]:
+    def snapshot(self, count_tokens, *, background: bool = False) -> list[dict[str, Any]]:
         """Ordered lightweight view of every session for UI panels."""
         out = []
         for sid in self._order:
-            s = self._sessions[sid].summary(count_tokens)
+            s = self._sessions[sid].summary(count_tokens, background=background)
             s["active"] = sid == self._active_id
             s["main"] = sid == self.MAIN_ID
             out.append(s)

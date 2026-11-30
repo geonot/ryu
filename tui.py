@@ -4938,7 +4938,7 @@ class RyuTUI(App):
                 return self.ryu.api.count_tokens_estimate(self.ryu.messages)
             except Exception:
                 return 0
-        return sess.summary(self.ryu.api.count_tokens_estimate)["tokens"]
+        return sess.display_tokens(self.ryu.api.count_tokens_estimate)
 
     def _system_prompt_path(self) -> str:
         """Path of the system prompt actually in force (project override wins).
@@ -5062,7 +5062,9 @@ class RyuTUI(App):
             pass
         try:
             snapshot = self.ryu.orchestrator.snapshot() if self.ryu else []
-            sessions = self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate) if self.ryu else []
+            sessions = (
+                self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate, background=True) if self.ryu else []
+            )
             self.query_one("#agent-panel", AgentPanel).refresh_agents(snapshot, sessions)
             if self._viewing_agent:
                 transcript = self.ryu.orchestrator.get_transcript(self._viewing_agent)
@@ -7113,7 +7115,7 @@ SummaryCard {{
 
     def action_next_session(self) -> None:
         """Ctrl+Tab — cycle focus to the next interactive session."""
-        order = [s["id"] for s in self.ryu.sessions.snapshot(self.ryu.api.count_tokens_estimate)]
+        order = [s["id"] for s in self.ryu.sessions.ordered()]
         if len(order) < 2:
             return
         cur = self.ryu.sessions.active_id
@@ -7424,9 +7426,7 @@ SummaryCard {{
                 out["cwd"] = str(self._boot_root)
                 # Active session memoises by message signature; counting afresh
                 # here would run on every peer poll.
-                out["tokens"] = self.ryu.sessions.active.summary(
-                    self.ryu.api.count_tokens_estimate
-                )["tokens"]
+                out["tokens"] = self.ryu.sessions.active.display_tokens(self.ryu.api.count_tokens_estimate)
             except Exception:
                 pass
         return out

@@ -1409,6 +1409,22 @@
       "ts_created": "2026-11-30T16:44:40+00:00",
       "ts_accessed": "2026-11-30T16:44:40+00:00",
       "access_count": 0
+    },
+    "flaky-dispatch-chain-coordinator-wait": {
+      "key": "flaky-dispatch-chain-coordinator-wait",
+      "summary": "tests/test_dispatch_chain.py::test_coordinator_waits_for_its_background_workers fails intermittently in the full suite and passes in isolation",
+      "data": "Seen failing in full-suite runs during v523 and v524 work (TUI-only changes); passes 3/3 alone, both with and without the change under test. Timing-sensitive under load. Re-run before attributing a failure to your change; it deserves its own fix.",
+      "kind": "pitfall",
+      "tags": [
+        "tests",
+        "flaky"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-11-30T17:54:18+00:00",
+      "ts_accessed": "2026-11-30T17:54:18+00:00",
+      "access_count": 0
     }
   }
 }
