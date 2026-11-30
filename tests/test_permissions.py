@@ -136,6 +136,20 @@ def test_command_grant_does_not_extend_to_chained_commands(tmp_path):
         assert pm.gate("bash", {"command": cmd}) is not None, cmd
 
 
+def test_wrapper_first_word_grant_never_approves():
+    pm = PermissionManager(mode="gated", allow_commands=["env", "timeout 30 pytest"])
+    pm.session_grants |= {"timeout", "env", "xargs", "sudo"}
+    for cmd in ("timeout 5 rm -rf ~", "env A=1 rm -rf ~", "xargs rm", "sudo rm -rf /"):
+        assert pm.check("bash", {"command": cmd})[0] == "ask", cmd
+    assert pm.check("bash", {"command": "timeout 30 pytest -x"})[0] == "allow"
+
+
+def test_ordinary_first_word_grant_still_approves():
+    pm = PermissionManager(mode="gated")
+    pm.session_grants.add("pytest")
+    assert pm.check("bash", {"command": "pytest -k smoke"})[0] == "allow"
+
+
 def test_tool_grant_does_not_cover_shell_args():
     pm = PermissionManager(mode="gated")
     for name in ("test", "build", "run"):

@@ -299,6 +299,12 @@ _SHELL_ARG_FIELDS: dict[str, tuple[str, ...]] = {
 
 _SHELL_CHAINING = re.compile(r"[;&|`<>\n]|\$\(")
 
+#: Commands whose arguments are another command. A grant for the first word
+#: would approve whatever follows (`timeout 5 rm -rf ~`), so they always ask.
+_COMMAND_WRAPPERS = frozenset(
+    {"timeout", "env", "nice", "xargs", "sudo", "watch", "find", "ssh", "nohup", "ionice", "setsid", "stdbuf", "chroot"}
+)
+
 
 def _summarize_call(name: str, inp: dict) -> str:
     """One-line human description of a tool call for the approval prompt."""
@@ -417,10 +423,12 @@ class PermissionManager:
         if not cmd or _SHELL_CHAINING.search(cmd):
             return False
         first = cmd.split()[0]
-        if first in self.session_grants:
+        if first in self.session_grants and first not in _COMMAND_WRAPPERS:
             return True
         for prefix in self.allow_commands:
             p = prefix.strip()
+            if p in _COMMAND_WRAPPERS:
+                continue
             if p and (cmd == p or cmd.startswith(p + " ")):
                 return True
         return False

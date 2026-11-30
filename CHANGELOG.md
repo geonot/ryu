@@ -1,4 +1,5 @@
 # Changelog
+- **[539]** (2026-11-30 22:41) task 41: Command wrappers (timeout/env/xargs/...) never auto-approvable by first word — permissions.py: new literal _COMMAND_WRAPPERS frozenset (timeout env nic
 - **[538]** (2026-11-30 22:17) task 36: IPC server: non-dict or unserialisable handler reply kills the conn thread silently — ipc.py ControlServer._handle: a handler reply that is not a dict becomes
 - **[537]** (2026-11-30 22:16) task 35: Redaction misses quoted JSON keys, PASS, URL creds, -u/--password flags — redact.py: env_secret now accepts an optional closing quote before [:=] 
 - **[536]** (2026-11-30 22:15) task 34: Foreground shell timeouts leave orphaned child processes — Added tools._run_group (tools.py, top of module): Popen(shell=True, star
