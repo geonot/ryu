@@ -142,6 +142,10 @@ class SessionMetrics:
     over_window_calls: int = 0
     #: ``miss_cause`` counts from api_call records (see :mod:`cache_attrib`).
     miss_causes: dict[str, int] = field(default_factory=dict)
+    #: Rounds (tool_call runs between api_calls) and those with exactly one
+    #: call, by tool: each single-call round re-bills the whole window.
+    tool_rounds: int = 0
+    single_call_rounds: dict[str, int] = field(default_factory=dict)
     first_ts: str = ""
     last_ts: str = ""
 
@@ -186,6 +190,15 @@ def _load_trace(path: Path) -> SessionMetrics | None:
         lines = path.read_text(errors="replace").splitlines()
     except OSError:
         return None
+    run: list[str] = []
+
+    def _close_round() -> None:
+        if run:
+            m.tool_rounds += 1
+            if len(run) == 1:
+                m.single_call_rounds[run[0]] = m.single_call_rounds.get(run[0], 0) + 1
+            run.clear()
+
     for line in lines:
         line = line.strip()
         if not line:
@@ -197,6 +210,11 @@ def _load_trace(path: Path) -> SessionMetrics | None:
         if not isinstance(rec, dict):
             continue
         kind = rec.get("kind")
+        if kind == "tool_call":
+            run.append(str(rec.get("name") or "?"))
+            continue
+        if kind == "api_call":
+            _close_round()
         if kind == "session_start":
             m.backend = str(rec.get("backend") or m.backend)
             m.model = str(rec.get("model") or m.model)
@@ -232,6 +250,7 @@ def _load_trace(path: Path) -> SessionMetrics | None:
                 m.over_window_calls += 1
             else:
                 m.peak_prompt = max(m.peak_prompt, prompt)
+    _close_round()
     return m if m.api_calls else None
 
 
@@ -391,6 +410,21 @@ class Effectiveness:
             for cause, n in s.miss_causes.items():
                 key = cause.split("@", 1)[0]
                 out[key] = out.get(key, 0) + n
+        return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    @property
+    def single_call_round_rate(self) -> float | None:
+        rounds = sum(s.tool_rounds for s in self.sessions)
+        if not rounds:
+            return None
+        return sum(sum(s.single_call_rounds.values()) for s in self.sessions) / rounds
+
+    @property
+    def single_call_rounds(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for s in self.sessions:
+            for tool, n in s.single_call_rounds.items():
+                out[tool] = out.get(tool, 0) + n
         return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
 
     # -- halves ---------------------------------------------------------
@@ -699,6 +733,8 @@ def render(e: Effectiveness) -> str:
         ("tool error rate", _pct(e.tool_error_rate)),
         ("bypass rate", _pct(e.bypass_rate)),
         ("tool calls / turn", _fmt(e.tool_calls_per_turn, 2)),
+        ("single-call rounds", _pct(e.single_call_round_rate)),
+        ("  by tool", ", ".join(f"{k}={v}" for k, v in list(e.single_call_rounds.items())[:5]) or "-"),
         ("prompt tok / tool call", _fmt(e.tokens_per_tool_call, 0)),
         ("prompt tokens", f"{e.prompt_tokens:,}"),
         ("output tokens", f"{e.output_tokens:,}"),
@@ -840,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
             "cost": e.cost,
             "recovery": e.recovery.as_dict(e.api_calls),
             "miss_causes": e.miss_causes,
+            "single_call_round_rate": e.single_call_round_rate,
+            "single_call_rounds": e.single_call_rounds,
         },
         "models": e.models,
     }

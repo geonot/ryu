@@ -1,0 +1,1 @@
+{"ts": "2026-11-30T15:34:39+00:00", "note": "9-1 fixed search_files files-mode cap + large-file view_range. Baseline 7d (2026-11-30): regret search_files 19, test 12, multi_file_read 11; bypass search 34.9%, read 9.6%, test 67.9%. Re-run ryu-toolstats --days 7 after ~2026-12-07 to judge the halving / <15% target."}

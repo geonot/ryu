@@ -62,6 +62,24 @@ def test_trace_api_emits_miss_cause(base_config, chdir_tmp):
     assert events[2]["sys_hash"] == fp3["sys_hash"]
 
 
+def test_effectiveness_counts_single_call_rounds(tmp_path: Path):
+    path = tmp_path / "session_y.jsonl"
+    seq = ["api", "t:bash", "api", "t:multi_file_read", "t:search_files", "api", "t:bash", "api", "t:git"]
+    rows = [{"kind": "session_start", "model": "m"}]
+    for s in seq:
+        if s == "api":
+            rows.append({"kind": "api_call", "input_tokens": 10})
+        else:
+            rows.append({"kind": "tool_call", "name": s[2:]})
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    m = eff._load_trace(path)
+    assert m is not None and m.tool_rounds == 4
+    assert m.single_call_rounds == {"bash": 2, "git": 1}
+    e = eff.Effectiveness(window_label="w", sessions=[m])
+    assert e.single_call_round_rate == 0.75
+    assert "single-call rounds" in eff.render(e)
+
+
 def test_effectiveness_counts_and_renders_miss_causes(tmp_path: Path):
     path = tmp_path / "session_x.jsonl"
     rows = [{"kind": "session_start", "model": "m", "max_context": 200_000}]
