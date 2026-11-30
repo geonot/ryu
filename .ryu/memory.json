@@ -1377,6 +1377,21 @@
       "ts_created": "2026-11-30T15:06:12+00:00",
       "ts_accessed": "2026-11-30T15:06:12+00:00",
       "access_count": 0
+    },
+    "compaction:20261130T152519Z": {
+      "key": "compaction:20261130T152519Z",
+      "summary": "Compaction summary 20261130T152519Z: Session 2026-11-30, working through Ryu task backlog (\"work through tasks\"). Repo /home/rome/Mosaic/ryu.",
+      "data": "Session 2026-11-30, working through Ryu task backlog (\"work through tasks\"). Repo /home/rome/Mosaic/ryu.\n\nDone & committed this session: v500\u2013v508 (tasks 2,3,1,4,16,14,17,18,6 \u2014 see git log), plus:\n- v509 task 15: metadata snapshotted per session in core.py _load_project_metadata -> (frozen, changed|None); changes go to volatile tail \"## Project Metadata (updated; supersedes the system prompt copy)\"; /reset pops _metadata_snapshot. Test in tests/test_prompt_cache.py.\n- v510 task 20: agents.py _loop_inner adds \"[2 rounds left...]\" note; _final_report_at_cap does one final call, drops tool_use, returns text + \"[agent halted: iteration cap reached]\". Test tests/test_agents.py::test_iteration_cap_forces_final_report.\n- v511 task 19: ensemble captures config + copy_context per submit; Ryu._add_session_cost under _SESSION_COST_LOCK; ipc ControlServer.start closes socket on bind failure; IPC/watchdog/send_report threads in copy_context; TUI autosave logs + one-time warning. Tests tests/test_thread_safety_cleanups.py + test_projects.py autosave test.\n- v512 task 13: removed dead memory `value`, context_evict `path`, advisory `message` fallbacks and memory get/list/search branch; expansion-only aliases (/clear,/compact,/evict,/new) in commands.completions()/suggest(). \n\nIN PROGRESS task 7 (high, non-atomic; note \"Started\" added): per-call cache-miss attribution. Plan: new pure module ryu_ai/cache_attrib.py with fingerprint(model, system, tools, messages) -> {model, sys_hash, tools_hash, msg_hashes(list of short hashes)} and classify(prev_fp, cur_fp, gap_s, cache_read, prompt_tokens) -> cause str or None (causes: first_call, model_switch, prefix_changed:tools, prefix_changed:system, prefix_changed:history@N, ttl_gap (>300s), unexplained). Hook: core.py _send_next ~line 5602-5608 (`resp = self._send_message(self.messages_with_status(), system=augmented_system, on_fallback=_emit)` then `self._trace_api(resp, time.monotonic() - _t0)`): compute fp before send (tools: find what _send_message at core.py:2265 uses when tools_override None), pass to _trace_api(resp, dur, fp=None) at core.py:2049 which emits api_call fields (add sys_hash, tools_hash, first_divergent_msg, gap_s, miss_cause) and stores self.__dict__[\"_last_cache_fp\"]/ts. Miss = cache_read < ~50% of prompt tokens after the first call. ryu_ai/effectiveness.py: SessionMetrics (L122) add miss_causes dict; _load_trace (L178, api_call branch ~L202) count rec[\"miss_cause\"]; Effectiveness aggregates; render (L652) add \"## cache misses\" section with counts per cause (after _render_recovery). Existing _trace_api tests in tests/test_prompt_cache.py (~L100-215) use Ryu.__new__ with _emit_trace lambda capturing events \u2014 keep fp optional. Write unit tests: classify on synthetic fps, _load_trace on synthetic trace file with miss_cause fields, render includes section. Then mark task 7 note: remaining = evaluate 1h TTL and 7d \u226570% check after a week (can't verify now).\n\nRemaining tasks after 7: 9, 8, 10, 12, 5 (residual TUI stalls), 11 (blocked by 5). Use task_get.\n\nConventions: targeted tests via `bash python -m pytest <files> -p no:cacheprovider -o addopts=\"\" -q 2>&1 | grep -E \"^E |^FAILED|passed|failed\"`; full suite same (~2134 passed, ~135s, timeout 900); `ruff check .` (use lint fix=true for import sorting); task_complete commits+reinstalls. Tests use tmp_path/monkeypatch, never real ~/.ryu. Avoid manual evicts.",
+      "kind": "summary",
+      "tags": [
+        "compaction"
+      ],
+      "confidence": 0.75,
+      "source": "compaction",
+      "pinned": false,
+      "ts_created": "2026-11-30T15:25:19+00:00",
+      "ts_accessed": "2026-11-30T15:25:19+00:00",
+      "access_count": 0
     }
   }
 }

@@ -1,12 +1,14 @@
 title: '[Efficiency] Per-call cache-miss attribution in trace + effectiveness gate'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by:
 - '16'
 created_at: '2026-11-30T06:29:23'
-updated_at: '2026-11-30T06:43:31'
-result: ''
+updated_at: '2026-11-30T07:29:11'
+result: 'Per-call cache-miss attribution in trace api_call events (miss_cause: first_call/model_switch/prefix_changed:{tools,system,history@N}/ttl_gap/unexplained)
+  and a cache-misses section in ryu-effectiveness. Tests: tests/test_cache_attrib.py.
+  Full suite 2139 passed.'
 description: 'Rationale: ryu-effectiveness cache_hit_rate is 86.6% (1d) but 11.2%
   (7d), 62.9% (3d); nothing attributes a miss to its cause (system-prompt diff, tools-block
   diff, eviction edit, compaction, model/backend switch, TTL expiry). Anchor: trace

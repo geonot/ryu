@@ -2046,8 +2046,14 @@ class Ryu:
         if tracer is not None:
             tracer.emit(kind, **fields)
 
-    def _trace_api(self, resp: dict[str, Any], duration_s: float) -> None:
-        """Emit one api_call trace event from a backend response."""
+    def _trace_api(
+        self, resp: dict[str, Any], duration_s: float, fp: dict[str, Any] | None = None
+    ) -> None:
+        """Emit one api_call trace event from a backend response.
+
+        With ``fp`` (a :func:`cache_attrib.fingerprint` of the request) the
+        event also names the cause of a cache miss against the previous call.
+        """
         try:
             usage = resp.get("usage", {}) or {}
             cost = resp.get("cost", {}) or {}
@@ -2072,6 +2078,27 @@ class Ryu:
                 input_tokens = max(0, raw_in - cache_read - cache_write)
             else:
                 input_tokens = raw_in
+            extra: dict[str, Any] = {}
+            if fp is not None:
+                from . import cache_attrib
+
+                now = time.monotonic()
+                prev = self.__dict__.get("_last_cache_fp")
+                prev_ts = self.__dict__.get("_last_cache_ts")
+                gap = (now - duration_s - prev_ts) if prev_ts is not None else None
+                prompt = input_tokens + cache_read + cache_write
+                cause = cache_attrib.classify(prev, fp, gap, cache_read, prompt)
+                extra = {"sys_hash": fp["sys_hash"], "tools_hash": fp["tools_hash"]}
+                if gap is not None:
+                    extra["gap_s"] = round(gap, 1)
+                if prev is not None:
+                    div = cache_attrib.first_divergence(prev["msg_hashes"], fp["msg_hashes"])
+                    if div is not None:
+                        extra["first_divergent_msg"] = div
+                if cause:
+                    extra["miss_cause"] = cause
+                self.__dict__["_last_cache_fp"] = fp
+                self.__dict__["_last_cache_ts"] = now
             self._emit_trace(
                 "api_call",
                 duration_s=round(duration_s, 2),
@@ -2081,9 +2108,19 @@ class Ryu:
                 cache_write_tokens=cache_write,
                 stop_reason=resp.get("stop_reason", ""),
                 cost=round(cost.get("total_cost", 0.0), 6),
+                **extra,
             )
         except Exception:
             log.debug("trace api emit failed", exc_info=True)
+
+    def _cache_fingerprint(self, system: Any, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        try:
+            from .cache_attrib import fingerprint
+
+            return fingerprint(self.config.model, system, self.config.tools or [], messages)
+        except Exception:
+            log.debug("cache fingerprint failed", exc_info=True)
+            return None
 
     def _trace_api_error(self, label: str, exc: BaseException, duration_s: float) -> None:
         """Emit one api_error event for a request the turn gave up on.
@@ -5601,11 +5638,11 @@ class Ryu:
                 # read this same snapshot (see _system_prompt_ir).
                 self._ir_cache = self._system_prompt_ir()
                 augmented_system = self._build_system_blocks()
+                outgoing = self.messages_with_status()
+                fp = self._cache_fingerprint(augmented_system, outgoing)
                 _t0 = time.monotonic()
-                resp = self._send_message(
-                    self.messages_with_status(), system=augmented_system, on_fallback=_emit
-                )
-                self._trace_api(resp, time.monotonic() - _t0)
+                resp = self._send_message(outgoing, system=augmented_system, on_fallback=_emit)
+                self._trace_api(resp, time.monotonic() - _t0, fp=fp)
                 self._record_cost(resp)
                 result.turns += 1
                 return resp

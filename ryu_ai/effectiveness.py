@@ -140,6 +140,8 @@ class SessionMetrics:
     #: backend that reports cumulative rather than per-request input. Counted
     #: rather than silently inflating the pressure ratio.
     over_window_calls: int = 0
+    #: ``miss_cause`` counts from api_call records (see :mod:`cache_attrib`).
+    miss_causes: dict[str, int] = field(default_factory=dict)
     first_ts: str = ""
     last_ts: str = ""
 
@@ -218,6 +220,9 @@ def _load_trace(path: Path) -> SessionMetrics | None:
                 m.durations.append(float(dur))
             stop = str(rec.get("stop_reason") or "unknown")
             m.stop_reasons[stop] = m.stop_reasons.get(stop, 0) + 1
+            cause = rec.get("miss_cause")
+            if cause:
+                m.miss_causes[str(cause)] = m.miss_causes.get(str(cause), 0) + 1
             prompt = (
                 int(rec.get("input_tokens") or 0)
                 + int(rec.get("cache_read_tokens") or 0)
@@ -377,6 +382,16 @@ class Effectiveness:
     audit_records: int = 0
     audit_corrupt: int = 0
     recovery: Recovery = field(default_factory=Recovery)
+
+    @property
+    def miss_causes(self) -> dict[str, int]:
+        """Cache-miss counts by cause, history offsets folded together."""
+        out: dict[str, int] = {}
+        for s in self.sessions:
+            for cause, n in s.miss_causes.items():
+                key = cause.split("@", 1)[0]
+                out[key] = out.get(key, 0) + n
+        return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
 
     # -- halves ---------------------------------------------------------
 
@@ -696,8 +711,19 @@ def render(e: Effectiveness) -> str:
     for label, value in raw:
         out.append(f"  {label:24} {value:>10}")
     out.extend(_render_recovery(e))
+    out.extend(_render_cache_misses(e))
     out.extend(_advice(e))
     return "\n".join(out)
+
+
+def _render_cache_misses(e: Effectiveness) -> list[str]:
+    causes = e.miss_causes
+    if not causes:
+        return []
+    out = ["", f"## cache misses ({sum(causes.values()):,} calls read <50% from cache)"]
+    for cause, n in causes.items():
+        out.append(f"  {cause:24} {n:>10,}")
+    return out
 
 
 def _render_recovery(e: Effectiveness) -> list[str]:
@@ -813,6 +839,7 @@ def main(argv: list[str] | None = None) -> int:
             "output_tokens": e.output_tokens,
             "cost": e.cost,
             "recovery": e.recovery.as_dict(e.api_calls),
+            "miss_causes": e.miss_causes,
         },
         "models": e.models,
     }
