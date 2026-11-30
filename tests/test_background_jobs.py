@@ -330,7 +330,7 @@ class TestStatusDigest:
                 return 1_000
 
         ryu.api = _Api()
-        ryu._load_project_metadata = lambda: ""
+        ryu._load_project_metadata = lambda: ("", None)
         ryu._build_project_commands_section = lambda: ""
 
         _stable, quiet = ryu._build_system_parts()

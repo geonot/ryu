@@ -287,6 +287,42 @@ def test_status_tail_failure_never_breaks_a_send(base_config):
     assert ryu.messages_with_status() is ryu.messages
 
 
+def test_metadata_write_mid_session_keeps_system_prefix_byte_identical(base_config, tmp_path, monkeypatch):
+    """A metadata write mid-session must not rewrite the cached prefix; the
+    change surfaces in the volatile tail instead."""
+    from ryu_ai.metadata import MetadataStore
+
+    monkeypatch.chdir(tmp_path)
+    MetadataStore(tmp_path).set("stack", "python")
+
+    class _R(Ryu):
+        messages = property(lambda self: [])
+        system_mode = property(lambda self: "code", lambda self, v: None)
+
+    ryu = _R.__new__(_R)
+    ryu.config = base_config
+    ryu.memory = None
+    ryu.orchestrator = None
+
+    class _Api:
+        def count_tokens_estimate(self, _m):
+            return 1_000
+
+    ryu.api = _Api()
+    ryu._build_project_commands_section = lambda: ""
+    ryu.config.system_prompt_template = "BASE {{ project_metadata }}"
+
+    stable1, tail1 = ryu._build_system_parts()
+    assert "stack=python" in stable1
+    assert "Project Metadata" not in tail1
+
+    MetadataStore(tmp_path).set("goal", "ship-v2")
+    stable2, tail2 = ryu._build_system_parts()
+    assert stable2 == stable1
+    assert "ship-v2" not in stable2
+    assert "## Project Metadata (updated" in tail2 and "goal=ship-v2" in tail2
+
+
 def test_status_tail_has_no_memory_digest_and_reports_window(base_config, tmp_path, monkeypatch):
     """Memories are fetched on demand (memory_list / memory_get), never injected.
     Outcome check: build the REAL tail from a populated store and inspect it."""
@@ -312,7 +348,7 @@ def test_status_tail_has_no_memory_digest_and_reports_window(base_config, tmp_pa
             return 50_000
 
     ryu.api = _Api()
-    ryu._load_project_metadata = lambda: ""
+    ryu._load_project_metadata = lambda: ("", None)
     ryu._build_project_commands_section = lambda: ""
     _stable, tail = ryu._build_system_parts()
     whole = _stable + tail

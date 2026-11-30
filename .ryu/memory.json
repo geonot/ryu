@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-30T14:43:51+00:00",
-      "access_count": 5
+      "ts_accessed": "2026-11-30T15:06:18+00:00",
+      "access_count": 6
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",
@@ -1361,6 +1361,21 @@
       "pinned": false,
       "ts_created": "2026-11-30T14:43:50+00:00",
       "ts_accessed": "2026-11-30T14:43:50+00:00",
+      "access_count": 0
+    },
+    "compaction:20261130T150612Z": {
+      "key": "compaction:20261130T150612Z",
+      "summary": "Compaction summary 20261130T150612Z: Session 2026-11-30, working through Ryu task backlog (\"work through tasks\"). Repo /home/rome/Mosaic/ryu.",
+      "data": "Session 2026-11-30, working through Ryu task backlog (\"work through tasks\"). Repo /home/rome/Mosaic/ryu.\n\nDone & committed this session:\n- v500 task 2 orchestrator review dispatch; v501 task 3 /update; v502 task 1 TUI lag; v503 task 4 audit (created tasks 5\u201320); v504 task 16 _trace_api cache token subtraction.\n- v505 task 14: context.py EVICT_HINT_AT and MANUAL_EVICT_FLOOR = AUTO_EVICT_TRIGGER (0.78); AUTO_EVICT_TARGET 0.40; manual strategies auto/aggressive/ultra = 0.40/0.30/0.20 (tools.py _exec_context_evict, core.py /context evict, commands.py, tools.json); complete_effort(name) now only releases pins and returns released set (no eviction on task_complete); evict_auto_target uses _select_oldest_contiguous; docstrings fixed; system_prompt.txt says task_complete \"releases pinned files\". Before metric: ryu-effectiveness --days 1 cache_hit_rate 87.6%, 67,638 prompt tokens/tool call (after needs a new session on new build).\n- v506 task 17: background jobs \u2014 record[\"results_dir\"] pinned at spawn, persist_result(results_dir=...); _tool_job_watchdog for tool-job timeout; _kill_job now instance method under self._lock, tool jobs reported \"abandoned ... cannot be interrupted\"; _job_rc treats killed tool jobs as finished; job list snapshots under lock; _job_monitor_sweep extracted with try/retry, notified set after queueing; _queue_tool_completion helper. Tests in tests/test_background_jobs.py TestJobLifecycleSafety.\n- v507 task 18: busy-session dispatch \u2192 reply parked in sess.__dict__[\"queued_replies\"], moved to pending_replies by _consume_inbox when inbox drained; Ryu.take_inbox_followup(sess, release_sid) runs follow-up or releases busy under inbox lock; _settle_pending(sess,result,error); send_user_message loops follow-up turns; tui.py _process_message finally runs follow-up via _process_message; _run_dispatched_turn uses expect_reply. Tests in tests/test_dispatch_chain.py.\n- v508 task 6: _exec_test strips -q/--quiet from pytest commands (_normalise_pytest_quiet) so count line survives addopts -q. Test in tests/test_tool_refinements.py.\n\nRemaining tasks, recommended order: 15 (metadata frozen per session in system prompt, core.py ~5004/5203, metadata.py:210), 20 (subagent iteration cap loses report, agents.py), 19 (thread-safety cleanups), 13 (schema/handler drift), 7 (cache-miss attribution), 9 (was blocked by 6, now unblocked), 8, 10, 12, 5 (residual TUI stalls), 11 (blocked by 5). Use task_get for details.\n\nConventions: task_update note \"Started.\" \u2192 read narrowly \u2192 edit \u2192 targeted tests via `bash python -m pytest <files> -p no:cacheprovider -o addopts=\"\" -q 2>&1 | grep -E \"^E |^FAILED|passed|failed\"` (the installed `test` tool still has the -qq bug until restart) \u2192 full suite same way (~2124 passed, ~140s, timeout 900) \u2192 `ruff check .` \u2192 task_complete (commits+reinstalls). Tests use tmp_path/monkeypatch, never real ~/.ryu. Memory eviction-busts-cache exists; avoid manual evicts.\n\nNext step: task_get 15 and start it.",
+      "kind": "summary",
+      "tags": [
+        "compaction"
+      ],
+      "confidence": 0.75,
+      "source": "compaction",
+      "pinned": false,
+      "ts_created": "2026-11-30T15:06:12+00:00",
+      "ts_accessed": "2026-11-30T15:06:12+00:00",
       "access_count": 0
     }
   }

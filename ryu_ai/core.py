@@ -4749,6 +4749,7 @@ class Ryu:
         # would be a surprise with no undo elsewhere.
         self.memory = MemoryHub(MemoryStore(data_root), getattr(self, "_global_memory", None))
         self.metadata = MetadataStore(self.project_root)
+        self.__dict__.pop("_metadata_snapshot", None)
         self._system_prompt_cache = None
         self._system_prompt_mtime = 0.0
         self.system_mode = "code"
@@ -5047,10 +5048,23 @@ class Ryu:
 
             self.send_user_message(line)
 
-    def _load_project_metadata(self) -> str:
+    def _load_project_metadata(self) -> tuple[str, str | None]:
+        """Return ``(frozen, changed)`` metadata sections.
+
+        ``frozen`` is snapshotted once per session and project so a metadata
+        write or a stale flag flipping mid-session cannot rewrite the cached
+        system prefix. ``changed`` is the live render when it differs from the
+        snapshot, for the volatile tail; ``None`` otherwise.
+        """
         self.metadata = MetadataStore(self.project_root)
         section = self.metadata.build_prompt_section()
-        return ("\n" + section) if section else ""
+        live = ("\n" + section) if section else ""
+        snap = self.__dict__.get("_metadata_snapshot")
+        if snap is None or snap[0] != str(self.project_root):
+            snap = (str(self.project_root), live)
+            self.__dict__["_metadata_snapshot"] = snap
+        frozen = snap[1]
+        return frozen, (None if live == frozen else live)
 
     def _generate_custom_system_prompt(self, project_desc: str, task_desc: str, domain: str) -> str:
         metadata_path = self.project_root / ".ryu" / "metadata.json"
@@ -5246,7 +5260,7 @@ class Ryu:
         )
         base_system = base_system.replace("{{ context_token_count }}", "(see live status below)")
 
-        metadata_section = self._load_project_metadata()
+        metadata_section, metadata_changed = self._load_project_metadata()
         base_system = base_system.replace("{{ project_metadata }}", metadata_section)
         base_system = base_system.replace("{{ project_commands }}", self._build_project_commands_section())
 
@@ -5290,6 +5304,10 @@ class Ryu:
         if jobs_line:
             status += f"\n- {jobs_line}"
         tail_parts.append(status)
+        if metadata_changed is not None:
+            header = "## Project Metadata (updated; supersedes the system prompt copy)"
+            body = metadata_changed.strip().replace("## Project Metadata", header, 1)
+            tail_parts.append(body or f"{header}\n(all entries removed)")
 
         orch = getattr(self, "orchestrator", None)
         if orch is not None:
