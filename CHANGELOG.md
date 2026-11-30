@@ -1,4 +1,5 @@
 # Changelog
+- **[541]** (2026-11-30 22:42) task 43: Conversation index: missing index.json with payloads on disk must rebuild — conversations.py _read_index: on FileNotFoundError it now returns self._
 - **[540]** (2026-11-30 22:42) task 42: file_overview: per-entry sandbox read check in jail mode (534 fix for dir walker) — file_overview.py: dir_overview gained an `allow: Callable[[str], bool] |
 - **[539]** (2026-11-30 22:41) task 41: Command wrappers (timeout/env/xargs/...) never auto-approvable by first word — permissions.py: new literal _COMMAND_WRAPPERS frozenset (timeout env nic
 - **[538]** (2026-11-30 22:17) task 36: IPC server: non-dict or unserialisable handler reply kills the conn thread silently — ipc.py ControlServer._handle: a handler reply that is not a dict becomes

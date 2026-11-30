@@ -41,6 +41,22 @@ def test_truncated_index_is_rebuilt_not_wiped(tmp_path):
     assert len(list(s.root.glob("index.corrupt-*.json.bak"))) == 1
 
 
+def test_missing_index_is_rebuilt_from_payloads(tmp_path):
+    s = _store(tmp_path)
+    s.save(_msgs("one"), [])
+    s.save(_msgs("two"), [])
+    s.index_path.unlink()
+    assert sorted(m.id for m in s.list()) == ["1", "2"]
+    assert s.save(_msgs("three"), []) == "3"
+    assert sorted(m.id for m in s.list()) == ["1", "2", "3"]
+
+
+def test_empty_store_lists_nothing(tmp_path):
+    s = _store(tmp_path)
+    assert s.list() == []
+    assert s.save(_msgs("one"), []) == "1"
+
+
 def test_non_object_index_does_not_crash(tmp_path):
     s = _store(tmp_path)
     s.save(_msgs("one"), [], name="alpha")

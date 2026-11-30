@@ -367,7 +367,7 @@ class ConversationStore:
         try:
             raw = json.loads(self.index_path.read_text())
         except FileNotFoundError:
-            return {}
+            return self._rebuild_index()
         except Exception:
             log.warning("conversation index unreadable; rebuilding from payloads")
             return self._rebuild_index()
