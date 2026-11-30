@@ -1,4 +1,8 @@
 # Changelog
+- **[498]** (2026-11-30 09:21) ryu-effectiveness reads the v497 recovery trace kinds: raw.recovery JSON block + "## recovery" text section (api_error by status/transient, api_retry + wait, free_failover by outcome, free_model_cooldown by model, free_exhausted wait/stop); per-record windowing, composite and existing raw keys unchanged
+
+Authored-By: claude-opus-5-5
+Authored-Backend: venice
 - **[497]** (2026-11-30 09:15) Trace failed API calls and every free-tier recovery path: api_error (one per failed request, at the turn's outermost send), api_retry (RetryPolicy backoff via a ContextVar observer), free_failover (primary->waterfall transition with outcome), free_model_cooldown (per-model rotation), free_exhausted (wait/stop); task 97 prerequisite
 
 Authored-By: claude-opus-5-5

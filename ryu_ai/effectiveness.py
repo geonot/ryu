@@ -230,6 +230,104 @@ def _load_trace(path: Path) -> SessionMetrics | None:
     return m if m.api_calls else None
 
 
+@dataclass
+class Recovery:
+    """Tallies of the failure/recovery trace kinds, counted straight from fields.
+
+    Kept apart from :class:`SessionMetrics` so the existing per-session numbers
+    (and therefore the composite) cannot move, and windowed per record by its
+    own ``ts``: a session whose every request failed has no ``api_call`` record
+    at all, and is exactly the session a soak needs counted.
+    """
+
+    api_errors: int = 0
+    api_errors_by_status: dict[str, int] = field(default_factory=dict)
+    api_errors_transient: int = 0
+    api_retries: int = 0
+    retry_wait_s: float = 0.0
+    free_failovers: int = 0
+    failovers_by_outcome: dict[str, int] = field(default_factory=dict)
+    free_model_cooldowns: int = 0
+    cooldowns_by_model: dict[str, int] = field(default_factory=dict)
+    free_exhausted_wait: int = 0
+    free_exhausted_stop: int = 0
+
+    def add(self, rec: dict[str, Any]) -> None:
+        kind = rec.get("kind")
+        if kind == "api_error":
+            self.api_errors += 1
+            status = rec.get("status_code")
+            key = "none" if status is None else str(status)
+            self.api_errors_by_status[key] = self.api_errors_by_status.get(key, 0) + 1
+            if rec.get("transient") is True:
+                self.api_errors_transient += 1
+        elif kind == "api_retry":
+            self.api_retries += 1
+            wait = rec.get("wait_s")
+            if isinstance(wait, (int, float)):
+                self.retry_wait_s += float(wait)
+        elif kind == "free_failover":
+            self.free_failovers += 1
+            outcome = str(rec.get("outcome") or "unknown")
+            self.failovers_by_outcome[outcome] = self.failovers_by_outcome.get(outcome, 0) + 1
+        elif kind == "free_model_cooldown":
+            self.free_model_cooldowns += 1
+            model = str(rec.get("model") or "unknown")
+            self.cooldowns_by_model[model] = self.cooldowns_by_model.get(model, 0) + 1
+        elif kind == "free_exhausted":
+            if rec.get("action") == "wait":
+                self.free_exhausted_wait += 1
+            elif rec.get("action") == "stop":
+                self.free_exhausted_stop += 1
+
+    def as_dict(self, api_calls: int) -> dict[str, Any]:
+        requests = api_calls + self.api_errors
+        return {
+            "api_errors": self.api_errors,
+            "api_error_rate": self.api_errors / requests if requests else None,
+            "api_errors_by_status": dict(sorted(self.api_errors_by_status.items())),
+            "api_errors_transient": self.api_errors_transient,
+            "api_retries": self.api_retries,
+            "retry_wait_s": round(self.retry_wait_s, 3),
+            "free_failovers": self.free_failovers,
+            "failovers_by_outcome": dict(sorted(self.failovers_by_outcome.items())),
+            "free_model_cooldowns": self.free_model_cooldowns,
+            "cooldowns_by_model": dict(sorted(self.cooldowns_by_model.items())),
+            "free_exhausted_wait": self.free_exhausted_wait,
+            "free_exhausted_stop": self.free_exhausted_stop,
+        }
+
+
+_RECOVERY_KINDS = frozenset({"api_error", "api_retry", "free_failover", "free_model_cooldown", "free_exhausted"})
+
+
+def _load_recovery(path: Path, window: Window | None, into: Recovery) -> None:
+    """Add one trace file's in-window recovery records to *into*."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return
+    windowed = window is not None and (window.start is not None or window.end is not None)
+    for line in lines:
+        if '"kind"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict) or rec.get("kind") not in _RECOVERY_KINDS:
+            continue
+        if windowed:
+            try:
+                at = datetime.fromisoformat(str(rec.get("ts") or ""))
+            except ValueError:
+                at = None
+            # Undated records are kept, matching the session rule above.
+            if at is not None and not window.contains(at):
+                continue
+        into.add(rec)
+
+
 def _session_in_window(m: SessionMetrics, window: Window) -> bool:
     """True when a trace session's call times overlap *window*."""
     stamps = [ts for ts in (m.first_ts, m.last_ts) if ts]
@@ -278,6 +376,7 @@ class Effectiveness:
     trace_files_seen: int = 0
     audit_records: int = 0
     audit_corrupt: int = 0
+    recovery: Recovery = field(default_factory=Recovery)
 
     # -- halves ---------------------------------------------------------
 
@@ -497,6 +596,7 @@ def collect(
     in_window = [r for r in records if window.contains(r.ts)]
 
     sessions: list[SessionMetrics] = []
+    recovery = Recovery()
     seen = 0
     if trace_dir.is_dir():
         for path in sorted(trace_dir.glob("session_*.jsonl")):
@@ -504,6 +604,7 @@ def collect(
             m = _load_trace(path)
             if m is not None:
                 sessions.append(m)
+            _load_recovery(path, window, recovery)
     sessions.sort(key=lambda s: s.session)
 
     # Align the two halves. Trace files accumulate for months while the audit
@@ -522,6 +623,7 @@ def collect(
         trace_files_seen=seen,
         audit_records=len(in_window),
         audit_corrupt=report.corrupt,
+        recovery=recovery,
     )
     e._audit_records = in_window
     trace_ids = {s.session for s in sessions}
@@ -593,8 +695,30 @@ def render(e: Effectiveness) -> str:
     ]
     for label, value in raw:
         out.append(f"  {label:24} {value:>10}")
+    out.extend(_render_recovery(e))
     out.extend(_advice(e))
     return "\n".join(out)
+
+
+def _render_recovery(e: Effectiveness) -> list[str]:
+    r = e.recovery.as_dict(e.api_calls)
+
+    def _breakdown(d: dict[str, int]) -> str:
+        return ", ".join(f"{k}={v}" for k, v in d.items()) or "-"
+
+    rows = [
+        ("api errors", f"{r['api_errors']:,}"),
+        ("api error rate", _pct(r["api_error_rate"]) + " of requests"),
+        ("  by status", _breakdown(r["api_errors_by_status"])),
+        ("  transient", f"{r['api_errors_transient']:,}"),
+        ("retries (backoff)", f"{r['api_retries']:,} ({r['retry_wait_s']:.1f}s waited)"),
+        ("free failovers", f"{r['free_failovers']:,}"),
+        ("  by outcome", _breakdown(r["failovers_by_outcome"])),
+        ("free model cooldowns", f"{r['free_model_cooldowns']:,}"),
+        ("  by model", _breakdown(r["cooldowns_by_model"])),
+        ("free exhausted", f"wait={r['free_exhausted_wait']} stop={r['free_exhausted_stop']}"),
+    ]
+    return ["", "## recovery", *(f"  {label:24} {value}" for label, value in rows)]
 
 
 def _advice(e: Effectiveness) -> list[str]:
@@ -688,6 +812,7 @@ def main(argv: list[str] | None = None) -> int:
             "prompt_tokens": e.prompt_tokens,
             "output_tokens": e.output_tokens,
             "cost": e.cost,
+            "recovery": e.recovery.as_dict(e.api_calls),
         },
         "models": e.models,
     }

@@ -273,3 +273,113 @@ def test_stats_effectiveness_renders_through_the_agent(tmp_path, monkeypatch):
     assert "composite" in out
     assert "n/a" in out, "an empty project must degrade to n/a, not invent numbers"
     assert "Unknown window" in ryu._cmd_stats("effectiveness bogus")
+
+
+# -- recovery (v497 failure/recovery trace kinds) ------------------------
+
+
+def _rows(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+
+_TS = "2026-11-24T10:00:00+00:00"
+_RECOVERY_MIX = [
+    {"kind": "api_error", "ts": _TS, "status_code": 429, "transient": True, "error_type": "RateLimitError"},
+    {"kind": "api_error", "ts": _TS, "status_code": 429, "transient": True, "error_type": "RateLimitError"},
+    {"kind": "api_error", "ts": _TS, "transient": False, "error_type": "ValueError", "error": "429 in text only"},
+    {"kind": "api_retry", "ts": _TS, "attempt": 1, "wait_s": 1.5},
+    {"kind": "api_retry", "ts": _TS, "attempt": 2, "wait_s": 3.0},
+    {"kind": "free_failover", "ts": _TS, "reason": "primary_error", "outcome": "exhausted"},
+    {"kind": "free_model_cooldown", "ts": _TS, "model": "free/a", "status_code": 429, "cooldown_s": 60},
+    {"kind": "free_model_cooldown", "ts": _TS, "model": "free/b", "status_code": 503, "cooldown_s": 60},
+    {"kind": "free_exhausted", "ts": _TS, "action": "wait", "retry_in_s": 30},
+    {"kind": "free_exhausted", "ts": _TS, "action": "stop", "retry_in_s": 900},
+]
+
+
+def test_recovery_kinds_are_tallied_from_their_fields(tmp_path):
+    trace = tmp_path / "trace"
+    audit = tmp_path / "audit.log"
+    _audit(audit, [_record(_TS, "bash")])
+    _trace(trace / "session_ok.jsonl", [{"ts": _TS, "input_tokens": 10, "output_tokens": 1}] * 7)
+    # A session where every request failed has no api_call record; it must still count.
+    _rows(trace / "session_failing.jsonl", [{"kind": "session_start", "backend": "openrouter"}, *_RECOVERY_MIX])
+
+    e = eff.collect(audit_path=audit, trace_dir=trace, days=None, origin="live")
+    r = e.recovery.as_dict(e.api_calls)
+    assert r == {
+        "api_errors": 3,
+        "api_error_rate": pytest.approx(3 / 10),
+        # The string "429" in a message without status_code is NOT a 429.
+        "api_errors_by_status": {"429": 2, "none": 1},
+        "api_errors_transient": 2,
+        "api_retries": 2,
+        "retry_wait_s": 4.5,
+        "free_failovers": 1,
+        "failovers_by_outcome": {"exhausted": 1},
+        "free_model_cooldowns": 2,
+        "cooldowns_by_model": {"free/a": 1, "free/b": 1},
+        "free_exhausted_wait": 1,
+        "free_exhausted_stop": 1,
+    }
+    assert "## recovery" in eff.render(e)
+
+
+def test_recovery_records_outside_the_window_are_excluded(tmp_path):
+    trace = tmp_path / "trace"
+    audit = tmp_path / "audit.log"
+    _audit(audit, [_record(_TS, "bash")])
+    old = {"kind": "api_error", "ts": "2026-10-01T10:00:00+00:00", "status_code": 429, "transient": True}
+    new = {"kind": "api_error", "ts": _TS, "status_code": 429, "transient": True}
+    _rows(trace / "session_x.jsonl", [old, new])
+    e = eff.collect(audit_path=audit, trace_dir=trace, days=7, origin="live")
+    assert e.recovery.api_errors == 1
+
+
+def test_legacy_trace_dir_yields_zero_recovery_not_an_error(tmp_path, capsys):
+    trace = tmp_path / "trace"
+    audit = tmp_path / "audit.log"
+    _audit(audit, [_record(_TS, "bash")])
+    _trace(trace / "session_a.jsonl", [{"ts": _TS, "input_tokens": 10, "output_tokens": 1}])
+    _rows(trace / "session_b.jsonl", [{"kind": "tool_call", "ts": _TS, "name": "bash", "error": True}])
+
+    assert eff.main(["--audit", str(audit), "--trace-dir", str(trace), "--all-time", "--json"]) == 0
+    rec = json.loads(capsys.readouterr().out)["raw"]["recovery"]
+    assert rec["api_errors"] == 0 and rec["api_error_rate"] == 0.0
+    assert rec["api_errors_by_status"] == {} and rec["failovers_by_outcome"] == {}
+    assert rec["api_retries"] == rec["free_failovers"] == rec["free_model_cooldowns"] == 0
+    assert rec["free_exhausted_wait"] == rec["free_exhausted_stop"] == 0
+
+    assert eff.main(["--audit", str(audit), "--trace-dir", str(tmp_path / "missing"), "--all-time"]) == 0
+    assert "## recovery" in capsys.readouterr().out
+
+
+def test_recovery_records_do_not_move_the_score_or_existing_raw(tmp_path, capsys):
+    audit = tmp_path / "audit.log"
+    _audit(audit, [_record(_TS, "bash"), _record(_TS, "multi_file_read", error=True)])
+    calls = [{"ts": _TS, "input_tokens": 100, "cache_read_tokens": 400, "output_tokens": 5, "stop_reason": "end_turn"}]
+    plain, noisy = tmp_path / "plain", tmp_path / "noisy"
+    _trace(plain / "session_a.jsonl", calls)
+    _trace(noisy / "session_a.jsonl", calls)
+    with (noisy / "session_a.jsonl").open("a") as fh:
+        fh.write("\n".join(json.dumps(r) for r in _RECOVERY_MIX) + "\n")
+
+    out = {}
+    for name, trace in (("plain", plain), ("noisy", noisy)):
+        eff.main(["--audit", str(audit), "--trace-dir", str(trace), "--all-time", "--json"])
+        out[name] = json.loads(capsys.readouterr().out)
+    for p in out.values():
+        p.pop("generated_at")
+        p["raw"].pop("recovery")
+    assert out["plain"] == out["noisy"]
+
+
+def test_toolstats_still_reads_a_dir_holding_recovery_records(tmp_path, capsys):
+    from ryu_ai import toolstats
+
+    audit = tmp_path / ".ryu" / "audit.log"
+    _audit(audit, [_record(_TS, "bash")])
+    _rows(tmp_path / ".ryu" / "trace" / "session_x.jsonl", _RECOVERY_MIX)
+    assert toolstats.main(["--log", str(audit), "--all-time"]) == 0
+    assert capsys.readouterr().out
