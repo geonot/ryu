@@ -1,11 +1,27 @@
 title: 'Redesign persist=false: full-inline then stub + fetch_result'
-status: pending
+status: complete
 atomic: false
 priority: high
 blocked_by: []
 created_at: '2026-11-22T17:51:53'
-updated_at: '2026-11-22T17:51:53'
-result: ''
+updated_at: '2026-11-30T00:44:21'
+result: 'Stale: shipped in a2f5e9a [404]; audited at v493, all 7 clauses covered in
+  ryu_ai/tools.py:2636-2800 + tests/test_tool_result_persistence.py. (1) full result
+  inline: test_bash_result_is_returned_in_full, test_model_sees_the_full_body_once_then_the_stub.
+  (2) persisted to .ryu/out/tool_results/<sha16>.txt: test_bash_result_is_persisted_under_tool_results,
+  test_duplicate_bodies_share_one_stored_file (ext is always .txt). (3) stub only
+  after the model has seen it: test_stub_is_queued_not_applied_immediately, test_apply_stubs_consumes_the_queue_once,
+  e2e test above; wired at core.py:5409, agents.py:1267, tui.py:7478. (4) fetch_result
+  revives: test_stub_names_the_id_that_fetch_result_accepts, test_fetch_result_accepts_a_unique_prefix,
+  test_fetch_result_schema_is_advertised. (5) drop head+tail: test_bash_output_has_no_head_tail_split.
+  (6) per-tool defaults (_PERSIST_DEFAULT_TRUE): test_file_reads_persist_by_default,
+  test_bulk_tools_do_not_persist_by_default. (7) per-call override: test_explicit_persist_overrides_the_tool_default,
+  test_a_call_that_opts_in_keeps_its_body, test_persist_is_advertised_on_bash. NOTE:
+  _STUB_PREVIEW_HEAD/TAIL (1200/600, added c551a0a [483]) is NOT a regression of clause
+  5. Clause 5 removed head+tail elision of the LIVE result. v483 adds a head+tail
+  excerpt INSIDE THE STUB, after the full text has been shown once, so a skimmed result
+  does not force a fetch_result. Results over _MAX_INLINE_RESULT_BYTES are capped
+  inline (head only, full text stored) as a safety limit: test_oversized_result_is_capped_inline_but_stored_whole.'
 description: 'Implement the new persist=false semantics per user request: full result
   returned inline, persisted to .ryu/out/tool_results/<id>.<ext>, then replaced in
   context by an identifier stub after the model has seen it; fetch_result tool to
