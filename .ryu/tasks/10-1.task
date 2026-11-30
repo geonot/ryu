@@ -1,0 +1,15 @@
+title: Opt-in code-reviewer critic gate in finish/task_complete
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T07:41:03'
+updated_at: '2026-11-30T07:41:10'
+result: 'Added verify_before_commit (off by default), verify_min_diff_lines=80 and
+  verify_model to config. When the flag is on and the diff is at least that size,
+  finish and task_complete send the diff and the requirement to a code-reviewer subagent
+  before committing. A VERDICT: BLOCK holds the commit and returns the critique. Calling
+  again with the diff unchanged commits anyway, and the critic never reverts anything.
+  Tests: tests/test_commit_verifier.py. Full suite 2145 passed.'
+description: config verify_before_commit/verify_min_diff_lines/verify_model; ToolExecutor._verify_diff
+  runs code-reviewer on diff vs requirement; BLOCK holds commit once per diff; tests/test_commit_verifier.py.

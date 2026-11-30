@@ -1378,6 +1378,10 @@ class ToolExecutor:
             if preflight_err:
                 return preflight_err
 
+        blocked = self._verify_diff(cwd, f"{task.get('title', '')}\n\n{task.get('description', '')}")
+        if blocked:
+            return blocked
+
         tm.write_task_file(
             task_id,
             task.get("title", ""),
@@ -4967,6 +4971,10 @@ print(json.dumps(info))
             if preflight_err:
                 return preflight_err
 
+        blocked = self._verify_diff(cwd, msg)
+        if blocked:
+            return blocked
+
         version_file = cwd / "VERSION"
         rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu_project else ""
         try:
@@ -4989,6 +4997,77 @@ print(json.dumps(info))
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
+
+    _VERIFY_DIFF_CHARS = 60_000
+
+    def _pending_diff(self, cwd: Path) -> str:
+        """Working-tree diff against HEAD, untracked files included as additions."""
+
+        def _git(*args: str) -> str:
+            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace")
+            return r.stdout if r.returncode == 0 else ""
+
+        parts = [_git("diff", "HEAD", "--", ".", ":(exclude).ryu")]
+        for rel in _git("ls-files", "--others", "--exclude-standard").splitlines():
+            if rel.startswith(".ryu/"):
+                continue
+            r = subprocess.run(
+                ["git", "diff", "--no-index", "/dev/null", rel], cwd=cwd, capture_output=True, text=True, errors="replace"
+            )
+            parts.append(r.stdout)
+        return "".join(parts)
+
+    def _verify_diff(self, cwd: Path, requirement: str) -> str | None:
+        """Critic pass before a commit. Returns the block message, or None to proceed.
+
+        A BLOCK verdict stops the commit once per distinct diff. Calling again
+        unchanged commits anyway, so the model can overrule the critic without a
+        new flag, and the critic never reverts anything.
+        """
+        cfg = self.config
+        if not getattr(cfg, "verify_before_commit", False):
+            return None
+        try:
+            diff = self._pending_diff(cwd)
+        except Exception:
+            log.debug("verifier diff failed", exc_info=True)
+            return None
+        changed = sum(
+            1
+            for line in diff.splitlines()
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        )
+        if changed < int(getattr(cfg, "verify_min_diff_lines", 80) or 0):
+            return None
+        digest = hashlib.sha1(diff.encode("utf-8", "replace")).hexdigest()
+        if self.__dict__.get("_verify_overruled") == digest:
+            return None
+        orch = getattr(self.agent, "orchestrator", None)
+        if orch is None:
+            return None
+        body = diff if len(diff) <= self._VERIFY_DIFF_CHARS else diff[: self._VERIFY_DIFF_CHARS] + "\n[diff truncated]"
+        task = (
+            "Review this diff against the requirement before it is committed. Report only "
+            "defects that make it wrong or incomplete for the requirement, each with path:line. "
+            "End with exactly one line: `VERDICT: OK` or `VERDICT: BLOCK`.\n\n"
+            f"## Requirement\n{requirement.strip()}\n\n## Diff ({changed} changed lines)\n{body}"
+        )
+        inp: dict[str, Any] = {"template": "code-reviewer", "name": "commit-verifier", "task": task}
+        if getattr(cfg, "verify_model", ""):
+            inp["model"] = cfg.verify_model
+        try:
+            report = orch.handle_tool("agent_create", inp, caller_id=None)
+        except Exception:
+            log.debug("verifier failed", exc_info=True)
+            return None
+        verdicts = _re.findall(r"VERDICT:\s*`?(OK|BLOCK)", report or "")
+        if not verdicts or verdicts[-1] != "BLOCK":
+            return None
+        self.__dict__["_verify_overruled"] = digest
+        return (
+            "Commit held: the verifier returned BLOCK. Fix the findings, or call again "
+            "with the diff unchanged to commit anyway.\n\n" + report.strip()[-6000:]
+        )
 
     def _build_finish_summary(self, msg: str, version: int | None, commit_msg: str, pip_status: str, cwd: Path) -> str:
         """Compose the completion summary card displayed in the TUI."""

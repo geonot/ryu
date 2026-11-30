@@ -629,6 +629,14 @@ class Config:
     #: back instead of failing the turn. 0 disables waiting. Rate limits are
     #: temporary; an overnight drive should outlast them, not die on them.
     free_max_wait: float = 300.0
+    #: Run a code-reviewer subagent over the diff before finish/task_complete
+    #: commit. A ``VERDICT: BLOCK`` stops the commit once and shows the critique.
+    #: Calling again with the same diff commits anyway. Only diffs of at least
+    #: ``verify_min_diff_lines`` changed lines are reviewed.
+    verify_before_commit: bool = False
+    verify_min_diff_lines: int = 80
+    #: Model for the critic (profile alias or raw id). Empty means the leader's model.
+    verify_model: str = ""
     ensemble: list[str] = field(default_factory=list)
     #: Anthropic credential strategy: "api_key" (metered) or
     #: "subscription" (Claude Pro/Max usage window). Ignored elsewhere.

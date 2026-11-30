@@ -1,0 +1,1 @@
+{"ts": "2026-11-30T15:41:03+00:00", "note": "10-1 shipped the gate. It is off by default; turn it on with verify_before_commit: true in config. Still to do: run harness_ab with the flag on and off on the same instances. Success means resolve rate up by at least 5 points at no more than 15% extra cost. That run spends real API money, so it needs the user's approval."}
