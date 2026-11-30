@@ -36,13 +36,18 @@ blank pane attached to a live context.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .locking import atomic_write_text, file_lock
+
+log = logging.getLogger("ryu")
 
 _HEAVY = ("messages", "scrollback")
 
@@ -330,11 +335,45 @@ class ConversationStore:
     def _payload_path(self, conv_id: str) -> Path:
         return self.root / f"{conv_id}.json"
 
+    def _index_unreadable(self) -> bool:
+        """The index exists but is not a JSON object (truncated, garbage, wrong shape)."""
+        try:
+            raw = json.loads(self.index_path.read_text())
+        except FileNotFoundError:
+            return False
+        except Exception:
+            return True
+        return not isinstance(raw, dict)
+
+    def _rebuild_index(self) -> dict[str, ConversationMeta]:
+        """Recover the index from the ``meta`` block every payload carries."""
+        out: dict[str, ConversationMeta] = {}
+        try:
+            paths = [p for p in self.root.glob("*.json") if p.name != "index.json"]
+        except Exception:
+            return out
+        for path in paths:
+            try:
+                meta_raw = json.loads(path.read_text()).get("meta") or {}
+                allowed = {k: meta_raw[k] for k in ConversationMeta.__annotations__ if k in meta_raw}
+                allowed.setdefault("id", path.stem)
+                meta = ConversationMeta(**allowed)
+            except Exception:
+                continue
+            out[meta.id] = meta
+        return out
+
     def _read_index(self) -> dict[str, ConversationMeta]:
         try:
             raw = json.loads(self.index_path.read_text())
-        except Exception:
+        except FileNotFoundError:
             return {}
+        except Exception:
+            log.warning("conversation index unreadable; rebuilding from payloads")
+            return self._rebuild_index()
+        if not isinstance(raw, dict) or not isinstance(raw.get("conversations", []), list):
+            log.warning("conversation index has the wrong shape; rebuilding from payloads")
+            return self._rebuild_index()
         out: dict[str, ConversationMeta] = {}
         for entry in raw.get("conversations", []):
             try:
@@ -350,6 +389,12 @@ class ConversationStore:
             return
         ordered = sorted(metas.values(), key=_sort_key, reverse=True)
         payload = {"version": 1, "conversations": [asdict(m) for m in ordered]}
+        if self._index_unreadable():
+            backup = self.index_path.with_name(f"index.corrupt-{time.strftime('%Y%m%d-%H%M%S')}.json.bak")
+            try:
+                os.replace(self.index_path, backup)
+            except OSError:
+                pass
         try:
             atomic_write_text(self.index_path, json.dumps(payload, indent=2, default=str))
         except Exception:

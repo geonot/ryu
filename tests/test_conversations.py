@@ -30,6 +30,27 @@ def test_save_assigns_sequential_ids(tmp_path):
     assert s.save(_msgs("second"), []) == "2"
 
 
+def test_truncated_index_is_rebuilt_not_wiped(tmp_path):
+    s = _store(tmp_path)
+    for text in ("one", "two", "three"):
+        s.save(_msgs(text), [])
+    s.index_path.write_text(s.index_path.read_text()[:-3])
+    assert sorted(m.id for m in s.list()) == ["1", "2", "3"]
+    assert s.save(_msgs("four"), []) == "4"
+    assert sorted(m.id for m in s.list()) == ["1", "2", "3", "4"]
+    assert len(list(s.root.glob("index.corrupt-*.json.bak"))) == 1
+
+
+def test_non_object_index_does_not_crash(tmp_path):
+    s = _store(tmp_path)
+    s.save(_msgs("one"), [], name="alpha")
+    s.index_path.write_text("[]")
+    assert [m.id for m in s.list()] == ["1"]
+    assert s.resolve("alpha").id == "1"
+    assert s.save(_msgs("two"), []) == "2"
+    assert json.loads(s.index_path.read_text())["conversations"]
+
+
 def test_round_trip_preserves_both_halves(tmp_path):
     s = _store(tmp_path)
     scroll = [{"kind": "message", "role": "user", "content": "hi"}]
@@ -142,11 +163,11 @@ def test_deleted_id_is_not_reused_while_payload_orphaned(tmp_path):
     assert s.save(_msgs("new"), []) == "2"
 
 
-def test_corrupt_index_degrades_to_empty(tmp_path):
+def test_corrupt_index_is_rebuilt_from_payloads(tmp_path):
     s = _store(tmp_path)
     s.save(_msgs("x"), [])
     (s.root / "index.json").write_text("{not json")
-    assert s.list() == []
+    assert [m.id for m in s.list()] == ["1"]
 
 
 def test_corrupt_payload_returns_none(tmp_path):
