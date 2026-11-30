@@ -1,0 +1,18 @@
+title: Crash-funnel test + BaseException reroute on coordinator exit
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-11-30T10:53:45'
+updated_at: '2026-11-30T10:56:18'
+result: 'Added test_coordinator_crash_reroutes_its_workers, which covers the :1065
+  crash funnel (the timeout=0 branch); with that call reverted it fails with "the
+  leader must learn a worker is still out". Closed the BaseException hole: `except
+  BaseException:` settles the workers (timeout=0, guarded) and re-raises the original
+  object unchanged; wrapping is kept only for Exception. test_coordinator_base_exception_reroutes_and_propagates_unchanged
+  asserts `exc is boom` and that the report reaches the leader; with the settle removed
+  it fails with "worker handed to the leader before the thread died". 7 coordinator
+  tests pass; 2185 passed, exit=0; ruff clean.'
+description: 'Test the :1065 crash funnel (timeout=0 branch). Close the BaseException
+  hole: settle the workers, then re-raise the original object unwrapped. Scope agents.py
+  + tests/test_dispatch_chain.py.'

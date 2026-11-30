@@ -1066,6 +1066,16 @@ class AgentOrchestrator:
             if settled:
                 raise RuntimeError(f"{exc}\n\n{settled}") from exc
             raise
+        except BaseException:
+            # sys.exit()/GeneratorExit inside a tool: hand the workers off so
+            # their reports are not queued for this dead agent, then re-raise the
+            # original object. Wrapping it would let _bg_run's ``except
+            # Exception`` swallow a shutdown as an ordinary failed dispatch.
+            try:
+                self._settle_exit(sub, "", [], timeout=0.0)
+            except Exception:  # noqa: BLE001 — never mask the original
+                log.debug("settle on BaseException failed for %s", sub.id, exc_info=True)
+            raise
         finally:
             if executor is not None and hasattr(executor, "set_job_owner"):
                 executor.set_job_owner(prev_owner)

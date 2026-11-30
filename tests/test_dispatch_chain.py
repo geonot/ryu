@@ -376,7 +376,7 @@ def test_coordinator_timeout_reroutes_straggler_report_to_its_leader(chdir_tmp, 
     assert orch._report_to == {} and orch._bg_inflight == set()
 
 
-def _strand_probe(chdir_tmp, monkeypatch, later_turn, *, max_iterations=None):
+def _strand_probe(chdir_tmp, monkeypatch, later_turn, *, max_iterations=None, box=None):
     """Coordinator background-dispatches a gated leaf, then exits via *later_turn*.
 
     Returns (coordinator output, executor, orchestrator, release event). The
@@ -414,6 +414,8 @@ def _strand_probe(chdir_tmp, monkeypatch, later_turn, *, max_iterations=None):
     )
     kw = {} if max_iterations is None else {"max_iterations": max_iterations}
     orch = AgentOrchestrator(leader, **kw)
+    if box is not None:
+        box.update(te=te, orch=orch, release=release)
     out = orch.handle_tool("agent_create", {"name": "coord", "system_prompt": COORD_MARK, "leader": True, "task": "do"})
     return out, te, orch, release
 
@@ -455,6 +457,44 @@ def test_coordinator_at_iteration_cap_reroutes_its_workers_and_keeps_its_report(
     out, te, orch, release = _strand_probe(chdir_tmp, monkeypatch, later, max_iterations=cap)
     assert "capped final report" in out and "iteration cap reached" in out
     _assert_rerouted(out, te, orch, release)
+
+
+def test_coordinator_crash_reroutes_its_workers(chdir_tmp, monkeypatch):
+    """A coordinator whose turn raises after a background dispatch still hands its worker off."""
+
+    def later(n):
+        raise RuntimeError("provider exploded")
+
+    out, te, orch, release = _strand_probe(chdir_tmp, monkeypatch, later)
+    assert "Error: agent a1 failed: provider exploded" in out
+    _assert_rerouted(out, te, orch, release)
+
+
+def test_coordinator_base_exception_reroutes_and_propagates_unchanged(chdir_tmp, monkeypatch):
+    """A BaseException (sys.exit inside a tool) settles the workers, then re-raises the same object."""
+    boom = SystemExit(3)
+
+    def later(n):
+        raise boom
+
+    box: dict = {}
+    try:
+        _strand_probe(chdir_tmp, monkeypatch, later, box=box)
+    except SystemExit as exc:
+        assert exc is boom, "the original BaseException must propagate, not a wrapper"
+    else:
+        raise AssertionError("SystemExit was swallowed")
+    te, orch = box["te"], box["orch"]
+    assert orch._report_to == {"a2": None}, "worker handed to the leader before the thread died"
+    box["release"].set()
+    done = []
+    for _ in range(200):
+        done = te.drain_job_completions(None, "")
+        if done:
+            break
+        threading.Event().wait(0.01)
+    assert done and done[0]["text"].startswith("[AGENT REPORT] a2 'leaf'")
+    assert te._job_completions == [] and orch._report_to == {}
 
 
 def _wait_report(te, session="orch"):
