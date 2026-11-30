@@ -60,6 +60,26 @@ def test_request_round_trip_and_reply(tmp_path):
         srv.stop()
 
 
+@pytest.mark.parametrize(
+    "handler,needle",
+    [
+        (lambda p: ["not", "a", "dict"], "not an object"),
+        (lambda p: {"value": object()}, "not serialisable"),
+    ],
+    ids=["non_dict", "unserialisable"],
+)
+def test_bad_handler_reply_returns_error_frame(tmp_path, handler, needle):
+    sock = tmp_path / "a.sock"
+    srv = ipc.ControlServer(sock, handler)
+    srv.start()
+    try:
+        reply = ipc.request(sock, {"op": "x"})
+        assert reply["ok"] is False and needle in reply["error"]
+        assert ipc.ping(sock)
+    finally:
+        srv.stop()
+
+
 def test_socket_is_private(tmp_path):
     """The socket is an execution channel; group/other must have no access."""
     sock = tmp_path / "a.sock"

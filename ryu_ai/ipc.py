@@ -337,8 +337,14 @@ class ControlServer:
                 reply = self._handler(payload)
             except Exception as exc:  # noqa: BLE001 - a bad handler must not kill the server
                 reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            if not isinstance(reply, dict):
+                reply = {"ok": False, "error": f"handler returned {type(reply).__name__}, not an object"}
             reply.setdefault("ok", True)
-            self._reply(conn, reply)
+            try:
+                body = json.dumps(reply).encode("utf-8")
+            except (TypeError, ValueError) as exc:
+                body = json.dumps({"ok": False, "error": f"reply not serialisable: {exc}"}).encode("utf-8")
+            _send_frame(conn, body)
         except (OSError, IpcError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             try:
                 self._reply(conn, {"ok": False, "error": str(exc)})

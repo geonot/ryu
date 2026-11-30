@@ -1,12 +1,17 @@
 title: 'IPC server: non-dict or unserialisable handler reply kills the conn thread
   silently'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-11-30T14:01:12'
-updated_at: '2026-11-30T14:01:12'
-result: ''
+updated_at: '2026-11-30T14:17:15'
+result: 'ipc.py ControlServer._handle: a handler reply that is not a dict becomes
+  {ok: False, error: ''handler returned <type>, not an object''}, and json.dumps TypeError/ValueError
+  becomes {ok: False, error: ''reply not serialisable: ...''}. The connection thread
+  always sends a frame and the server keeps serving. Test: tests/test_projects.py::test_bad_handler_reply_returns_error_frame[non_dict|unserialisable].
+  Without the fix both raise IpcError ''peer closed before the frame was complete'';
+  with it both pass and a ping afterwards still succeeds.'
 description: 'Why: ryu_ai/ipc.py:337-342. If the handler returns a non-dict, reply.setdefault
   raises AttributeError; if the reply cannot be serialised, json.dumps in _reply (:364)
   raises TypeError. Neither is caught, so the client sees ''peer closed before the
