@@ -4754,6 +4754,7 @@ class RyuTUI(App):
         self._discovering: bool = False
         self._persisting: bool = False
         self._persisted_mark: tuple[int, int, int] | None = None
+        self._autosave_warned: bool = False
         self._rail: bool = False
         self._pre_rail: dict[str, bool] = {}
         self._auto_rail: bool = False
@@ -6175,8 +6176,19 @@ SummaryCard {{
             try:
                 if save():
                     self._persisted_mark = mark
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger("ryu").exception("autosave failed")
+                if not self._autosave_warned:
+                    self._autosave_warned = True
+                    try:
+                        self.call_from_thread(
+                            self._add_message,
+                            f"Autosave failed ({type(exc).__name__}: {exc}); conversation may not be archived. "
+                            "See the ryu log.",
+                            "assistant",
+                        )
+                    except Exception:
+                        pass
             finally:
                 self._persisting = False
 
@@ -7285,8 +7297,8 @@ SummaryCard {{
                 except Exception:
                     hint = ""
                 threading.Thread(
-                    target=send_report,
-                    args=(reply_to, format_project_report(name, body, stop, cost, hint)),
+                    target=contextvars.copy_context().run,
+                    args=(send_report, reply_to, format_project_report(name, body, stop, cost, hint)),
                     daemon=True,
                 ).start()
 

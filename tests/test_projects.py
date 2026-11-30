@@ -632,6 +632,38 @@ async def _test_autosave_runs_off_the_event_loop(tui_project, monkeypatch):
         assert threads == ["ryu-autosave"], "an unchanged conversation is not re-encoded"
 
 
+async def _test_autosave_failure_is_logged_and_warned_once(tui_project, monkeypatch, caplog):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        added: list[str] = []
+        monkeypatch.setattr(app, "_add_message", lambda text, *a, **k: added.append(text))
+
+        def saver(*a, **k):
+            def run():
+                raise OSError("disk full")
+
+            return run
+
+        monkeypatch.setattr(app.ryu, "conversation_saver", saver)
+        for i in range(2):
+            app.ryu.messages.append({"role": "user", "content": f"hello {i}"})
+            with caplog.at_level("ERROR", logger="ryu"):
+                app._persist_scrollback(background=True)
+                for _ in range(100):
+                    if not app._persisting:
+                        break
+                    await asyncio.sleep(0.02)
+            await pilot.pause()
+        assert sum("autosave failed" in r.getMessage() for r in caplog.records) == 2
+        warnings = [t for t in added if "Autosave failed" in t]
+        assert len(warnings) == 1 and "disk full" in warnings[0]
+
+
+def test_autosave_failure_is_logged_and_warned_once(tui_project, monkeypatch, caplog):
+    asyncio.run(_test_autosave_failure_is_logged_and_warned_once(tui_project, monkeypatch, caplog))
+
+
 def test_rebuild_mounts_recent_then_backfills(tui_project):
     asyncio.run(_test_rebuild_mounts_recent_then_backfills(tui_project))
 

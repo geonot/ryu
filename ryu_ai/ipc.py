@@ -22,6 +22,7 @@ UI thread is free — anything touching widgets goes through Textual's
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import socket
@@ -255,17 +256,22 @@ class ControlServer:
         self.sock_path.parent.mkdir(parents=True, exist_ok=True)
         self._clear_stale()
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.bind(str(self.sock_path))
-        # 0600 before anyone can connect: the socket is an execution channel.
         try:
-            os.chmod(self.sock_path, 0o600)
-        except OSError:
-            pass
-        sock.listen(8)
-        sock.settimeout(_ACCEPT_TIMEOUT)
+            sock.bind(str(self.sock_path))
+            # 0600 before anyone can connect: the socket is an execution channel.
+            try:
+                os.chmod(self.sock_path, 0o600)
+            except OSError:
+                pass
+            sock.listen(8)
+            sock.settimeout(_ACCEPT_TIMEOUT)
+        except BaseException:
+            sock.close()
+            raise
         self._sock = sock
         self._stop.clear()
-        self._thread = threading.Thread(target=self._serve, name="ryu-ipc", daemon=True)
+        ctx = contextvars.copy_context()
+        self._thread = threading.Thread(target=ctx.run, args=(self._serve,), name="ryu-ipc", daemon=True)
         self._thread.start()
 
     def _clear_stale(self) -> None:
@@ -293,7 +299,8 @@ class ControlServer:
                 continue
             except OSError:
                 break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True, name="ryu-ipc-conn").start()
+            ctx = contextvars.copy_context()
+            threading.Thread(target=ctx.run, args=(self._handle, conn), daemon=True, name="ryu-ipc-conn").start()
 
     def _handle(self, conn: socket.socket) -> None:
         try:

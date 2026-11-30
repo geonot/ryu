@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import difflib
 import hashlib
 import json
@@ -1818,8 +1819,8 @@ class ToolExecutor:
         thread.start()
         if timeout:
             threading.Thread(
-                target=self._tool_job_watchdog,
-                args=(record, timeout),
+                target=contextvars.copy_context().run,
+                args=(self._tool_job_watchdog, record, timeout),
                 daemon=True,
                 name=f"ryu-{jid}-watchdog",
             ).start()
@@ -1916,8 +1917,8 @@ class ToolExecutor:
         self._ensure_job_monitor()
         if timeout:
             threading.Thread(
-                target=self._job_watchdog,
-                args=(record, timeout),
+                target=contextvars.copy_context().run,
+                args=(self._job_watchdog, record, timeout),
                 daemon=True,
                 name=f"ryu-{jid}-watchdog",
             ).start()

@@ -42,6 +42,7 @@ from .tools import ToolExecutor
 from .workspace import ProjectContext, WorkspaceRegistry, global_root
 
 log = logging.getLogger("ryu")
+_SESSION_COST_LOCK = threading.Lock()
 
 
 class ToolAction(Enum):
@@ -2127,7 +2128,7 @@ class Ryu:
     def _record_cost(self, resp: dict[str, Any]) -> None:
         cost = resp.get("cost", {})
         if cost:
-            self.session_cost += cost.get("total_cost", 0.0)
+            self._add_session_cost(cost.get("total_cost", 0.0))
             return
         usage = resp.get("usage", {})
         if usage:
@@ -2135,7 +2136,13 @@ class Ryu:
             output_tokens = usage.get("output_tokens", 0)
             if input_tokens or output_tokens:
                 estimated_cost = (input_tokens * 0.5 + output_tokens * 1.5) / 1_000_000
-                self.session_cost += estimated_cost
+                self._add_session_cost(estimated_cost)
+
+    def _add_session_cost(self, amount: float) -> None:
+        # Dispatched-turn threads and the TUI worker both record spend; a bare
+        # `+=` from two threads is a lost update.
+        with _SESSION_COST_LOCK:
+            self.session_cost = getattr(self, "session_cost", 0.0) + (amount or 0.0)
 
     # -- send path --------------------------------------------------------
 
@@ -4558,12 +4565,16 @@ class Ryu:
             )
 
         messages = [{"role": "user", "content": [{"type": "text", "text": arg}]}]
+        import copy
+
+        # Captured here, on the calling thread: pool workers start with an
+        # empty contextvars context, so reading self.config inside them would
+        # resolve the active project's config, not this bound turn's.
+        base_cfg = self.config
 
         def _ask(model: str) -> tuple[str, str, float]:
-            import copy
-
             try:
-                cfg = copy.copy(self.config)
+                cfg = copy.copy(base_cfg)
                 cfg.model = model
                 backend = create_backend(cfg)
                 resp = backend.send_message(messages, system=None, tools_override=[])
@@ -4579,7 +4590,9 @@ class Ryu:
         results: list[tuple[str, str]] = []
         spent = 0.0
         with cf.ThreadPoolExecutor(max_workers=min(len(models), 6)) as pool:
-            for model, text, cost in pool.map(_ask, models):
+            futures = [pool.submit(contextvars.copy_context().run, _ask, m) for m in models]
+            for fut in futures:
+                model, text, cost = fut.result()
                 results.append((model, text))
                 spent += cost
                 if progress_callback:
@@ -4603,7 +4616,7 @@ class Ryu:
         # workers: a bare `+=` on session_cost from six threads is a lost-update
         # race, and this fan-out is the one path that spends six times at once.
         if spent:
-            self.session_cost += spent
+            self._add_session_cost(spent)
             lines.append(f"Spend: ${spent:.4f} across {len(results)} model(s).")
         return "\n".join(lines).rstrip()
 
