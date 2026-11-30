@@ -29,7 +29,7 @@ from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
 from .locking import file_lock
 from .redact import redact, redact_obj
-from .tasks import TaskManager
+from .tasks import PARKED_STATUSES, TaskManager, is_actionable
 
 
 def _run_group(cmd: str, *, timeout: float | None, cwd: Any = None) -> subprocess.CompletedProcess:
@@ -1172,9 +1172,10 @@ class ToolExecutor:
             subtask_count = len(tm.get_child_tasks(t["id"]))
             subtask_info = f" ({subtask_count} subtasks)" if subtask_count > 0 else ""
             blocked_info = f" ⊘blocked:{','.join(blockers)}" if is_blocked else ""
+            parked_info = f" [{t['status']}]" if t.get("status") in PARKED_STATUSES else ""
             lines.append(
                 f"  {status_marker} {t['id']}: {t.get('title', 'Untitled')}"
-                f"{atomic_marker}{priority_marker}{subtask_info}{blocked_info}"
+                f"{atomic_marker}{priority_marker}{subtask_info}{blocked_info}{parked_info}"
             )
         if not show_all:
             lines.append("\n  (use show_all=true to see completed tasks)")
@@ -1216,8 +1217,9 @@ class ToolExecutor:
                 pri_tag = f" [{pri}]" if pri != "medium" else ""
                 atomic_tag = " [atomic]" if t.get("atomic") else ""
                 blocked_tag = f" ⊘blocked:{','.join(blockers)}" if is_blocked else ""
+                parked_tag = f" [{t['status']}]" if t.get("status") in PARKED_STATUSES else ""
                 lines.append(
-                    f"{indent}{status} {t['id']}: {t.get('title', 'Untitled')}{pri_tag}{atomic_tag}{blocked_tag}"
+                    f"{indent}{status} {t['id']}: {t.get('title', 'Untitled')}{pri_tag}{atomic_tag}{blocked_tag}{parked_tag}"
                 )
                 children = tm.get_child_tasks(t["id"])
                 if children:
@@ -1493,7 +1495,7 @@ class ToolExecutor:
             if extra.strip():
                 lines.append(f"  {extra.strip()}")
         tm = self.task_mgr
-        pending = [t for t in tm.get_all_tasks() if t.get("status") not in ("complete",) and t.get("id") != task_id]
+        pending = [t for t in tm.get_all_tasks() if is_actionable(t) and t.get("id") != task_id]
         if pending:
             lines.append("")
             lines.append(f"  {len(pending)} task(s) remaining")
@@ -5096,7 +5098,7 @@ print(json.dumps(info))
             lines.append(f"  install: {pip_status}")
         try:
             tm = self.task_mgr
-            pending = [t for t in tm.get_all_tasks() if t.get("status") not in ("complete",)]
+            pending = [t for t in tm.get_all_tasks() if is_actionable(t)]
             if pending:
                 lines.append(f"  pending: {len(pending)} task(s) remaining")
         except Exception:

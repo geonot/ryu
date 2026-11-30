@@ -5,12 +5,47 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from ryu_ai.tasks import TaskManager
+from ryu_ai.tasks import TaskManager, is_actionable
 
 
 @pytest.fixture
 def tm(chdir_tmp) -> TaskManager:
     return TaskManager()
+
+
+def _parked_store(root):
+    tm = TaskManager(root)
+    tm.write_task_file("1", "parked high", "d", atomic=True, priority="high", status="deferred")
+    tm.write_task_file("2", "waiting", "d", atomic=True, priority="high", status="blocked")
+    tm.write_task_file("3", "real work", "d", atomic=True, priority="low")
+    tm.write_task_file("4", "done", "d", atomic=True, status="complete")
+    return tm
+
+
+def test_parked_tasks_are_never_picked_next(tmp_path):
+    tm = _parked_store(tmp_path)
+    assert tm.find_next_atomic_task()["id"] == "3"
+    tm.write_task_file("3", "real work", "d", atomic=True, priority="low", status="deferred")
+    assert tm.find_next_atomic_task() is None
+
+
+def test_parked_tasks_are_not_remaining_but_still_listed(tmp_path):
+    from types import SimpleNamespace
+
+    from ryu_ai.tools import ToolExecutor
+
+    tm = _parked_store(tmp_path)
+    assert [t["id"] for t in tm.get_all_tasks() if is_actionable(t)] == ["3"]
+    te = ToolExecutor.__new__(ToolExecutor)
+    te.task_mgr = tm
+    te.agent = SimpleNamespace(project_root=tmp_path)
+    card = te._build_task_summary("9", {"title": "x"}, "r", None)
+    assert "1 task(s) remaining" in card
+    listing = te._exec_task_list({})
+    assert "1: parked high" in listing and "[deferred]" in listing
+    assert "2: waiting" in listing and "[blocked]" in listing
+    tree = te._exec_task_list({"show_tree": True})
+    assert "[deferred]" in tree and "[blocked]" in tree
 
 
 @pytest.mark.parametrize("tid", ["1", "12", "1-2", "1-2-3", "10-20-30"])

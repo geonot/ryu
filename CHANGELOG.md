@@ -1,4 +1,5 @@
 # Changelog
+- **[544]** (2026-11-30 22:49) task 46: Make deferred/blocked real non-actionable task statuses — tasks.py: new PARKED_STATUSES = {'deferred','blocked'} and is_actionable
 - **[543]** (2026-11-30 22:47) task 45: core.py `! command` path orphans children; widen shell=True guard to ryu_ai/ — core.py `! command` path (line 5109) now runs _run_group(cmd, timeout=12
 - **[542]** (2026-11-30 22:47) task 44: Diagnose test_foreground_timeout_kills_grandchildren one-off failure — Branch (a): the test's sampling was wrong, not _run_group. The old _aliv
 - **[541]** (2026-11-30 22:42) task 43: Conversation index: missing index.json with payloads on disk must rebuild — conversations.py _read_index: on FileNotFoundError it now returns self._

@@ -26,6 +26,14 @@ def _yaml_load(text: str) -> Any:
 
 log = logging.getLogger("ryu")
 
+#: Open but not actionable: listed with their status, never counted as
+#: remaining work and never picked as the next task.
+PARKED_STATUSES = frozenset({"deferred", "blocked"})
+
+
+def is_actionable(task: dict[str, Any]) -> bool:
+    return task.get("status") not in PARKED_STATUSES and task.get("status") != "complete"
+
 #: str(path) -> ((mtime_ns, size), parsed task). See TaskManager._parse_cached.
 _PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
@@ -323,7 +331,7 @@ class TaskManager:
         children = sorted(children, key=lambda t: priority_order.get(t.get("priority", "medium"), 1))
 
         for child in children:
-            if child.get("status") == "complete":
+            if not is_actionable(child):
                 continue
             is_blocked, _ = self.is_task_blocked(child)
             if is_blocked:
