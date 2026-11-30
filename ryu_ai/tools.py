@@ -2994,7 +2994,7 @@ class ToolExecutor:
                 "Set 'test_command' in .ryu/config.yml or set 'project_type' for preset defaults."
             )
         extra_args = str(inp.get("args", "") or "").strip()
-        full_cmd = self._build_test_command(base_cmd, extra_args, work_dir=work_dir)
+        full_cmd = self._normalise_pytest_quiet(self._build_test_command(base_cmd, extra_args, work_dir=work_dir))
         timeout = self._call_timeout(inp)
         try:
             result = subprocess.run(
@@ -3023,6 +3023,24 @@ class ToolExecutor:
             max_failures = 10
         max_failures = max(1, min(max_failures, 100))
         return self._format_test_summary(full_cmd, out, result.returncode, max_failures)
+
+    _PYTEST_QUIET_RE = _re.compile(r"^(?:-q+|--quiet)$")
+
+    @classmethod
+    def _normalise_pytest_quiet(cls, cmd: str) -> str:
+        """Drop ``-q`` flags from a pytest command so its count line survives.
+
+        A project's ``addopts = "-q"`` stacked with a command-line ``-q`` is
+        ``-qq``, which suppresses the "N passed" line the summary is parsed
+        from: ``test`` then said "No failures." with no counts, or "could not
+        parse a test summary" on failure. The summary below is already the
+        short form, so the flag buys nothing here.
+        """
+        tokens = cmd.split()
+        if not any(t == "pytest" or t.endswith("/pytest") for t in tokens):
+            return cmd
+        kept = [t for t in tokens if not cls._PYTEST_QUIET_RE.match(t)]
+        return cmd if len(kept) == len(tokens) else " ".join(kept)
 
     @staticmethod
     def _is_selector(token: str, base_dir: Path | None = None) -> bool:

@@ -61,6 +61,24 @@ class TestTestSummary:
         got = te._format_test_summary("pytest -q", "==== 5 passed in 0.2s ====", 0, 10)
         assert "5 passed" in got and "No failures" in got
 
+    def test_pytest_quiet_flags_dropped_so_counts_survive_addopts(self, tmp_path, monkeypatch):
+        te = _executor(tmp_path)
+        seen: list[str] = []
+        import subprocess
+
+        def fake_run(cmd, **_k):
+            seen.append(cmd)
+            return SimpleNamespace(stdout="==== 3 passed in 0.1s ====", stderr="", returncode=0)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        te.config.get_effective_commands = lambda: {
+            "build": "", "run": "", "test": "python -m pytest tests/ -q", "lint": "", "lint_fix": "",
+        }
+        got = te._exec_test({"args": "-qq -x"})
+        assert seen and " -q" not in seen[0] and "-x" in seen[0]
+        assert "3 passed" in got
+        assert te._normalise_pytest_quiet("npm test -q") == "npm test -q"
+
     def test_verbose_returns_raw(self, tmp_path, monkeypatch):
         te = _executor(tmp_path)
         monkeypatch.setattr(
