@@ -1859,23 +1859,39 @@ class Ryu:
 
     def save_conversation(self, name: str = "", scrollback: list | None = None) -> str | None:
         """Archive the active session, updating its existing entry if any."""
+        return self.conversation_saver(name, scrollback)()
+
+    def conversation_saver(self, name: str = "", scrollback: list | None = None) -> Callable[[], str | None]:
+        """Snapshot the active session now; the returned callable does the slow part.
+
+        Token counting and JSON-encoding a long history cost ~180ms at 4k
+        messages, so the TUI autosave runs the callable off the event loop.
+        Only the list copies happen here, on the caller's thread.
+        """
         sess = self.sessions.active
         records = scrollback if scrollback is not None else sess.scrollback
-        try:
-            tokens = self.api.count_tokens_estimate(self.messages)
-        except Exception:
-            tokens = 0
-        conv_id = self.conversations.save(
-            messages=self.messages,
-            scrollback=records if isinstance(records, list) else [],
-            conv_id=self._active_conversation_id,
-            name=name,
-            session_name=sess.name,
-            tokens=tokens,
-        )
-        if conv_id:
-            self._active_conversation_id = conv_id
-        return conv_id
+        messages = list(self.messages)
+        records = list(records) if isinstance(records, list) else []
+        store, api, prior = self.conversations, self.api, self._active_conversation_id
+
+        def save() -> str | None:
+            try:
+                tokens = api.count_tokens_estimate(messages)
+            except Exception:
+                tokens = 0
+            conv_id = store.save(
+                messages=messages,
+                scrollback=records,
+                conv_id=prior,
+                name=name,
+                session_name=sess.name,
+                tokens=tokens,
+            )
+            if conv_id and self.sessions.active is sess and self._active_conversation_id == prior:
+                self._active_conversation_id = conv_id
+            return conv_id
+
+        return save
 
     def restore_conversation(self, ref: str) -> tuple[bool, str]:
         """Load an archived conversation into the ACTIVE session.

@@ -1,0 +1,18 @@
+title: 'Cut residual TUI stalls: Textual layout reflow and on-loop task-file reads'
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T06:24:56'
+updated_at: '2026-11-30T06:27:17'
+result: ''
+description: 'Follow-up from task 1 (probe: /tmp/ryu_lag_probe.py — boots real RyuTUI
+  with N projects, measures loop lag via 5ms sleep monitor; PROFILE=1 / SLOW=1 env
+  modes). After task 1: switch sync p50 74ms, loop-lag p95 56ms, max ~458ms. Remaining:
+  (1) Textual screen_update reflow ~48ms/refresh, up to ~450ms after a switch, driven
+  by ~200 mounted TextArea MessageBlocks (MessageBlock.__init__ ~5ms each); consider
+  Static/Markdown-lite for non-focused history blocks or a lower _MAX_MOUNTED_BLOCKS.
+  (2) _refresh_panels -> TaskPanel.refresh_tasks reads task YAML from disk on the
+  UI thread (~45ms at 30 tasks); move to a worker with an mtime fingerprint. DoD:
+  loop-lag max <150ms in the probe at 6 projects x 400 records; regression test; full
+  suite green.'

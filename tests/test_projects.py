@@ -576,6 +576,70 @@ async def _test_hosted_dispatch_runs_in_the_peer_pane(tui_project, monkeypatch):
         assert app.ryu.flush_replies(sess) == 1
 
 
+async def _test_rebuild_mounts_recent_then_backfills(tui_project):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        records = [{"kind": "message", "role": "user", "content": f"m{i}"} for i in range(60)]
+        app.ryu.sessions.active.scrollback = records
+        app._rebuild_conversation()
+        pane = app.query_one("#conversation", tui.ConversationPane)
+        assert len(pane.children) == app._REBUILD_EAGER, "switch must not mount the whole window"
+        for _ in range(200):
+            if len(pane.children) == 60:
+                break
+            await asyncio.sleep(0.02)
+        assert [c.text for c in pane.children] == [f"m{i}" for i in range(60)], "backfill keeps record order"
+
+        gen = app._rebuild_gen
+        app._rebuild_conversation()
+        await pilot.pause()
+        before = len(pane.children)
+        app._backfill_conversation(gen, records[:5])
+        assert app._rebuild_gen == gen + 1
+        assert len(pane.children) == before, "a stale backfill is dropped"
+
+
+async def _test_autosave_runs_off_the_event_loop(tui_project, monkeypatch):
+    app = tui.RyuTUI()
+    async with app.run_test(size=(160, 45)) as pilot:
+        await pilot.pause()
+        import threading
+
+        threads: list[str] = []
+        real = app.ryu.conversation_saver
+
+        def saver(*a, **k):
+            save = real(*a, **k)
+
+            def run():
+                threads.append(threading.current_thread().name)
+                return save()
+
+            return run
+
+        monkeypatch.setattr(app.ryu, "conversation_saver", saver)
+        app.ryu.messages.append({"role": "user", "content": "hello"})
+        app._persist_scrollback(background=True)
+        for _ in range(100):
+            if app._persisted_mark is not None:
+                break
+            await asyncio.sleep(0.02)
+        assert threads == ["ryu-autosave"]
+        assert app.ryu._active_conversation_id
+        app._persist_scrollback(background=True)
+        await asyncio.sleep(0.05)
+        assert threads == ["ryu-autosave"], "an unchanged conversation is not re-encoded"
+
+
+def test_rebuild_mounts_recent_then_backfills(tui_project):
+    asyncio.run(_test_rebuild_mounts_recent_then_backfills(tui_project))
+
+
+def test_autosave_runs_off_the_event_loop(tui_project, monkeypatch):
+    asyncio.run(_test_autosave_runs_off_the_event_loop(tui_project, monkeypatch))
+
+
 def test_remote_prompt_reports_back(tui_project, monkeypatch):
     asyncio.run(_test_remote_prompt_reports_back(tui_project, monkeypatch))
 

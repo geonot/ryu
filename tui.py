@@ -4752,6 +4752,8 @@ class RyuTUI(App):
         self._project_instances: list = []
         self._instance_registry: InstanceRegistry | None = None
         self._discovering: bool = False
+        self._persisting: bool = False
+        self._persisted_mark: tuple[int, int, int] | None = None
         self._rail: bool = False
         self._pre_rail: dict[str, bool] = {}
         self._auto_rail: bool = False
@@ -4915,7 +4917,7 @@ class RyuTUI(App):
         self.ryu.turn_host = self._host_dispatched_turn
         self._start_registry()
         self._refresh_panels()
-        self.set_interval(30.0, self._persist_scrollback)
+        self.set_interval(30.0, lambda: self._persist_scrollback(background=True))
         self.call_after_refresh(self._import_legacy_scrollback)
         for pane_id in self._collapsed_panes:
             self._apply_pane_collapse(pane_id)
@@ -6137,19 +6139,49 @@ SummaryCard {{
             if child is not block and isinstance(child, ToolBlock) and getattr(child, "_record", None) is rec:
                 child.update_output(output)
 
-    def _persist_scrollback(self) -> None:
+    def _persist_scrollback(self, background: bool = False) -> None:
         """Archive the active conversation (best-effort, never disturbs the UI).
 
         Writes through :class:`ConversationStore`, so the periodic autosave and
         an explicit `/conversations save` update the *same* archive entry rather
         than accumulating duplicates.
+
+        ``background=True`` (the 30s timer) encodes and writes off the event
+        loop and skips an unchanged conversation: at 4k messages the save is
+        ~180ms, a visible freeze every 30s. Exit and the picker save inline,
+        because what follows them needs the archive written.
         """
         if self.ryu is None:
             return
+        if not background:
+            try:
+                self.ryu.save_conversation()
+            except Exception:
+                pass
+            return
+        if self._persisting:
+            return
         try:
-            self.ryu.save_conversation()
+            sess = self.ryu.sessions.active
+            mark = (id(sess), len(self.ryu.messages), len(sess.scrollback or []))
+            if mark == self._persisted_mark:
+                return
+            save = self.ryu.conversation_saver()
         except Exception:
-            pass
+            return
+        self._persisting = True
+
+        def run() -> None:
+            try:
+                if save():
+                    self._persisted_mark = mark
+            except Exception:
+                pass
+            finally:
+                self._persisting = False
+
+        ctx = contextvars.copy_context()
+        threading.Thread(target=ctx.run, args=(run,), daemon=True, name="ryu-autosave").start()
 
     def _import_legacy_scrollback(self) -> None:
         """One-shot migration of pre-archive scrollback into the store.
@@ -6187,29 +6219,70 @@ SummaryCard {{
         self.notify(msg, timeout=3.0)
         self.query_one("#user-input", ChatInput).focus()
 
+    #: Records mounted synchronously when a conversation is rebuilt; the rest of
+    #: the ``_MAX_MOUNTED_BLOCKS`` window is backfilled above them in chunks.
+    _REBUILD_EAGER = 12
+    _REBUILD_CHUNK = 6
+
+    @staticmethod
+    def _widget_for(rec: dict) -> Any | None:
+        kind = rec.get("kind")
+        if kind == "message":
+            block = MessageBlock(rec["content"], rec["role"])
+            block.border_title = "user" if rec["role"] == "user" else "assistant"
+            return block
+        if kind == "summary":
+            card = SummaryCard(rec["content"])
+            card.border_title = rec.get("title", "complete")
+            return card
+        if kind == "divider":
+            divider = Static(f"──────── {rec['label']} ────────", markup=False)
+            divider.add_class("context-divider")
+            return divider
+        if kind == "tool":
+            block = ToolBlock(rec["tool_name"], rec.get("output"), full_command=rec.get("full_command"))
+            block._record = rec
+            return block
+        return None
+
     def _rebuild_conversation(self) -> None:
-        """Tear down the conversation pane and replay the newest records."""
+        """Tear down the conversation pane and replay the newest records.
+
+        Mounting the full 200-record window in one go held the event loop for
+        ~0.9s (plus ~0.9s of layout) on every project switch. The newest
+        ``_REBUILD_EAGER`` records — what is on screen — mount now in one batch;
+        older ones are prepended a chunk per tick so typing stays live. A newer
+        rebuild bumps the generation and strands any backfill still pending.
+        """
         pane = self.query_one("#conversation", ConversationPane)
         pane.remove_children()
-        for rec in self._scrollback()[-self._MAX_MOUNTED_BLOCKS :]:
-            kind = rec.get("kind")
-            if kind == "message":
-                block = MessageBlock(rec["content"], rec["role"])
-                block.border_title = "user" if rec["role"] == "user" else "assistant"
-                pane.mount(block)
-            elif kind == "summary":
-                card = SummaryCard(rec["content"])
-                card.border_title = rec.get("title", "complete")
-                pane.mount(card)
-            elif kind == "divider":
-                divider = Static(f"──────── {rec['label']} ────────", markup=False)
-                divider.add_class("context-divider")
-                pane.mount(divider)
-            elif kind == "tool":
-                block = ToolBlock(rec["tool_name"], rec.get("output"), full_command=rec.get("full_command"))
-                block._record = rec
-                pane.mount(block)
+        self._rebuild_gen = getattr(self, "_rebuild_gen", 0) + 1
+        window = self._scrollback()[-self._MAX_MOUNTED_BLOCKS :]
+        older, recent = window[: -self._REBUILD_EAGER], window[-self._REBUILD_EAGER :]
+        widgets = [w for w in map(self._widget_for, recent) if w is not None]
+        if widgets:
+            pane.mount(*widgets)
         pane.anchor()
+        if older:
+            self.set_timer(0.05, lambda gen=self._rebuild_gen: self._backfill_conversation(gen, older))
+
+    def _backfill_conversation(self, gen: int, pending: list) -> None:
+        """Prepend the newest chunk of *pending* records, then schedule the rest."""
+        if gen != getattr(self, "_rebuild_gen", 0) or not pending:
+            return
+        try:
+            pane = self.query_one("#conversation", ConversationPane)
+        except Exception:
+            return
+        rest, chunk = pending[: -self._REBUILD_CHUNK], pending[-self._REBUILD_CHUNK :]
+        widgets = [w for w in map(self._widget_for, chunk) if w is not None]
+        if widgets:
+            if pane.children:
+                pane.mount(*widgets, before=pane.children[0])
+            else:
+                pane.mount(*widgets)
+        if rest:
+            self.set_timer(0.05, lambda: self._backfill_conversation(gen, rest))
 
     def _switch_session(self, session_id: str) -> None:
         """Make ``session_id`` the active session and swap the conversation view.
