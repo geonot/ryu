@@ -1,4 +1,5 @@
 # Changelog
+- **[532]** (2026-11-30 22:11) task 30: Serialise task-id allocation across processes (lost tasks on concurrent create) — Added TaskManager.create_task (tasks.py), which takes file_lock(tasks_di
 - **[531]** (2026-11-30 22:09) Review fixes: per-thread file_lock exclusion, back up corrupt memory.json, atomic task writes, bash grants reject shell chaining + whole-word match, redact+chmod600 persisted tool results
 - **[530]** (2026-11-30 19:09) Backfill CHANGELOG 500-529 (UTC from commit %ct) and make task_complete write its changelog entry like finish; test pins it
 - **[529]** (2026-11-30 18:56) task 29: Crash-funnel test + BaseException reroute on coordinator exit — Added test_coordinator_crash_reroutes_its_workers, which covers the :1065 crash funnel (the timeout=0 branch); with that call reverted it fails with "the leader must learn a worker is still out". Closed the BaseException hole: `except BaseException:` settles the workers (timeout=0, guarded) and re-raises the original …

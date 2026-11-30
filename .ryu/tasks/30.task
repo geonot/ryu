@@ -1,11 +1,16 @@
 title: Serialise task-id allocation across processes (lost tasks on concurrent create)
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-11-30T14:01:11'
-updated_at: '2026-11-30T14:01:11'
-result: ''
+updated_at: '2026-11-30T14:11:51'
+result: 'Added TaskManager.create_task (tasks.py), which takes file_lock(tasks_dir/next_id)
+  and allocates the id and writes the file inside it. Routed every allocating caller
+  through it: tools._exec_task_create (auto and parent-auto), the tools.py add-task-to-project
+  path, core.py:1798 and the /init task filing, and effectiveness.file_tasks. Test:
+  tests/test_locking.py::test_concurrent_task_creates_allocate_distinct_ids (6 procs
+  x 10 creates yields 60 distinct files with ids 1..60).'
 description: 'Why: get_next_task_id (ryu_ai/tasks.py:161) scans the dir and write_task_file
   writes afterwards, with no lock around the two. Two terminals or fleet-driven projects
   that create tasks at the same time get the same ID, and the second write replaces

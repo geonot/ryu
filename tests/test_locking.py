@@ -88,6 +88,35 @@ for i in range(4):
 """
 
 
+_TASK_CHILD = f"""
+import sys
+sys.path.insert(0, {str(REPO)!r})
+from pathlib import Path
+from ryu_ai.tasks import TaskManager
+
+root, start, who = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+tm = TaskManager(root)
+while not start.exists():
+    pass
+for i in range(10):
+    tm.create_task(f"{{who}}-{{i}}", "d")
+"""
+
+
+def test_concurrent_task_creates_allocate_distinct_ids(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    _run_children(_TASK_CHILD, [[str(root), str(tmp_path / "go"), f"p{n}"] for n in range(6)], tmp_path)
+    from ryu_ai.tasks import TaskManager
+
+    tm = TaskManager(root)
+    files = list(tm.get_tasks_dir().glob("*.task"))
+    assert len(files) == 60
+    assert sorted(int(f.stem) for f in files) == list(range(1, 61))
+    titles = {tm.parse_task_file(f)["title"] for f in files}
+    assert len(titles) == 60
+
+
 # ── the primitives ──────────────────────────────────────────────────────
 def test_file_lock_is_reentrant_in_one_process(tmp_path):
     """Nesting must not deadlock.

@@ -1795,8 +1795,7 @@ class Ryu:
             from .tasks import TaskManager
 
             tm = TaskManager(Path(path))
-            task_id = tm.get_next_task_id()
-            tm.write_task_file(task_id, head, (description or "").strip())
+            task_id, _ = tm.create_task(head, (description or "").strip())
         except Exception as exc:  # noqa: BLE001 - report, never raise into a turn
             return False, f"Could not write task: {exc}"
         name = Path(path).name or path
@@ -4759,10 +4758,8 @@ class Ryu:
             tm = self.tool_executor.task_mgr
             created = []
             for t in data["tasks"]:
-                tid = tm.get_next_task_id()
                 pr = str(t.get("priority", "medium")).lower()
-                tm.write_task_file(
-                    tid,
+                tid, _ = tm.create_task(
                     str(t["title"])[:80],
                     str(t.get("description", "")),
                     priority=pr if pr in ("high", "medium", "low") else "medium",

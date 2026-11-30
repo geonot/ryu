@@ -980,8 +980,7 @@ def file_regression_tasks(
             "Done when the component is back within the threshold of the baseline, or the "
             "baseline is re-saved with the cause understood."
         )
-        tid = tm.get_next_task_id()
-        tm.write_task_file(tid, title, desc, priority="high")
+        tid, _ = tm.create_task(title, desc, priority="high")
         filed.append((tid, comp))
     return filed
 

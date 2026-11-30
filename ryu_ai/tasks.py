@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from .locking import atomic_write_text
+from .locking import atomic_write_text, file_lock
 
 try:
     _YamlLoader: Any = yaml.CSafeLoader
@@ -160,6 +160,18 @@ class TaskManager:
         }
         atomic_write_text(path, yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
         return path
+
+    def create_task(
+        self, title: str, description: str, parent_id: str | None = None, **fields: Any
+    ) -> tuple[str, Path]:
+        """Allocate the next free id and write the task under one cross-process lock.
+
+        Picking the id and writing the file are two steps; without the lock two
+        terminals pick the same id and the second write replaces the first.
+        """
+        with file_lock(self.get_tasks_dir() / "next_id"):
+            task_id = self.get_next_task_id(parent_id)
+            return task_id, self.write_task_file(task_id, title, description, **fields)
 
     def get_next_task_id(self, parent_id: str | None = None) -> str:
         tasks_dir = self.get_tasks_dir()

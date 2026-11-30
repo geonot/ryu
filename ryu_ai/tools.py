@@ -1052,18 +1052,19 @@ class ToolExecutor:
             return "Error: No description provided"
         if priority not in ("high", "medium", "low"):
             return "Error: priority must be 'high', 'medium', or 'low'"
-        if task_id == "auto":
-            task_id = tm.get_next_task_id()
-        elif "-" in task_id:
+        alloc_parent: str | None = None
+        allocate = task_id == "auto"
+        if not allocate and "-" in task_id:
             parts = task_id.split("-")
             if parts[-1] == "auto":
                 parent_id = "-".join(parts[:-1])
                 if not tm.validate_task_id(parent_id):
                     return f"Error: Invalid parent task ID format: {parent_id}"
-                task_id = tm.get_next_task_id(parent_id)
+                alloc_parent = parent_id
+                allocate = True
             elif not tm.validate_task_id(task_id):
                 return f"Error: Invalid task ID format: {task_id}"
-        elif task_id != "auto" and not tm.validate_task_id(task_id):
+        elif not allocate and not tm.validate_task_id(task_id):
             return f"Error: Invalid task ID format: {task_id}"
         if blocked_by:
             tasks_dir = tm.get_tasks_dir()
@@ -1072,7 +1073,11 @@ class ToolExecutor:
                     return f"Error: Invalid blocker ID format: {blocker_id}"
                 if not (tasks_dir / f"{blocker_id}.task").exists():
                     return f"Error: Blocker task {blocker_id} does not exist"
-        path = tm.write_task_file(task_id, title, description, atomic, "pending", "", priority, blocked_by)
+        task_fields = {"atomic": atomic, "priority": priority, "blocked_by": blocked_by}
+        if allocate:
+            task_id, path = tm.create_task(title, description, alloc_parent, **task_fields)
+        else:
+            path = tm.write_task_file(task_id, title, description, **task_fields)
         files = inp.get("files") or []
         # Creating a task is planning, not starting it: a scope opens only when
         # the caller names files or explicitly asks to auto-track. Defaulting to
@@ -5564,8 +5569,7 @@ print(json.dumps(info))
             from .tasks import TaskManager
 
             tm = TaskManager(target_path.resolve())
-            tid = tm.get_next_task_id()
-            tm.write_task_file(tid, title, description)
+            tid, _ = tm.create_task(title, description)
             return f"Task {tid} added to {target_path.resolve().name}: {title}"
 
         target = str(inp.get("project") or "").strip()
