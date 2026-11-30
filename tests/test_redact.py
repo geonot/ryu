@@ -63,6 +63,35 @@ def test_ordinary_text_is_untouched(text):
     assert redact(text) == text, f"false positive on: {text}"
 
 
+GAP_SECRETS = [
+    ("json_quoted_key", '{"api_key": "abcdef1234567890"}', "abcdef1234567890"),
+    ("pass_var", "export DB_PASS=hunter2secret", "hunter2secret"),
+    ("url_creds", "postgres://user:hunter2secret@db/x", "hunter2secret"),
+    ("curl_user", "curl -u admin:hunter2secret https://x", "hunter2secret"),
+    ("password_flag", "mysql --password hunter2secret", "hunter2secret"),
+    ("password_flag_eq", "mysql --password=hunter2secret", "hunter2secret"),
+]
+
+GAP_INNOCENT = [
+    "pytest -k passes --passes 3",
+    "https://user@example.com/repo.git",
+    "compass_heading=north_east",
+    "curl -u admin https://x",
+]
+
+
+@pytest.mark.parametrize("label,text,value", GAP_SECRETS, ids=[s[0] for s in GAP_SECRETS])
+def test_redaction_gap_patterns(label, text, value):
+    out = redact(text)
+    assert value not in out, f"{label} leaked: {out}"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("text", GAP_INNOCENT)
+def test_redaction_gap_patterns_no_false_positive(text):
+    assert redact(text) == text
+
+
 def test_redaction_is_idempotent():
     """A second pass must not re-match the marker written by the first —
     otherwise `has_secret` reports a false positive on an already-clean file."""

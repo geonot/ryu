@@ -61,7 +61,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "env_secret",
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)"
+            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|(?<![A-Z0-9])PASS(?![A-Z0-9])|TOKEN"
+            r"|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)"
             # A key whose secret word is a *modifier* rather than the thing
             # being held is structural config, not a credential:
             # `max_context_token_count=180_000`, `credential_path=/etc/creds`.
@@ -71,12 +72,27 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"|MAX|MIN|CAP|QUOTA|RATIO|PCT|PERCENT|WINDOW|THRESHOLD|TIMEOUT|TTL|EXPIRY|EXPIRES|AGE"
             r"|HEADER|FIELD|SOURCE|PATTERN|REGEX|PROMPT|PREFIX|SUFFIX|HINT|SCHEMA|COLUMN)\b)"
             r"[A-Z0-9_]*)"
-            r"(\s*[:=]\s*)"
+            r"([\"']?\s*[:=]\s*)"
             r"(?!\"?<redacted:)"
             r"(\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
         ),
     ),
+    ("url_creds", re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?!<redacted:)[^@\s/]+@")),
+    (
+        "cli_secret",
+        re.compile(
+            r"(?i)((?<!\S)(?:--?(?:password|passwd|pass|token|secret|api-key)(?:\s+|=)"
+            r"|-u\s+[^:\s]+:))(?!<redacted:)[^\s;&|]{4,}"
+        ),
+    ),
 ]
+
+_TEMPLATES = {
+    "auth_header": r"\1<redacted:auth_header>",
+    "env_secret": r"\1\2<redacted:env_secret>",
+    "url_creds": r"\1<redacted:url_creds>@",
+    "cli_secret": r"\1<redacted:cli_secret>",
+}
 
 _FAILSAFE = "<redacted:error>"
 
@@ -90,12 +106,7 @@ def redact(text: str) -> str:
         return text
     try:
         for label, pattern in _PATTERNS:
-            if label == "auth_header":
-                text = pattern.sub(rf"\1<redacted:{label}>", text)
-            elif label == "env_secret":
-                text = pattern.sub(rf"\1\2<redacted:{label}>", text)
-            else:
-                text = pattern.sub(f"<redacted:{label}>", text)
+            text = pattern.sub(_TEMPLATES.get(label, f"<redacted:{label}>"), text)
         return text
     except Exception:
         return _FAILSAFE

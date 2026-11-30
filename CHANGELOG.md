@@ -1,4 +1,5 @@
 # Changelog
+- **[537]** (2026-11-30 22:16) task 35: Redaction misses quoted JSON keys, PASS, URL creds, -u/--password flags — redact.py: env_secret now accepts an optional closing quote before [:=] 
 - **[536]** (2026-11-30 22:15) task 34: Foreground shell timeouts leave orphaned child processes — Added tools._run_group (tools.py, top of module): Popen(shell=True, star
 - **[535]** (2026-11-30 22:14) task 33: Gated mode: session grant for test/build/run approves arbitrary shell args — permissions.py check(): a tool or session grant for test/build/run (args
 - **[534]** (2026-11-30 22:13) task 32: Jail mode: search_files walks into ~/.ssh etc. from a broad root — The search_files walker (_iter_files in tools.py) now runs sandbox.read_
