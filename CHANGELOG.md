@@ -1,4 +1,5 @@
 # Changelog
+- **[535]** (2026-11-30 22:14) task 33: Gated mode: session grant for test/build/run approves arbitrary shell args — permissions.py check(): a tool or session grant for test/build/run (args
 - **[534]** (2026-11-30 22:13) task 32: Jail mode: search_files walks into ~/.ssh etc. from a broad root — The search_files walker (_iter_files in tools.py) now runs sandbox.read_
 - **[533]** (2026-11-30 22:12) task 31: Conversation index: don't wipe history on a malformed index; guard non-dict JSON — conversations.py: _read_index now rebuilds from the payload meta blocks 
 - **[532]** (2026-11-30 22:11) task 30: Serialise task-id allocation across processes (lost tasks on concurrent create) — Added TaskManager.create_task (tasks.py), which takes file_lock(tasks_di

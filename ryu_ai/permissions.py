@@ -288,6 +288,15 @@ _COMMAND_TOOLS = frozenset({"bash"})
 
 #: Shell syntax that runs a second command or redirects output. A grant for
 #: the first word never covers what follows it.
+#: Tool inputs appended raw to a ``shell=True`` command. A grant for the tool
+#: covers plain arguments, never a second command smuggled in through them.
+_SHELL_ARG_FIELDS: dict[str, tuple[str, ...]] = {
+    "test": ("args",),
+    "build": ("args",),
+    "run": ("args",),
+    "lint": ("paths",),
+}
+
 _SHELL_CHAINING = re.compile(r"[;&|`<>\n]|\$\(")
 
 
@@ -426,7 +435,10 @@ class PermissionManager:
         if self.mode == "plan":
             return ("deny", cap)
         if name in self.allow_tools or name in self.session_grants:
-            return ("allow", cap)
+            extra = " ".join(str(inp.get(k) or "") for k in _SHELL_ARG_FIELDS.get(name, ()))
+            if not _SHELL_CHAINING.search(extra):
+                return ("allow", cap)
+            return ("ask", cap)
         if name in _COMMAND_TOOLS and self._command_allowed(inp.get("command") or ""):
             return ("allow", cap)
         return ("ask", cap)
