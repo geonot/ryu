@@ -4974,8 +4974,7 @@ class Ryu:
         if verb == "allow":
             if not rest:
                 return "Usage: /permissions allow <tool-name or command-prefix>"
-            pm.session_grants.add(rest)
-            return f"Session grant added: {rest}  (persist with /permissions persist)"
+            return pm.add_grant(rest)
         if verb == "revoke":
             if rest in pm.session_grants:
                 pm.session_grants.discard(rest)

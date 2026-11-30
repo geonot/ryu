@@ -150,6 +150,55 @@ def test_delegator_grant_does_not_cover_a_different_argv(approved, probe):
     assert pm.check("bash", {"command": probe})[0] == "ask"
 
 
+def _slash_permissions(pm, arg):
+    from ryu_ai.core import Ryu
+
+    host = SimpleNamespace(tool_executor=SimpleNamespace(permissions=pm), config=SimpleNamespace())
+    return Ryu._cmd_permissions(host, arg)
+
+
+def test_yml_bare_delegator_command_never_approves(tmp_path):
+    (tmp_path / "permissions.yml").write_text("mode: gated\nallow_commands:\n  - time\n  - pytest\n")
+    pm = PermissionManager(mode="gated", data_root=tmp_path)
+    pm.reload_policy()
+    assert pm.mode == "gated" and pm.allow_commands == ["time", "pytest"]
+    assert pm.check("bash", {"command": "time rm -rf /tmp/x"})[0] == "ask"
+    assert pm.check("bash", {"command": "pytest tests/x.py"})[0] == "allow"
+
+
+@pytest.mark.parametrize("word", ["time", "command", "exec", "flock", "script", "parallel", "busybox", "timeout"])
+def test_slash_allow_refuses_bare_delegator_and_never_persists(tmp_path, word):
+    pm = PermissionManager(mode="gated", data_root=tmp_path)
+    msg = _slash_permissions(pm, f"allow {word}")
+    assert msg.startswith("Refused:") and word in msg
+    assert pm.session_grants == set()
+    pm.session_grants.add(word)
+    _slash_permissions(pm, "persist")
+    import yaml
+
+    assert word not in yaml.safe_load((tmp_path / "permissions.yml").read_text())["allow_commands"]
+    assert pm.check("bash", {"command": f"{word} rm -rf /tmp/x"})[0] == "ask"
+
+
+def test_slash_allow_full_command_persists_and_covers_extensions(tmp_path):
+    pm = PermissionManager(mode="gated", data_root=tmp_path)
+    assert _slash_permissions(pm, "allow pytest -q").startswith("Session grant added: pytest -q")
+    _slash_permissions(pm, "persist")
+    fresh = PermissionManager(mode="gated", data_root=tmp_path)
+    fresh.reload_policy()
+    assert "pytest -q" in fresh.allow_commands
+    assert fresh.check("bash", {"command": "pytest -q tests/x.py"})[0] == "allow"
+    assert fresh.check("bash", {"command": "pytest tests/x.py"})[0] == "ask"
+
+
+def test_slash_allow_bare_non_delegator_is_prefix_policy(tmp_path):
+    pm = PermissionManager(mode="gated", data_root=tmp_path)
+    assert _slash_permissions(pm, "allow pytest").startswith("Session grant added: pytest")
+    assert pm.check("bash", {"command": "pytest tests/x.py"})[0] == "allow"
+    assert _slash_permissions(pm, "allow multi_file_edit").startswith("Session grant added")
+    assert pm.check("multi_file_edit", {"edits": []})[0] == "allow"
+
+
 def test_untokenisable_command_asks_and_grants_nothing_usable():
     pm = PermissionManager(mode="gated")
     pm.session_grants |= {"echo", "echo 'x"}

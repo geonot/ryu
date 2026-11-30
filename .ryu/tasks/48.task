@@ -1,0 +1,30 @@
+title: Refuse bare single-word delegator grants in /permissions allow and persist
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T15:01:56'
+updated_at: '2026-11-30T15:02:57'
+result: 'Role of the set: _COMMAND_WRAPPERS is a UX guard on deliberate human grants,
+  not the security mechanism. The argv-prefix rule from 47 remains the enforcement,
+  so this is not a return to the denylist design. permissions.py:306 adds command/exec/time/flock/script/parallel/busybox
+  to the set. :314 bare_wrapper_grant() is true for a lone wrapper word. :417 add_grant()
+  refuses a bare wrapper with an explanation, refuses an untokenisable command, normalises
+  the rest to shlex.join(argv), and is now what /permissions allow calls (core.py:4977).
+  :443 persist() never writes a bare wrapper grant into allow_commands. :467 _command_allowed
+  skips a bare wrapper grant. Tests (tests/test_permissions.py, all mode="gated"):
+  test_yml_bare_delegator_command_never_approves, test_slash_allow_refuses_bare_delegator_and_never_persists[8
+  words], test_slash_allow_full_command_persists_and_covers_extensions, test_slash_allow_bare_non_delegator_is_prefix_policy.
+  With permissions.py and core.py reverted: 9 failed, 41 passed. With the fix: 50
+  passed.'
+description: 'Why: `/permissions allow time` re-opens the bypass 41/47 closed, since
+  a bare-word session grant still matches any argv that starts with it, and persist()
+  launders it into allow_commands. Fix: add command/exec/time/flock/script/parallel/busybox
+  to _COMMAND_WRAPPERS, which acts as a UX guard on deliberate grants; the argv-prefix
+  rule from 47 remains the enforcement. A bare wrapper grant gets a refusal from /permissions
+  allow and is never persisted. Non-delegator bare words (pytest, python) still work
+  as prefix policy. DoD: tests in tests/test_permissions.py, all with mode="gated":
+  yml allow_commands=["time"] → `time rm -rf /tmp/x` asks; `/permissions allow time`
+  refuses and nothing is persisted; `/permissions allow pytest -q` persists and covers
+  `pytest -q tests/x.py`; bare `pytest` covers `pytest tests/x.py`. `python -m pytest
+  tests/test_permissions.py` passes.'

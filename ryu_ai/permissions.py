@@ -299,11 +299,22 @@ _SHELL_ARG_FIELDS: dict[str, tuple[str, ...]] = {
 
 _SHELL_CHAINING = re.compile(r"[;&|`<>\n]|\$\(")
 
-#: Commands whose arguments are another command. A grant for the first word
-#: would approve whatever follows (`timeout 5 rm -rf ~`), so they always ask.
+#: Commands whose arguments are another command. Not the enforcement (that is
+#: the argv-prefix rule in ``_command_allowed``); a UX guard that refuses a
+#: deliberate bare-word grant (`/permissions allow time`, an allow_commands
+#: entry) which would approve whatever follows (`time rm -rf ~`).
 _COMMAND_WRAPPERS = frozenset(
-    {"timeout", "env", "nice", "xargs", "sudo", "watch", "find", "ssh", "nohup", "ionice", "setsid", "stdbuf", "chroot"}
-)
+    {
+        "timeout", "env", "nice", "xargs", "sudo", "watch", "find", "ssh", "nohup", "ionice", "setsid",
+        "stdbuf", "chroot", "command", "exec", "time", "flock", "script", "parallel", "busybox",
+    }
+)  # fmt: skip
+
+
+def bare_wrapper_grant(grant: str) -> bool:
+    """True when *grant* is a lone command wrapper: it would cover any command."""
+    argv = _argv(grant)
+    return bool(argv) and len(argv) == 1 and argv[0] in _COMMAND_WRAPPERS
 
 
 def _argv(cmd: str) -> list[str] | None:
@@ -403,6 +414,22 @@ class PermissionManager:
         self.allow_tools = {str(t) for t in (data.get("allow_tools") or [])}
         self.allow_commands = [str(c) for c in (data.get("allow_commands") or [])]
 
+    def add_grant(self, grant: str) -> str:
+        """``/permissions allow``: a tool name, or a command normalised to its argv."""
+        grant = grant.strip()
+        if grant not in TOOL_CAPABILITIES:
+            if bare_wrapper_grant(grant):
+                return (
+                    f"Refused: '{grant}' runs whatever command follows it, so a bare grant would "
+                    f"approve any command. Grant a fuller command, e.g. /permissions allow {grant} <cmd> ..."
+                )
+            argv = _argv(grant)
+            if not argv:
+                return f"Refused: '{grant}' does not parse as a command (unbalanced quote?)."
+            grant = shlex.join(argv)
+        self.session_grants.add(grant)
+        return f"Session grant added: {grant}  (persist with /permissions persist)"
+
     def persist(self) -> str:
         """Write mode + session grants into permissions.yml (merged)."""
         path = self.policy_path
@@ -413,6 +440,8 @@ class PermissionManager:
         for g in sorted(self.session_grants):
             if g in TOOL_CAPABILITIES:
                 tools.add(g)
+            elif bare_wrapper_grant(g):
+                continue
             elif g not in commands:
                 commands.append(g)
         data = {
@@ -435,7 +464,7 @@ class PermissionManager:
             return False
         for grant in self.session_grants:
             approved = _argv(grant)
-            if not approved or (len(approved) == 1 and approved[0] in _COMMAND_WRAPPERS):
+            if not approved or bare_wrapper_grant(grant):
                 continue
             if tokens[: len(approved)] == approved:
                 return True

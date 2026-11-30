@@ -1,4 +1,5 @@
 # Changelog
+- **[546]** (2026-11-30 23:02) task 48: Refuse bare single-word delegator grants in /permissions allow and persist — Role of the set: _COMMAND_WRAPPERS is a UX guard on deliberate human gra
 - **[545]** (2026-11-30 22:57) task 47: Session grants approve the approved argv and its extensions, not the first word — permissions.py: new _argv(cmd) uses shlex.split(posix=True) and returns 
 - **[544]** (2026-11-30 22:49) task 46: Make deferred/blocked real non-actionable task statuses — tasks.py: new PARKED_STATUSES = {'deferred','blocked'} and is_actionable
 - **[543]** (2026-11-30 22:47) task 45: core.py `! command` path orphans children; widen shell=True guard to ryu_ai/ — core.py `! command` path (line 5109) now runs _run_group(cmd, timeout=12
