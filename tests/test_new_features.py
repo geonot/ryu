@@ -405,6 +405,17 @@ class TestRetry:
         assert calls[0] == {"path": "new.py", "flag": True}
 
 
+def test_view_range_reads_file_over_size_limit(tmp_path):
+    """A view_range into a huge file (audit logs) must not be refused."""
+    te = _make_tool_executor(tmp_path)
+    big = tmp_path / "big.log"
+    big.write_text("".join(f"line {i} " + "x" * 100 + "\n" for i in range(1, 6001)))
+    assert big.stat().st_size > te._MAX_FILE_BYTES
+    out = te._exec_multi_file_read({"files": [{"path": str(big), "view_range": [3, 4]}]})
+    assert "     3\tline 3 " in out and "     4\tline 4 " in out
+    assert "line 5 " not in out and "too large" not in out
+
+
 class TestSearchFiles:
     def test_literal_finds_string(self, tmp_path):
         te = _make_tool_executor(tmp_path)
@@ -438,6 +449,17 @@ class TestSearchFiles:
         )
         assert "Foobar" in result
         assert "mymod.py" in result
+
+    def test_files_mode_caps_on_files_not_matches(self, tmp_path):
+        """Regret sample: one hot file ate the 50-match cap, so output_mode=files
+        listed 4 of the matching files and the model fell back to grep -l."""
+        te = _make_tool_executor(tmp_path)
+        (tmp_path / "hot.py").write_text("needle\n" * 100)
+        for i in range(5):
+            (tmp_path / f"f{i}.py").write_text("needle\n")
+        result = te._exec_search_files({"query": "needle", "path": str(tmp_path), "output_mode": "files"})
+        assert "in 6 file(s)" in result
+        assert "Capped" not in result
 
     def test_no_match_returns_not_found(self, tmp_path):
         te = _make_tool_executor(tmp_path)

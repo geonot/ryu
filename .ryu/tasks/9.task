@@ -1,12 +1,12 @@
 title: '[Model perf] Close specialist-tool regret: make bash fallbacks unnecessary'
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by:
 - '6'
 created_at: '2026-11-30T06:29:23'
-updated_at: '2026-11-30T06:29:23'
-result: ''
+updated_at: '2026-11-30T07:34:36'
+result: All subtasks complete
 description: 'Rationale: ryu-toolstats regret (specialist then bash for same job):
   search_files→grep 18, test→bash 12, multi_file_read→cat 11; bypass rate 28.5% (7d).
   Each regret is a wasted round (~57k prompt tokens). Anchor: ryu_ai/tools.py handlers,

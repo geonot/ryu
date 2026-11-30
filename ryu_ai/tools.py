@@ -3604,7 +3604,11 @@ class ToolExecutor:
             if not fp.exists():
                 parts.append(f"--- {fp} ---\nError: file not found")
                 continue
+            vr = f.get("view_range")
             file_size = fp.stat().st_size
+            if file_size > self._MAX_FILE_BYTES and vr and len(vr) == 2:
+                parts.append(f"--- {fp} ---\n{self._read_range_streaming(fp, vr[0], vr[1])}")
+                continue
             if file_size > self._MAX_FILE_BYTES:
                 parts.append(
                     f"--- {fp} ---\n"
@@ -3613,7 +3617,6 @@ class ToolExecutor:
                 )
                 continue
             content = fp.read_text()
-            vr = f.get("view_range")
             window = ""
             if vr and len(vr) == 2:
                 all_lines = content.splitlines()
@@ -3641,6 +3644,25 @@ class ToolExecutor:
             content = self._dedupe_read(fp, content, window, resident, diffable=not window)
             parts.append(f"--- {fp} ---\n{content}")
         return "\n\n".join(parts)
+
+    def _read_range_streaming(self, fp: Path, first: int, last: int) -> str:
+        """Numbered lines first..last of a file too large to load whole."""
+        first = max(1, int(first))
+        out: list[str] = []
+        size = 0
+        with open(fp, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                if n < first:
+                    continue
+                if n > last:
+                    break
+                row = f"{n:>6}\t{line.rstrip(chr(10))}"
+                size += len(row) + 1
+                if size > self._MAX_UNRANGED_BYTES:
+                    out.append(f"[truncated at line {n}: range exceeds {self._MAX_UNRANGED_BYTES:,} bytes]")
+                    break
+                out.append(row)
+        return "\n".join(out)
 
     def _dedupe_read(
         self,
@@ -5226,7 +5248,7 @@ print(json.dumps(info))
                                 marker = ">" if ci == lineno - 1 else " "
                                 block_lines.append(f"  {marker} {ci + 1:4d} │ {lines_list[ci]}")
                             file_matches.append("\n".join(block_lines))
-                        if total_matches >= max_results:
+                        if need_content and total_matches >= max_results:
                             break
                 if file_count:
                     rel = _display(fpath, search_path, root_is_file)
@@ -5236,7 +5258,7 @@ print(json.dumps(info))
                         block = header + "\n" + ("\n" + "  " + "·" * 30 + "\n").join(file_matches)
                         output_chars += len(block)
                         results.append(block)
-                if total_matches >= max_results:
+                if (total_matches if need_content else len(file_hits)) >= max_results:
                     stop = True
                     break
 
@@ -5247,16 +5269,16 @@ print(json.dumps(info))
             lines = [f"Found {total_matches} match(es) in {len(file_hits)} file(s):"]
             for rel, n in file_hits:
                 lines.append(f"  {n:>4}  {rel}")
-            if total_matches >= max_results:
-                lines.append(f"\n[Capped at {max_results} matches — use max_results to increase]")
+            if len(file_hits) >= max_results:
+                lines.append(f"\n[Capped at {max_results} files — use max_results to increase]")
             return "\n".join(lines)
 
         if output_mode == "count":
             lines = [f"Found {total_matches} match(es) in {len(file_hits)} file(s):"]
             for rel, n in sorted(file_hits, key=lambda h: -h[1]):
                 lines.append(f"  {n:>4}  {rel}")
-            if total_matches >= max_results:
-                lines.append(f"\n[Capped at {max_results} matches — use max_results to increase]")
+            if len(file_hits) >= max_results:
+                lines.append(f"\n[Capped at {max_results} files — use max_results to increase]")
             return "\n".join(lines)
 
         summary = f"Found {total_matches} match(es) across {len(results)} file(s):"

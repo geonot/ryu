@@ -1,0 +1,16 @@
+title: Classify regret samples and fix specialist handler gaps
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T07:29:34'
+updated_at: '2026-11-30T07:34:36'
+result: 'Fixed two specialist-loss classes found in the regret samples: search_files
+  output_mode=files/count now caps on files, not matches, so one hot file can no longer
+  hide the rest (sample 2026-11-30T14:16 fell back to grep -l). multi_file_read view_range
+  now streams files over the 500KB limit instead of refusing them, which was the audit.log
+  head/sed fallback. Remaining samples are test->pytest (task 6) and cat of ~/.ryu
+  paths, which already work through expanduser, so those are habit rather than handler
+  gaps. Tests in tests/test_new_features.py; full suite 2141 passed.'
+description: Investigate why multi_file_read/search_files lose to cat/grep (outside-root
+  paths, include globs, truncation); fix in handlers with regression tests.
