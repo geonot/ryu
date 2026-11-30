@@ -4934,6 +4934,12 @@ class Ryu:
             return self.memory.set(key, data)
         return f"Unknown /memory sub-command '{sub}'. Use: list, get, set, pin, unpin, delete, clear"
 
+    def _cmd_update(self, arg: str = "", progress_callback=None) -> str:
+        """``/update [check]`` — upgrade ryu the way it was installed."""
+        from .updater import update
+
+        return update(arg, progress=progress_callback)
+
     def _cmd_reload(self, arg: str = "") -> str:
         """Reinstall ryu from source then exec-replace the current process."""
         repo_dir = Path(__file__).parent.parent.resolve()

@@ -874,6 +874,21 @@ COMMANDS: list[Command] = [
         ),
     ),
     Command(
+        name="update",
+        group="system",
+        summary="Upgrade ryu to the latest release (or check for one)",
+        handler="_cmd_update",
+        usage="[check]",
+        wants_progress=True,
+        subs=(Sub("check", "Report whether a newer version exists; install nothing"),),
+        detail=(
+            "Detects how ryu was installed and upgrades the same way: pip, uv\n"
+            "or pipx against PyPI, or for an editable git checkout a fast-forward\n"
+            "pull plus pip install -e . (refused when the tree has uncommitted\n"
+            "changes). Restart ryu afterwards to run the new code."
+        ),
+    ),
+    Command(
         name="help",
         group="system",
         summary="Grouped command help; `/help <topic>` for detail",
