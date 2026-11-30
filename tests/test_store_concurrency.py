@@ -105,6 +105,87 @@ def _written(store: str, root: Path, home: Path) -> set[str]:
     raise AssertionError(store)
 
 
+def _store_files(store: str, root: Path, home: Path) -> list[Path]:
+    """Every data file *store* writes, plus any scratch file a torn write left."""
+    base = home / ".ryu" if store == "projects" else root
+    files = [p for p in base.rglob("*") if p.is_file() and p.suffix != ".lock" and "dirs" not in p.parts]
+    return sorted(files)
+
+
+def _shape_error(store: str, path: Path, raw: object) -> str | None:
+    """Why *raw* is not a valid *store* file, or None. ``{}`` parses but is still wrong."""
+
+    def rows(value: object, *keys: str) -> bool:
+        return isinstance(value, list) and all(isinstance(r, dict) and all(k in r for k in keys) for r in value)
+
+    def entries(value: object, *keys: str) -> bool:
+        return isinstance(value, dict) and bool(value) and all(
+            isinstance(e, dict) and all(k in e for k in keys) for e in value.values()
+        )
+
+    if not isinstance(raw, dict):
+        return f"top level is {type(raw).__name__}, not a mapping"
+    if store == "memory":
+        ok = raw.get("version") == 3 and entries(raw.get("entries"), "data", "summary")
+    elif store == "metadata":
+        ok = raw.get("version") == 2 and entries(raw.get("entries"), "value", "category")
+    elif store == "projects":
+        ok = bool(raw.get("projects")) and rows(raw.get("projects"), "path", "name")
+    elif store == "fleet":
+        ok = bool(raw.get("ledger")) and rows(raw.get("ledger"), "target", "prompt")
+        ok = ok and rows(raw.get("queue")) and rows(raw.get("events"))
+    elif store == "tasks":
+        ok = all(isinstance(raw.get(k), str) for k in ("title", "status", "description"))
+    elif path.name == "index.json":
+        ok = bool(raw.get("conversations")) and rows(raw.get("conversations"), "id", "name")
+    else:
+        meta = raw.get("meta")
+        ok = isinstance(meta, dict) and meta.get("id") == path.stem and isinstance(raw.get("messages"), list)
+    return None if ok else "parses but has the wrong shape"
+
+
+def _integrity_failures(store: str, root: Path, home: Path) -> list[str]:
+    failures = []
+    files = _store_files(store, root, home)
+    if not files:
+        failures.append(f"{store}: wrote no files")
+    for path in files:
+        where = f"{store}: {path.relative_to(path.parents[1] if store == 'tasks' else path.parent)}"
+        if path.suffix == ".tmp":
+            failures.append(f"{where}: scratch file left behind by an unfinished atomic write")
+            continue
+        try:
+            text = path.read_text()
+            raw = yaml.safe_load(text) if path.suffix == ".task" else json.loads(text)
+        except (ValueError, yaml.YAMLError) as exc:
+            failures.append(f"{where}: torn, does not parse ({exc.__class__.__name__})")
+            continue
+        problem = _shape_error(store, path, raw)
+        if problem:
+            failures.append(f"{where}: {problem}")
+    return failures
+
+
+_PRIMARY = {
+    "memory": "memory.json",
+    "metadata": ".ryu/metadata.json",
+    "fleet": "fleet.json",
+    "conversations": "index.json",
+    "tasks": ".ryu/tasks/1.task",
+}
+
+
+@pytest.mark.parametrize("content", ["{}", '{"version": 3, "entries": {}}', '{"entries": {"k": 1', "[]"])
+@pytest.mark.parametrize("store", ["memory", "conversations", "tasks", "projects", "metadata", "fleet"])
+def test_integrity_check_rejects_torn_or_hollow_files(store: str, content: str, tmp_path: Path) -> None:
+    root, home = tmp_path / "store", tmp_path / "home"
+    target = home / ".ryu" / "projects.json" if store == "projects" else root / _PRIMARY[store]
+    target.parent.mkdir(parents=True)
+    target.write_text(content)
+    failures = _integrity_failures(store, root, home)
+    assert failures and target.name in failures[0], failures
+
+
 @pytest.mark.parametrize("store", ["memory", "conversations", "tasks", "projects", "metadata", "fleet"])
 def test_store_survives_processes_times_threads(store: str, tmp_path: Path) -> None:
     root, home = tmp_path / "store", tmp_path / "home"
@@ -128,5 +209,7 @@ def test_store_survives_processes_times_threads(store: str, tmp_path: Path) -> N
     for proc in procs:
         _, err = proc.communicate(timeout=60)
         assert proc.returncode == 0, err.decode()[-2000:]
+    failures = _integrity_failures(store, root, home)
+    assert not failures, "\n".join(failures)
     missing = _expected() - _written(store, root, home)
     assert not missing, f"{store}: {len(missing)} of {len(_expected())} writes lost"
