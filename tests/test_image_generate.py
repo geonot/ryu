@@ -387,6 +387,22 @@ def test_save_directory_suffixes_files_when_multiple(tmp_path):
     assert written[0].name.endswith("-1.png") and written[1].name.endswith("-2.png")
 
 
+def test_save_auto_name_never_overwrites(tmp_path, monkeypatch):
+    from datetime import datetime as real_dt
+
+    class Frozen(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 12, 1, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(images, "datetime", Frozen)
+    first = images.save(images.ImageResult(images=[(b"FIRST", "image/png")]), path=str(tmp_path) + "/", prompt="same")
+    second = images.save(images.ImageResult(images=[(b"SECOND", "image/png")]), path=str(tmp_path) + "/", prompt="same")
+    assert first[0] != second[0]
+    assert first[0].read_bytes() == b"FIRST" and second[0].read_bytes() == b"SECOND"
+    assert len(list(tmp_path.iterdir())) == 2
+
+
 # -- tool wiring ------------------------------------------------------------
 
 

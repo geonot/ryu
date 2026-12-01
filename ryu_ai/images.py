@@ -637,6 +637,12 @@ def save(result: ImageResult, *, path: str = "", prompt: str = "", config: Any =
         else:
             suffix = f"-{i}" if len(result.images) > 1 else ""
             dest = target / f"{stem}{suffix}.{ext}"
+            # Auto-names are per-second; a repeat of the same prompt must not
+            # clobber the earlier image. An explicit filename may overwrite.
+            n = 2
+            while dest.exists():
+                dest = target / f"{stem}{suffix}-{n}.{ext}"
+                n += 1
         dest.write_bytes(data)
         written.append(dest)
     return written

@@ -1,11 +1,16 @@
 title: 'images: never overwrite an existing saved image'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-12-01T13:29:30'
-updated_at: '2026-12-01T13:29:30'
-result: ''
+updated_at: '2026-12-01T13:51:24'
+result: 'save() (images.py) no longer overwrites an existing file when it generates
+  the name itself. On a collision it appends -2, -3 and so on until the name is free.
+  An explicit filename the user passes still overwrites, as before. Test: test_save_auto_name_never_overwrites
+  (tests/test_image_generate.py) freezes the clock and saves twice with the same prompt
+  into tmp_path, then checks for two separate files whose bytes are FIRST and SECOND.
+  It fails without the fix.'
 description: 'BREAKS: saved-image filename is a per-second UTC stamp + prompt slug,
   and dest.write_bytes() replaces any existing file. Two saves with the same prompt
   in the same second (repeat or retry) silently lose the first image.

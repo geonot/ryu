@@ -1,4 +1,5 @@
 # Changelog
+- **[588]** (2026-12-01 21:51) task 89: images: never overwrite an existing saved image — save() (images.py) no longer overwrites an existing file when it generat
 - **[587]** (2026-12-01 21:50) task 80: sessions: do not memoize a failed token count as an accurate 0 — Session.summary (sessions.py) still returns 0 when count_tokens raises, 
 - **[586]** (2026-12-01 21:50) task 79: workflow: reject timeout .nan / .inf at plan validation — _command_timeout (workflow.py) now requires math.isfinite(raw) and raw >
 - **[585]** (2026-12-01 21:49) task 78: workflow: kill the whole process group when a command step times out — _command_runner (workflow.py) now launches steps with Popen(start_new_se
