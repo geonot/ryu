@@ -1,4 +1,5 @@
 # Changelog
+- **[558]** (2026-12-01 01:59) Sticky bash cwd is per agent: a subagent's cd no longer moves the leader's or peers' next command
 - **[557]** (2026-12-01 01:37) task 40: Remove or move unrelated payloads in tree (examples/mnem.txt, bip39 example, props/) — Shipped via finish in 8de10c8 [556]: deleted examples/mnem.txt, bip39_co
 - **[556]** (2026-12-01 01:30) task 40: remove unrelated BIP-39 payload from examples/, ignore scratch dirs
 

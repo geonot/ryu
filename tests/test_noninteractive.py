@@ -193,6 +193,35 @@ def test_explicit_cwd_becomes_sticky(eval_ryu, tmp_path):
     assert te._shell_cwd == str(sub)
 
 
+def test_subagent_cd_does_not_move_leader_or_peer_cwd(eval_ryu, tmp_path):
+    """Dispatched subagents share one executor; a worker's `cd` used to move
+    the leader's (and every peer's) next bare command."""
+    import threading
+
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    lead_dir = tmp_path / "lead"
+    worker_dir = tmp_path / "worker"
+    lead_dir.mkdir()
+    worker_dir.mkdir()
+    te._exec_bash({"command": f"cd {lead_dir}"})
+    seen: dict[str, str | None] = {}
+
+    def worker(agent_id: str) -> None:
+        te.set_job_owner(agent_id)
+        seen[f"{agent_id}-before"] = te._shell_cwd
+        te._exec_bash({"command": f"cd {worker_dir}"})
+        seen[agent_id] = te._exec_bash({"command": "pwd"}).strip()
+
+    t = threading.Thread(target=worker, args=("a1",))
+    t.start()
+    t.join()
+    assert seen["a1-before"] is None
+    assert seen["a1"].endswith(str(worker_dir.resolve()))
+    assert te._shell_cwd == str(lead_dir.resolve())
+    assert te._exec_bash({"command": "pwd"}).strip() == str(lead_dir.resolve())
+
+
 def test_cd_to_missing_dir_errors_and_does_not_change_cwd(eval_ryu, tmp_path):
     ryu = eval_ryu([_text("x")])
     te = ryu.tool_executor

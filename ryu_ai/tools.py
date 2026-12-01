@@ -1528,15 +1528,27 @@ class ToolExecutor:
         lines.append("─" * 52)
         return "\n".join(lines)
 
-    _shell_cwd: str | None = None
-    #: Project root the sticky cwd was captured under. Kept so a session switch
-    #: can be detected on read instead of relying on a callback to clear it.
-    _shell_cwd_root: str | None = None
+    #: Sticky shell directory per job owner (None = leader) -> (path, project
+    #: root it was captured under). Keyed by owner because concurrently
+    #: dispatched subagents share this executor: one worker's ``cd`` must not
+    #: move the leader's or a peer's next bare command. The root is kept so a
+    #: session switch is detected on read instead of via a clearing callback.
+    _shell_cwds: dict[str | None, tuple[str, str]] | None = None
+
+    @property
+    def _shell_cwd(self) -> str | None:
+        entry = (self._shell_cwds or {}).get(self.current_job_owner())
+        return entry[0] if entry else None
+
+    @property
+    def _shell_cwd_root(self) -> str | None:
+        entry = (self._shell_cwds or {}).get(self.current_job_owner())
+        return entry[1] if entry else None
 
     def forget_sticky_cwd(self) -> None:
-        """Drop the remembered shell directory."""
-        self._shell_cwd = None
-        self._shell_cwd_root = None
+        """Drop the remembered shell directory of the current agent."""
+        if self._shell_cwds:
+            self._shell_cwds.pop(self.current_job_owner(), None)
 
     def _sticky_cwd(self) -> str | None:
         """The remembered shell directory, if it belongs to the current project.
@@ -1558,8 +1570,12 @@ class ToolExecutor:
         return self._shell_cwd
 
     def _set_sticky_cwd(self, path: str | None) -> None:
-        self._shell_cwd = path
-        self._shell_cwd_root = str(self.project_root) if path else None
+        if not path:
+            self.forget_sticky_cwd()
+            return
+        if self._shell_cwds is None:
+            self._shell_cwds = {}
+        self._shell_cwds[self.current_job_owner()] = (path, str(self.project_root))
 
     _CD_ONLY = _re.compile(r"^\s*cd\s+(?P<dir>[^\s;&|<>]+)\s*$")
 
