@@ -46,6 +46,8 @@ WHERE LIMITS COME FROM
 
 from __future__ import annotations
 
+from typing import Any
+
 from dataclasses import dataclass
 
 #: A usable window smaller than this is not worth budgeting for: eviction and
@@ -196,7 +198,7 @@ def resolve_limit(backend: str, model: str, registry: object = None) -> ModelLim
     return lookup(model)
 
 
-def apply_limits(config: object, limit: ModelLimit | None) -> list[str]:
+def apply_limits(config: Any, limit: ModelLimit | None) -> list[str]:
     """Make the model's advertised window THE budget. Returns change notes.
 
     THE MISTAKE THIS REPLACES: clamping *down to* the configured number left a
@@ -280,7 +282,7 @@ def apply_limits(config: object, limit: ModelLimit | None) -> list[str]:
     return notes
 
 
-def budget_report(config: object, limit: ModelLimit | None) -> list[str]:
+def budget_report(config: Any, limit: ModelLimit | None) -> list[str]:
     """Rows describing where the budget came from."""
     if limit is None:
         return ["  model limit       unknown — using the configured budget"]
