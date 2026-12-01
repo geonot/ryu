@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, runtime_checkable
 
@@ -110,6 +111,9 @@ def _wrap_handler(name: str, fn: Callable[..., Any]) -> Callable[[dict[str, Any]
     return handler
 
 
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
 def _validate_definition(module_path: str, defn: Any, reserved: set[str]) -> tuple[dict | None, str | None]:
     """Check one plugin's tool definition. Returns ``(definition, error)``."""
     if not isinstance(defn, dict):
@@ -122,6 +126,12 @@ def _validate_definition(module_path: str, defn: Any, reserved: set[str]) -> tup
     name = defn.get("name")
     if not isinstance(name, str) or not name.strip():
         return None, f"plugin '{module_path}': tool definition has an empty or non-string 'name'"
+
+    if not _TOOL_NAME.fullmatch(name):
+        return None, (
+            f"plugin '{module_path}': tool name {name!r} is invalid; "
+            "provider APIs require ^[A-Za-z0-9_-]{1,64}$"
+        )
 
     if name in reserved:
         return None, (

@@ -123,6 +123,21 @@ def test_plugin_cannot_shadow_builtin(plugin_dir):
     assert any("collides with a built-in" in e for e in res.errors)
 
 
+@pytest.mark.parametrize("bad", ["web search!", "a.b", "x" * 65, "caf\u00e9"])
+def test_invalid_tool_name_rejected(plugin_dir, bad):
+    body = GOOD_PLUGIN.replace('"name": "greet"', f'"name": {bad!r}')
+    mod = _write(plugin_dir, f"p_badname_{abs(hash(bad))}", body)
+    res = load_plugins([mod])
+    assert res.plugins == []
+    assert any("is invalid" in e and "A-Za-z0-9_-" in e for e in res.errors)
+
+
+def test_max_length_tool_name_accepted(plugin_dir):
+    body = GOOD_PLUGIN.replace('"name": "greet"', f'"name": "{"a_-9" * 16}"')
+    res = load_plugins([_write(plugin_dir, "p_longname", body)])
+    assert res.errors == [] and len(res.plugins[0].name) == 64
+
+
 def test_duplicate_plugin_names_rejected(plugin_dir):
     a = _write(plugin_dir, "p_dup_a", GOOD_PLUGIN)
     b = _write(plugin_dir, "p_dup_b", GOOD_PLUGIN)
