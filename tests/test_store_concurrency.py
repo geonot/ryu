@@ -134,6 +134,8 @@ def _shape_error(store: str, path: Path, raw: object) -> str | None:
     elif store == "fleet":
         ok = bool(raw.get("ledger")) and rows(raw.get("ledger"), "target", "prompt")
         ok = ok and rows(raw.get("queue")) and rows(raw.get("events"))
+    elif store == "tasks" and path.name == "next_id.yml":
+        ok = bool(raw) and all(isinstance(k, str) and type(v) is int and v > 0 for k, v in raw.items())
     elif store == "tasks":
         ok = all(isinstance(raw.get(k), str) for k in ("title", "status", "description"))
     elif path.name == "index.json":
@@ -156,7 +158,7 @@ def _integrity_failures(store: str, root: Path, home: Path) -> list[str]:
             continue
         try:
             text = path.read_text()
-            raw = yaml.safe_load(text) if path.suffix == ".task" else json.loads(text)
+            raw = yaml.safe_load(text) if path.suffix in (".task", ".yml") else json.loads(text)
         except (ValueError, yaml.YAMLError) as exc:
             failures.append(f"{where}: torn, does not parse ({exc.__class__.__name__})")
             continue
