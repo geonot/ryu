@@ -267,7 +267,13 @@ def parse_size(size: str, *, max_dim: int | None = None) -> tuple[int, int]:
             return (limit // 8) * 8, (limit // 8) * 8
         return SIZE_PRESETS["square"]
     if text in SIZE_PRESETS:
-        return SIZE_PRESETS[text]
+        w, h = SIZE_PRESETS[text]
+        # Presets are shapes, not promises: scale down to the model ceiling
+        # keeping the aspect, or the provider rejects them with a 400.
+        if max(w, h) > limit:
+            scale = limit / max(w, h)
+            w, h = max(_MIN_DIM, int(w * scale)), max(_MIN_DIM, int(h * scale))
+        return (w // 8) * 8, (h // 8) * 8
     m = re.fullmatch(r"(\d{2,5})\s*[x*]\s*(\d{2,5})", text)
     if not m:
         raise ImageError(

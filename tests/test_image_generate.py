@@ -363,6 +363,18 @@ def _result(n: int = 1) -> images.ImageResult:
     return images.ImageResult(images=[(PNG, "image/png")] * n, provider="venice", model="m", width=8, height=8)
 
 
+@pytest.mark.parametrize("name", ["wide", "tall", "portrait", "landscape", "square"])
+def test_named_sizes_respect_model_max_dim(name):
+    limit = images.model_max_dim("venice-sd35")
+    assert limit == 1280
+    w, h = images.parse_size(name, max_dim=limit)
+    pw, ph = images.SIZE_PRESETS[name]
+    assert max(w, h) <= limit and w % 8 == 0 and h % 8 == 0
+    assert abs(w / h - pw / ph) < 0.02
+    if max(pw, ph) <= limit:
+        assert (w, h) == (pw, ph)
+
+
 def test_save_defaults_into_data_root(cfg):
     written = images.save(_result(), prompt="Two Owls!", config=cfg)
     assert written[0].parent == cfg.data_root / "images"

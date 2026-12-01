@@ -1,11 +1,16 @@
 title: 'images: clamp named sizes to the model''s max_dim'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-12-01T13:29:30'
-updated_at: '2026-12-01T13:29:30'
-result: ''
+updated_at: '2026-12-01T13:51:46'
+result: 'parse_size (images.py) now scales a named size down to max_dim when the preset
+  exceeds it, keeping the aspect ratio and rounding to multiples of 8. Presets that
+  already fit are returned unchanged. With max_dim=1280, wide → (1280, 728) and tall
+  → (728, 1280), instead of 1344. Test: test_named_sizes_respect_model_max_dim (tests/test_image_generate.py),
+  parametrized over all 5 presets against venice-sd35''s 1280. The wide and tall cases
+  fail without the fix.'
 description: 'BREAKS: parse_size returns fixed dimensions for named sizes before the
   max_dim clamp runs, so requests exceed the model limit and Venice rejects them with
   400 — the failure the clamp exists to prevent.
