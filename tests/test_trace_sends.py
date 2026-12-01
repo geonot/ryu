@@ -220,13 +220,20 @@ def test_set_system_send_traced(core_ryu):
 def test_crashover_send_traced(core_ryu, monkeypatch):
     from ryu_ai.core import Ryu
 
-    monkeypatch.setattr(Ryu, "_build_crashover_context", lambda self: "ctx")
+    seen: list[object] = []
+
+    def _ctx(self, messages=None):
+        seen.append(messages)
+        return "ctx"
+
+    monkeypatch.setattr(Ryu, "_build_crashover_context", _ctx)
     r = core_ryu(FakeBackend([_resp("summary", 0.05)]))
     try:
         r.request_crashover()
     except Exception:
         pass
     assert _one(r.tracer, "api_call", "crashover")["cost"] == 0.05
+    assert seen == [None], "request_crashover must take the no-argument branch"
 
     r = core_ryu(BoomBackend())
     r.request_crashover()

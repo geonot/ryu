@@ -1,4 +1,5 @@
 # Changelog
+- **[574]** (2026-12-01 07:50) task 74: context compaction at 25% — append-only history, priced eviction guard, provider-anchored counts (5cf42de). Follow-up: summary contract errors logged as such instead of as API errors; compaction-to-eviction fallback warns; crashover trace test spy accepts the messages argument.
 - **[573]** (2026-12-01 07:47) task 73: Docstrings: record_project 'non-atomic'; sessions duplicated bullets — Shipped in v568 (19da973): record_project + sessions docstrings fixed.
 - **[572]** (2026-12-01 07:47) task 72: updater: editable install file:// URL not percent-decoded — Shipped in v568 (19da973): url2pathname(urlparse(url).path).
 - **[571]** (2026-12-01 07:46) task 71: atomic_write_bytes resets file mode (0600 config becomes 0644) — Shipped in v568 (19da973): temp opened 0600, existing mode copied before

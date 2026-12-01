@@ -6192,11 +6192,18 @@ class Ryu:
         """One tool-less summary call over the crashover context; "" on failure."""
         prompt = self.config.crashover_prompt_template
         try:
-            base_system = self.config.system_prompt_template or ""
             crashover_context = (
                 self._build_crashover_context() if messages is None else self._build_crashover_context(messages)
             )
-
+        except TypeError as e:
+            log.warning(
+                "%s summary unavailable: _build_crashover_context rejected its arguments (contract error, not an API error): %s",
+                source,
+                e,
+            )
+            return ""
+        try:
+            base_system = self.config.system_prompt_template or ""
             resp = traced_send(
                 self._tracer_or_none(),
                 source,
@@ -6248,6 +6255,7 @@ class Ryu:
         before = cm.count_tokens(self.messages) + cm.fixed_overhead()
         summary = self._crashover_summary("auto_compact")
         if not summary:
+            log.warning("auto-compaction fell back to eviction: summary call returned nothing")
             self.messages, freed = cm.auto_evict(self.messages)
             if freed:
                 _say(f"[context] Compaction summary unavailable; evicted ~{freed:,} tokens instead")

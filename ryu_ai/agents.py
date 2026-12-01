@@ -1395,10 +1395,11 @@ class AgentOrchestrator:
                 cm.reset_anchor()
                 log.info("agent %s: auto-compacted", sub.id)
                 return
+            log.warning("agent %s: auto-compaction fell back to eviction: summary call returned nothing", sub.id)
             sub.messages, freed = cm.auto_evict(sub.messages)
             if freed:
                 sub.messages = cm._sanitize_tool_pairs(sub.messages)
-                log.info("agent %s: summary unavailable, evicted ~%d tokens", sub.id, freed)
+                log.warning("agent %s: evicted ~%d tokens instead of compacting", sub.id, freed)
         except Exception:
             log.debug("auto-compact failed for agent %s", sub.id, exc_info=True)
 

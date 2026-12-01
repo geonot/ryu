@@ -133,6 +133,27 @@ def test_subagent_compacts_instead_of_evicting(base_config, tmp_path):
     assert json.dumps(small.messages) == before and len(seen) == 1
 
 
+def test_summary_contract_error_is_not_reported_as_api_error(base_config, tmp_path, monkeypatch, caplog):
+    ryu = _make_ryu(base_config, tmp_path, _pair(0, 100))
+    ryu.config.crashover_prompt_template = "summarize"
+    monkeypatch.setattr(Ryu, "_build_crashover_context", lambda self: "ctx")
+    with caplog.at_level("WARNING"):
+        assert ryu._crashover_summary("agent_compact", messages=ryu.messages) == ""
+    assert "contract error" in caplog.text and "API error" not in caplog.text.replace("not an API error", "")
+    assert ryu.api.calls == []
+
+
+def test_compaction_fallback_to_eviction_warns(base_config, tmp_path, caplog):
+    history: list[dict[str, Any]] = []
+    for i in range(40):
+        history.extend(_pair(i, 8_000))
+    ryu = _make_ryu(base_config, tmp_path, history)
+    ryu._crashover_summary = lambda source: ""
+    with caplog.at_level("WARNING"):
+        ryu._maybe_auto_compact()
+    assert "auto-compaction fell back to eviction" in caplog.text
+
+
 def test_compaction_summary_failure_falls_back_to_one_eviction(base_config, tmp_path):
     history: list[dict[str, Any]] = []
     for i in range(40):
