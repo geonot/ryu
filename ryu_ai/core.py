@@ -2575,6 +2575,7 @@ class Ryu:
             )
 
         cmd = res.command
+        assert cmd is not None  # res.ok
         handler = getattr(self, cmd.handler, None)
         if handler is None:
             return f"Command /{cmd.name} is registered but its handler '{cmd.handler}' is missing — this is a ryu bug."
@@ -2673,7 +2674,7 @@ class Ryu:
         """
         from . import commands as cmdreg
 
-        cmd = cmdreg.get("model")
+        cmd = cmdreg.require("model")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
 
         if sub == "list":
@@ -3538,7 +3539,7 @@ class Ryu:
         """
         from . import commands as cmdreg
 
-        cmd = cmdreg.get("free")
+        cmd = cmdreg.require("free")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
 
         if sub == "refresh":
@@ -3840,7 +3841,7 @@ class Ryu:
         """
         from . import commands as cmdreg
 
-        cmd = cmdreg.get("context")
+        cmd = cmdreg.require("context")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
 
         if sub == "clear":
@@ -4261,7 +4262,7 @@ class Ryu:
         """
         from . import commands as cmdreg
 
-        cmd = cmdreg.get("agents")
+        cmd = cmdreg.require("agents")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
         orch = getattr(self, "orchestrator", None)
         if orch is None:
@@ -4359,7 +4360,7 @@ class Ryu:
         from . import commands as cmdreg
         from . import projects as proj
 
-        cmd = cmdreg.get("projects")
+        cmd = cmdreg.require("projects")
         sub, rest = cmdreg.resolve_sub(cmd, arg)
 
         # ── projects open in THIS process ───────────────────────────────

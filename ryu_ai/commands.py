@@ -945,6 +945,14 @@ def get(name: str) -> Command | None:
     return _INDEX.get(name.lstrip("/").lower())
 
 
+def require(name: str) -> Command:
+    """The registered command *name*; a missing one is a registry bug, not user input."""
+    cmd = get(name)
+    if cmd is None:
+        raise KeyError(f"command /{name} is not registered")
+    return cmd
+
+
 def is_command(text: str) -> bool:
     return text.strip().startswith("/")
 
