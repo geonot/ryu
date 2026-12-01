@@ -254,6 +254,8 @@ class ControlResult(str):
     """
 
     __slots__ = ("action", "payload")
+    action: ToolAction
+    payload: str
 
     def __new__(cls, text: str, action: ToolAction, payload: str = "") -> ControlResult:
         obj = super().__new__(cls, text)
