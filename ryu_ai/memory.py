@@ -526,6 +526,7 @@ class MemoryStore:
         *query* is given (non-matching entries are dropped in that case)."""
         entries = self._filtered(kind=kind, tag=tag)
         now = datetime.now(timezone.utc)
+        scored: list[tuple[Any, MemoryEntry]]
         if query:
             rel = self._relevance_scores(query)
             if not rel:

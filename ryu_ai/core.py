@@ -500,7 +500,7 @@ class Ryu:
         # is resolved by ``Config.apply_default_package`` when the project
         # bundle is built — before any front-end mutator runs, so a user's
         # model pick is applied last and wins. Re-applying here would undo it.
-        self.active_package: str | None = self.config.default_package_applied or None
+        self.active_package = self.config.default_package_applied or None
         self._apply_model_limits()
         self._initializing = False
 

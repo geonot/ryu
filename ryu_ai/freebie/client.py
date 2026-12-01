@@ -262,13 +262,13 @@ class FreebieClient:
                             }
                         )
                 if role == "assistant":
-                    msg: dict[str, Any] = {
+                    asst: dict[str, Any] = {
                         "role": "assistant",
                         "content": "\n".join(text_parts) if text_parts else "",
                     }
                     if tool_calls:
-                        msg["tool_calls"] = tool_calls
-                    out.append(msg)
+                        asst["tool_calls"] = tool_calls
+                    out.append(asst)
                 else:
                     # Tool results belong to the user turn that carries them;
                     # emit them first so they directly follow the assistant

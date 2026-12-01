@@ -261,7 +261,7 @@ class ContextManager:
         self._count_cache_sig: int | None = None
         self._count_cache_val: int | None = None
         self._count_cache_source: str | None = None
-        self._schema_tokens_cache: tuple[int, int] | None = None
+        self._schema_tokens_cache: tuple[tuple[int, tuple[Any, ...]], int] | None = None
         self._system_prompt_tokens: int = 0
 
         self._efforts: list[EffortBlock] = []

@@ -378,7 +378,7 @@ async def _chat(
     t0 = time.perf_counter()
     ttft: float | None = None
     first_content: float | None = None
-    usage: dict[str, Any] = {}
+    usage = {}
     text_parts: list[str] = []
     try:
         async with client.stream("POST", OR_CHAT_URL, json=body, headers=headers) as r:

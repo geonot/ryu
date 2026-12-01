@@ -1082,18 +1082,18 @@ def completions(prefix: str, limit: int = 12) -> list[tuple[str, str]]:
         return out[:limit]
 
     head, _, tail = body.partition(" ")
-    cmd = _INDEX.get(head.lower())
-    if cmd is None:
+    parent = _INDEX.get(head.lower())
+    if parent is None:
         return []
     sub_prefix = tail.strip().lower()
     if " " in tail.strip():
         return []
     out = []
-    for sub in cmd.subs:
+    for sub in parent.subs:
         if not sub.name:
             continue
         if sub.name.startswith(sub_prefix):
-            out.append((f"/{cmd.name} {sub.name} ", sub.summary))
+            out.append((f"/{parent.name} {sub.name} ", sub.summary))
     return out[:limit]
 
 

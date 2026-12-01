@@ -744,8 +744,8 @@ def render(e: Effectiveness) -> str:
         ("latency p50 / p95", f"{_fmt(e.p50_latency, 2)}s / {_fmt(e.p95_latency, 2)}s"),
         ("cost", "n/a" if e.cost is None else f"${e.cost:,.4f}"),
     ]
-    for label, value in raw:
-        out.append(f"  {label:24} {value:>10}")
+    for label, cell in raw:
+        out.append(f"  {label:24} {cell:>10}")
     out.extend(_render_recovery(e))
     out.extend(_render_cache_misses(e))
     out.extend(_advice(e))
