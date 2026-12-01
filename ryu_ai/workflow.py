@@ -35,6 +35,8 @@ file does not affect execution order.
 from __future__ import annotations
 
 import heapq
+import os
+import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -516,22 +518,39 @@ def _command_runner(argv: list[str], cwd: Path | None, timeout: float | None) ->
     """
 
     def run_command() -> str:
+        group = hasattr(os, "killpg")
         try:
-            completed = subprocess.run(
+            proc = subprocess.Popen(
                 argv,
                 cwd=str(cwd) if cwd else None,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
-                check=False,
+                start_new_session=group,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise WorkflowError(f"step timed out after {timeout}s: {argv[0]}") from exc
         except OSError as exc:
             raise WorkflowError(f"could not run {argv[0]!r}: {exc}") from exc
-        output = _tail((completed.stdout or "") + (completed.stderr or ""))
-        if completed.returncode != 0:
-            raise WorkflowError(f"{' '.join(argv)} exited {completed.returncode}" + (f"\n{output}" if output else ""))
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            # subprocess.run's kill() reaches only the direct child; anything it
+            # spawned would outlive a step already reported as failed.
+            try:
+                if group:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            proc.communicate()
+            raise WorkflowError(f"step timed out after {timeout}s: {argv[0]}") from exc
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        output = _tail((stdout or "") + (stderr or ""))
+        if proc.returncode != 0:
+            raise WorkflowError(f"{' '.join(argv)} exited {proc.returncode}" + (f"\n{output}" if output else ""))
         return output
 
     return run_command

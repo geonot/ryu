@@ -1,11 +1,19 @@
 title: 'workflow: kill the whole process group when a command step times out'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T13:16:16'
-updated_at: '2026-12-01T13:16:16'
-result: ''
+updated_at: '2026-12-01T13:49:49'
+result: '_command_runner (workflow.py) now launches steps with Popen(start_new_session=True).
+  On timeout it runs os.killpg(pid, SIGKILL), then communicate() to reap the direct
+  child, and keeps the same WorkflowError message. If killpg is unavailable it falls
+  back to kill(). On any other exception it kills and waits. Test: test_timed_out_step_kills_grandchildren
+  (tests/test_workflow_engine.py) asserts POISON never appears within 4s. It fails
+  without the fix and passes with it. The test uses `(sleep 3; touch POISON) & wait`
+  rather than the brief''s `sleep 3; touch POISON`. The brief''s version passes even
+  without the fix: killing sh means touch never runs, so it cannot detect a surviving
+  grandchild.'
 description: 'BREAKS: _command_runner uses subprocess.run(timeout=), which on TimeoutExpired
   kills only the direct child. Grandchildren (anything a `sh -c` or test runner spawned)
   keep running after the step is reported failed; nothing reaps them. Narrower than

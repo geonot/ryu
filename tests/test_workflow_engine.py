@@ -118,6 +118,24 @@ def test_nonzero_exit_fails_the_step():
     assert "exited 3" in result.error
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_timed_out_step_kills_grandchildren(tmp_path):
+    """A timeout must take the whole process tree, not just the direct child."""
+    import time
+
+    poison = tmp_path / "POISON"
+    plan = workflow.parse_workflow(
+        _wf({"name": "slow", "command": ["sh", "-c", f"(sleep 3; touch {poison}) & wait"], "timeout": 1})
+    )
+    report = workflow.run_plan(plan)
+    assert report.results["slow"].status is StepStatus.FAILED
+    assert "timed out" in report.results["slow"].error
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        assert not poison.exists(), "grandchild survived the step timeout"
+        time.sleep(0.2)
+
+
 def test_failed_dependency_skips_downstream_and_spares_independent_branch():
     """The core safety property: one failure blocks only its dependents."""
     text = _wf(
