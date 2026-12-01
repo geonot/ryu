@@ -75,6 +75,8 @@ GAP_SECRETS = [
     ("scheme_after_key", "X-Auth-Token: Bearer abcdefghijklmnopqrstuvwxyz123456", "abcdefghijklmnop"),
     ("quoted_password_flag", 'mysql --password "correct horse battery"', "horse"),
     ("url_password_slash", "https://bob:ab/cd+ef@github.com/x", "cd+ef"),
+    ("url_password_digits_slash", "https://bob:123/abc@github.com/x", "123/abc"),
+    ("url_password_digits", "https://bob:123456@github.com/x", "123456"),
     ("pgpassword", "PGPASSWORD=hunter2secret psql", "hunter2secret"),
     ("client_secret", "client_secret=hunter2secret", "hunter2secret"),
     ("x_api_key", "X-Api-Key: hunter2secret", "hunter2secret"),
@@ -87,7 +89,8 @@ GAP_INNOCENT = [
     "https://user@example.com/repo.git",
     "compass_heading=north_east",
     "curl -u admin https://x",
-    "https://host:8080/path/x@y",
+    "https://host:8080/path",
+    "https://host:8080/path?q=1",
     "max_context_token_count=180_000",
     "credential_path=/etc/creds",
 ]

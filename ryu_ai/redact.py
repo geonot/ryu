@@ -82,7 +82,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"((?:bearer|token|basic)\s+[^\s;&|'\"]{6,}|\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
         ),
     ),
-    ("url_creds", re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?!<redacted:)(?!\d+(?:/|$))[^@\s]+@")),
+    ("url_creds", re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?!<redacted:)[^@\s]+@")),
     (
         "cli_secret",
         re.compile(

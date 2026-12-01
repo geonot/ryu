@@ -1,4 +1,5 @@
 # Changelog
+- **[584]** (2026-12-01 21:48) task 91: redact: drop url_creds port lookahead that leaks digit-led passwords with '/' — Dropped the (?!\d+(?:/|$)) lookahead that v579 added to url_creds (redac
 - **[583]** (2026-12-01 21:43) task 77: tasks: coerce TASK_FIELDS on the YAML-success path too — Added coerce_task_fields (tasks.py), which forces every TASK_FIELDS key 
 - **[582]** (2026-12-01 21:39) task 76: plugins: validate tool names against ^[A-Za-z0-9_-]{1,64}$ — _validate_definition now rejects any plugin tool name that does not full
 - **[581]** (2026-12-01 21:39) task 75: plugins: contain SystemExit/KeyboardInterrupt in load_plugins and _wrap_handler — load_plugins now contains SystemExit and KeyboardInterrupt raised during

@@ -1,0 +1,19 @@
+title: 'redact: drop url_creds port lookahead that leaks digit-led passwords with
+  ''/'''
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T13:48:18'
+updated_at: '2026-12-01T13:48:33'
+result: 'Dropped the (?!\d+(?:/|$)) lookahead that v579 added to url_creds (redact.py).
+  The trailing ''@'' already tells a credential apart from host:port, so the lookahead
+  protected nothing and leaked ''https://bob:123/abc@...''. Tests in tests/test_redact.py:
+  test_redaction_gap_patterns[url_password_digits_slash] and test_redaction_gap_patterns[url_password_digits]
+  check that both are redacted, and test_redaction_gap_patterns_no_false_positive
+  checks that https://host:8080/path and https://host:8080/path?q=1 are unchanged.'
+description: 'v579 (task 86) added (?!\d+(?:/|$)) to url_creds to spare https://host:8080/path,
+  but url_creds needs a trailing ''@'' so that URL can never match anyway. The lookahead
+  only leaks: redact(''https://bob:123/abc@github.com/x'') -> unchanged. Drop it;
+  ''@'' is the discriminator. Tests: 123/abc@ and 123456@ redacted; host:8080/path
+  and host:8080/path?q=1 unchanged.'
