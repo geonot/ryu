@@ -3356,7 +3356,7 @@ class Ryu:
             )
         cfg = self.config
         cmds = self._effective_project_commands(root)
-        explicit_set = getattr(cfg, "explicit", set()) or set()
+        explicit_set: set[str] = getattr(cfg, "explicit", set()) or set()
         type_src = ""
         if cfg.project_type:
             type_src = " [config]" if "project_type" in explicit_set else " [auto]"
@@ -4139,7 +4139,7 @@ class Ryu:
         if buf is None:
             from collections import deque
 
-            buf = self._trace_buffer = deque(maxlen=64)
+            buf = self._trace_buffer = deque[Any](maxlen=64)
         enabled = bool(getattr(self, "_trace_enabled", False))
 
         if sub in ("on", "enable"):

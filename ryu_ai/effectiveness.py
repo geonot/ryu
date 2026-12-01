@@ -442,7 +442,7 @@ class Effectiveness:
         return sum(s.prompt_tokens for s in self.sessions)
 
     @property
-    def cost(self) -> float:
+    def cost(self) -> float | None:
         """Reported spend, or ``None`` when the backend never priced a call."""
         if not any(s.cost for s in self.sessions):
             return None

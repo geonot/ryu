@@ -385,7 +385,7 @@ def groups_of(tool_names: set[str]) -> dict[str, set[str]]:
     for group, members in GROUPS.items():
         hit = members & tool_names
         if hit:
-            out[group] = hit
+            out[group] = set(hit)
             claimed |= hit
     leftover = tool_names - claimed
     if leftover:

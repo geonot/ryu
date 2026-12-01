@@ -149,7 +149,7 @@ class FleetStats:
         """Rows sorted most expensive first."""
         now = time.monotonic() if now is None else now
         with self._lock:
-            rows = [
+            rows: list[dict[str, Any]] = [
                 {
                     "key": r.key,
                     "label": r.label,
