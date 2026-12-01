@@ -49,6 +49,22 @@ run or more session data, not code. Kept here as ideas only.
 
 ## Closed
 
+- Permission grants split (v603): `PermissionManager.tool_grants` holds tool-name approvals and
+  `session_grants` holds bash-family argv prefixes only, so approving the `git` tool never approves `bash git …`.
+  `persist()` merges `tool_grants` into `allow_tools`; a pre-v603 `permissions.yml` keeps its meaning
+  (`test_grant_namespaces.py::test_pre_v603_policy_file_keeps_its_meaning`). Bash `git -c`/`--config-env`/alias
+  overrides always prompt.
+- Scoped staging (v606): `task_complete`/`finish` stage only the paths the calling job owner's tools wrote
+  (`ToolExecutor._scope_writes`, via `sandbox.write_paths_of`), plus `.ryu/tasks` and VERSION/CHANGELOG; the rest
+  is reported as "Left unstaged". Edits made through `bash` are not recorded, so they fall out of the commit:
+  task `104` (snapshot diff at scope open).
+- Jail secret masks (v604): `_bwrap_command` overlays `sandbox.secret_mask_paths()` (tmpfs over
+  `SECRET_READ_DENY_DIRS`, `/dev/null` over `SECRET_READ_DENY_FILES`), so a jailed shell sees what the file tools see.
+- Git tool hardening (v602, v607): neutral `-c` config and a stripped env so repo config cannot name a program;
+  `diff --no-index` and out-of-repo paths refused; every arg, `rev:path` path half, `--opt=value` and `-Xvalue`
+  is checked against the secret denylist (`git show HEAD:.netrc` in a `$HOME` dotfiles repo). `archive` and
+  `cat-file` are not in the tool's subcommand enum.
+
 - **LSP integration** — KILLED at v496, no task (`docs/LSP-DECISION.md`). `find_references` competes in the
   search class (31.5% bypass), not read, and this codebase's cross-file links are string-keyed (tool
   dispatch, `tools.json`, `toolsets.py`) or duck-typed, so an LSP answer looks complete while missing them.

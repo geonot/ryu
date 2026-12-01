@@ -1,4 +1,5 @@
 # Changelog
+- **[608]** (2026-12-01 23:00) task 105: Round-5 review: pre-v603 grant compat test + ROADMAP drift — Pre-v603 permissions.yml compat verified: loads unchanged, tool names ne
 - **[607]** (2026-12-01 22:59) task 103: git tool reads denylisted blobs via rev:path, bare paths, -F/--file= — _git_path_refusal checks every arg, rev:path path halves, --opt=value an
 - **[606]** (2026-12-01 22:45) task 102: task_complete/finish stage with git add --all; parallel edits leak into wrong commit — ToolExecutor records tool-written paths per job owner (_scope_writes via
 - **[605]** (2026-12-01 22:37) task 101: exec_tool crashes on non-dict tool input (dict(inp) before try) — exec_tool returns "Error: tool input must be an object" for any non-dict

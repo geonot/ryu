@@ -1,0 +1,17 @@
+title: Scoped staging misses bash-made edits (snapshot diff at scope open)
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T15:00:02'
+updated_at: '2026-12-01T15:00:02'
+result: ''
+description: 'Task 102 stages only paths recorded by write_paths_of (multi_file_edit,
+  git --output, image_generate). Files changed through bash (codegen, formatters,
+  `ruff --fix`, `mv`) land in "Left unstaged" and drop out of the task''s commit;
+  the warning is a single trailing line. Fix: take `git status --porcelain -z` + content
+  hashes when a scope opens (task_create auto_track / job start); at task_complete
+  stage paths whose status or hash changed since the snapshot and that no other open
+  scope has recorded or snapshotted as changed. DoD: test where a bash `printf > f`
+  inside a task scope is committed by task_complete while a concurrent scope''s edit
+  stays unstaged; the unstaged note still lists the rest.'

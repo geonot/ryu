@@ -1,0 +1,15 @@
+title: 'Round-5 review: pre-v603 grant compat test + ROADMAP drift'
+status: complete
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T15:00:02'
+updated_at: '2026-12-01T15:00:23'
+result: 'Pre-v603 permissions.yml compat verified: loads unchanged, tool names never
+  become bash prefixes, persist round-trips (regression lock; passes on HEAD, no bug
+  found). ROADMAP records grant split, scoped staging + task 104 gap, bwrap masks,
+  git denylist coverage.'
+description: Regression test that a pre-v603 permissions.yml (tool names in allow_tools,
+  prefixes in allow_commands) keeps its meaning across load and persist; docs/ROADMAP.md
+  records tool_grants vs session_grants, scoped staging (+ task 104 gap), bwrap secret
+  masks, git denylist coverage (task 103).
