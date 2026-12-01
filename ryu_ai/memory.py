@@ -244,7 +244,7 @@ class MemoryStore:
         if not isinstance(raw, dict):
             self._base = {}
             return
-        items = raw.get("entries") if "entries" in raw and isinstance(raw["entries"], dict) else raw
+        items = e if isinstance(e := raw.get("entries"), dict) else raw
         needs_migration = raw.get("version") != 3
         for key, data in items.items():
             if not isinstance(data, dict):
@@ -272,7 +272,7 @@ class MemoryStore:
             return None
         if not isinstance(raw, dict):
             return None
-        items = raw.get("entries") if isinstance(raw.get("entries"), dict) else raw
+        items = e if isinstance(e := raw.get("entries"), dict) else raw
         out: dict[str, MemoryEntry] = {}
         for key, data in items.items():
             if not isinstance(data, dict):

@@ -144,7 +144,7 @@ class MetadataStore:
             return None
         if not isinstance(raw, dict):
             return None
-        items = raw.get("entries") if isinstance(raw.get("entries"), dict) else raw
+        items = e if isinstance(e := raw.get("entries"), dict) else raw
         return {
             key: MetaEntry.from_any(key, data) for key, data in items.items() if key not in ("version", "entries")
         }

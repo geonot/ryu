@@ -294,8 +294,8 @@ def detect_project_type(root: Path) -> str:
                     pkg = json.loads((root / "package.json").read_text(errors="replace"))
                     if isinstance(pkg, dict):
                         deps = {
-                            **(pkg.get("dependencies") if isinstance(pkg.get("dependencies"), dict) else {}),
-                            **(pkg.get("devDependencies") if isinstance(pkg.get("devDependencies"), dict) else {}),
+                            **(d if isinstance(d := pkg.get("dependencies"), dict) else {}),
+                            **(dd if isinstance(dd := pkg.get("devDependencies"), dict) else {}),
                         }
                         if any(k in deps for k in _FULLSTACK_NODE_DEPS):
                             return "web-fullstack"
