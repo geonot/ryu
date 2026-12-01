@@ -195,6 +195,10 @@ class ToolExecutor:
 
     def __init__(self, agent: Ryu) -> None:
         self.agent = agent
+        #: Decided once, when the executor is built, not at each write: a guard
+        #: run later in the same process (pytest imported, or an in-process
+        #: pytest setting PYTEST_CURRENT_TEST) must not relabel live calls.
+        self._origin = self._audit_origin()
         self._task_mgr: TaskManager | None = None
         self._lock = threading.Lock()
         self._prefetch = {}
@@ -707,7 +711,7 @@ class ToolExecutor:
             entry = {
                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "session": self._audit_session_id,
-                "origin": self._audit_origin(),
+                "origin": getattr(self, "_origin", None) or self._audit_origin(),
                 "tool": tool_name,
                 "input": redact_obj(tool_input),
                 "result_len": len(result),

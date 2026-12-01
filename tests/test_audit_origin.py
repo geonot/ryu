@@ -9,6 +9,7 @@ calls for task 56, which made them look guard-driven when they were not.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -28,6 +29,40 @@ def test_origin_is_live_when_pytest_is_imported_but_no_test_runs(monkeypatch):
 
 def test_origin_is_test_inside_a_test():
     assert ToolExecutor._audit_origin() == "test"
+
+
+@pytest.mark.skipif(not (REPO / "tests" / "eval").is_dir(), reason="needs the repo checkout")
+def test_live_tool_call_after_the_eval_guard_is_tagged_live(tmp_path, monkeypatch):
+    """Task 59: the origin of a live executor survives a guard run in the same process."""
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    marker = os.environ.pop("PYTEST_CURRENT_TEST", None)
+    try:
+        agent = SimpleNamespace(
+            config=SimpleNamespace(tools=[], data_root=tmp_path), api=None, messages=[], context_mgr=None, _undo_history={}
+        )
+        te = ToolExecutor(agent)
+    finally:
+        if marker is not None:
+            os.environ["PYTEST_CURRENT_TEST"] = marker
+    rc, out = run_evals()
+    assert rc == 0, out[-2000:]
+    # Whatever the guard left behind -- pytest imported, PYTEST_CURRENT_TEST set --
+    # the write-time state now says "test"; the live executor must not.
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "leaked by a guard")
+    te.exec_tool({"name": "fetch_result", "input": {"id": "nope"}})
+    entries = [json.loads(ln) for ln in (tmp_path / "audit.log").read_text().splitlines()]
+    assert [e["origin"] for e in entries if e["tool"] == "fetch_result"] == ["live"]
+
+
+@pytest.mark.skipif(not (REPO / "tests" / "eval").is_dir(), reason="needs the repo checkout")
+def test_eval_guard_does_not_import_pytest_into_the_caller():
+    import subprocess
+
+    probe = "import sys; from ryu_ai.evalcli import run_evals; rc, _ = run_evals(); print(rc, 'pytest' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", probe], cwd=REPO, capture_output=True, text=True, timeout=300)
+    assert out.stdout.split() == ["0", "False"], out.stdout + out.stderr
 
 
 def _task_complete_count(log: Path) -> int:

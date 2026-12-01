@@ -81,6 +81,48 @@ def test_second_send_on_a_busy_session_queues_instead_of_running(gated_ryu):
     assert str(ryu.sessions.active.id) not in ryu._busy_sessions
 
 
+def test_bound_callers_still_check_and_claim(gated_ryu):
+    """Being bound is not owning the claim (task 59): two bound sends, one loop."""
+    ryu, api = gated_ryu
+    sess = ryu.sessions.active
+    out: dict[str, Any] = {}
+
+    def bound_send(key: str, text: str) -> None:
+        ryu.bind_turn(sess)
+        out[key] = ryu.send_user_message(text, quiet=True)
+
+    t = threading.Thread(target=contextvars.copy_context().run, args=(bound_send, "first", "first-go"))
+    t.start()
+    assert api.entered.wait(5)
+    contextvars.copy_context().run(bound_send, "second", "second-go")
+    assert out["second"].stop_reason is StopReason.BUSY
+    assert len(api.prompts) == 1, "a bound second send started a second loop"
+    api.release.set()
+    t.join(10)
+    assert _no_overlap(api.intervals), api.intervals
+    assert str(sess.id) not in ryu._busy_sessions
+
+
+def test_dispatched_turn_with_the_claim_held_runs_and_releases(gated_ryu):
+    """claimed=True is honoured: the dispatched path must not refuse its own claim."""
+    ryu, api = gated_ryu
+    api.release.set()
+    sess = ryu.sessions.active
+    replies: list[str] = []
+    assert ryu.claim_session(sess)
+    ryu._run_dispatched_turn(sess, "dispatched-go", "peer", lambda body, stop="done", cost=None: replies.append(stop))
+    # One reply, and it is the turn's own result: a refused claim would report "busy".
+    assert len(api.prompts) == 1 and replies == ["end_turn"], (api.prompts, replies)
+    assert str(sess.id) not in ryu._busy_sessions
+
+
+def test_claimed_true_without_a_claim_is_refused(gated_ryu):
+    ryu, api = gated_ryu
+    with pytest.raises(RuntimeError, match="not claimed"):
+        ryu.send_user_message("x", quiet=True, claimed=True)
+    assert api.prompts == []
+
+
 def test_claim_session_is_check_and_claim(gated_ryu):
     ryu, _ = gated_ryu
     sess = ryu.sessions.active

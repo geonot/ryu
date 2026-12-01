@@ -1565,17 +1565,23 @@ class Ryu:
         # Registered as a pending reply so send_user_message settles it with
         # THIS turn's result, before any follow-up turn for queued messages.
         self.expect_reply(sess, reply)
+        sid = str(getattr(sess, "id", "") or "")
         try:
-            result = self.send_user_message(prompt, quiet=True)
+            # dispatch_local claimed the session for this thread; we hold it.
+            result = self.send_user_message(prompt, quiet=True, claimed=True)
             # No-op when send_user_message already settled it (the normal path).
             self._settle_pending(sess, result)
+            # Release atomically with the inbox check, so a message queued
+            # after the last follow-up is run here instead of stranded.
+            while follow := self.take_inbox_followup(sess, release_sid=sid):
+                self.send_user_message(follow, quiet=True, claimed=True)
         except Exception as exc:  # noqa: BLE001 - a dispatched turn must report, never vanish
             log.exception("dispatched turn for %s failed", name)
             self._settle_pending(sess, None, error=f"Error: {exc}")
         finally:
             sess.__dict__.pop("_dispatched_turn", None)
             self.unbind_turn()
-            self.__dict__.setdefault("_busy_sessions", set()).discard(str(getattr(sess, "id", "") or ""))
+            self.__dict__.setdefault("_busy_sessions", set()).discard(sid)
 
     def _settle_pending(self, sess: Any, result: Any, error: str | None = None) -> int:
         """Flush *sess*'s pending replies with *result* (or *error*); 0 if none wait."""
@@ -5557,8 +5563,15 @@ class Ryu:
         max_turns: int | None = None,
         max_tool_calls: int | None = None,
         quiet: bool = False,
+        claimed: bool = False,
     ) -> TurnResult:
         """Run one user turn to completion, binding it to the active session.
+
+        Unless *claimed*, the call claims the session first and returns
+        ``StopReason.BUSY`` (text queued to the owner's inbox) when another
+        turn owns it, then releases it on exit. ``claimed=True`` means the
+        caller already holds the claim and keeps it: this call neither claims
+        nor releases. Being bound (``_turn()``) is never proof of a claim.
 
         Headless callers (the REPL, ``-x``, auto-drive) never bind a turn
         themselves, so this does it for the duration of the call. Without that,
@@ -5575,10 +5588,14 @@ class Ryu:
         busy = self.__dict__.setdefault("_busy_sessions", set())
         sid = str(getattr(self._state_session, "id", "") or "")
         sess = self._state_session
-        if already_bound:
-            busy.add(sid)
+        if claimed:
+            if sid not in busy:
+                if not already_bound:
+                    self.unbind_turn()
+                raise RuntimeError(f"send_user_message(claimed=True) but session {sid!r} is not claimed")
         elif not self.claim_session(sess, text):
-            self.unbind_turn()
+            if not already_bound:
+                self.unbind_turn()
             return TurnResult(
                 stop_reason=StopReason.BUSY,
                 error="session busy: another turn owns this conversation; message queued to its inbox",
@@ -5591,7 +5608,7 @@ class Ryu:
             while sess is not None:
                 if not self._settle_pending(sess, result):
                     self._report_watched_turn(sess)
-                follow = self.take_inbox_followup(sess, release_sid=sid)
+                follow = self.take_inbox_followup(sess, release_sid=None if claimed else sid)
                 if not follow:
                     break
                 result = self._run_turn(follow, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=True)
@@ -5602,7 +5619,8 @@ class Ryu:
             settled = True
             raise
         finally:
-            busy.discard(sid)
+            if not claimed:
+                busy.discard(sid)
             self.fleet_phase("idle")
             if sess is not None and not settled:
                 self.flush_replies(sess)
@@ -6110,7 +6128,8 @@ class Ryu:
     def _execute_compaction_inner(self, summary: str) -> None:
         self._apply_compaction_snapshot(summary)
         log.info("Context cleared and reset, continuing")
-        self.send_user_message("Compaction complete. Continue.")
+        # Runs inside the send_user_message that owns this session's claim.
+        self.send_user_message("Compaction complete. Continue.", claimed=True)
 
     def _build_crashover_context(self) -> str:
         """Build a focused context for crashover."""

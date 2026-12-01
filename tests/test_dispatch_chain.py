@@ -66,7 +66,7 @@ def test_dispatch_local_idle_peer_runs_turn_and_reports_back(tmp_path):
     seen: list[str] = []
     ran = threading.Event()
 
-    def fake_send(prompt, quiet=False):
+    def fake_send(prompt, quiet=False, claimed=False):
         seen.append(prompt)
         ran.set()
         return SimpleNamespace(stop_reason=SimpleNamespace(value="end_turn"), text="parser fixed", cost_usd=0.25)
@@ -551,6 +551,7 @@ def test_dispatched_turn_reports_its_own_result_once(tmp_path):
     ryu.sessions.active = peer
     peer.messages = []
     ryu._run_turn = lambda text, **_kw: SimpleNamespace(stop_reason="end_turn", text="done: " + text[-4:], cost_usd=0.0)
+    assert ryu.claim_session(peer)  # dispatch_local's claim, which _run_dispatched_turn inherits
     ryu._run_dispatched_turn(peer, "go go", "lib", lambda body, stop="done", cost=None: ryu.tool_executor.push_completion(body, session="orch"))
     reports = [d["text"] for d in ryu.tool_executor.drain_job_completions(None, "orch")]
     assert reports == ["done: o go"]
@@ -561,7 +562,7 @@ def test_second_dispatch_to_idle_peer_queues_instead_of_racing(tmp_path):
     gate = threading.Event()
     starts: list[str] = []
 
-    def fake_send(prompt, quiet=False):
+    def fake_send(prompt, quiet=False, claimed=False):
         starts.append(prompt)
         gate.wait(5)
         return SimpleNamespace(stop_reason="end_turn", text="ok", cost_usd=0.0)
@@ -573,7 +574,12 @@ def test_second_dispatch_to_idle_peer_queues_instead_of_racing(tmp_path):
     assert "two" in peer.__dict__["inbox"][0]
     gate.set()
     assert _wait_report(ryu.tool_executor)
-    assert len(starts) == 1
+    for _ in range(100):
+        if "peer" not in ryu._busy_sessions:
+            break
+        threading.Event().wait(0.05)
+    # The queued message runs after the first turn, as its follow-up, never beside it.
+    assert len(starts) == 2 and "two" in starts[1] and "two" not in starts[0]
     assert "peer" not in ryu._busy_sessions
 
 

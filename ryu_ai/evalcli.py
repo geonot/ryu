@@ -14,6 +14,7 @@ Exit code is pytest's exit code (0 = all scenarios pass).
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -42,9 +43,9 @@ def run_evals(extra_args: list[str] | None = None, timeout: int = 120) -> tuple[
     eval_dir = find_eval_dir()
     if eval_dir is None:
         return 0, "ryu-eval: tests/eval not found (not a repo checkout) — skipped"
-    try:
-        import pytest  # noqa: F401
-    except ImportError:
+    # find_spec, not import: importing pytest into a live ryu process is what
+    # made the pre-57b audit rule tag every later live call ``test``.
+    if importlib.util.find_spec("pytest") is None:
         return 0, "ryu-eval: pytest not installed — skipped"
     cmd = [sys.executable, "-m", "pytest", str(eval_dir), "-q", *(extra_args or [])]
     try:

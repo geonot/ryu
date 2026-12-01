@@ -55,7 +55,7 @@ def _make_ryu(base_config, tmp_path) -> Ryu:
     ryu.messages = [dict(m) for m in PRIOR_HISTORY]
     ryu.memory = _RecordingMemory()
     ryu._continue_calls = []
-    ryu.send_user_message = lambda text: ryu._continue_calls.append(text)
+    ryu.send_user_message = lambda text, claimed=False: ryu._continue_calls.append(text)
     return ryu
 
 
@@ -94,7 +94,7 @@ def test_reentrant_compaction_is_a_noop(base_config, tmp_path):
 
     nested_returned = []
 
-    def _continue_and_recompact(text: str) -> None:
+    def _continue_and_recompact(text: str, claimed: bool = False) -> None:
         ryu._continue_calls.append(text)
         nested_returned.append(ryu._execute_compaction("NESTED summary"))
 
@@ -110,7 +110,7 @@ def test_reentrant_compaction_is_a_noop(base_config, tmp_path):
     assert "OUTER summary" in ryu.messages[0]["content"][0]["text"]
     assert "NESTED" not in ryu.messages[0]["content"][0]["text"]
     assert ryu._compaction_active is False
-    ryu.send_user_message = lambda text: ryu._continue_calls.append(text)
+    ryu.send_user_message = lambda text, claimed=False: ryu._continue_calls.append(text)
     ryu._execute_compaction("SECOND summary")
     assert ryu._continue_calls[-1] == "Compaction complete. Continue."
     assert "SECOND summary" in ryu.messages[0]["content"][0]["text"]
