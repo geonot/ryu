@@ -1,0 +1,23 @@
+title: Config.load crashes on wrongly-typed string/package YAML values
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T14:12:57'
+updated_at: '2026-12-01T14:12:57'
+result: ''
+description: "Severity: medium (startup crashes with a raw traceback instead of a\
+  \ ConfigFileError that names the file).\nWhere: ryu_ai/config.py:1057 (log_level.upper),\
+  \ :1069 (backend.strip), :123/:127 (Package.from_dict calls data.get and int() on\
+  \ a non-dict or a bad int), reached from the setattr loops at :974/:995. Numeric\
+  \ fields are already guarded at :1098-1113.\nRepro:\n  mkdir -p /tmp/cfgr/.ryu;\
+  \ for l in 'log_level: 10' 'backend: [x]' 'packages: {foo: \"anthropic\"}'; do echo\
+  \ \"$l\" > /tmp/cfgr/.ryu/config.yml; HOME=/tmp/cfgr python -c \"from ryu_ai.config\
+  \ import Config; Config.load()\" 2>&1 | tail -1; done\n  -> AttributeError 'int'\
+  \ object has no attribute 'upper' / 'list' object has no attribute 'strip' / 'str'\
+  \ object has no attribute 'get'\nExpected: warn and fall back to the default, or\
+  \ raise ConfigFileError naming the key.\nActual: AttributeError.\nFix: type-check\
+  \ the setattr loop against the dataclass field types. Package.from_dict should skip\
+  \ non-dict data and guard int().\nDone when: a parametrised test over these 3 inputs\
+  \ (plus `packages: {foo: {max_tokens: lots}}`) passes using tmp_path HOME, and the\
+  \ full suite is green."

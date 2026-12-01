@@ -1,0 +1,27 @@
+title: Audit log rotation runs outside file_lock; concurrent rotate drops a log
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T14:12:09'
+updated_at: '2026-12-01T14:12:09'
+result: ''
+description: "Severity: medium (data integrity: audit history loss, which feeds ryu-effectiveness).\n\
+  Where: ryu_ai/tools.py:727. `self._rotate_audit_log(audit_path)` runs BEFORE `with\
+  \ file_lock(audit_path), ...` at :731, but the comment at :728-730 says \"The lock\
+  \ spans rotation and append\". Two processes can both see size > _AUDIT_MAX_BYTES;\
+  \ A rotates (log -> log.1) and appends, then B rotates again and replaces log.1\
+  \ with A's fresh one-line file. The whole previous log is lost.\nRepro (/tmp, ran\
+  \ 2026-12-01):\n  python - <<'E'\n  from pathlib import Path; from ryu_ai.tools\
+  \ import ToolExecutor\n  p=Path('audit.log'); p.write_text('OLD\\n'*10); ex=object.__new__(ToolExecutor);\
+  \ ex._AUDIT_MAX_BYTES=5\n  ex._rotate_audit_log(p); p.write_text('A-ENTRY\\n'*2);\
+  \ ex._rotate_audit_log(p)\n  print('OLD' in Path('audit.log.1').read_text())\n \
+  \ E\n  -> False (the 10 OLD lines are gone)\nExpected: the size check and the rotation\
+  \ happen under file_lock, so a second writer re-checks the size after the first\
+  \ one rotates and never rolls twice.\nActual: the check and rotation run unlocked,\
+  \ which allows a double rotation.\nFix: move `self._rotate_audit_log(audit_path)`\
+  \ inside the `with file_lock(audit_path)` block, ahead of the open(). file_lock\
+  \ is held on the .lock sidecar, so it stays valid across the replace.\nDone when:\
+  \ a regression test in tests/ with two threads or a pre-locked race fails before\
+  \ the fix and passes after, `python -m pytest tests/ -o addopts= -q -k audit` is\
+  \ green, and the full suite still shows 2433+ passed."

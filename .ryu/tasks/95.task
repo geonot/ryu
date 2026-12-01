@@ -1,0 +1,26 @@
+title: Task ids reused after deleting the highest task (stale blocked_by refs)
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T14:12:57'
+updated_at: '2026-12-01T14:12:57'
+result: ''
+description: 'Severity: medium (data integrity: blocked_by, memories and reports that
+  cite ''task N'' end up pointing at an unrelated task).
+
+  Where: ryu_ai/tasks.py:284-308. get_next_task_id returns max(existing files)+1.
+  Deleting the top task (tools.py:1402 unlink) frees its id. tasks.py:355-356 also
+  treats a blocker whose file is missing as satisfied.
+
+  Repro: `python3 /tmp/hunt_a5/r1_tasks.py` prints `new id after deleting 4: 4`.
+
+  Expected: ids are monotonic and never reused.
+
+  Actual: the deleted id is handed out again.
+
+  Fix: keep a high-water mark in tasks/next_id (already the lock target at tasks.py:280,
+  but never written), and read and bump it inside that lock.
+
+  Done when: a test that creates 1..4, deletes 4 and creates again gets id 5, and
+  `python -m pytest tests/ -o addopts= -q -k task` is green.'

@@ -1,0 +1,21 @@
+title: task_create with explicit existing id silently overwrites the task
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T14:12:57'
+updated_at: '2026-12-01T14:12:57'
+result: ''
+description: "Severity: high (silent loss of task status/result/notes when a model\
+  \ reuses a remembered id).\nWhere: ryu_ai/tools.py:1130. `tm.write_task_file(task_id,\
+  \ ...)` runs without checking whether `<id>.task` exists. write_task_file (tasks.py:220-238)\
+  \ writes a fresh dict, which resets status to pending and result to '', drops notes,\
+  \ and sets a new created_at.\nRepro: `python3 /tmp/hunt_a5/r1_tasks.py` prints\n\
+  \  before: {'title': 'A', 'status': 'in_progress', 'notes': ['important note'],\
+  \ 'result': 'half done'}\n  after : {'title': 'Totally different', 'status': 'pending',\
+  \ 'notes': None, 'result': ''}\nTest snippet: create task '1' via ToolExecutor task_create,\
+  \ task_update(note=...), task_create(task_id='1', title='X') again, then assert\
+  \ the error and that the original note survives.\nExpected: `Error: task 1 already\
+  \ exists; use task_update`.\nActual: the task is overwritten.\nFix: under file_lock(path),\
+  \ refuse when the path exists.\nDone when: the regression test passes and `python\
+  \ -m pytest tests/ -o addopts= -q -k task` is green."

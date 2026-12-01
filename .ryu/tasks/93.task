@@ -1,0 +1,31 @@
+title: 'Double retry layer: SDK clients keep max_retries=2 under RetryPolicy (12 req/send)'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T14:12:57'
+updated_at: '2026-12-01T14:12:57'
+result: ''
+description: 'Severity: high (on 429/503 storms this costs ~3x the spend and wall
+  time, and api_retry traces under-count by 3x).
+
+  Where: ryu_ai/backends.py:285 builds `_openai.OpenAI(...)` without max_retries.
+  backends.py:500 and :550 build `anthropic.Anthropic(...)` without it either. Both
+  SDKs default to DEFAULT_MAX_RETRIES=2. ryu_ai/policy.py:92 RetryPolicy(max_retries=3)
+  wraps them, giving (2+1)*(3+1)=12 HTTP requests.
+
+  Repro: `python /tmp/a4p/retry_repro.py` (a local 503 stub server with OpenAIBackend
+  pointed at it via base_url and policy sleep stubbed) prints `HTTP requests for one
+  send_message: 12 (policy max_retries = 3 , SDK client max_retries = 2 )`. Reproduced
+  2026-12-01.
+
+  Expected: 4 requests, with RetryPolicy as the only retry layer (as its docstring
+  says).
+
+  Actual: 12.
+
+  Fix: pass `max_retries=0` to all three SDK constructors.
+
+  Done when: a test in tests/ points a backend at a stub HTTP server that always returns
+  503 and asserts the request count == policy.max_retries+1 for both OpenAI and Anthropic.
+  `python -m pytest tests/ -o addopts= -q` passes.'

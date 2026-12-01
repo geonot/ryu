@@ -1,0 +1,24 @@
+title: README defaults table contradicts Config (backend/model)
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-12-01T14:12:57'
+updated_at: '2026-12-01T14:12:57'
+result: ''
+description: 'Severity: low (docs).
+
+  Where: README.md:287 says the backend default is `claude-code`, but ryu_ai/config.py:612
+  has `backend: str = "venice"`. README.md:288 says the model default is `claude-fable-5`,
+  but config.py:613 has `model: str = ""`. claude-code is not in profiles.BACKEND_NAMES;
+  it is a package alias. Also check README.md:100, :315 and :339-343.
+
+  Repro: `sed -n 287,288p README.md; sed -n 612,613p ryu_ai/config.py`
+
+  Expected: the table matches the dataclass (its heading says that is where the values
+  come from).
+
+  Fix: correct the table and describe claude-code as a package or alias.
+
+  Done when: the table matches config.py, and an optional test parses the README table
+  and compares it against Config() defaults.'
