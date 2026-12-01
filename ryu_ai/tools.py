@@ -3662,50 +3662,59 @@ class ToolExecutor:
             if not f.get("path"):
                 parts.append("--- ? ---\nError: no path provided")
                 continue
-            fp = self._resolve_user_path(f["path"])
-            if not fp.exists():
-                parts.append(f"--- {fp} ---\nError: file not found")
-                continue
-            vr = f.get("view_range")
-            file_size = fp.stat().st_size
-            if file_size > self._MAX_FILE_BYTES and vr and len(vr) == 2:
-                parts.append(f"--- {fp} ---\n{self._read_range_streaming(fp, vr[0], vr[1])}")
-                continue
-            if file_size > self._MAX_FILE_BYTES:
-                parts.append(
-                    f"--- {fp} ---\n"
-                    f"Error: file too large ({file_size:,} bytes > {self._MAX_FILE_BYTES:,} byte limit). "
-                    f"Use file_overview for structural inspection."
-                )
-                continue
-            content = fp.read_text()
-            window = ""
-            if vr and len(vr) == 2:
-                all_lines = content.splitlines()
-                start = max(1, vr[0]) - 1
-                end = min(len(all_lines), vr[1])
-                window = f"{vr[0]}-{vr[1]}"
-                numbered = [f"{i + start + 1:>6}\t{line}" for i, line in enumerate(all_lines[start:end])]
-                content = "\n".join(numbered)
-            else:
-                all_lines = content.splitlines()
-                keep = min(len(all_lines), self._MAX_FILE_LINES)
-                size = 0
-                for i, line in enumerate(all_lines[:keep]):
-                    size += len(line) + 1
-                    if size > self._MAX_UNRANGED_BYTES:
-                        keep = i
-                        break
-                if keep < len(all_lines):
-                    omitted = len(all_lines) - keep
-                    content = (
-                        "\n".join(all_lines[:keep])
-                        + f"\n\n[truncated: lines {keep + 1}-{len(all_lines)} ({omitted} lines) omitted — "
-                        "use file_overview for the outline, then view_range for the section you need]"
-                    )
-            content = self._dedupe_read(fp, content, window, resident, diffable=not window)
-            parts.append(f"--- {fp} ---\n{content}")
+            label: object = f["path"]
+            try:
+                fp = self._resolve_user_path(f["path"])
+                label = fp
+                parts.append(self._read_one(fp, f.get("view_range"), resident))
+            except Exception as e:  # noqa: BLE001 - one bad path must not cost the batch
+                parts.append(f"--- {label} ---\nError: {type(e).__name__}: {e}")
         return "\n\n".join(parts)
+
+    def _read_one(self, fp: Path, vr, resident: dict) -> str:
+        if not fp.exists():
+            return f"--- {fp} ---\nError: file not found"
+        file_size = fp.stat().st_size
+        if file_size > self._MAX_FILE_BYTES and vr and len(vr) == 2:
+            return f"--- {fp} ---\n{self._read_range_streaming(fp, vr[0], vr[1])}"
+        if file_size > self._MAX_FILE_BYTES:
+            return (
+                f"--- {fp} ---\n"
+                f"Error: file too large ({file_size:,} bytes > {self._MAX_FILE_BYTES:,} byte limit). "
+                f"Use file_overview for structural inspection."
+            )
+        note = ""
+        try:
+            content = fp.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            content = fp.read_text(encoding="utf-8", errors="replace")
+            note = f"[not valid UTF-8 (first bad byte at offset {e.start}); invalid bytes shown as U+FFFD]\n"
+        window = ""
+        if vr and len(vr) == 2:
+            all_lines = content.splitlines()
+            start = max(1, vr[0]) - 1
+            end = min(len(all_lines), vr[1])
+            window = f"{vr[0]}-{vr[1]}"
+            numbered = [f"{i + start + 1:>6}\t{line}" for i, line in enumerate(all_lines[start:end])]
+            content = "\n".join(numbered)
+        else:
+            all_lines = content.splitlines()
+            keep = min(len(all_lines), self._MAX_FILE_LINES)
+            size = 0
+            for i, line in enumerate(all_lines[:keep]):
+                size += len(line) + 1
+                if size > self._MAX_UNRANGED_BYTES:
+                    keep = i
+                    break
+            if keep < len(all_lines):
+                omitted = len(all_lines) - keep
+                content = (
+                    "\n".join(all_lines[:keep])
+                    + f"\n\n[truncated: lines {keep + 1}-{len(all_lines)} ({omitted} lines) omitted — "
+                    "use file_overview for the outline, then view_range for the section you need]"
+                )
+        content = self._dedupe_read(fp, content, window, resident, diffable=not window)
+        return f"--- {fp} ---\n{note}{content}"
 
     def _read_range_streaming(self, fp: Path, first: int, last: int) -> str:
         """Numbered lines first..last of a file too large to load whole."""
@@ -3939,137 +3948,156 @@ class ToolExecutor:
             return "Error: No edits provided"
         continue_on_error = inp.get("continue_on_error", False)
         results: list[str] = []
+        applied = 0
+        stopped_at: int | None = None
         for i, edit in enumerate(edits):
-            if isinstance(edit, str):
-                import json as _json
-
-                try:
-                    edit = _json.loads(edit)
-                except Exception:
-                    results.append(
-                        f"Edit {i + 1}: Error: item is a string and could not be parsed as JSON: {edit!r:.80}"
-                    )
-                    if not continue_on_error:
-                        break
-                    continue
-            if not isinstance(edit, dict):
-                results.append(f"Edit {i + 1}: Error: expected a dict but got {type(edit).__name__!r}")
-                if not continue_on_error:
-                    break
-                continue
-            if not edit.get("path"):
-                results.append(f"Edit {i + 1}: Error: no path provided")
-                if not continue_on_error:
-                    break
-                continue
-            ep = self._resolve_user_path(edit["path"])
-            op = str(edit.get("command") or "").strip().lower()
-            if not op:
-                if "file_text" in edit:
-                    op = "create"
-                elif "insert_line" in edit:
-                    op = "insert"
-                else:
-                    op = "str_replace"
-
-            if op == "create":
-                text = edit.get("file_text")
-                if text is None:
-                    text = edit.get("new_str", "")
-                ep.parent.mkdir(parents=True, exist_ok=True)
-                if ep.exists():
-                    self._undo_history.setdefault(str(ep), []).append(ep.read_text())
-                ep.write_text(str(text))
-                line_count = len(str(text).splitlines())
-                results.append(f"Edit {i + 1} ({ep}): CREATED ({line_count} lines)")
-                continue
-
-            if op == "insert":
-                if not ep.exists():
-                    results.append(f"Edit {i + 1}: Error: '{ep}' not found")
-                    if not continue_on_error:
-                        break
-                    continue
-                content = ep.read_text()
-                lines = content.splitlines(keepends=True)
-                try:
-                    insert_line = int(edit.get("insert_line", 0))
-                except (TypeError, ValueError):
-                    results.append(f"Edit {i + 1} ({ep}): Error: insert_line must be an integer")
-                    if not continue_on_error:
-                        break
-                    continue
-                text = edit.get("new_str")
-                if text is None:
-                    text = edit.get("file_text", "")
-                text = str(text)
-                if text and not text.endswith("\n"):
-                    text += "\n"
-                self._undo_history.setdefault(str(ep), []).append(content)
-                idx = max(0, min(insert_line, len(lines)))
-                lines.insert(idx, text)
-                ep.write_text("".join(lines))
-                results.append(f"Edit {i + 1} ({ep}): INSERTED at line {idx}")
-                continue
-
-            if op in ("undo", "undo_edit"):
-                hist = self._undo_history.get(str(ep))
-                if not hist:
-                    results.append(f"Edit {i + 1} ({ep}): Error: No undo history for '{ep}'")
-                    if not continue_on_error:
-                        break
-                    continue
-                prev = hist.pop()
-                ep.write_text(prev)
-                results.append(f"Edit {i + 1} ({ep}): UNDONE")
-                continue
-
-            if op != "str_replace":
-                results.append(
-                    f"Edit {i + 1} ({ep}): Error: unknown edit command {op!r} (use str_replace, create, insert, or undo)"
-                )
-                if not continue_on_error:
-                    break
-                continue
-
-            if not ep.exists():
-                results.append(f"Edit {i + 1}: Error: '{ep}' not found")
-                if not continue_on_error:
-                    break
-                continue
-            if "old_str" not in edit or "new_str" not in edit:
-                results.append(
-                    f"Edit {i + 1} ({ep}): Error: str_replace requires 'old_str' and 'new_str' "
-                    "(or pass 'file_text' to create, 'insert_line' + 'new_str' to insert)"
-                )
-                if not continue_on_error:
-                    break
-                continue
-            content = ep.read_text()
-            old = edit.get("old_str", "")
-            new = edit.get("new_str", "")
-            replace_all = bool(edit.get("replace_all", False))
-            count = content.count(old)
-            if count == 0:
-                hint = self._edit_miss_hint(content, old)
-                results.append(f"Edit {i + 1} ({ep}): Error: string not found{hint}")
-                if not continue_on_error:
-                    break
-                continue
-            if count > 1 and not replace_all:
-                results.append(
-                    f"Edit {i + 1} ({ep}): Error: string appears {count} times. "
-                    f"Set replace_all=true to change all {count}, or include more "
-                    f"surrounding context to make old_str unique."
-                )
-                if not continue_on_error:
-                    break
-                continue
-            self._undo_history.setdefault(str(ep), []).append(content)
-            new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
-            ep.write_text(new_content)
-            results.append(f"Edit {i + 1} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {i + 1} ({ep}): OK")
+            ok, msg = self._apply_one_edit(i, edit)
+            results.append(msg)
+            if ok:
+                applied += 1
+            elif not continue_on_error:
+                stopped_at = i
+                break
+        total = len(edits)
+        if applied < total:
+            line = f"Applied {applied} of {total} edits"
+            if stopped_at is not None and stopped_at + 1 < total:
+                rest = f"{stopped_at + 2}" if stopped_at + 2 == total else f"{stopped_at + 2}-{total}"
+                line += f"; edit{'s' if stopped_at + 2 < total else ''} {rest} not attempted"
+            results.append(line + ".")
         return "\n".join(results)
+
+    @staticmethod
+    def _read_for_edit(ep: Path) -> tuple[str, str, str]:
+        """``(lf_text, ending, disk_text)`` for an edit target.
+
+        Matching happens in LF space, the same view ``multi_file_read`` shows the
+        model. The file's dominant ending (CRLF vs LF, majority wins; a mixed
+        file is written back entirely in its dominant ending) is re-applied on
+        write. Decoding is strict: substituting bytes and writing them back
+        would corrupt the file.
+        """
+        raw = ep.read_bytes()
+        try:
+            disk = raw.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(
+                f"cannot edit non-UTF-8 file (invalid bytes at offset {e.start}); convert it first"
+            ) from None
+        crlf = disk.count("\r\n")
+        ending = "\r\n" if crlf and crlf > disk.count("\n") - crlf else "\n"
+        return disk.replace("\r\n", "\n").replace("\r", "\n"), ending, disk
+
+    @staticmethod
+    def _write_for_edit(ep: Path, lf_text: str, ending: str) -> None:
+        out = lf_text.replace("\n", ending) if ending != "\n" else lf_text
+        ep.write_text(out, encoding="utf-8", newline="")
+
+    def _apply_one_edit(self, i: int, edit) -> tuple[bool, str]:
+        """Apply one edit. ``(applied, result line)``; never raises."""
+        n = i + 1
+        if isinstance(edit, str):
+            import json as _json
+
+            try:
+                edit = _json.loads(edit)
+            except Exception:
+                return False, f"Edit {n}: Error: item is a string and could not be parsed as JSON: {edit!r:.80}"
+        if not isinstance(edit, dict):
+            return False, f"Edit {n}: Error: expected a dict but got {type(edit).__name__!r}"
+        if not edit.get("path"):
+            return False, f"Edit {n}: Error: no path provided"
+        label: object = edit["path"]
+        try:
+            ep = self._resolve_user_path(edit["path"])
+            label = ep
+            return self._apply_edit_op(n, ep, edit)
+        except Exception as e:  # noqa: BLE001 - report per edit; earlier edits are already on disk
+            return False, f"Edit {n} ({label}): Error \u2014 not applied: {type(e).__name__}: {e}"
+
+    def _apply_edit_op(self, n: int, ep: Path, edit: dict) -> tuple[bool, str]:
+        op = str(edit.get("command") or "").strip().lower()
+        if not op:
+            if "file_text" in edit:
+                op = "create"
+            elif "insert_line" in edit:
+                op = "insert"
+            else:
+                op = "str_replace"
+
+        if op == "create":
+            text = edit.get("file_text")
+            if text is None:
+                text = edit.get("new_str", "")
+            ep.parent.mkdir(parents=True, exist_ok=True)
+            if ep.exists():
+                snapshot = self._read_for_edit(ep)[2]
+                self._undo_history.setdefault(str(ep), []).append(snapshot)
+            ep.write_text(str(text), encoding="utf-8", newline="")
+            return True, f"Edit {n} ({ep}): CREATED ({len(str(text).splitlines())} lines)"
+
+        if op == "insert":
+            if not ep.exists():
+                return False, f"Edit {n}: Error: '{ep}' not found"
+            try:
+                insert_line = int(edit.get("insert_line", 0))
+            except (TypeError, ValueError):
+                return False, f"Edit {n} ({ep}): Error: insert_line must be an integer"
+            content, ending, disk = self._read_for_edit(ep)
+            lines = content.splitlines(keepends=True)
+            text = edit.get("new_str")
+            if text is None:
+                text = edit.get("file_text", "")
+            text = str(text).replace("\r\n", "\n")
+            if text and not text.endswith("\n"):
+                text += "\n"
+            idx = max(0, min(insert_line, len(lines)))
+            if text and idx == len(lines) and lines and not lines[-1].endswith("\n"):
+                text = "\n" + text
+            self._undo_history.setdefault(str(ep), []).append(disk)
+            lines.insert(idx, text)
+            self._write_for_edit(ep, "".join(lines), ending)
+            return True, f"Edit {n} ({ep}): INSERTED at line {idx}"
+
+        if op in ("undo", "undo_edit"):
+            hist = self._undo_history.get(str(ep))
+            if not hist:
+                return False, f"Edit {n} ({ep}): Error: No undo history for '{ep}'"
+            ep.write_text(hist[-1], encoding="utf-8", newline="")
+            hist.pop()
+            return True, f"Edit {n} ({ep}): UNDONE"
+
+        if op != "str_replace":
+            return False, f"Edit {n} ({ep}): Error: unknown edit command {op!r} (use str_replace, create, insert, or undo)"
+        if not ep.exists():
+            return False, f"Edit {n}: Error: '{ep}' not found"
+        if "old_str" not in edit or "new_str" not in edit:
+            return False, (
+                f"Edit {n} ({ep}): Error: str_replace requires 'old_str' and 'new_str' "
+                "(or pass 'file_text' to create, 'insert_line' + 'new_str' to insert)"
+            )
+        old = str(edit.get("old_str", "")).replace("\r\n", "\n")
+        new = str(edit.get("new_str", "")).replace("\r\n", "\n")
+        if old == "":
+            return False, (
+                f"Edit {n} ({ep}): Error: old_str is empty. Use command 'create' to write a whole file, "
+                "or 'insert' with insert_line to add lines."
+            )
+        content, ending, disk = self._read_for_edit(ep)
+        replace_all = bool(edit.get("replace_all", False))
+        count = content.count(old)
+        if count == 0:
+            return False, f"Edit {n} ({ep}): Error: string not found{self._edit_miss_hint(content, old)}"
+        if count > 1 and not replace_all:
+            return False, (
+                f"Edit {n} ({ep}): Error: string appears {count} times. "
+                f"Set replace_all=true to change all {count}, or include more "
+                f"surrounding context to make old_str unique."
+            )
+        self._undo_history.setdefault(str(ep), []).append(disk)
+        new_content = content.replace(old, new) if replace_all else content.replace(old, new, 1)
+        self._write_for_edit(ep, new_content, ending)
+        return True, f"Edit {n} ({ep}): OK ({count} replaced)" if replace_all else f"Edit {n} ({ep}): OK"
 
     def _authoring_trailer(self) -> str:
         """The commit trailer pinning which model and backend wrote this change.

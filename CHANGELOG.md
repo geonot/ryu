@@ -1,4 +1,5 @@
 # Changelog
+- **[565]** (2026-12-01 02:55) task 64: multi_file_read/multi_file_edit: failure-atomic and encoding-safe — multi_file_read: each file is read in its own try (one bad path degrades
 - **[564]** (2026-12-01 02:46) task 68: git --output on read subcommands; docker sandbox prefix path check — git read subcommands (log/show/shortlog/diff/status/... and stash show) 
 - **[563]** (2026-12-01 02:38) task 67: Close the two sandbox escapes: self-written policy files and unwrapped runners — Closed both sandbox escapes. (1) Agent writes to config.yml/permissions.
 - **[562]** (2026-12-01 02:21) task 63: Stop read-modify-write races from losing persisted state (memory + tasks) — Memory merge fix + locked TaskManager.update_task. memory._flush: if onl
