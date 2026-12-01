@@ -1,4 +1,5 @@
 # Changelog
+- **[560]** (2026-12-01 02:09) task 61: Guard lazy init of _shell_cwds against the multi-thread race — Lazy-init race fixed in 4850275 (v559): _shell_cwds is created in ToolEx
 - **[559]** (2026-12-01 02:08) Sticky cwd hardening: lazy-init race on _shell_cwds fixed; per-agent entries kept, not pruned
 
 The race (task 61): two subagents whose first cd landed together could both

@@ -1,11 +1,13 @@
 title: Guard lazy init of _shell_cwds against the multi-thread race
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-30T18:00:37'
-updated_at: '2026-11-30T18:00:37'
-result: ''
+updated_at: '2026-11-30T18:09:01'
+result: 'Lazy-init race fixed in 4850275 (v559): _shell_cwds is created in ToolExecutor.__init__
+  and every write/pop holds _shell_cwds_lock. Test test_first_cds_from_two_agents_both_survive
+  fails on the old code with assert {''a1''} == {''a1'', ''a2''} and passes now.'
 description: "Follow-up from my audit of 89b102e (v558), not from the peer's report.\n\
   \nIn ToolExecutor._set_sticky_cwd the dict is created lazily:\n\n    if self._shell_cwds\
   \ is None:\n        self._shell_cwds = {}\n    self._shell_cwds[self.current_job_owner()]\
