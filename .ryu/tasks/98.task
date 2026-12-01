@@ -1,0 +1,30 @@
+title: git tool runs repo-config programs outside sandbox; bypasses gated+jail
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T14:23:41'
+updated_at: '2026-12-01T14:23:41'
+result: ''
+description: 'Severity: high (security). Where: ryu_ai/tools.py:3380 (_exec_git runs
+  subprocess.run(cmd, cwd=project_root) without sandbox.wrap_bash), and permissions.py
+  is_git_readonly/capability_of, which label git status/diff/log/show as `read` and
+  never gate them. .git/config is writable by any allowed edit, and git runs core.fsmonitor/core.pager/diff.external
+  from it. Separately, `git diff --no-index <secret>` reads files that sandbox.read_paths_of
+  denies to the file tools.
+
+  Repro (reproduced 2026-12-01): `python /tmp/repro/gated_git.py` -> `git status cap:
+  read` / `marker exists after read-only git status: True`, with bash blocked. `python
+  /tmp/repro/jail_git.py` -> `outside written: True` and `git diff --no-index secret:
+  ... +SECRET-KEY-MATERIAL` (multi_file_read of the same file is denied).
+
+  Expected: a read-only git call never executes repo-configured programs, and in jail
+  it neither writes outside the jail nor reads denied paths.
+
+  Fix: always pass `-c core.fsmonitor= -c core.pager=cat -c diff.external= -c core.hooksPath=/dev/null`
+  with GIT_CONFIG_NOSYSTEM=1; when sandbox is not off, run through the sandbox wrapper;
+  check path args with read_paths_of and refuse --no-index; add .git/config and .git/hooks
+  to policy_write_denial.
+
+  Done when: tests reproducing both scripts with tmp_path fail before the fix and
+  pass after; full suite green.'

@@ -1,0 +1,26 @@
+title: 'Gated mode: session grant for a tool name also allows bash commands of that
+  name'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T14:23:41'
+updated_at: '2026-12-01T14:23:41'
+result: ''
+description: 'Severity: high (gated-mode bypass). Where: ryu_ai/permissions.py PermissionManager.gate.
+  Non-bash tools store the bare tool name in session_grants; _command_allowed matches
+  bash tokens[:1] against the same set. Approving the `git` tool therefore allows
+  `bash git -c alias.x=''!cmd'' x` (arbitrary exec). The same applies to `test`, `run`,
+  `build` and `lint`.
+
+  Repro (reproduced 2026-12-01): `python /tmp/repro/grant_conflate.py` -> `"git -c
+  alias.x=''!touch /tmp/repro/PWNED_ALIAS'' x" -> (''allow'', ''exec'') None`, while
+  the control `test -n x` -> ask.
+
+  Expected: tool grants and bash command-prefix grants live in separate namespaces.
+
+  Fix: key tool grants as `tool:<name>` and bash prefixes as `bash:<prefix>`, or keep
+  two sets.
+
+  Done when: a test in tests/ approves the git tool and asserts the bash `git -c alias...`
+  call still returns ask; full suite green.'

@@ -1,4 +1,5 @@
 # Changelog
+- **[600]** (2026-12-01 22:30) Review(a3): file tasks 98-101
 - **[599]** (2026-12-01 22:30) test_store_concurrency: parse and shape-check tasks/next_id.yml as YAML. v596 (task 95) added the YAML next_id.yml to the tasks store; the integrity harness json.loads'd every non-.task file and reported it as torn (JSONDecodeError) on clean HEAD
 - **[598]** (2026-12-01 22:22) task 97: README defaults table contradicts Config (backend/model) — README defaults table now matches Config: backend `venice` (claude-code 
 - **[597]** (2026-12-01 22:21) task 96: Config.load crashes on wrongly-typed string/package YAML values — config.py: new _wrong_string_type() guard in both setattr loops (user an
