@@ -404,6 +404,17 @@ def _display_session(n=400):
     return Session(id="7", name="cold", context_mgr=None, messages=msgs)
 
 
+def test_failed_count_is_not_memoized_as_accurate():
+    sess = _display_session()
+
+    def bad(_msgs):
+        raise RuntimeError("tokenizer down")
+
+    assert sess.summary(bad)["tokens"] == 0
+    assert sess._token_memo is None or sess._token_memo[0] != sess._token_signature()
+    assert sess.summary(lambda m: 999)["tokens"] == 999
+
+
 def test_display_tokens_never_tokenises_on_caller_thread():
     import threading
 

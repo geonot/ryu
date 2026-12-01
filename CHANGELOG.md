@@ -1,4 +1,5 @@
 # Changelog
+- **[587]** (2026-12-01 21:50) task 80: sessions: do not memoize a failed token count as an accurate 0 — Session.summary (sessions.py) still returns 0 when count_tokens raises, 
 - **[586]** (2026-12-01 21:50) task 79: workflow: reject timeout .nan / .inf at plan validation — _command_timeout (workflow.py) now requires math.isfinite(raw) and raw >
 - **[585]** (2026-12-01 21:49) task 78: workflow: kill the whole process group when a command step times out — _command_runner (workflow.py) now launches steps with Popen(start_new_se
 - **[584]** (2026-12-01 21:48) task 91: redact: drop url_creds port lookahead that leaks digit-led passwords with '/' — Dropped the (?!\d+(?:/|$)) lookahead that v579 added to url_creds (redac

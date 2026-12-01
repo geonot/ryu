@@ -1,11 +1,16 @@
 title: 'sessions: do not memoize a failed token count as an accurate 0'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-12-01T13:16:16'
-updated_at: '2026-12-01T13:16:16'
-result: ''
+updated_at: '2026-12-01T13:50:52'
+result: 'Session.summary (sessions.py) still returns 0 when count_tokens raises, but
+  no longer writes _token_memo on that path; only successful counts are memoized,
+  matching the rule in display_tokens. Test: test_failed_count_is_not_memoized_as_accurate
+  (tests/test_sessions.py) runs a failing counter (0, nothing memoized under the current
+  signature), then a working counter, and checks that 999 is returned. It fails without
+  the fix.'
 description: 'BREAKS: Session.summary() stores (sig, 0) when count_tokens raises.
   Later display_tokens() calls see a matching memo and return 0 without retrying until
   the conversation changes. Contradicts the module''s own rule (sessions.py:125-129)

@@ -150,8 +150,11 @@ class Session:
             try:
                 tokens = count_tokens(self.messages)
             except Exception:
+                # Only accurate counts are filed under a signature (see
+                # display_tokens); a failed count must stay retryable.
                 tokens = 0
-            self._token_memo = (sig, tokens)
+            else:
+                self._token_memo = (sig, tokens)
         return {
             "id": self.id,
             "name": self.name,
