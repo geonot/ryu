@@ -46,9 +46,8 @@ WHERE LIMITS COME FROM
 
 from __future__ import annotations
 
-from typing import Any
-
 from dataclasses import dataclass
+from typing import Any
 
 #: A usable window smaller than this is not worth budgeting for: eviction and
 #: compaction both need room to work with. When a model's advertised context
