@@ -70,6 +70,16 @@ GAP_SECRETS = [
     ("curl_user", "curl -u admin:hunter2secret https://x", "hunter2secret"),
     ("password_flag", "mysql --password hunter2secret", "hunter2secret"),
     ("password_flag_eq", "mysql --password=hunter2secret", "hunter2secret"),
+    ("json_authorization", '{"headers": {"Authorization": "Bearer abcdefghijklmnopqrstuvwxyz"}}', "abcdefghijklmnop"),
+    ("dict_authorization", "headers={'Authorization': 'Token abcdefghijklmnopqrstu'}", "abcdefghijklmnop"),
+    ("scheme_after_key", "X-Auth-Token: Bearer abcdefghijklmnopqrstuvwxyz123456", "abcdefghijklmnop"),
+    ("quoted_password_flag", 'mysql --password "correct horse battery"', "horse"),
+    ("url_password_slash", "https://bob:ab/cd+ef@github.com/x", "cd+ef"),
+    ("pgpassword", "PGPASSWORD=hunter2secret psql", "hunter2secret"),
+    ("client_secret", "client_secret=hunter2secret", "hunter2secret"),
+    ("x_api_key", "X-Api-Key: hunter2secret", "hunter2secret"),
+    ("private_token", "PRIVATE-TOKEN: hunter2secret", "hunter2secret"),
+    ("aws_secret", "AWS_SECRET_ACCESS_KEY: hunter2secret", "hunter2secret"),
 ]
 
 GAP_INNOCENT = [
@@ -77,6 +87,9 @@ GAP_INNOCENT = [
     "https://user@example.com/repo.git",
     "compass_heading=north_east",
     "curl -u admin https://x",
+    "https://host:8080/path/x@y",
+    "max_context_token_count=180_000",
+    "credential_path=/etc/creds",
 ]
 
 

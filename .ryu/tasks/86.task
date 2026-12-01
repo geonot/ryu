@@ -1,12 +1,21 @@
 title: 'redact: close pattern gaps (quoted Authorization, Bearer prefix, quoted/URL
   passwords)'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T13:29:29'
-updated_at: '2026-12-01T13:29:29'
-result: ''
+updated_at: '2026-12-01T13:38:08'
+result: 'Fixed four redact.py gaps. (1) auth_header now accepts a quote after the
+  key and after the separator, so JSON and Python-dict Authorization headers are redacted.
+  (2) env_secret consumes a "Bearer|Token|Basic <cred>" value whole, so the token
+  is redacted instead of the scheme word. (3) cli_secret consumes a quoted value up
+  to its closing quote. (4) url_creds accepts ''/'' in the password but still skips
+  host:port/path, using a lookahead that rejects a digits-then-''/'' value. Tests:
+  10 new GAP_SECRETS cases in tests/test_redact.py, covering the 4 gaps, the Python-dict
+  variant, and the PGPASSWORD=/client_secret=/X-Api-Key:/PRIVATE-TOKEN/AWS_SECRET_ACCESS_KEY:
+  regression guards. Three new GAP_INNOCENT cases check that https://host:8080/path/x@y,
+  max_context_token_count=180_000 and credential_path=/etc/creds are left alone.'
 description: 'BREAKS (all re-run 2026-12-01, outputs verbatim):
 
   - JSON/dict Authorization unredacted: ''{"headers": {"Authorization": "Bearer abcdefghijklmnopqrstuvwxyz"}}''

@@ -57,7 +57,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             re.DOTALL,
         ),
     ),
-    ("auth_header", re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|token|basic)?\s*[A-Za-z0-9_\-\.=/+]{16,}")),
+    ("auth_header", re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?)(?:bearer|token|basic)?\s*[A-Za-z0-9_\-\.=/+]{16,}")),
     (
         "env_secret",
         re.compile(
@@ -74,15 +74,15 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"[A-Z0-9_]*)"
             r"([\"']?\s*[:=]\s*)"
             r"(?!\"?<redacted:)"
-            r"(\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
+            r"((?:bearer|token|basic)\s+[^\s;&|'\"]{6,}|\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
         ),
     ),
-    ("url_creds", re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?!<redacted:)[^@\s/]+@")),
+    ("url_creds", re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?!<redacted:)(?!\d+(?:/|$))[^@\s]+@")),
     (
         "cli_secret",
         re.compile(
             r"(?i)((?<!\S)(?:--?(?:password|passwd|pass|token|secret|api-key)(?:\s+|=)"
-            r"|-u\s+[^:\s]+:))(?!<redacted:)[^\s;&|]{4,}"
+            r"|-u\s+[^:\s]+:))(?!<redacted:)(?:\"[^\"]{4,}\"|'[^']{4,}'|[^\s;&|]{4,})"
         ),
     ),
 ]
