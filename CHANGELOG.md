@@ -1,4 +1,5 @@
 # Changelog
+- **[554]** (2026-12-01 01:00) task 60: Clean-tree finish/task_complete: no stray tag, explicit no-commit report — Fixed in f9e8945: NothingToCommit separates a clean tree from a failed s
 - **[553]** (2026-12-01 00:51) task 59: Session claim on bound callers + live audit origin after eval guard — b1ca725. A: send_user_message(claimed=False) claims unless claimed=True,
 - **[552]** (2026-12-01 00:27) task 58: Concurrent turn loops on one session: turn starts don't check-and-claim _busy_sessions — One conversation, one turn loop. Ryu.claim_session (core.py, under _inbo
 - **[551]** (2026-11-30) task 57: task_complete refuses an already-complete task (07daf5a); audit origin no longer mislabels live calls as test (57b)
