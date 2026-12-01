@@ -1,11 +1,11 @@
 title: 'Docstrings: record_project ''non-atomic''; sessions duplicated bullets'
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-11-30T23:14:34'
-updated_at: '2026-11-30T23:14:34'
-result: ''
+updated_at: '2026-11-30T23:47:21'
+result: 'Shipped in v568 (19da973): record_project + sessions docstrings fixed.'
 description: 'projects.record_project docstring claimed non-atomic (it is locked +
   atomic); sessions.py module docstring duplicated project_root/scrollback bullets.
   Fixed both. Test: tests/test_projects.py::test_docstrings_match_code.'

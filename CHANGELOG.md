@@ -1,4 +1,5 @@
 # Changelog
+- **[573]** (2026-12-01 07:47) task 73: Docstrings: record_project 'non-atomic'; sessions duplicated bullets — Shipped in v568 (19da973): record_project + sessions docstrings fixed.
 - **[572]** (2026-12-01 07:47) task 72: updater: editable install file:// URL not percent-decoded — Shipped in v568 (19da973): url2pathname(urlparse(url).path).
 - **[571]** (2026-12-01 07:46) task 71: atomic_write_bytes resets file mode (0600 config becomes 0644) — Shipped in v568 (19da973): temp opened 0600, existing mode copied before
 - **[570]** (2026-12-01 07:46) task 70: record_project: 50-entry cap drops by name, not recency — Shipped in v568 (19da973): cap by last_seen, then sort by name.
