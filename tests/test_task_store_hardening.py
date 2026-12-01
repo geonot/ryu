@@ -57,9 +57,24 @@ def test_delete_removes_notes_so_a_reused_id_starts_clean(tmp_path, monkeypatch)
         assert (d / f"{tid}.notes").exists()
     te.exec_tool({"name": "task_delete", "input": {"task_id": "1", "delete_children": True}})
     assert not (d / "1.notes").exists() and not (d / "1-1.notes").exists()
-    te.exec_tool({"name": "task_create", "input": {"task_id": "auto", "title": "new", "description": "d"}})
+    te.exec_tool({"name": "task_create", "input": {"task_id": "1", "title": "new", "description": "d"}})
     shown = te.exec_tool({"name": "task_get", "input": {"task_id": "1"}})
     assert "new" in shown and "SECRET" not in shown
+
+
+def test_task_create_with_an_existing_id_refuses_and_leaves_it_untouched(tmp_path, monkeypatch):
+    """Task 94: an explicit id that already existed was silently overwritten."""
+    monkeypatch.chdir(tmp_path)
+    te = _te(tmp_path)
+    d = TaskManager(tmp_path).get_tasks_dir()
+    for tid in ("3", "3-1"):
+        te.exec_tool({"name": "task_create", "input": {"task_id": tid, "title": "orig", "description": "d"}})
+        te.exec_tool({"name": "task_update", "input": {"task_id": tid, "note": "keep me"}})
+        before = (d / f"{tid}.task").read_bytes(), (d / f"{tid}.notes").read_bytes()
+        out = te.exec_tool({"name": "task_create", "input": {"task_id": tid, "title": "clobber", "description": "x"}})
+        assert out.startswith(f"Error: task {tid} already exists"), out
+        assert ((d / f"{tid}.task").read_bytes(), (d / f"{tid}.notes").read_bytes()) == before
+
 
 
 @pytest.mark.parametrize("bad", ["1\n", "\u0661", "01", "1-01", "1-", "-1", "", "1-\u0662"])

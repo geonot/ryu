@@ -1,4 +1,5 @@
 # Changelog
+- **[595]** (2026-12-01 22:19) task 94: task_create with explicit existing id silently overwrites the task — tools.py task_create: an explicit id is now written under file_lock(path
 - **[594]** (2026-12-01 22:18) task 93: Double retry layer: SDK clients keep max_retries=2 under RetryPolicy (12 req/send) — backends.py: max_retries=0 on all three SDK clients (OpenAI at :285, Ant
 - **[593]** (2026-12-01 22:16) task 92: Audit log rotation runs outside file_lock; concurrent rotate drops a log — tools.py _audit_log: rotation now runs inside `with file_lock(audit_path
 - **[592]** (2026-12-01 22:13) Review: file tasks 92-97

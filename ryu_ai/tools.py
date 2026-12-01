@@ -1128,7 +1128,11 @@ class ToolExecutor:
         if allocate:
             task_id, path = tm.create_task(title, description, alloc_parent, **task_fields)
         else:
-            path = tm.write_task_file(task_id, title, description, **task_fields)
+            path = tm.get_tasks_dir() / f"{task_id}.task"
+            with file_lock(path):
+                if path.exists():
+                    return f"Error: task {task_id} already exists; use task_update to change it"
+                path = tm.write_task_file(task_id, title, description, **task_fields)
         files = inp.get("files") or []
         # Creating a task is planning, not starting it: a scope opens only when
         # the caller names files or explicitly asks to auto-track. Defaulting to
