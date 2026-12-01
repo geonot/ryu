@@ -1,4 +1,5 @@
 # Changelog
+- **[586]** (2026-12-01 21:50) task 79: workflow: reject timeout .nan / .inf at plan validation — _command_timeout (workflow.py) now requires math.isfinite(raw) and raw >
 - **[585]** (2026-12-01 21:49) task 78: workflow: kill the whole process group when a command step times out — _command_runner (workflow.py) now launches steps with Popen(start_new_se
 - **[584]** (2026-12-01 21:48) task 91: redact: drop url_creds port lookahead that leaks digit-led passwords with '/' — Dropped the (?!\d+(?:/|$)) lookahead that v579 added to url_creds (redac
 - **[583]** (2026-12-01 21:43) task 77: tasks: coerce TASK_FIELDS on the YAML-success path too — Added coerce_task_fields (tasks.py), which forces every TASK_FIELDS key 

@@ -118,6 +118,13 @@ def test_nonzero_exit_fails_the_step():
     assert "exited 3" in result.error
 
 
+@pytest.mark.parametrize("bad", [".nan", ".inf", "-.inf"])
+def test_non_finite_timeout_is_a_plan_error(bad):
+    text = f"steps:\n  - name: a\n    command: ['true']\n    timeout: {bad}\n"
+    with pytest.raises(PlanError, match="timeout must be a positive number"):
+        workflow.parse_workflow(text)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
 def test_timed_out_step_kills_grandchildren(tmp_path):
     """A timeout must take the whole process tree, not just the direct child."""

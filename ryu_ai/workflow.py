@@ -35,6 +35,7 @@ file does not affect execution order.
 from __future__ import annotations
 
 import heapq
+import math
 import os
 import signal
 import subprocess
@@ -504,7 +505,7 @@ def _command_timeout(entry: dict[str, Any], where: str) -> float | None:
     if "timeout" not in entry:
         return None
     raw = entry["timeout"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw <= 0:
         raise PlanError(f"{where}.timeout must be a positive number of seconds")
     return float(raw)
 
