@@ -401,6 +401,7 @@ def normalise_routing(value: Any) -> dict[str, Any] | None:
             )
             raise ValueError(f"routing.{key}: expected {names}, got {type(raw_val).__name__}.")
         if key in ROUTING_LIST_KEYS:
+            assert isinstance(raw_val, (list, tuple))  # ROUTING_KEYS types every list key
             items = [str(x).strip() for x in raw_val if str(x).strip()]
             if not items:
                 raise ValueError(f"routing.{key}: needs at least one upstream slug.")
