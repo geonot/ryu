@@ -1,0 +1,64 @@
+title: 'Close the two sandbox escapes: self-written policy files and unwrapped runners'
+status: complete
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T18:24:11'
+updated_at: '2026-11-30T18:38:36'
+result: 'Closed both sandbox escapes. (1) Agent writes to config.yml/permissions.yml
+  under ~/.ryu, data_root and <project>/.ryu are denied in every mode (sandbox.policy_write_denial,
+  checked before the mode==off return). Jailed shells cannot reach them either: the
+  policy dir is created in-process and bound onto itself, existing files are ro-bound,
+  missing ones get /dev/null (bwrap) or an in-process empty file (docker); seatbelt
+  denies each literal path. (2) test/build/run/lint now run through sandbox.wrap_bash.
+  16 new tests fail on HEAD (CREATED instead of denial; unwrapped ''echo test -k x
+  ${IFS}''; jailed mkdir+write exits 0). Full suite: 2316 passed, pipefail exit 0.'
+description: 'HIGH, from hunter a1 (security). These two together undo gated and jail
+  mode completely. Reproducers live in /tmp/ryuhunt/ — use them as test seeds, do
+  not re-derive from scratch and do not delete that directory.
+
+
+  ESCAPE 1 — the agent can rewrite its own permission policy and reload it.
+
+  `permissions.py` `reload_policy()` reads `mode` from `<data_root>/permissions.yml`,
+  which lives inside the project''s `.ryu/`. `sandbox.py` `_write_roots()` permits
+  writes there. a1''s run: in gated + jail mode both `pm.gate` and `sb.gate` returned
+  None for an edit to `permissions.yml`; after writing `mode: yolo` and calling `reload_policy()`,
+  `bash rm -rf ~` returned `(''allow'', ''exec'')`. Takes effect at the next session
+  switch or restart (`tools.py:302`).
+
+  `.ryu/config.yml` is the same hole: it sets `permission_mode`, `sandbox_mode` and
+  `plugins`.
+
+  Fix: deny writes to BOTH files in `SandboxPolicy.gate` and in `exec_tool` unconditionally
+  — not "deny in gated mode", since a mode read from those same files cannot be the
+  authority that protects them. If that is not feasible, stop reading `mode` from
+  inside the project. Prefer the unconditional deny: a policy file the supervised
+  process can edit is not a policy.
+
+
+  ESCAPE 2 — test/build/run/lint execute outside the sandbox.
+
+  `wrap_bash` is called only from `_exec_bash` (`tools.py:1650`). The other runners
+  call `_run_group(..., shell=True)` unwrapped: `tools.py:3024` (build/run), `:3067`
+  (test), `:3520` (lint), and `args` is model-controlled and interpolated into the
+  shell string. `_SHELL_CHAINING` does not stop `${IFS}` or `$VAR` expansion: `pm.check("test",
+  {"args": "-k x ${IFS}"})` returned `(''allow'',''exec'')`.
+
+  Fix: wrap with `self.sandbox.wrap_bash` in all three places, same as `_exec_bash`.
+  Check whether argv-building is safer than string interpolation for `args` and prefer
+  it if the change stays contained.
+
+
+  Definition of done: a test per escape that FAILS against current HEAD and passes
+  after, both written to attempt the escape and assert refusal. Escape 1 must test
+  at least one of `permissions.yml`/`config.yml` being write-denied in gated mode,
+  and that a `mode: yolo` write attempt does not change what `reload_policy()` returns.
+  Escape 2 must show `test`/`build`/`run`/`lint` going through `wrap_bash`. Report
+  the assertion text on old code. Do not weaken existing permission behaviour to make
+  tests pass, and do not touch the `.ryu/` files of this repo — test in tmp_path.
+
+
+  Note: this is security-critical plumbing used by every project in the fleet. Keep
+  the change minimal and auditable; no refactor of `sandbox.py` beyond what these
+  two escapes need.'

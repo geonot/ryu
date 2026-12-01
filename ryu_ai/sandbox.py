@@ -70,6 +70,41 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
     return []
 
 
+POLICY_FILES = ("config.yml", "permissions.yml")
+
+
+def policy_file_paths(data_root: Path | str | None, project_root: Path | None = None) -> list[Path]:
+    """Files that set permission/sandbox mode. The supervised agent must never
+    write them: a mode read from a file the agent can edit is not a policy."""
+    dirs = [Path.home() / ".ryu"]
+    if data_root is not None:
+        dirs.append(Path(data_root))
+    if project_root is not None:
+        dirs.append(Path(project_root) / ".ryu")
+    out: list[Path] = []
+    for d in dirs:
+        for name in POLICY_FILES:
+            p = (d.expanduser() / name).resolve()
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def policy_write_denial(name: str, inp: dict, data_root, project_root: Path) -> str | None:
+    """Denial for a write-tool call that targets a policy file, in every mode."""
+    protected = policy_file_paths(data_root, project_root)
+    for raw in write_paths_of(name, inp):
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            p = project_root / p
+        if p.resolve() in protected:
+            return (
+                f"Error: write to '{raw}' denied — permission and sandbox policy files "
+                "cannot be edited by the agent in any mode. Ask the user to change it."
+            )
+    return None
+
+
 def read_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call reads. Empty for non-file tools."""
     if name == "multi_file_read":
@@ -163,9 +198,11 @@ class SandboxPolicy:
         return True
 
     def gate(self, name: str, inp: dict) -> str | None:
-        """None ⇒ proceed; str ⇒ denial message. No-op unless jailed."""
-        if self.mode == "off":
-            return None
+        """None ⇒ proceed; str ⇒ denial message. Only policy-file writes are
+        denied when not jailed."""
+        denial = policy_write_denial(name, inp, self.data_root, self.project_root)
+        if denial is not None or self.mode == "off":
+            return denial
         for raw in write_paths_of(name, inp):
             if not self.write_allowed(raw):
                 roots = ", ".join(str(r) for r in self._write_roots())
@@ -206,6 +243,38 @@ class SandboxPolicy:
             "jail only. Install bubblewrap for kernel-level confinement.\n"
         )
 
+    def _policy_binds(
+        self, roots: list[Path], materialise: bool = False
+    ) -> tuple[list[Path], list[tuple[str, Path]]]:
+        """Mounts that pin each policy file under one of *roots*.
+
+        A read-only bind on the file alone is not enough: the shell can rename
+        its directory away and write a fresh file. So each policy directory is
+        created here, in-process, and bound onto itself (a mount point cannot
+        be renamed or removed), and every file is bound read-only over itself,
+        or over /dev/null when it does not exist yet. With *materialise* a
+        missing file is created empty instead: docker maps /dev/null in as a
+        device node, which swallows writes rather than refusing them.
+        """
+        dirs: list[Path] = []
+        files: list[tuple[str, Path]] = []
+        for p in policy_file_paths(self.data_root, self.project_root):
+            if not any(p.is_relative_to(r) for r in roots):
+                continue
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                continue
+            if p.parent not in dirs:
+                dirs.append(p.parent)
+            if materialise and not p.exists():
+                try:
+                    p.touch()
+                except OSError:
+                    continue
+            files.append((str(p) if p.exists() else "/dev/null", p))
+        return dirs, files
+
     def _bwrap_command(self, cmd: str, workdir: str) -> str:
         parts = [
             "bwrap",
@@ -219,9 +288,14 @@ class SandboxPolicy:
             "--tmpfs",
             "/tmp",
         ]
+        dirs, files = self._policy_binds(self._write_roots())
         for root in self._write_roots():
             if root.exists():
                 parts += ["--bind", str(root), str(root)]
+        for d in dirs:
+            parts += ["--bind", str(d), str(d)]
+        for src, p in files:
+            parts += ["--ro-bind", src, str(p)]
         if not self.network:
             parts += ["--unshare-net"]
         parts += ["--chdir", workdir, "--die-with-parent", "/bin/sh", "-c", cmd]
@@ -236,7 +310,11 @@ class SandboxPolicy:
             f"{allows}\n"
             '(allow file-write* (subpath "/private/tmp") (subpath "/tmp") '
             '(subpath "/dev"))\n'
-            f"{net}\n"
+            + "".join(
+                f'(deny file-write* (literal "{p}"))\n'
+                for p in policy_file_paths(self.data_root, self.project_root)
+            )
+            + f"{net}\n"
         )
 
     def _seatbelt_command(self, cmd: str, workdir: str) -> str:
@@ -260,6 +338,12 @@ class SandboxPolicy:
             dr = str(Path(self.data_root).resolve())
             if not dr.startswith(proj):
                 parts += ["-v", f"{dr}:{dr}"]
+        mounted = [Path(proj)] + ([Path(self.data_root).resolve()] if self.data_root is not None else [])
+        dirs, files = self._policy_binds(mounted, materialise=True)
+        for d in dirs:
+            parts += ["-v", f"{d}:{d}"]
+        for src, p in files:
+            parts += ["-v", f"{src}:{p}:ro"]
         if not self.network:
             parts += ["--network", "none"]
         parts += [self.docker_image, "/bin/sh", "-c", cmd]

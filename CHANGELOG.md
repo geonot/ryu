@@ -1,4 +1,5 @@
 # Changelog
+- **[563]** (2026-12-01 02:38) task 67: Close the two sandbox escapes: self-written policy files and unwrapped runners — Closed both sandbox escapes. (1) Agent writes to config.yml/permissions.
 - **[562]** (2026-12-01 02:21) task 63: Stop read-modify-write races from losing persisted state (memory + tasks) — Memory merge fix + locked TaskManager.update_task. memory._flush: if onl
 - **[561]** (2026-12-01 02:09) task 62: Prune _shell_cwds for dead agent ids; cover forget_sticky_cwd per owner — Pruning decision made in 4850275 (v559): entries are kept deliberately b
 - **[560]** (2026-12-01 02:09) task 61: Guard lazy init of _shell_cwds against the multi-thread race — Lazy-init race fixed in 4850275 (v559): _shell_cwds is created in ToolEx

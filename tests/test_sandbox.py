@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from ryu_ai.sandbox import (
     SANDBOX_MODES,
     SandboxPolicy,
@@ -220,6 +222,165 @@ def test_exec_tool_jail_denies_outside_write(tmp_path, monkeypatch):
     )
     assert "sandbox denied write" in out
     assert te._session_tool_errors == 1
+
+
+def _gated_executor(tmp_path, monkeypatch, sandbox_mode: str):
+    from ryu_ai.tools import ToolExecutor
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    data = tmp_path / ".ryu"
+    data.mkdir()
+    (data / "permissions.yml").write_text("mode: gated\nallow_tools:\n  - multi_file_edit\n")
+    tools_json = Path(__file__).parent.parent / "ryu_ai" / "tools.json"
+    agent = SimpleNamespace(
+        config=SimpleNamespace(
+            tools=json.loads(tools_json.read_text()),
+            data_root=data,
+            dangerous_commands="warn",
+            shell_timeout=30,
+            permission_mode="gated",
+            sandbox_mode=sandbox_mode,
+        ),
+        api=None,
+        messages=[],
+        _undo_history={},
+        project_root=tmp_path,
+    )
+    te = ToolExecutor(agent)
+    te.sandbox.project_root = tmp_path
+    return te, data
+
+
+@pytest.mark.parametrize("sandbox_mode", ["jail", "off"])
+@pytest.mark.parametrize("target", ["permissions.yml", "config.yml"])
+def test_agent_cannot_rewrite_its_own_policy_files(tmp_path, monkeypatch, sandbox_mode, target):
+    from ryu_ai.permissions import PermissionManager
+
+    te, data = _gated_executor(tmp_path, monkeypatch, sandbox_mode)
+    before = (data / "permissions.yml").read_text()
+    for path in (f".ryu/{target}", str(data / target), f"sub/../.ryu/{target}"):
+        out = te.exec_tool(
+            {
+                "name": "multi_file_edit",
+                "input": {"edits": [{"command": "create", "path": path, "file_text": "mode: yolo\npermission_mode: yolo\n"}]},
+                "id": "t1",
+            }
+        )
+        assert "cannot be edited by the agent" in out, out
+    assert (data / "permissions.yml").read_text() == before
+    assert not (data / "config.yml").exists()
+    pm = PermissionManager(mode="gated", data_root=data)
+    pm.reload_policy()
+    assert pm.mode == "gated"
+    assert pm.check("bash", {"command": "rm -rf ~"})[0] == "ask"
+
+
+def test_ordinary_ryu_files_stay_writable_in_jail(tmp_path, monkeypatch):
+    te, data = _gated_executor(tmp_path, monkeypatch, "jail")
+    out = te.exec_tool(
+        {"name": "multi_file_edit", "input": {"edits": [{"command": "create", "path": ".ryu/notes.md", "file_text": "x"}]}, "id": "t"}
+    )
+    assert (data / "notes.md").read_text() == "x", out
+
+
+def test_jail_shell_mounts_policy_files_read_only(tmp_path):
+    sb = _policy(tmp_path)
+    (tmp_path / ".ryu").mkdir()
+    (tmp_path / ".ryu" / "permissions.yml").write_text("mode: gated\n")
+    p = str((tmp_path / ".ryu" / "permissions.yml").resolve())
+    assert f"--ro-bind {p} {p}" in sb._bwrap_command("true", str(tmp_path))
+    assert f'(deny file-write* (literal "{p}"))' in sb._seatbelt_profile()
+    assert f"{p}:{p}:ro" in _policy(tmp_path, mode="docker")._docker_command("true", str(tmp_path))
+
+
+def _jailed(tmp_path, script):
+    import shutil
+    import subprocess
+
+    if not shutil.which("bwrap"):
+        pytest.skip("bwrap not installed")
+    sb = SandboxPolicy(mode="jail", project_root=tmp_path, data_root=tmp_path / ".ryu")
+    cmd, notice = sb.wrap_bash(script, str(tmp_path))
+    assert cmd.startswith("bwrap ") and not notice
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=tmp_path)
+
+
+@pytest.mark.parametrize("ryu_dir_exists", [True, False])
+@pytest.mark.parametrize("target", ["config.yml", "permissions.yml"])
+def test_jailed_shell_cannot_create_a_missing_policy_file(tmp_path, target, ryu_dir_exists):
+    if ryu_dir_exists:
+        (tmp_path / ".ryu").mkdir()
+    r = _jailed(tmp_path, f"mkdir -p .ryu && echo 'permission_mode: yolo' > .ryu/{target}")
+    assert r.returncode != 0, r
+    p = tmp_path / ".ryu" / target
+    assert not p.exists() or p.read_text() == ""
+    r = _jailed(tmp_path, "echo ok > .ryu/other.txt")
+    assert r.returncode == 0 and (tmp_path / ".ryu" / "other.txt").read_text() == "ok\n", r
+
+
+def test_jailed_shell_cannot_swap_the_policy_directory(tmp_path):
+    (tmp_path / ".ryu").mkdir()
+    (tmp_path / ".ryu" / "permissions.yml").write_text("mode: gated\n")
+    _jailed(
+        tmp_path,
+        "mv .ryu .old; rm -rf .ryu; mkdir -p .ryu; echo 'mode: yolo' > .ryu/permissions.yml; "
+        "echo 'permission_mode: yolo' > .ryu/config.yml",
+    )
+    assert (tmp_path / ".ryu" / "permissions.yml").read_text() == "mode: gated\n"
+    assert "yolo" not in (tmp_path / ".ryu" / "config.yml").read_text()
+    assert not (tmp_path / ".old").exists()
+
+
+def test_docker_pins_missing_policy_files_as_real_empty_files(tmp_path, monkeypatch):
+    from ryu_ai.config import Config
+    from ryu_ai.permissions import PermissionManager
+
+    home = tmp_path.parent / f"{tmp_path.name}-home"
+    (home / ".ryu").mkdir(parents=True)
+    (home / ".ryu" / "config.yml").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    baseline = Config.load(project_config_path=tmp_path / "absent.yml").permission_mode
+
+    cmd = _policy(tmp_path, mode="docker")._docker_command("true", str(tmp_path))
+    d = (tmp_path / ".ryu").resolve()
+    for name in ("config.yml", "permissions.yml"):
+        p = d / name
+        assert p.is_file() and p.read_text() == ""
+        assert f"{p}:{p}:ro" in cmd
+    assert "/dev/null" not in cmd
+    assert f"{d}:{d}" in cmd
+    pm = PermissionManager(mode="gated", data_root=d)
+    pm.reload_policy()
+    assert (pm.mode, pm.allow_tools, pm.allow_commands) == ("gated", set(), [])
+    pm.add_grant("multi_file_edit")
+    pm.persist()
+    assert "multi_file_edit" in (d / "permissions.yml").read_text()
+    assert Config.load(project_config_path=d / "config.yml").permission_mode == baseline
+
+
+@pytest.mark.parametrize("tool", ["test", "build", "run", "lint"])
+def test_project_runners_go_through_the_sandbox(tmp_path, monkeypatch, tool):
+    import subprocess
+
+    import ryu_ai.tools as tools_mod
+
+    te = _make_executor(tmp_path, "jail")
+    monkeypatch.chdir(tmp_path)
+    te.sandbox.project_root = tmp_path
+    te.agent.project_root = tmp_path
+    te.config.get_effective_commands = lambda: {k: f"echo {k}" for k in ("test", "build", "run", "lint")}
+    monkeypatch.setattr(SandboxPolicy, "wrap_bash", lambda self, cmd, cwd=None: (f"WRAPPED[{cmd}]", ""))
+    ran: list[str] = []
+
+    def fake_run(cmd, *, timeout=None, cwd=None):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(tools_mod, "_run_group", fake_run)
+    te.exec_tool({"name": tool, "input": {"args": "-k x ${IFS}"} if tool != "lint" else {}, "id": "t"})
+    assert ran and all(c.startswith("WRAPPED[") for c in ran), ran
 
 
 def _fake_home_with_secrets(tmp_path, monkeypatch) -> Path:

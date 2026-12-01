@@ -3020,8 +3020,9 @@ class ToolExecutor:
         extra_args = str(inp.get("args", "") or "").strip()
         full_cmd = f"{base_cmd} {extra_args}".strip() if extra_args else base_cmd
         timeout = self._call_timeout(inp)
+        exec_cmd, _notice = self.sandbox.wrap_bash(full_cmd, str(work_dir))
         try:
-            result = _run_group(full_cmd, timeout=timeout, cwd=str(work_dir))
+            result = _run_group(exec_cmd, timeout=timeout, cwd=str(work_dir))
         except subprocess.TimeoutExpired as exc:
             return self._timeout_output(exc, timeout, f"'{cmd_name}' command: {full_cmd}\n")
         out = (result.stdout or "") + (result.stderr or "")
@@ -3063,8 +3064,9 @@ class ToolExecutor:
         extra_args = str(inp.get("args", "") or "").strip()
         full_cmd = self._normalise_pytest_quiet(self._build_test_command(base_cmd, extra_args, work_dir=work_dir))
         timeout = self._call_timeout(inp)
+        exec_cmd, _notice = self.sandbox.wrap_bash(full_cmd, str(work_dir))
         try:
-            result = _run_group(full_cmd, timeout=timeout, cwd=str(work_dir))
+            result = _run_group(exec_cmd, timeout=timeout, cwd=str(work_dir))
         except subprocess.TimeoutExpired as exc:
             partial = self._timeout_partial(exc)
             if inp.get("verbose"):
@@ -3517,7 +3519,9 @@ class ToolExecutor:
         cmd = self._scoped_lint_cmd(base, paths)
         work_dir = cwd or self.project_root
         try:
-            r = _run_group(cmd, timeout=self.config.shell_timeout, cwd=str(work_dir))
+            r = _run_group(
+                self.sandbox.wrap_bash(cmd, str(work_dir))[0], timeout=self.config.shell_timeout, cwd=str(work_dir)
+            )
         except subprocess.TimeoutExpired:
             return f"Error: lint timed out after {self.config.shell_timeout}s: {cmd}"
         return (r.stdout or "") + (r.stderr or "")
