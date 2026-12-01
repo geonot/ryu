@@ -46,6 +46,21 @@ def test_auto_ids_through_the_tool_are_not_reused(tmp_path, monkeypatch):
     assert out.startswith("Task created: 4 "), out
 
 
+def test_delete_of_an_unmarked_id_raises_the_mark(tmp_path, monkeypatch):
+    """Ids written without create_task left no mark, so deleting the top one reissued it."""
+    monkeypatch.chdir(tmp_path)
+    te = _te(tmp_path)
+    tm = TaskManager(tmp_path)
+    for tid in ("1", "2", "3"):
+        tm.write_task_file(tid, "t", "d")
+        tm.write_task_file(f"{tid}-1", "kid", "d")
+    te.exec_tool({"name": "task_delete", "input": {"task_id": "3", "delete_children": True}})
+    te.exec_tool({"name": "task_delete", "input": {"task_id": "2-1"}})
+    assert tm.create_task("new", "d")[0] == "4"
+    assert tm.create_task("kid", "d", "3")[0] == "3-2"
+    assert tm.create_task("kid", "d", "2")[0] == "2-2"
+
+
 def test_next_id_is_seeded_from_existing_files(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     tm = TaskManager(tmp_path)

@@ -285,6 +285,15 @@ class TaskManager:
             atomic_write_text(self._marks_path(), yaml.safe_dump(marks, sort_keys=True))
             return task_id, path
 
+    def raise_marks(self, task_ids: list[str]) -> None:
+        """Record ids about to be deleted so they are never reissued; caller holds the next_id lock."""
+        marks = self._id_marks()
+        for tid in task_ids:
+            parent, _, num = tid.rpartition("-")
+            if num.isascii() and num.isdigit():
+                marks[parent] = max(marks.get(parent, 0), int(num))
+        atomic_write_text(self._marks_path(), yaml.safe_dump(marks, sort_keys=True))
+
     def _marks_path(self) -> Path:
         return self.get_tasks_dir() / "next_id.yml"
 

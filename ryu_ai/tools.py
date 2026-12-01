@@ -1396,16 +1396,17 @@ class ToolExecutor:
         if children and not delete_children:
             return f"Error: Task {task_id} has {len(children)} subtasks. Use delete_children=true to delete them too."
         deleted = [task_id]
-        if delete_children:
-            descendants = tm.get_all_descendants(task_id)
+        descendants = tm.get_all_descendants(task_id) if delete_children else []
+        with file_lock(tasks_dir / "next_id"):
+            tm.raise_marks([task_id] + [d["id"] for d in descendants])
             for d in descendants:
                 d_path = tasks_dir / f"{d['id']}.task"
                 if d_path.exists():
                     d_path.unlink()
                     deleted.append(d["id"])
                 (tasks_dir / f"{d['id']}.notes").unlink(missing_ok=True)
-        path.unlink()
-        (tasks_dir / f"{task_id}.notes").unlink(missing_ok=True)
+            path.unlink()
+            (tasks_dir / f"{task_id}.notes").unlink(missing_ok=True)
         return f"Deleted {len(deleted)} task(s): {', '.join(deleted)}"
 
     def _exec_task_complete(self, inp: dict) -> str:
