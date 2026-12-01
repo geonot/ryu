@@ -1,4 +1,14 @@
 # Changelog
+- **[556]** (2026-12-01 01:30) task 40: remove unrelated BIP-39 payload from examples/, ignore scratch dirs
+
+Deleted examples/mnem.txt, examples/bip39_complete.py, examples/words.txt;
+examples/ryu_chat.py stays (imports only ryu_ai.client, --help exits 0).
+Removed forward only: mnem.txt is still present in published history from
+61a050f [116] onward; the words are not valid seed checksums. No rewrite.
+
+.gitignore: add /scalpel-output/ and /hex.txt (previously ignored only via the
+local .git/info/exclude, so not portable). model/ is NOT ignored: it is tracked
+(model/unit_econ.py, 9aa5e11 [432]).
 - **[555]** (2026-12-01 01:23) task 39: [Leverage] Add a type checker gate (pyright/mypy, incremental) to finish — mypy gate wired into finish (0ab2be9): python -m mypy ryu_ai runs after 
 - **[554]** (2026-12-01 01:00) task 60: Clean-tree finish/task_complete: no stray tag, explicit no-commit report — Fixed in f9e8945: NothingToCommit separates a clean tree from a failed s
 - **[553]** (2026-12-01 00:51) task 59: Session claim on bound callers + live audit origin after eval guard — b1ca725. A: send_user_message(claimed=False) claims unless claimed=True,

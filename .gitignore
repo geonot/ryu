@@ -52,6 +52,8 @@ dist/
 /.ryu/*.sock
 /lib64
 /props/
+/scalpel-output/
+/hex.txt
 
 # local secrets / TLS material — never commit these
 *.key
