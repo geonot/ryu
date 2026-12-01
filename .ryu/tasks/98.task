@@ -1,11 +1,15 @@
 title: git tool runs repo-config programs outside sandbox; bypasses gated+jail
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T14:23:41'
-updated_at: '2026-12-01T14:23:41'
-result: ''
+updated_at: '2026-12-01T14:33:14'
+result: _exec_git prepends -c core.fsmonitor= core.pager=cat core.hooksPath=/dev/null
+  diff.external= credential.helper= protocol.ext.allow=never (+sshCommand/askPass/editor),
+  --no-textconv --no-ext-diff on diff/show/log, env GIT_CONFIG_NOSYSTEM=1 minus GIT_EXTERNAL_DIFF/GIT_SSH*/GIT_CONFIG_*;
+  _git_path_refusal refuses diff --no-index, out-of-repo and secret-denylist paths.
+  tests/test_git_config_programs.py (8)
 description: 'Severity: high (security). Where: ryu_ai/tools.py:3380 (_exec_git runs
   subprocess.run(cmd, cwd=project_root) without sandbox.wrap_bash), and permissions.py
   is_git_readonly/capability_of, which label git status/diff/log/show as `read` and

@@ -1,0 +1,14 @@
+title: task_complete/finish stage with git add --all; parallel edits leak into wrong
+  commit
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T14:32:08'
+updated_at: '2026-12-01T14:32:08'
+result: ''
+description: 'tools.py _git_save_locked (~:4197) runs `git add --all`, so a parallel
+  worker''s unfinished edits land in another task''s commit. Fix: stage only files
+  touched in the task scope (executor write tracking / pinned and auto-tracked files),
+  fall back to --all with a warning. Test: two modified files A and B, task scoped
+  to A; task_complete commits only A, B stays modified.'

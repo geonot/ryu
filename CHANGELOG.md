@@ -1,4 +1,5 @@
 # Changelog
+- **[602]** (2026-12-01 22:33) task 98: git tool runs repo-config programs outside sandbox; bypasses gated+jail — _exec_git prepends -c core.fsmonitor= core.pager=cat core.hooksPath=/dev
 - **[601]** (2026-12-01 22:31) task 95 follow-up: deleting a task raises the id high-water mark (task_delete raises next_id.yml marks for the task and its descendants under file_lock(tasks/next_id) before unlinking; seed next_id.yml {'': 101})
 - **[600]** (2026-12-01 22:30) Review(a3): file tasks 98-101
 - **[599]** (2026-12-01 22:30) test_store_concurrency: parse and shape-check tasks/next_id.yml as YAML. v596 (task 95) added the YAML next_id.yml to the tasks store; the integrity harness json.loads'd every non-.task file and reported it as torn (JSONDecodeError) on clean HEAD

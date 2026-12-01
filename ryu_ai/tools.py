@@ -3375,12 +3375,22 @@ class ToolExecutor:
                     danger_warning = warning + "\n"
                     break
 
+        path_err = self._git_path_refusal(sub, parsed_args, file_list)
+        if path_err:
+            return path_err
+
         if message_str is not None:
             cmd.extend(["-m", message_str])
         if file_list:
             if "--" not in parsed_args and sub != "mv":
                 cmd.append("--")
             cmd.extend(file_list)
+        if sub in ("diff", "show", "log") and "--textconv" not in parsed_args:
+            cmd.insert(2, "--no-textconv")
+            cmd.insert(3, "--no-ext-diff")
+        cmd[1:1] = [a for kv in self._GIT_NEUTRAL_CONFIG for a in ("-c", kv)]
+        env = {k: v for k, v in os.environ.items() if k not in self._GIT_STRIPPED_ENV}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0")
 
         try:
             r = subprocess.run(
@@ -3389,6 +3399,7 @@ class ToolExecutor:
                 text=True,
                 timeout=self.config.shell_timeout,
                 cwd=str(self.project_root),
+                env=env,
             )
         except FileNotFoundError:
             return "Error: git is not installed."
@@ -3415,6 +3426,46 @@ class ToolExecutor:
                 out = err[:2000]
         body = out.strip() if out.strip() else f"[git {sub}: ok]"
         return f"{danger_warning}{body}"
+
+    # Repo config can name programs git runs on any call (fsmonitor on status,
+    # pager, external diff, hooks, ssh, credential helpers). The agent can
+    # write .git/config, so none of them may come from there.
+    _GIT_NEUTRAL_CONFIG = (
+        "core.fsmonitor=",
+        "core.pager=cat",
+        "core.sshCommand=ssh",
+        "core.hooksPath=/dev/null",
+        "diff.external=",
+        "credential.helper=",
+        "protocol.ext.allow=never",
+        "core.askPass=",
+        "sequence.editor=true",
+        "core.editor=true",
+    )
+    _GIT_STRIPPED_ENV = frozenset(
+        {"GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_EDITOR", "GIT_CONFIG_PARAMETERS",
+         "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE"}
+    )  # fmt: skip
+
+    def _git_path_refusal(self, sub: str, args: list[str], files: list[str]) -> str | None:
+        """Refuse git calls that would read files outside the repository or on the secret denylist."""
+        if sub == "diff" and "--no-index" in args:
+            return "Error: 'git diff --no-index' is refused: it reads arbitrary files outside the repository. Use multi_file_read."
+        root = Path(self.project_root).resolve()
+        after_dashdash = args[args.index("--") + 1 :] if "--" in args else []
+        candidates = list(files) + after_dashdash + [a for a in args if not a.startswith("-") and ("/" in a or a.startswith("~"))]
+        for raw in candidates:
+            if ":" in raw and not raw.startswith(("/", ".", "~")):
+                continue
+            p = Path(os.path.expanduser(raw))
+            p = (p if p.is_absolute() else root / p).resolve()
+            if not self.sandbox.read_allowed(str(p)):
+                return f"Error: git path '{raw}' is on the secret denylist and is never read."
+            if p != root and root not in p.parents and ("/" in raw or raw.startswith("~")) and (
+                raw in files or raw in after_dashdash or p.exists()
+            ):
+                return f"Error: git path '{raw}' is outside the repository ({root})."
+        return None
 
     @staticmethod
     def _summarise_git_status(lines: list[str]) -> str:
