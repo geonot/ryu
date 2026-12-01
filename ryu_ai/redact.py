@@ -30,6 +30,21 @@ from __future__ import annotations
 import re
 from typing import Any
 
+_SECRET_KEY = (
+    r"[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|(?<![A-Z0-9])PASS(?![A-Z0-9])|TOKEN"
+    r"|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)"
+    # A key whose secret word is a *modifier* rather than the thing
+    # being held is structural config, not a credential:
+    # `max_context_token_count=180_000`, `credential_path=/etc/creds`.
+    # Without this the audit log cannot record ryu's own context
+    # settings, and `has_secret` fires on any doc quoting them.
+    r"(?!_?(?:COUNT|LIMIT|BUDGET|PATH|FILE|DIR|URL|URI|NAME|LABEL|TYPE|MODE|FLAG|SIZE|LENGTH|LEN"
+    r"|MAX|MIN|CAP|QUOTA|RATIO|PCT|PERCENT|WINDOW|THRESHOLD|TIMEOUT|TTL|EXPIRY|EXPIRES|AGE"
+    r"|HEADER|FIELD|SOURCE|PATTERN|REGEX|PROMPT|PREFIX|SUFFIX|HINT|SCHEMA|COLUMN)\b)"
+    r"[A-Z0-9_]*"
+)
+_SECRET_KEY_RE = re.compile(rf"(?i){_SECRET_KEY}")
+
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
     ("github_token", re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}")),
@@ -61,17 +76,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "env_secret",
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|(?<![A-Z0-9])PASS(?![A-Z0-9])|TOKEN"
-            r"|API[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL)"
-            # A key whose secret word is a *modifier* rather than the thing
-            # being held is structural config, not a credential:
-            # `max_context_token_count=180_000`, `credential_path=/etc/creds`.
-            # Without this the audit log cannot record ryu's own context
-            # settings, and `has_secret` fires on any doc quoting them.
-            r"(?!_?(?:COUNT|LIMIT|BUDGET|PATH|FILE|DIR|URL|URI|NAME|LABEL|TYPE|MODE|FLAG|SIZE|LENGTH|LEN"
-            r"|MAX|MIN|CAP|QUOTA|RATIO|PCT|PERCENT|WINDOW|THRESHOLD|TIMEOUT|TTL|EXPIRY|EXPIRES|AGE"
-            r"|HEADER|FIELD|SOURCE|PATTERN|REGEX|PROMPT|PREFIX|SUFFIX|HINT|SCHEMA|COLUMN)\b)"
-            r"[A-Z0-9_]*)"
+            rf"(?i)\b({_SECRET_KEY})"
             r"([\"']?\s*[:=]\s*)"
             r"(?!\"?<redacted:)"
             r"((?:bearer|token|basic)\s+[^\s;&|'\"]{6,}|\"[^\"]{6,}\"|'[^']{6,}'|[^\s;&|'\"]{6,})"
@@ -123,7 +128,12 @@ def redact_obj(obj: Any, _depth: int = 0) -> Any:
     if isinstance(obj, str):
         return redact(obj)
     if isinstance(obj, dict):
-        return {k: redact_obj(v, _depth + 1) for k, v in obj.items()}
+        return {
+            k: "<redacted:key_secret>"
+            if isinstance(v, str) and v and isinstance(k, str) and _SECRET_KEY_RE.fullmatch(k)
+            else redact_obj(v, _depth + 1)
+            for k, v in obj.items()
+        }
     if isinstance(obj, (list, tuple)):
         return [redact_obj(v, _depth + 1) for v in obj]
     return obj

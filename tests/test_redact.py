@@ -146,6 +146,13 @@ def test_redact_obj_walks_nested_structures():
     assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(out)
 
 
+def test_redact_obj_redacts_values_named_by_secret_keys():
+    out = redact_obj({"env": {"PASSWORD": "hunter2hunter2", "HOME": "/root"}})
+    assert out == {"env": {"PASSWORD": "<redacted:key_secret>", "HOME": "/root"}}
+    out = redact_obj([{"api_key": "abc123"}, {"token_count": "180000", "credential_path": "/etc/creds"}])
+    assert out == [{"api_key": "<redacted:key_secret>"}, {"token_count": "180000", "credential_path": "/etc/creds"}]
+
+
 def test_redact_obj_is_depth_bounded():
     deep: object = "AKIAIOSFODNN7EXAMPLE"
     for _ in range(40):

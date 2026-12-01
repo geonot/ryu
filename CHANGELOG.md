@@ -1,4 +1,5 @@
 # Changelog
+- **[580]** (2026-12-01 21:38) task 87: redact_obj: redact values whose dict key names a secret — redact_obj replaces a non-empty str value with <redacted:key_secret> whe
 - **[579]** (2026-12-01 21:38) task 86: redact: close pattern gaps (quoted Authorization, Bearer prefix, quoted/URL passwords) — Fixed four redact.py gaps. (1) auth_header now accepts a quote after the
 - **[578]** (2026-12-01 21:37) task 85: audit log: redact before truncating (private keys >500 chars leak) — Audit preview now redacts the full result before cutting it to 500 chars
 - **[577]** (2026-12-01 21:35) Close-out filing: tasks 75-90 (a1 plugins/tasks/workflow/sessions defects, a2 redact/file_overview/images defects, roadmap carry-overs, baseline regeneration); ROADMAP re-synced so every cited id resolves to its own task

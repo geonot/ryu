@@ -1,11 +1,17 @@
 title: 'redact_obj: redact values whose dict key names a secret'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T13:29:30'
-updated_at: '2026-12-01T13:29:30'
-result: ''
+updated_at: '2026-12-01T13:38:40'
+result: 'redact_obj replaces a non-empty str value with <redacted:key_secret> when
+  its dict key fullmatches the env_secret key vocabulary, including its structural-modifier
+  exclusions. To keep one source of truth, that vocabulary is factored into _SECRET_KEY,
+  shared by env_secret and _SECRET_KEY_RE (redact.py). The depth bound is kept, and
+  non-str values still recurse. Test: test_redact_obj_redacts_values_named_by_secret_keys,
+  which covers a nested dict, a list-of-dict, and the token_count/credential_path
+  exemptions.'
 description: 'BREAKS: redact_obj scans string values in isolation, so a secret identified
   only by its key survives. This is the path that redacts tool inputs in the audit
   log (tools.py:711).
