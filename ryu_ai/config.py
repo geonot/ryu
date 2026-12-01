@@ -762,7 +762,7 @@ class Config:
         if previous:
             self.tools = [t for t in self.tools if t.get("name") not in previous]
 
-        builtin_names = {t.get("name") for t in self.tools if t.get("name")}
+        builtin_names = {n for t in self.tools if (n := t.get("name"))}
         result = _load(list(self.plugins or []), reserved_names=builtin_names)
 
         self.tools.extend(result.definitions)

@@ -507,7 +507,7 @@ def resolve(
     """
     warnings: list[str] = []
     custom = custom or {}
-    all_names = {t.get("name") for t in tools if t.get("name")}
+    all_names = {n for t in tools if (n := t.get("name"))}
     all_names.discard(None)
 
     key = canonical(name or DEFAULT_SET)

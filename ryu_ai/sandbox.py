@@ -62,7 +62,7 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call intends to mutate. Empty for non-write tools."""
     if name == "multi_file_edit":
         edits = inp.get("edits") or []
-        return [e.get("path") for e in edits if isinstance(e, dict) and e.get("path")]
+        return [p for e in edits if isinstance(e, dict) and (p := e.get("path"))]
     if name == "image_generate":
         # Omitted path means <data_root>/images, which is inside a write root.
         p = inp.get("path")
@@ -73,7 +73,7 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
 def read_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call reads. Empty for non-file tools."""
     if name == "multi_file_read":
-        return [f.get("path") for f in (inp.get("files") or []) if isinstance(f, dict) and f.get("path")]
+        return [p for f in (inp.get("files") or []) if isinstance(f, dict) and (p := f.get("path"))]
     if name in ("file_overview", "search_files"):
         # search_files accepts several roots; a deny rule that only inspects
         # "path" would be sidestepped by passing a secret file via "paths".

@@ -401,9 +401,9 @@ class ToolExecutor:
         warnings.extend(getattr(self.config, "plugin_errors", []) or [])
         active = [t for t in (getattr(self.config, "tools", None) or []) if isinstance(t, dict)]
         available = [t for t in (getattr(self.config, "all_tools", None) or []) if isinstance(t, dict)]
-        declared = {t.get("name") for t in active if t.get("name")}
-        known = declared | {t.get("name") for t in available if t.get("name")}
-        composed = {t.get("name") for t in active if t.get("name") and "composed" in t}
+        declared = {n for t in active if (n := t.get("name"))}
+        known = declared | {n for t in available if (n := t.get("name"))}
+        composed = {n for t in active if (n := t.get("name")) and "composed" in t}
         handled = set(self._handlers)
         if getattr(self.agent, "allow_user_input", True) is False:
             handled.discard("get_user_input")
