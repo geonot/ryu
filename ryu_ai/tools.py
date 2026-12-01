@@ -1457,8 +1457,11 @@ class ToolExecutor:
         version_file = cwd / "VERSION"
         commit_line = ""
         new_version = None
-        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu else ""
+        clean = self._tree_clean(cwd)
+        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu and not clean else ""
         try:
+            if clean:
+                raise NothingToCommit("git commit skipped: nothing to commit (working tree clean)")
             result_snippet = result.strip()[:72] if result else ""
             if result_snippet:
                 commit_msg = f"task {task_id}: {task.get('title', '')} — {result_snippet}"
@@ -1479,6 +1482,8 @@ class ToolExecutor:
                 else:
                     commit_line += "\nReinstalled: pip install -e . ✓ (installed package verified)"
         except NothingToCommit:
+            if rollback_tag:
+                subprocess.run(["git", "tag", "-d", rollback_tag], cwd=repo_dir, capture_output=True, text=True)
             commit_line = "\nNo commit: nothing to commit (working tree clean)"
         except RuntimeError as e:
             commit_line = f"\nNo commit — save failed: {e}"
