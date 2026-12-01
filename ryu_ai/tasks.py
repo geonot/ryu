@@ -169,6 +169,33 @@ class TaskManager:
         atomic_write_text(path, yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
         return path
 
+    def update_task(self, task_id: str, **changes: Any) -> dict[str, Any] | None:
+        """Re-read *task_id* and write it back with *changes*, under one lock.
+
+        Callers decide on a stale parse, so the write must start from the
+        current file: otherwise a sibling's completion (or any field it set)
+        is overwritten by this caller's snapshot. Returns the written task, or
+        None if the file is gone.
+        """
+        path = self.get_tasks_dir() / f"{task_id}.task"
+        with file_lock(path):
+            if not path.exists():
+                return None
+            task = self.parse_task_file(path)
+            task.update(changes)
+            self.write_task_file(
+                task_id,
+                task.get("title", ""),
+                task.get("description", ""),
+                task.get("atomic", False),
+                task.get("status", "pending"),
+                task.get("result", ""),
+                task.get("priority", "medium"),
+                task.get("blocked_by", []),
+                task.get("created_at"),
+            )
+            return task
+
     def create_task(
         self, title: str, description: str, parent_id: str | None = None, **fields: Any
     ) -> tuple[str, Path]:
@@ -236,18 +263,7 @@ class TaskManager:
             return
         children = self.get_child_tasks(parent_id)
         if children and all(c.get("status") == "complete" for c in children):
-            parent = self.parse_task_file(parent_path)
-            self.write_task_file(
-                parent_id,
-                parent.get("title", ""),
-                parent.get("description", ""),
-                parent.get("atomic", False),
-                "complete",
-                "All subtasks complete",
-                parent.get("priority", "medium"),
-                parent.get("blocked_by", []),
-                parent.get("created_at"),
-            )
+            self.update_task(parent_id, status="complete", result="All subtasks complete")
             self.update_parent_status(parent_id)
 
     def is_task_blocked(self, task: dict[str, Any]) -> tuple[bool, list[str]]:

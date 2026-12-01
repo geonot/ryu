@@ -138,6 +138,14 @@ def _clean_summary(summary: str | None, data: str) -> str:
     return s
 
 
+_CONTENT_FIELDS = ("key", "summary", "data", "kind", "tags", "confidence", "source", "ts_created")
+
+
+def _content_equal(a: MemoryEntry, b: MemoryEntry) -> bool:
+    """True when *a* and *b* differ at most in usage metadata (reads, pin)."""
+    return all(getattr(a, f) == getattr(b, f) for f in _CONTENT_FIELDS)
+
+
 @dataclass
 class MemoryEntry:
     """A single structured memory: key + one-line summary + full data."""
@@ -326,8 +334,25 @@ class MemoryStore:
                                     merged.pop(key, None)
                             for key, entry in self._entries.items():
                                 previous = self._base.get(key)
-                                if previous is None or previous != entry:
-                                    merged[key] = entry
+                                if previous is not None and previous == entry:
+                                    continue
+                                theirs = disk.get(key)
+                                if (
+                                    previous is not None
+                                    and theirs is not None
+                                    and _content_equal(previous, entry)
+                                ):
+                                    # Only usage metadata changed here (a read or a
+                                    # pin): adopt the disk content so a sibling's
+                                    # newer write is not reverted. Updated in place:
+                                    # a concurrent reader may hold this object and
+                                    # bump its counter after this flush.
+                                    for f in _CONTENT_FIELDS:
+                                        setattr(entry, f, copy.copy(getattr(theirs, f)))
+                                    entry.access_count = theirs.access_count + max(
+                                        0, entry.access_count - previous.access_count
+                                    )
+                                merged[key] = entry
                     payload = {
                         "version": 3,
                         "entries": {k: e.to_dict() for k, e in merged.items()},

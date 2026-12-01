@@ -1,0 +1,41 @@
+title: Stop read-modify-write races from losing persisted state (memory + tasks)
+status: complete
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T18:10:20'
+updated_at: '2026-11-30T18:21:36'
+result: 'Memory merge fix + locked TaskManager.update_task. memory._flush: if only
+  access_count/ts_accessed/pinned changed vs base, adopt disk content in place and
+  add our read delta to the disk count; content changes still win. update_task holds
+  file_lock(<id>.task) across re-read+write; used by task_update, task_complete, update_parent_status.
+  Mutation: 5 new tests fail on HEAD (read reverts v2-from-B to v1; pin reverts v3-from-C;
+  access_count 1==2; task stays (''pending'','''',''high''); no update_task). Single-process
+  memory.json byte-identical to HEAD (cmp, 704 bytes, frozen _now_iso). Full suite
+  exit 0 under pipefail (job-18, 4m07s).'
+description: "Two HIGH findings from hunter a2 (hunt-state), both reproducer-backed.\
+  \ Both are silent data loss: the caller is told the operation succeeded while another\
+  \ process's newer data is destroyed.\n\n1. A memory READ reverts another terminal's\
+  \ write. memory_get / get() (memory.py:391) bumps access_count on the process-cached\
+  \ entry, then calls _flush. The three-way merge in _flush (memory.py:327) sees previous\
+  \ != entry purely because of that counter, so \"ours wins\" and the stale data/summary\
+  \ overwrite the newer version on disk. pin() has the same defect (:458-464).\n \
+  \  Repro r1.py: A `set k=v1`; B `set k=v2-from-B`; then A `get(\"k\")` -> disk returns\
+  \ to v1. Same for pin over a third writer's v3.\n   Fix: in _flush, when ours differs\
+  \ from base only in access_count / ts_accessed / pinned, start from the DISK entry\
+  \ and apply just those fields (dataclasses.replace). Let ours win outright only\
+  \ when data, summary, kind, tags, confidence or source changed. Do not change the\
+  \ on-disk format.\n\n2. task_update and task_complete parse the file then rewrite\
+  \ it whole with no lock. tools.py:1310 (task_update), tools.py:1417 (task_complete),\
+  \ tasks.py:241-256 (update_parent_status). Only create_task takes a file_lock (tasks.py:177).\n\
+  \   Repro r5.py: two terminals both read; B completes; A writes a priority change\
+  \ -> the completion and its result are silently lost (final status: pending).\n\
+  \   Fix: wrap parse+write in `with file_lock(path)`; expose it as TaskManager.update_task(task_id,\
+  \ **changes) rather than sprinkling locks at call sites. file_lock is re-entrant\
+  \ per thread, so update_parent_status recursing into it is safe.\n\nDefinition of\
+  \ done: both reproducers re-run as tests that FAIL against the current code (report\
+  \ the assertion text), then pass; no change to file formats; existing suite green;\
+  \ mypy ryu_ai clean. Tests must use tmp_path, never the live .ryu/memory.json.\n\
+  \nNote: memory.py is this fleet's own record layer — a regression there damages\
+  \ every project's memory, so keep the change minimal and prove the non-concurrent\
+  \ path is byte-identical."

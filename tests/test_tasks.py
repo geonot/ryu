@@ -48,6 +48,54 @@ def test_parked_tasks_are_not_remaining_but_still_listed(tmp_path):
     assert "[deferred]" in tree and "[blocked]" in tree
 
 
+def _executor(tm, root):
+    from types import SimpleNamespace
+
+    from ryu_ai.tools import ToolExecutor
+
+    te = ToolExecutor.__new__(ToolExecutor)
+    te.task_mgr = tm
+    te.agent = SimpleNamespace(project_root=root, context_mgr=None)
+    return te
+
+
+def test_task_update_does_not_revert_a_concurrent_completion(tmp_path, monkeypatch):
+    """Both terminals read; B completes; A's priority change used to write
+    A's stale snapshot back and silently lose the completion and result."""
+    tm = TaskManager(tmp_path)
+    tm.write_task_file("1", "t", "d", atomic=True)
+    other = TaskManager(tmp_path)
+    real_parse = TaskManager.parse_task_file
+    fired = []
+
+    def parse_then_sibling_completes(self, path):
+        task = real_parse(self, path)
+        if not fired:
+            fired.append(1)
+            other.write_task_file("1", "t", "d", True, "complete", "done by B")
+        return task
+
+    monkeypatch.setattr(TaskManager, "parse_task_file", parse_then_sibling_completes)
+    out = _executor(tm, tmp_path)._exec_task_update({"task_id": "1", "priority": "high"})
+    assert "Error" not in out
+    final = yaml.safe_load((tmp_path / ".ryu" / "tasks" / "1.task").read_text())
+    assert (final["status"], final["result"], final["priority"]) == ("complete", "done by B", "high")
+
+
+def test_update_task_rereads_under_lock_and_nests_in_a_held_lock(tmp_path):
+    from ryu_ai.locking import file_lock
+
+    tm = TaskManager(tmp_path)
+    tm.write_task_file("1", "t", "d", priority="low")
+    TaskManager(tmp_path).write_task_file("1", "t", "d", status="complete", result="r", priority="low")
+    path = tm.get_tasks_dir() / "1.task"
+    with file_lock(path):
+        task = tm.update_task("1", priority="high")
+    assert (task["status"], task["result"], task["priority"]) == ("complete", "r", "high")
+    assert tm.update_task("9", priority="high") is None
+    assert not (tm.get_tasks_dir() / "9.task").exists()
+
+
 @pytest.mark.parametrize("tid", ["1", "12", "1-2", "1-2-3", "10-20-30"])
 def test_validate_task_id_accepts_hierarchical_ids(tm, tid):
     assert tm.validate_task_id(tid) is True

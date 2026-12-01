@@ -26,6 +26,42 @@ class TestStemming:
         assert "system" in toks
 
 
+class TestConcurrentReadMerge:
+    def test_read_in_one_store_does_not_revert_siblings_write(self, tmp_path):
+        a = MemoryStore(tmp_path)
+        a.set("k", "v1")
+        b = MemoryStore(tmp_path)
+        b.set("k", "v2-from-B")
+        a.get("k")
+        assert MemoryStore(tmp_path).get("k", record_access=False).endswith("v2-from-B")
+
+    def test_pin_in_one_store_does_not_revert_siblings_write(self, tmp_path):
+        a = MemoryStore(tmp_path)
+        a.set("k", "v1")
+        c = MemoryStore(tmp_path)
+        c.set("k", "v3-from-C")
+        a.pin("k")
+        fresh = MemoryStore(tmp_path)
+        assert fresh.get("k", record_access=False).endswith("v3-from-C")
+        assert fresh._entries["k"].pinned is True
+
+    def test_read_counts_add_up_across_stores(self, tmp_path):
+        a = MemoryStore(tmp_path)
+        a.set("k", "v1")
+        b = MemoryStore(tmp_path)
+        a.get("k")
+        b.get("k")
+        assert MemoryStore(tmp_path)._entries["k"].access_count == 2
+
+    def test_own_content_change_still_wins(self, tmp_path):
+        a = MemoryStore(tmp_path)
+        a.set("k", "v1")
+        b = MemoryStore(tmp_path)
+        b.set("k", "v2-from-B")
+        a.set("k", "v3-from-A")
+        assert MemoryStore(tmp_path).get("k", record_access=False).endswith("v3-from-A")
+
+
 class TestStructuredMemory:
     def test_kind_and_tags_persist(self, tmp_path):
         ms = MemoryStore(tmp_path)

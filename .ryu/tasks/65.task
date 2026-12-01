@@ -1,0 +1,39 @@
+title: Task file parsing and round-trip hardening
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T18:10:20'
+updated_at: '2026-11-30T18:10:20'
+result: ''
+description: 'Four a2 findings about .ryu/tasks files. Together they make the task
+  store fragile in exactly the ways that lose work quietly.
+
+
+  1. MEDIUM — one non-UTF-8 task file crashes every listing. tasks.py:107 uses strict
+  read_text and only catches yaml.YAMLError, so get_all_tasks, find_next_atomic_task
+  and get_child_tasks all raise UnicodeDecodeError. Repro r2.py: a 7.task containing
+  b"title: caf\xe9\n" kills the listing. Fix: errors="replace".
+
+  2. MEDIUM — a reused task ID inherits the deleted task''s notes. tools.py:1397-1402
+  unlinks <id>.task but not <id>.notes, and get_next_task_id (tasks.py:185-206) reuses
+  freed IDs (max+1 over remaining files). The old notes then show under the new task.
+  Repro r2.py. Fix: also unlink <id>.notes on delete.
+
+  3. MEDIUM-LOW — ID validation accepts Unicode digits, a trailing newline, and leading
+  zeros. tasks.py:103-104 `re.match(r"^\d+(-\d+)*$")`: \d matches Arabic-Indic digits,
+  $ matches before a trailing \n, and "01" passes beside "1"; int() then maps "١"
+  and "01" to 1, so ordering and allocation collide, and a filename with an embedded
+  newline is written. Repro r2.py produced files [''1.task'',''2\n.task'',''١.task''].
+  Fix: re.fullmatch(r"(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*"). The same validator
+  guards blocker IDs at tools.py:1117 and :1320 — fix those too.
+
+  4. LOW — the notes field is parsed and preserved on recovery but dropped by every
+  rewrite: write_task_file (tasks.py:131-163) has no notes parameter, so update, complete
+  and parent auto-complete all erase it. Repro r2.py. Fix: add notes to write_task_file,
+  emit only when non-empty.
+
+
+  Definition of done: four regression tests, each failing against current code with
+  the assertion text reported. No change to the on-disk schema beyond emitting an
+  optional notes key. Do not migrate existing task files.'

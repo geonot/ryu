@@ -1309,9 +1309,6 @@ class ToolExecutor:
         if not path.exists():
             return f"Error: Task {task_id} not found"
         task = tm.parse_task_file(path)
-        title = inp.get("title", task.get("title", ""))
-        description = inp.get("description", task.get("description", ""))
-        atomic = inp.get("atomic", task.get("atomic", False))
         priority = inp.get("priority", task.get("priority", "medium"))
         blocked_by = inp.get("blocked_by", task.get("blocked_by", []))
         if priority not in ("high", "medium", "low"):
@@ -1324,17 +1321,11 @@ class ToolExecutor:
                     return "Error: Task cannot block itself"
                 if not (tasks_dir / f"{blocker_id}.task").exists():
                     return f"Error: Blocker task {blocker_id} does not exist"
-        tm.write_task_file(
-            task_id,
-            title,
-            description,
-            atomic,
-            task.get("status", "pending"),
-            task.get("result", ""),
-            priority,
-            blocked_by,
-            task.get("created_at"),
-        )
+        field_changes = {
+            k: inp[k] for k in ("title", "description", "atomic", "priority", "blocked_by") if k in inp
+        }
+        if field_changes and tm.update_task(task_id, **field_changes) is None:
+            return f"Error: Task {task_id} not found"
         changes = []
         if inp.get("title") and inp.get("title") != task.get("title"):
             changes.append("title")
@@ -1441,17 +1432,8 @@ class ToolExecutor:
             if type_err:
                 return type_err.replace("aborting finish", f"task {task_id} not closed", 1)
 
-        tm.write_task_file(
-            task_id,
-            task.get("title", ""),
-            task.get("description", ""),
-            task.get("atomic", False),
-            "complete",
-            result,
-            task.get("priority", "medium"),
-            task.get("blocked_by", []),
-            task.get("created_at"),
-        )
+        if tm.update_task(task_id, status="complete", result=result) is None:
+            return f"Error: Task {task_id} not found"
         tm.update_parent_status(task_id)
 
         if self.context_mgr is not None:
