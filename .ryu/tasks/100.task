@@ -1,11 +1,14 @@
 title: Jail bwrap mounts / read-only but does not hide ~/.ssh and other secret paths
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T14:23:41'
-updated_at: '2026-12-01T14:23:41'
-result: ''
+updated_at: '2026-12-01T14:36:10'
+result: 'sandbox.secret_mask_paths() derives from SECRET_READ_DENY_DIRS/FILES; _bwrap_command
+  adds --tmpfs per existing secret dir and --ro-bind /dev/null per existing secret
+  file after the write-root binds. tests/test_bwrap_secrets.py: argv unit test + live
+  bwrap test (ran live here, bwrap present; skips with reason when absent/unusable)'
 description: 'Severity: medium. Where: ryu_ai/sandbox.py _bwrap_command uses `--ro-bind
   / /` and never masks SECRET_READ_DENY_DIRS/FILES, while the docstring and describe()
   promise "secret reads denied". Repro (a3, 2026-12-01; re-run before fixing): SandboxPolicy(mode=''jail'').wrap_bash(''wc

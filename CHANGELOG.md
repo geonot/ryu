@@ -1,4 +1,5 @@
 # Changelog
+- **[604]** (2026-12-01 22:36) task 100: Jail bwrap mounts / read-only but does not hide ~/.ssh and other secret paths — sandbox.secret_mask_paths() derives from SECRET_READ_DENY_DIRS/FILES; _b
 - **[603]** (2026-12-01 22:35) task 99: Gated mode: session grant for a tool name also allows bash commands of that name — PermissionManager.tool_grants (tool names) is separate from session_gran
 - **[602]** (2026-12-01 22:33) task 98: git tool runs repo-config programs outside sandbox; bypasses gated+jail — _exec_git prepends -c core.fsmonitor= core.pager=cat core.hooksPath=/dev
 - **[601]** (2026-12-01 22:31) task 95 follow-up: deleting a task raises the id high-water mark (task_delete raises next_id.yml marks for the task and its descendants under file_lock(tasks/next_id) before unlinking; seed next_id.yml {'': 101})

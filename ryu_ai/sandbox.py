@@ -58,6 +58,13 @@ SECRET_READ_DENY_FILES = (
 )
 
 
+def secret_mask_paths() -> tuple[list[Path], list[Path]]:
+    """Existing secret dirs and files to overlay in an OS jail; the denylist the file tools enforce."""
+    dirs = [p for d in SECRET_READ_DENY_DIRS if (p := Path(os.path.expanduser(d))).is_dir()]
+    files = [p for f in SECRET_READ_DENY_FILES if (p := Path(os.path.expanduser(f))).is_file()]
+    return dirs, files
+
+
 def write_paths_of(name: str, inp: dict) -> list[str]:
     """Paths a tool call intends to mutate. Empty for non-write tools."""
     if name == "multi_file_edit":
@@ -306,6 +313,11 @@ class SandboxPolicy:
             parts += ["--bind", str(d), str(d)]
         for src, p in files:
             parts += ["--ro-bind", src, str(p)]
+        dirs_masked, files_masked = secret_mask_paths()
+        for d in dirs_masked:
+            parts += ["--tmpfs", str(d)]
+        for f in files_masked:
+            parts += ["--ro-bind", "/dev/null", str(f)]
         if not self.network:
             parts += ["--unshare-net"]
         parts += ["--chdir", workdir, "--die-with-parent", "/bin/sh", "-c", cmd]
