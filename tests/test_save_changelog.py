@@ -64,6 +64,51 @@ def test_changelog_entry_lands_in_the_same_commit(repo):
     assert "entry text" in (p / "CHANGELOG.md").read_text()
 
 
+def test_concurrent_finishes_commit_once_and_keep_version_consistent(repo):
+    """Two loops calling finish at once (session 20261130T215527Z) must not race VERSION.
+
+    Both saves are held inside the version bump together when nothing
+    serialises them; the loser then finds nothing to commit and its rollback
+    rewrites VERSION behind the winner's commit.
+    """
+    import contextvars
+    import threading
+
+    te_a, p = repo
+    # The executor's own audit log would otherwise be a second, real change.
+    (p / ".git" / "info" / "exclude").write_text(".ryu/\naudit.log*\n")
+    te_b = ToolExecutor(te_a.agent)
+    inside = threading.Barrier(2, timeout=1.0)
+    real = ToolExecutor._append_changelog
+
+    def held(cwd, version, message):
+        real(cwd, version, message)
+        try:
+            inside.wait()
+        except threading.BrokenBarrierError:
+            pass
+
+    for te in (te_a, te_b):
+        te._append_changelog = held
+    outs: list[str] = []
+    threads = [
+        threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(lambda te=te, m=m: outs.append(te.exec_tool({"name": "finish", "input": {"message": m}})),),
+        )
+        for te, m in ((te_a, "one"), (te_b, "two"))
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    commits = int(_git(p, "rev-list", "--count", "HEAD").stdout) - 1
+    assert commits == 1, outs
+    assert (p / "VERSION").read_text() == _git(p, "show", "HEAD:VERSION").stdout == "1\n"
+    assert _dirty(p) == [], _dirty(p)
+    assert sum("__FINISH__" in o for o in outs) == 1, outs
+
+
 def _complete_task(te, p, task_id="1"):
     tasks_dir = p / ".ryu" / "tasks"
     tasks_dir.mkdir(parents=True, exist_ok=True)

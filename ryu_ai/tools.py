@@ -4061,6 +4061,22 @@ class ToolExecutor:
         return trailer
 
     def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int | None, str]:
+        """Run :meth:`_git_save_locked` under a per-repository lock.
+
+        Two saves interleaving read the same VERSION, and the loser's
+        "nothing to commit" rollback rewrote VERSION behind the winner's commit.
+        """
+        probe = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=cwd, capture_output=True, text=True)
+        git_dir = probe.stdout.strip() if probe.returncode == 0 else ""
+        if not git_dir:
+            return self._git_save_locked(cwd, version_file, msg, changelog)
+        try:
+            with file_lock(Path(git_dir) / "ryu-save", timeout=60.0):
+                return self._git_save_locked(cwd, version_file, msg, changelog)
+        except TimeoutError as exc:
+            raise RuntimeError(f"git commit skipped: another save holds the repository lock ({exc})") from exc
+
+    def _git_save_locked(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int | None, str]:
         """Stage all changes and commit, bumping VERSION when present.
 
         When *version_file* exists, increments its integer version, formats the
@@ -4073,6 +4089,12 @@ class ToolExecutor:
         orig_version_text: str | None = None
         orig_changelog_text: str | None = None
         changelog_file = cwd / "CHANGELOG.md"
+
+        pending = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True)
+        if pending.returncode == 0 and not pending.stdout.strip():
+            # Checked before the bump: the bump itself is a change, so checking
+            # after it let every save on a clean tree commit a version-only commit.
+            raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
 
         if version_file.exists():
             orig_version_text = version_file.read_text()

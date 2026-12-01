@@ -1,4 +1,5 @@
 # Changelog
+- **[552]** (2026-12-01 00:27) task 58: Concurrent turn loops on one session: turn starts don't check-and-claim _busy_sessions — One conversation, one turn loop. Ryu.claim_session (core.py, under _inbo
 - **[551]** (2026-11-30) task 57: task_complete refuses an already-complete task (07daf5a); audit origin no longer mislabels live calls as test (57b)
 - **[550]** (2026-11-30 23:23) task 56: Backend ABC does not declare backend_name, though callers use it through the ABC — backends.py:71 Backend now declares `config: Config`, and :73-76 declare
 - **[549]** (2026-11-30 23:15) task 55: Memory store: set/delete/pin race the flush thread lock and lose writes — Record only. Fixed in be21965 ([547]): ryu_ai/memory.py:420 set runs _se

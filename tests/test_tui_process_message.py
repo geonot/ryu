@@ -914,7 +914,7 @@ def test_finished_job_starts_a_turn_in_the_project_that_spawned_it(tui_app, tmp_
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             started = []
-            monkeypatch.setattr(app, "_process_message", lambda text, session=None: started.append((text, session)))
+            monkeypatch.setattr(app, "_process_message", lambda text, session=None, claimed=False: started.append((text, session)))
             viewer = app.ryu.sessions.active
             other = app.ryu.new_session(name="elsewhere", project_root=str(tmp_path / "elsewhere"))
             assert app.ryu.sessions.active is viewer

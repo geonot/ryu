@@ -587,7 +587,7 @@ async def _test_hosted_dispatch_runs_in_the_peer_pane(tui_project, monkeypatch):
     async with app.run_test(size=(160, 45)) as pilot:
         await pilot.pause()
         runs: list[tuple] = []
-        monkeypatch.setattr(app, "_process_message", lambda text, session=None: runs.append((text, session)))
+        monkeypatch.setattr(app, "_process_message", lambda text, session=None, claimed=False: runs.append((text, session)))
         sess = app.ryu.sessions.active
         got: list[str] = []
         app._host_dispatched_turn(sess, "[Dispatched by orchestration]\ngo", lambda body, stop="done", cost=None: got.append(body))

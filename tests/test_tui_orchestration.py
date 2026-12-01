@@ -60,7 +60,7 @@ async def _trailing_text_is_sent_to_the_orchestrator(app_env, monkeypatch):
     sent = []
     async with app.run_test(size=(160, 45)) as pilot:
         await pilot.pause()
-        monkeypatch.setattr(app, "_process_message", lambda text, session=None: sent.append((text, session)))
+        monkeypatch.setattr(app, "_process_message", lambda text, session=None, claimed=False: sent.append((text, session)))
         app._handle_orchestrate_command("plan the release")
         await pilot.pause()
         orch = app.ryu.orchestrator_session()

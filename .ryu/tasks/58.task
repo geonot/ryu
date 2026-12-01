@@ -1,0 +1,30 @@
+title: 'Concurrent turn loops on one session: turn starts don''t check-and-claim _busy_sessions'
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-11-30T15:46:27'
+updated_at: '2026-11-30T16:27:46'
+result: 'One conversation, one turn loop. Ryu.claim_session (core.py, under _inbox_guard)
+  checks and claims a session in one step. send_user_message returns StopReason.BUSY
+  (exit 75) and queues the text to the owner''s inbox instead of starting a second
+  loop. tui._process_message claims the session unless the caller already holds it
+  (dispatch or inbox follow-up pass claimed=True), and the compaction and focus continuations
+  now pass their session. _git_save takes a per-repo file lock (.git/ryu-save) and
+  refuses a clean tree before bumping VERSION, so concurrent or empty finishes no
+  longer commit version-only commits or roll VERSION back behind the winner. Tests:
+  tests/test_session_ownership.py (3 tests) and test_save_changelog.py::test_concurrent_finishes_commit_once_and_keep_version_consistent.
+  All 4 fail with the fix stashed. Full suite: 2279 passed, EXIT=0 (.ryu/jobs/verify-551-t58b.log).
+  Ruff clean.'
+description: 'Why: trace session_20261130T215527Z shows main-loop api_calls split
+  into chains 389/68/2 from seq 674 (23:19:00) to 992 (23:33:03). Two loops shared
+  one worktree, which caused 71 task_complete calls, the stash pop of [391] and ''could
+  not write index''. Evidence: dispatch_local (core.py:1510-1519) does check-and-claim
+  under _inbox_guard(). send_user_message (core.py:5554-5556) and TUI _process_message
+  (tui.py:7238-7239) do a bare busy.add(sid) with no check. DoD: a second turn start
+  on a busy session queues to the inbox and does not run; exactly one API turn per
+  conversation; TUI two-projects-at-once still works. Tests: two simultaneous turn
+  starts on one session (one runs, the other queues), and two concurrent finish attempts
+  make at most one commit/VERSION bump. mypy stays at 59; full suite unpiped, logged,
+  with EXIT appended; live audit task_complete stays 98 and VERSION 551 after the
+  run. Commit with plain git.'

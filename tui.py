@@ -7213,7 +7213,7 @@ SummaryCard {{
     _TURN_GROUP = "turn"
 
     @work(exclusive=False, group="turn")
-    async def _process_message(self, text: str, session: Any | None = None) -> None:
+    async def _process_message(self, text: str, session: Any | None = None, claimed: bool = False) -> None:
         """Run one turn.
 
         ``session`` names the conversation the turn belongs to; it defaults to
@@ -7222,6 +7222,11 @@ SummaryCard {{
         reply lands in the right conversation even though the UI is showing
         another.
 
+        ``claimed`` means the caller already owns the session's busy slot (a
+        dispatch, or an inbox follow-up). Otherwise the turn claims it, and if
+        another turn owns the conversation the text is queued to its inbox
+        instead of starting a second loop over the same history.
+
         Everything this turn touches -- the pane it paints into, the project
         its tools run in, its streamed block -- is resolved from a binding made
         here and released in ``finally``. It used to be one set of attributes on
@@ -7229,6 +7234,9 @@ SummaryCard {{
         to be queued behind a single exclusive worker.
         """
         turn = _TurnContext(session or self.ryu.sessions.active)
+        if not claimed and not self.ryu.claim_session(turn.session, text):
+            self.notify("A turn is already running in this conversation; message queued for it.", timeout=4.0)
+            return
         _TURN_CONTEXT.set(turn)
         # Mirror the pin into core, where messages/context_mgr/project_root
         # live. Core keeps its own ContextVar (it is used headless too), so
@@ -7304,7 +7312,7 @@ SummaryCard {{
                 # Dispatches that arrived after this turn's last tool round
                 # were never seen; their senders await a turn that answers them.
                 self._add_message(follow, "user", session=turn.session)
-                self._process_message(follow, session=turn.session)
+                self._process_message(follow, session=turn.session, claimed=True)
 
     def _host_dispatched_turn(self, sess: Any, prompt: str, reply: Any) -> None:
         """Run a prompt another project dispatched here as a visible turn.
@@ -7318,7 +7326,7 @@ SummaryCard {{
         def start() -> None:
             self.ryu.expect_reply(sess, reply)
             self._add_message(prompt, "user", session=sess)
-            self._process_message(prompt, session=sess)
+            self._process_message(prompt, session=sess, claimed=True)
 
         try:
             self.call_from_thread(start)
@@ -7968,7 +7976,7 @@ SummaryCard {{
                     self._update_tool(tb, "Context cleared and focused on task")
                     self._add_context_divider("context reset · focused on task")
                     self._update_status()
-                    self._process_message("Focused on task. Begin work.")
+                    self._process_message("Focused on task. Begin work.", session=self._turn_context().session)
                     return
 
                 if sig.action is ToolAction.FINISH:
@@ -8019,7 +8027,7 @@ SummaryCard {{
                 self._add_message("Context compacted and reset.", "assistant")
                 self._update_status()
 
-                self._process_message("Compaction complete. Continue.")
+                self._process_message("Compaction complete. Continue.", session=self._turn_context().session)
                 return
 
             if finish_triggered:

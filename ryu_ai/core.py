@@ -137,6 +137,9 @@ class StopReason(str, Enum):
     REFUSAL = "refusal"
     API_ERROR = "api_error"
     INTERRUPTED = "interrupted"
+    #: Another turn already owns this conversation; the message was queued to
+    #: its inbox instead of starting a second loop over the same history.
+    BUSY = "busy"
 
 
 EXIT_CODES: dict[StopReason, int] = {
@@ -151,6 +154,7 @@ EXIT_CODES: dict[StopReason, int] = {
     StopReason.REFUSAL: 4,
     StopReason.API_ERROR: 4,
     StopReason.INTERRUPTED: 130,
+    StopReason.BUSY: 75,
 }
 
 
@@ -1536,6 +1540,23 @@ class Ryu:
 
     def _inbox_guard(self) -> threading.Lock:
         return self.__dict__.setdefault("_inbox_lock", threading.Lock())
+
+    def claim_session(self, sess: Any, text: str = "") -> bool:
+        """Claim *sess* for a new turn; if a turn already owns it, queue *text* to its inbox.
+
+        Check-and-claim in the critical section dispatch_local and
+        take_inbox_followup use. Two loops over one conversation share its
+        history and worktree: duplicated tool calls, racing commits.
+        """
+        sid = str(getattr(sess, "id", "") or "")
+        busy = self.__dict__.setdefault("_busy_sessions", set())
+        with self._inbox_guard():
+            if sid in busy:
+                if text:
+                    sess.__dict__.setdefault("inbox", []).append(text)
+                return False
+            busy.add(sid)
+            return True
 
     def _run_dispatched_turn(self, sess: Any, prompt: str, name: str, reply: Callable[..., None]) -> None:
         """Headless thread body: run one dispatched turn and report it back."""
@@ -5553,8 +5574,15 @@ class Ryu:
             self.bind_turn(self.sessions.active)
         busy = self.__dict__.setdefault("_busy_sessions", set())
         sid = str(getattr(self._state_session, "id", "") or "")
-        busy.add(sid)
         sess = self._state_session
+        if already_bound:
+            busy.add(sid)
+        elif not self.claim_session(sess, text):
+            self.unbind_turn()
+            return TurnResult(
+                stop_reason=StopReason.BUSY,
+                error="session busy: another turn owns this conversation; message queued to its inbox",
+            )
         settled = False
         try:
             result = self._run_turn(text, max_turns=max_turns, max_tool_calls=max_tool_calls, quiet=quiet)
