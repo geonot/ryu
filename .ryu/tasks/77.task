@@ -1,11 +1,20 @@
 title: 'tasks: coerce TASK_FIELDS on the YAML-success path too'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T13:16:15'
-updated_at: '2026-12-01T13:16:15'
-result: ''
+updated_at: '2026-12-01T13:43:20'
+result: 'Added coerce_task_fields (tasks.py), which forces every TASK_FIELDS key to
+  its declared type. parse_task_file now calls it on every parse, the YAML-success
+  path included. Rules: a str/int blocked_by becomes a one-element [str] and is never
+  iterated per character; any other non-list blocked_by becomes []; blocked_by items
+  are str()''d. A non-str priority/status/title falls back to medium/pending/Untitled,
+  and a non-bool atomic becomes False. Test: test_valid_yaml_with_wrong_field_types_is_coerced
+  in tests/test_task_store_hardening.py, parametrized over blocked_by ''12'', blocked_by
+  12 and priority [high]. It asserts is_task_blocked == (False, []) and that find_next_atomic_task
+  returns the task. All 3 cases fail without the fix. Full suite 2417 passed, ruff
+  clean, mypy clean.'
 description: 'BREAKS: task field types are checked only when the YAML fails to parse
   (coercion lives in recover_task_yaml, tasks.py:58-86). Hand-edited but valid YAML
   with wrong types passes straight into the scheduler.

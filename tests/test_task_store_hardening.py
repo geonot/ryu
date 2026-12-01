@@ -138,3 +138,27 @@ def test_second_completer_does_not_overwrite_the_winner(tmp_path, monkeypatch):
     assert task["status"] == "complete" and task["result"] == "WINNER"
     assert int(_git(tmp_path, "rev-list", "--count", "HEAD").stdout) == before + 1
     assert _git(tmp_path, "log", "-1", "--format=%s").stdout.count("WINNER") == 1
+
+
+@pytest.mark.parametrize(
+    "fields,blocked",
+    [
+        ("blocked_by: '12'\npriority: medium\n", []),
+        ("blocked_by: 12\npriority: medium\n", []),
+        ("blocked_by: []\npriority: [high]\n", []),
+    ],
+    ids=["blocked_by_str", "blocked_by_int", "priority_list"],
+)
+def test_valid_yaml_with_wrong_field_types_is_coerced(tmp_path, monkeypatch, fields, blocked):
+    """Valid YAML with the wrong types must not mis-block or crash the scheduler."""
+    monkeypatch.chdir(tmp_path)
+    tm = TaskManager(tmp_path)
+    d = tm.get_tasks_dir()
+    (d / "1.task").write_text("title: unrelated open task\nstatus: pending\natomic: true\npriority: low\n")
+    (d / "12.task").write_text("title: done\nstatus: complete\natomic: true\n")
+    (d / "13.task").write_text("title: target\nstatus: pending\natomic: true\n" + fields)
+    task = tm.parse_task_file(d / "13.task")
+    assert isinstance(task["blocked_by"], list) and isinstance(task["priority"], str)
+    assert tm.is_task_blocked(task) == (False, blocked)
+    nxt = tm.find_next_atomic_task()
+    assert nxt is not None and nxt["id"] == "13"

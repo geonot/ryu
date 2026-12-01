@@ -83,6 +83,37 @@ def recover_task_yaml(content: str) -> dict[str, Any]:
     return task
 
 
+_FIELD_DEFAULTS: dict[str, Any] = {"status": "pending", "priority": "medium", "title": "Untitled"}
+
+
+def coerce_task_fields(task: dict[str, Any]) -> dict[str, Any]:
+    """Force every known field to its ``TASK_FIELDS`` type, in place.
+
+    Valid YAML can still carry the wrong type (``blocked_by: "12"`` parses
+    to a str, which iterates as ``['1', '2']``; ``priority: [high]`` is
+    unhashable). Scalars become one-element lists, never character lists.
+    """
+    for key, expected in TASK_FIELDS.items():
+        if key not in task or isinstance(task[key], expected):
+            continue
+        value = task[key]
+        if expected is list:
+            if key == "blocked_by" and isinstance(value, (str, int)) and not isinstance(value, bool):
+                text = str(value).strip()
+                task[key] = [text] if text else []
+            else:
+                task[key] = []
+        elif expected is bool:
+            task[key] = False
+        elif key in _FIELD_DEFAULTS or value is None:
+            task[key] = _FIELD_DEFAULTS.get(key, "")
+        else:
+            task[key] = str(value)
+    if isinstance(task.get("blocked_by"), list):
+        task["blocked_by"] = [str(b) for b in task["blocked_by"] if b is not None and not isinstance(b, (list, dict))]
+    return task
+
+
 class TaskFileEncodingError(ValueError):
     """A task file is not valid UTF-8, so rewriting it would replace its bytes."""
 
@@ -159,6 +190,7 @@ class TaskManager:
                     pass
             else:
                 log.warning("Failed to parse task file %s: %s", path, e)
+        coerce_task_fields(task)
         task["id"] = path.stem
         task.setdefault("title", "Untitled")
         task.setdefault("status", "pending")
