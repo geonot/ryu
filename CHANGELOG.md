@@ -1,4 +1,5 @@
 # Changelog
+- **[590]** (2026-12-01 21:55) task 88: file_overview: skip FIFOs/special files; tolerate non-UTF-8 source — file_overview.py: new _is_regular() check (stat.S_ISREG). dir_overview l
 - **[589]** (2026-12-01 21:51) task 90: images: clamp named sizes to the model's max_dim — parse_size (images.py) now scales a named size down to max_dim when the 
 - **[588]** (2026-12-01 21:51) task 89: images: never overwrite an existing saved image — save() (images.py) no longer overwrites an existing file when it generat
 - **[587]** (2026-12-01 21:50) task 80: sessions: do not memoize a failed token count as an accurate 0 — Session.summary (sessions.py) still returns 0 when count_tokens raises, 

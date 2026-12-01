@@ -5,14 +5,25 @@ from __future__ import annotations
 import ast
 import json
 import re as _re
+import stat as _stat
 from collections.abc import Callable
 from pathlib import Path
 
 import yaml
 
 
+def _is_regular(path: Path) -> bool:
+    """True only for a regular file: opening a FIFO or device blocks or streams forever."""
+    try:
+        return _stat.S_ISREG(path.stat().st_mode)
+    except OSError:
+        return False
+
+
 def file_structure_overview(path: Path) -> str:
-    content = path.read_text()
+    if not _is_regular(path):
+        return f"## {path.name}  (special file, not read)"
+    content = path.read_text(errors="replace")
     lines = content.splitlines()
     line_count = len(lines)
     size = path.stat().st_size
@@ -219,18 +230,21 @@ def dir_overview(
                 if file_count > max_files:
                     parts.append(f"{prefix}... (truncated at {max_files} files)")
                     return
+                if not _is_regular(entry):
+                    parts.append(f"{prefix}{entry.name}  (special file, not read)")
+                    continue
                 try:
                     size = entry.stat().st_size
                 except OSError:
                     size = 0
                 try:
-                    lc = sum(1 for _ in entry.open())
+                    lc = sum(1 for _ in entry.open(errors="replace"))
                 except (UnicodeDecodeError, PermissionError, OSError):
                     lc = 0
                 hint = ""
                 if include_structure and entry.suffix == ".py" and size < 500_000:
                     try:
-                        tree = ast.parse(entry.read_text(), filename=str(entry))
+                        tree = ast.parse(entry.read_text(errors="replace"), filename=str(entry))
                         classes = [n.name for n in ast.iter_child_nodes(tree) if isinstance(n, ast.ClassDef)]
                         funcs = [
                             n.name

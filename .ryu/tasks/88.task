@@ -1,11 +1,16 @@
 title: 'file_overview: skip FIFOs/special files; tolerate non-UTF-8 source'
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T13:29:30'
-updated_at: '2026-12-01T13:29:30'
-result: ''
+updated_at: '2026-12-01T13:55:31'
+result: 'file_overview.py: new _is_regular() check (stat.S_ISREG). dir_overview lists
+  special files as "(special file, not read)" instead of opening them, and file_structure_overview
+  returns a header without reading. All text reads now use errors="replace" (line
+  count, ast parse, file_structure_overview). Tests in new tests/test_file_overview_special.py:
+  test_fifo_does_not_hang_dir_or_file_overview (FIFO, 5s join timeout) and test_non_utf8_python_file_does_not_raise.
+  Both fail without the fix. Full suite 2433 passed, mypy clean, ruff clean.'
 description: 'BREAKS: dir_overview opens every non-directory entry to count lines;
   opening a FIFO blocks forever, so the tool call never returns. file_structure_overview
   (line 15) has the same open and also raises UnicodeDecodeError on non-UTF-8 .py
