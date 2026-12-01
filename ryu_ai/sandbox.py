@@ -63,6 +63,16 @@ def write_paths_of(name: str, inp: dict) -> list[str]:
     if name == "multi_file_edit":
         edits = inp.get("edits") or []
         return [p for e in edits if isinstance(e, dict) and (p := e.get("path"))]
+    if name == "git":
+        import shlex
+
+        from .permissions import git_output_paths
+
+        try:
+            tokens = shlex.split(str(inp.get("args") or ""))
+        except ValueError:
+            return []
+        return [p for p in git_output_paths(tokens) if p]
     if name == "image_generate":
         # Omitted path means <data_root>/images, which is inside a write root.
         p = inp.get("path")
@@ -332,11 +342,11 @@ class SandboxPolicy:
             "-v",
             f"{proj}:{proj}",
             "-w",
-            workdir if workdir.startswith(proj) else proj,
+            workdir if Path(workdir).resolve().is_relative_to(proj) else proj,
         ]
         if self.data_root is not None:
             dr = str(Path(self.data_root).resolve())
-            if not dr.startswith(proj):
+            if not Path(dr).is_relative_to(proj):
                 parts += ["-v", f"{dr}:{dr}"]
         mounted = [Path(proj)] + ([Path(self.data_root).resolve()] if self.data_root is not None else [])
         dirs, files = self._policy_binds(mounted, materialise=True)

@@ -180,6 +180,22 @@ _GIT_BRANCH_VALUE_FLAGS = frozenset(
 )
 
 
+# Flags that make an otherwise read-only git command run an external program.
+# ``--no-textconv`` disables the filter and stays read-only.
+_GIT_EXTERNAL_PROGRAM_FLAGS = frozenset({"--ext-diff", "--textconv"})
+
+
+def git_output_paths(tokens: list[str]) -> list[str]:
+    """Files a git invocation writes via ``--output=<p>`` or ``--output <p>``."""
+    out: list[str] = []
+    for i, t in enumerate(tokens):
+        if t.startswith("--output="):
+            out.append(t[len("--output=") :])
+        elif t == "--output":
+            out.append(tokens[i + 1] if i + 1 < len(tokens) else "")
+    return out
+
+
 def is_git_readonly(inp: dict | None) -> bool:
     """Return True iff a ``git`` tool call is purely read-only inspection."""
     if inp is None or not isinstance(inp, dict):
@@ -194,9 +210,9 @@ def is_git_readonly(inp: dict | None) -> bool:
         tokens = shlex.split(raw_args) if raw_args else []
     except ValueError:
         return False
+    if git_output_paths(tokens) or any(t in _GIT_EXTERNAL_PROGRAM_FLAGS for t in tokens):
+        return False
     if sub in GIT_READ_SUBCOMMANDS:
-        if sub == "diff" and any(t == "--output" or t.startswith("--output=") for t in tokens):
-            return False
         return True
     if sub not in GIT_HYBRID_SUBCOMMANDS:
         return False

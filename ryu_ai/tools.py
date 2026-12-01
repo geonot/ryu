@@ -952,7 +952,12 @@ class ToolExecutor:
                 self._audit_log(name, inp, err)
                 return err
 
-        denial = self.permissions.gate(name, inp, tool_def)
+        from .sandbox import policy_write_denial
+
+        sb = self.sandbox
+        denial = policy_write_denial(name, inp, sb.data_root, sb.project_root) or self.permissions.gate(
+            name, inp, tool_def
+        )
         if denial is not None:
             self._session_tool_errors += 1
             self._last_error_call = (name, dict(inp))

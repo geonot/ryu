@@ -157,6 +157,25 @@ def _slash_permissions(pm, arg):
     return Ryu._cmd_permissions(host, arg)
 
 
+@pytest.mark.parametrize("sub", ["log", "show", "shortlog", "diff"])
+@pytest.mark.parametrize("args", ["--output=/tmp/x", "-1 --output /tmp/x", "--output", "--ext-diff", "-p --textconv"])
+def test_git_read_subcommands_that_write_or_execute_are_not_read(sub, args):
+    from ryu_ai.permissions import capability_of, is_git_readonly
+
+    inp = {"subcommand": sub, "args": args}
+    assert not is_git_readonly(inp)
+    assert capability_of("git", inp) == "exec"
+    assert PermissionManager(mode="plan").check("git", inp)[0] != "allow"
+
+
+def test_git_stash_show_output_is_not_read_but_no_textconv_is():
+    from ryu_ai.permissions import is_git_readonly
+
+    assert not is_git_readonly({"subcommand": "stash", "args": "show --output=/tmp/x"})
+    assert is_git_readonly({"subcommand": "log", "args": "-p --no-textconv --no-ext-diff"})
+    assert is_git_readonly({"subcommand": "log", "args": "-1 --format=%h -- output"})
+
+
 def test_yml_bare_delegator_command_never_approves(tmp_path):
     (tmp_path / "permissions.yml").write_text("mode: gated\nallow_commands:\n  - time\n  - pytest\n")
     pm = PermissionManager(mode="gated", data_root=tmp_path)

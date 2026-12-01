@@ -1,0 +1,1 @@
+{"ts": "2026-12-01T02:42:00+00:00", "note": "Deferred (not done here): a1's suggestion to match allow_commands against the parsed argv instead of the command string. Worth a separate task if prefix-matching grants show up as a bypass."}

@@ -294,6 +294,52 @@ def test_jail_shell_mounts_policy_files_read_only(tmp_path):
     assert f"{p}:{p}:ro" in _policy(tmp_path, mode="docker")._docker_command("true", str(tmp_path))
 
 
+@pytest.mark.parametrize("mode", ["yolo", "gated", "plan"])
+@pytest.mark.parametrize("args", ["--output=.ryu/config.yml -1", "-1 --output .ryu/permissions.yml"])
+def test_git_output_cannot_reach_a_policy_file_in_any_mode(tmp_path, monkeypatch, mode, args):
+    import subprocess
+
+    te, data = _gated_executor(tmp_path, monkeypatch, "off")
+    (data / "permissions.yml").write_text(f"mode: {mode}\n")
+    te.permissions.reload_policy()
+    asked: list = []
+    te.permissions.approver = lambda r: asked.append(r) or "allow"
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m"],
+        cwd=tmp_path,
+        check=True,
+    )
+    before = (data / "permissions.yml").read_text()
+    for sub in ("log", "show", "diff"):
+        out = te.exec_tool({"name": "git", "input": {"subcommand": sub, "args": args}, "id": "g"})
+        assert "policy files cannot be edited" in out, (mode, sub, out)
+    assert asked == []
+    assert (data / "permissions.yml").read_text() == before
+    assert not (data / "config.yml").exists()
+
+
+def test_jail_confines_git_output_to_write_roots(tmp_path):
+    sb = _policy(tmp_path)
+    assert "sandbox denied write" in sb.gate("git", {"subcommand": "log", "args": "--output=/etc/x"})
+    assert sb.gate("git", {"subcommand": "log", "args": f"--output={tmp_path}/log.txt"}) is None
+
+
+def test_docker_sibling_with_shared_prefix_is_not_inside_project(tmp_path):
+    proj = tmp_path / "proj"
+    sib = tmp_path / "proj2"
+    proj.mkdir()
+    sib.mkdir()
+    sb = SandboxPolicy(mode="docker", project_root=proj, data_root=sib / ".ryu")
+    parts = __import__("shlex").split(sb._docker_command("true", str(sib)))
+    assert parts[parts.index("-w") + 1] == str(proj.resolve())
+    assert f"{(sib / '.ryu').resolve()}:{(sib / '.ryu').resolve()}" in parts
+    inner = SandboxPolicy(mode="docker", project_root=proj, data_root=proj / ".ryu")
+    parts = __import__("shlex").split(inner._docker_command("true", str(proj / "sub")))
+    assert parts[parts.index("-w") + 1] == str(proj / "sub")
+    assert sum(p.startswith(f"{(proj / '.ryu').resolve()}:") and p.count(":") == 1 for p in parts) == 1
+
+
 def _jailed(tmp_path, script):
     import shutil
     import subprocess

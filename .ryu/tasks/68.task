@@ -1,11 +1,18 @@
 title: git --output on read subcommands; docker sandbox prefix path check
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-11-30T18:24:11'
-updated_at: '2026-11-30T18:24:11'
-result: ''
+updated_at: '2026-11-30T18:46:07'
+result: 'git read subcommands (log/show/shortlog/diff/status/... and stash show) that
+  carry --output[=]<p>, --ext-diff or --textconv are no longer classified read (--no-textconv
+  stays read). git --output targets are now write paths: policy-file targets are refused
+  in yolo/gated/plan before any approval prompt (policy_write_denial runs ahead of
+  permissions.gate in exec_tool), and jail mode confines other --output targets to
+  write roots. Docker -w and data_root mount use resolved Path.is_relative_to instead
+  of string prefix. 29 new tests fail on HEAD; full suite 2345 passed, pipefail exit
+  0.'
 description: "Two targeted sandbox gaps from hunter a1 (security). Both narrow, both\
   \ cheap. Reproducers in /tmp/ryuhunt/.\n\n1. HIGH — `git log`, `show` and `shortlog`\
   \ with `--output=<path>` are classified read-only, so they write an arbitrary file\
