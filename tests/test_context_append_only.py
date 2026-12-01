@@ -1,9 +1,8 @@
-"""Append-only history, budget-triggered compaction, priced eviction, ground-truth counts.
+"""Append-only history, compaction only when the window is full, ground-truth counts.
 
-The invariant under test: below the compaction trigger the message list only
-ever grows (every cached prefix stays valid); at the trigger the whole history
-is replaced once by a summary; any manual eviction must pay back the cached
-history it rebills or it is refused with both figures stated.
+The invariant under test: until the window is full the message list only ever
+grows (every cached prefix stays valid); then the whole history is replaced
+once by a summary. There is no eviction.
 """
 
 from __future__ import annotations
@@ -48,7 +47,7 @@ def _make_ryu(base_config, tmp_path, history: list[dict[str, Any]]) -> Ryu:
 
 
 def _trigger(cm: ContextManager) -> int:
-    return int(cm._available_tokens() * cm.pressure_at)
+    return cm.compact_at()
 
 
 def test_below_trigger_history_is_never_edited(base_config, tmp_path):
@@ -143,59 +142,29 @@ def test_summary_contract_error_is_not_reported_as_api_error(base_config, tmp_pa
     assert ryu.api.calls == []
 
 
-def test_compaction_fallback_to_eviction_warns(base_config, tmp_path, caplog):
+def test_compaction_summary_failure_still_resets_with_digest(base_config, tmp_path, caplog):
     history: list[dict[str, Any]] = []
     for i in range(40):
         history.extend(_pair(i, 8_000))
+    history.append({"role": "user", "content": [{"type": "text", "text": "the live instruction"}]})
     ryu = _make_ryu(base_config, tmp_path, history)
     ryu._crashover_summary = lambda source: ""
     with caplog.at_level("WARNING"):
-        ryu._maybe_auto_compact()
-    assert "auto-compaction fell back to eviction" in caplog.text
+        assert ryu._maybe_auto_compact() is True
+    assert "deterministic digest" in caplog.text
+    text = ryu.messages[0]["content"][0]["text"]
+    assert text.startswith("[COMPACTION CONTEXT]") and "[Recent user messages]" in text
+    assert "[context evicted" not in json.dumps(ryu.messages)
+    assert "the live instruction" in json.dumps(ryu.messages[-1])
+    assert ryu.context_mgr.count_tokens(ryu.messages) < ryu.context_mgr.count_tokens(history) // 4
 
 
-def test_compaction_summary_failure_falls_back_to_one_eviction(base_config, tmp_path):
-    history: list[dict[str, Any]] = []
-    for i in range(40):
-        history.extend(_pair(i, 8_000))
-    ryu = _make_ryu(base_config, tmp_path, history)
-    ryu._crashover_summary = lambda source: ""
-    assert ryu._maybe_auto_compact() is False
-    assert not ryu.messages[0]["content"][0]["text"].startswith("[COMPACTION CONTEXT]")
-    assert ryu.context_mgr.count_tokens(ryu.messages) < ryu.context_mgr.count_tokens(history)
-
-
-def test_break_even_guard_refuses_small_eviction_and_states_both_figures(base_config, fake_backend):
+def test_compaction_waits_until_the_window_is_full(base_config, fake_backend):
     cm = ContextManager(base_config, fake_backend)
-    messages: list[dict[str, Any]] = _pair(0, 400)
-    for i in range(1, 30):
-        messages.extend(_pair(i, 4_000))
-    cm.index_turns(messages)
-    first = next(t.turn_id for t in cm.turns if cm.score_turn(t) < 1.0)
-
-    out, freed = cm.evict_specific(messages, [first])
-    assert freed == 0 and out is messages
-    cost = cm.last_eviction_cost
-    assert cost is not None and not cost.ok
-    assert cost.floor > cost.freed > 0 and cost.rebilled > cost.freed
-    text = cost.refusal()
-    assert f"{cost.freed:,}" in text and f"{cost.rebilled:,}" in text and f"{cost.floor:,}" in text
-
-    out, freed = cm.evict_specific(messages, [first], force=True)
-    assert freed > 0 and out is not messages
-
-
-def test_large_eviction_of_recent_turn_pays_back(base_config, fake_backend):
-    cm = ContextManager(base_config, fake_backend)
-    messages: list[dict[str, Any]] = []
-    for i in range(10):
-        messages.extend(_pair(i, 400))
-    messages.extend(_pair(99, 60_000))
-    messages.extend(_pair(100, 100))
-    cm.index_turns(messages)
-    big = max(cm.turns, key=lambda t: t.token_cost).turn_id
-    cost = cm.eviction_cost(messages, [big])
-    assert cost.ok, cost.refusal()
+    avail = cm._available_tokens()
+    assert cm.compact_at() == avail - base_config.max_compaction_token_count
+    assert cm.compact_at() > avail * 0.9
+    assert not hasattr(cm, "auto_evict") and not hasattr(cm, "evict_specific")
 
 
 def test_observe_usage_anchors_count_to_provider(base_config, fake_backend):

@@ -252,7 +252,7 @@ def sanitize_tool_pairs(
 
     When ``preserve_trailing_tool_use`` is True, an assistant turn at the very
     end of *messages* carrying ``tool_use`` blocks is kept untouched — used by
-    mid-round evictions (``context_evict``, ``task_complete``) whose matching
+    mid-round history edits (``task_complete``) whose matching
     ``tool_result`` user turn has not been appended yet.
     """
     if not messages:

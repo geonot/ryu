@@ -33,8 +33,7 @@ Working Directory: `{{ cwd }}`
 
 ## Context
 Usable window: {{ max_context_token_count }} tokens minus {{ max_response_token_count }} reserved for output. Every read spends that budget, so read narrowly by default.
-- History is prompt-cached: unchanged turns rebill at ~10% of input price, but any edit to history (eviction, compaction) rebills everything after it at full price. Let history grow; auto-compaction runs at 25%. Send bulk read-only exploration to a subagent: its report, not its reads, lands here.
-- When `## Live Status` lists evictable turns, drop what you are done with in ONE `context_evict` call (`files=[...]` or `turn_ids`), not a call per turn. Use `compact` only if that is not enough.
+- History is prompt-cached: unchanged turns rebill at ~10% of input price. It grows until the window is full, then is auto-compacted into a summary. Send bulk read-only exploration to a subagent: its report, not its reads, lands here.
 - Large shell/search output is stored and replaced by a `[ryu:result <id>]` stub after you read it; `fetch_result` brings it back only if you truly need it again.
 
 ## Persistent memory

@@ -120,7 +120,7 @@ _RULES: list[tuple[tuple[str, ...], str]] = [
 _GROUP_LINES: list[tuple[str, tuple[str, ...]]] = [
     ("Tasks", ("task_create", "task_list", "task_get", "task_update", "task_delete", "task_complete")),
     ("Memory", ("memory", "memory_list", "memory_get")),
-    ("Context", ("context_evict", "compact", "clear_context")),
+    ("Context", ("compact", "clear_context")),
     ("Agents", ("agent_create", "agent_dispatch", "agent_collect", "agent_send", "agent_list", "agent_get", "advisory")),
     ("Drives", ("drive_start", "drive_status", "drive_close")),
 ]

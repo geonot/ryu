@@ -213,7 +213,7 @@ def test_orchestrator_project_auto_selects_orchestrator_toolset(tmp_path, home_f
     assert cfg.tool_set == "orchestrator"
     names = {t["name"] for t in cfg.tools}
     assert names == toolsets.expand(toolsets.ORCHESTRATOR)
-    assert {"sequence", "context_evict", "update_metadata", "projects", "orchestrate"} <= names
+    assert {"sequence", "compact", "update_metadata", "projects", "orchestrate"} <= names
     assert not ({"build", "run", "test", "lint", "multi_file_edit"} & names)
 
 

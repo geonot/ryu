@@ -217,7 +217,7 @@ def test_completion_of_subcommand():
     assert "/free reset " in out
 
 
-@pytest.mark.parametrize("alias", ["clear", "compact", "evict", "new"])
+@pytest.mark.parametrize("alias", ["clear", "compact", "new"])
 def test_expansion_only_aliases_complete_and_suggest(alias):
     assert f"/{alias} " in dict(cmdreg.completions(f"/{alias[:3]}", limit=100))
     assert f"/{alias}" in cmdreg.suggest(alias[:-1], limit=5)

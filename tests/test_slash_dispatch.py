@@ -119,9 +119,9 @@ def test_context_clear_is_the_same_operation(ryu):
     assert ryu.messages == []
 
 
-def test_context_evict_rejects_unknown_strategy(ryu):
-    out = ryu.handle_slash_command("/context evict sideways")
-    assert "unknown strategy" in out.lower()
+def test_context_evict_is_not_a_subcommand(ryu):
+    out = ryu.handle_slash_command("/context evict")
+    assert "evicted with strategy" not in out.lower()
 
 
 def test_think_sets_reasoning_effort_and_budget(ryu):

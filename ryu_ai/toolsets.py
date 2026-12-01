@@ -71,7 +71,6 @@ GROUPS: dict[str, frozenset[str]] = {
         {
             "clear_context",
             "compact",
-            "context_evict",
         }
     ),
     "knowledge": frozenset({"memory", "memory_list", "memory_get", "update_metadata"}),

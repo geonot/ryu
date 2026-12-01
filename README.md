@@ -29,7 +29,7 @@ another toward a goal.
   | Tasks | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete`, `task_next`, `task_expand`, `focus_task`, `task_notes` |
   | Memory & checkpoints | `memory`, `memory_list`, `memory_get`, `checkpoint` |
   | Images | `image_generate` |
-  | Context management | `context_status`, `context_evict`, `evict_file`, `compact`, `clear_context`, `effort` |
+  | Context management | `context_status`, `compact`, `clear_context`, `effort` |
   | Multi-agent orchestration | `agent_create`, `agent_templates`, `agent_run_template`, `agent_dispatch`, `agent_collect`, `agent_send`, `agent_list`, `agent_get`, `advisory` |
   | Background drive units | `drive_start`, `drive_status`, `drive_close` |
   | Self-modification | `save`, `upgrade`, `finish` |
@@ -459,13 +459,13 @@ A **tool set** is a named subset, chosen with `tool_set:` in config, `/toolset
 | `base`         |     7 |  −82% | Shell + file reads + edits + `finish` — the minimum     |
 | `min`          |     9 |  −77% | Small/local/free models; `base` + search + `clear_context` |
 | `kit`          |    18 |  −50% | `min` + memory + task tracking + `sequence` — lean but finishes real work |
-| `coding`       |    33 |  −20% | **Default.** Full coding surface + subagent delegation (no drives/fleet/workflow/media tools) |
-| `standard`     |    34 |  −19% | `coding` + `task_delete` (full task management)        |
-| `orchestrator` |    34 |  −21% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
-| `meta`         |    35 |  −17% | `standard` + `update_metadata` (full project metadata) |
-| `complete`     |    41 |   −1% | Everything except `get_user_input` — curated, unlike `max` |
+| `coding`       |    32 |  −20% | **Default.** Full coding surface + subagent delegation (no drives/fleet/workflow/media tools) |
+| `standard`     |    33 |  −19% | `coding` + `task_delete` (full task management)        |
+| `orchestrator` |    33 |  −21% | Coordinate fleet, subagents, tasks, workflows, context — no direct editing |
+| `meta`         |    34 |  −17% | `standard` + `update_metadata` (full project metadata) |
+| `complete`     |    40 |   −1% | Everything except `get_user_input` — curated, unlike `max` |
 | `readonly`     |    14 |  −72% | Inspection only; derived from permission capabilities   |
-| `max`          |    42 |     — | The raw registry, including plugins                    |
+| `max`          |    41 |     — | The raw registry, including plugins                    |
 
 `base ⊂ min ⊂ kit ⊂ coding ⊂ standard ⊂ meta ⊂ complete ⊂ max` is a strict ladder
 (enforced by test), so moving up a rung only ever adds tools.
@@ -513,7 +513,7 @@ bundle of related tool functions, referenced as `+name`:
 | `+project`   |  4 | `build`, `run`, `test`, `lint` |
 | `+vcs`       |  1 | `finish` (verify + commit; bumps VERSION/CHANGELOG if VERSION exists) |
 | `+tasks`     |  6 | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`, `task_complete` |
-| `+context`   |  3 | `clear_context`, `compact`, `context_evict` |
+| `+context`   |  2 | `clear_context`, `compact` |
 | `+knowledge` |  4 | `memory`, `memory_list`, `memory_get`, `update_metadata` |
 | `+media`     |  1 | `image_generate` — paid outbound requests, saved to disk |
 | `+agents`    |  7 | Subagent creation, dispatch, collection, messaging, advisories |
@@ -626,12 +626,12 @@ Three conventions hold everywhere:
 2. **Plurals are aliases, not separate commands.** `/models` → `/model list`,
    `/backends` → `/backend list`.
 3. **Verb subcommands within one namespace.** `/free refresh`,
-   `/session new`, `/context evict`.
+   `/session new`, `/context compact`.
 
 | Command | Group | Purpose |
 | --- | --- | --- |
 | `/session` | session | Interactive sessions — `new`, `go`, `close`, `rename` (aliases `/s`, `/sessions`) |
-| `/context` | context | Window inspection and shaping — `report`, `evict`, `compact`, `clear`, `budget` |
+| `/context` | context | Window inspection and shaping — `report`, `compact`, `clear`, `budget` |
 | `/model` | model | Show/set model, plus `search`, `top`, `cheap`, `info` (aliases `/m`, `/models`) |
 | `/backend` | model | Switch backend; lists auth status per backend |
 | `/provider` | model | Upstream endpoint for `compat`, or vendor prefix for Bedrock |
@@ -805,7 +805,7 @@ other work that starts a turn elsewhere.
 
 | Surface | Where | What |
 | --- | --- | --- |
-| Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`, `context_evict`) |
+| Session traces | `.ryu/trace/session_*.jsonl` | Append-only structured JSONL: `session_start`, `api_call` (duration, tokens, cost, stop reason), `tool_call` (name, duration, result size, error), and lifecycle events (`compaction`, `crashover`) |
 | `/stats` | in-app | Aggregates computed from the trace: API call count with p50/p95 latency, token totals, prompt-cache hit-rate, tool call counts and error rate, time per tool. `/stats tools` reads the audit log instead: bypass rate per capability, composition (segments/call, cd-prefix daily series), and intent-matched regret. `/stats effectiveness` scores the harness itself — see below |
 | Effectiveness | `ryu-effectiveness`, `/stats effectiveness` | One number for "is the harness getting good work out of the model it has": cache reuse, tool-error rate, specialist adoption, context cost per action, and window headroom, combined with published weights. Joins the audit log to the trace by session id. `--save-baseline` / `--baseline` diff two harness versions; an axis it cannot measure reads `n/a` and drops out of the composite rather than scoring as zero |
 | `/trace` | in-app | Wire-level envelope debugging: `trace on` records every backend call (model, system-prompt hash, cache breakpoints, exact tool schema); `trace last` / `trace dump <path>` to inspect |

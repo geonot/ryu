@@ -1,17 +1,15 @@
-"""Context accounting, budget-triggered compaction and guarded eviction.
+"""Context accounting and the compaction trigger.
 
-INVARIANT: between compactions history is append-only. The only legal
+INVARIANT: history is append-only until the window is full. The only legal
 operations on the message list are *append* and *total reset* (compaction:
 summarise, snapshot, restart from the ``[COMPACTION CONTEXT]`` pair). Every
 in-place rewrite moves the provider's cache prefix back to the edit point and
 rebills everything after it at full price, and each placeholder it leaves
 behind is permanent. Trace session_20261127T184910Z (jinn, 479 calls): 39
 evictions at a median gap of 2 calls, 10 of which *raised* the next prompt;
-the 3 calls after an eviction cost ~3.7% more than the 3 before it.
-
-Eviction survives in a reduced role only: an explicit ``context_evict`` that
-clears :meth:`ContextManager.eviction_cost`'s break-even, and an emergency
-fallback when the compaction summary call fails.
+the 3 calls after an eviction cost ~3.7% more than the 3 before it. There is
+no eviction: cached history costs ~10% per call to carry, so it is kept until
+it no longer fits, then compacted once.
 """
 
 from __future__ import annotations
@@ -234,97 +232,16 @@ class ContextUsage:
         )
 
 
-@dataclass(frozen=True)
-class EvictionCost:
-    """Break-even of one proposed eviction, in fresh-input token units.
-
-    Evicting turns starting at message index *k* turns every surviving token
-    after *k* from a cache read into a fresh write once (``rebilled * (1 -
-    cache_read_price)``), and saves ``freed * effective_price`` on each of the
-    ``horizon`` calls until compaction would fire anyway. ``floor`` is the
-    smallest ``freed`` that pays that back (never below ``AUTO_EVICT_MIN_FREE``).
-    """
-
-    freed: int
-    rebilled: int
-    floor: int
-    horizon: int
-
-    @property
-    def ok(self) -> bool:
-        return self.freed > 0 and self.freed >= self.floor
-
-    def refusal(self) -> str:
-        return (
-            f"Not evicted: frees ~{self.freed:,} tokens but rebills ~{self.rebilled:,} cached tokens after the "
-            f"edit; break-even needs ≥ ~{self.floor:,} freed over the ~{self.horizon} call(s) before "
-            "auto-compaction. Pass force=true only to drop content that is wrong or misleading."
-        )
-
-
 class ContextManager:
-    """Context accountant: usage, the compaction trigger, guarded eviction.
+    """Context accountant: usage, the compaction trigger, the turn report.
 
     Indexes conversation into logical *turns* (user instruction + all
-    assistant/tool exchanges until the next user instruction) so a guarded
-    eviction can name what it drops and price what it rebills.
+    assistant/tool exchanges until the next user instruction) for the
+    ``/context`` breakdown.
     """
 
     PROTECTED_TAIL = 4
 
-    #: THE pressure threshold, as a fraction of the *usable* window
-    #: (max_context - reserved output). Auto-compaction fires here, Live Status
-    #: lists evictable turns from here, and an unforced ``context_evict`` is
-    #: refused below here. The three used to be separate constants that each
-    #: quoted 0.78; one name means they cannot drift apart again. Overridable
-    #: per config (``auto_compact_at``); read it through :attr:`pressure_at`.
-    #:
-    #: Why 0.25 and not 0.80: replay of
-    #: ``/home/rome/Mosaic/jinn/.ryu/trace/session_20261127T184910Z.jsonl``
-    #: (479 calls, 39 ``context_evict`` calls, 10,462,656 billed units actual)
-    #: through ``scripts/replay_context_trace.py --reserve 16000 --at N
-    #: --rederive F``. % below actual billed units:
-    #:
-    #:     trigger   F=0.00   F=0.25   F=0.50   F=0.75
-    #:     0.15      76.7     70.1     57.2      8.6
-    #:     0.20      76.6     70.3     59.2     24.0
-    #:     0.25      75.7     69.1     58.9     28.5
-    #:     0.30      73.8     67.1     56.9     29.2
-    #:     0.50      65.5     57.8     47.7     22.9
-    #:     0.80      50.8     42.8     30.8      6.8
-    #:
-    #: The dominant cost is carrying a large cached prompt on every call
-    #: (0.1 x prompt x calls), not the one rebill a compaction causes, so a
-    #: high ceiling is the worst point at every re-derive rate. F is the
-    #: fraction of discarded history the model re-reads after a compaction.
-    #: The F=0 column charges nothing for that and inverts the shape at the
-    #: bottom: it says 0.15. With re-reads charged, 0.15 needs 241 compactions
-    #: on 479 calls at F=0.75, because the re-read is what fills the window
-    #: and forces the next compaction -- the same read/evict feedback loop
-    #: incremental eviction had. The optimum is 0.20 (F<=0.50) drifting to
-    #: 0.30 (F=0.75); 0.25 is robust across that range. The simulator
-    #: compounds F, so F=0.75 is pessimistic; real sessions sit near F=0-0.25.
-    #: Never tune this from the F=0 column alone.
-    COMPACT_AT = 0.25
-    AUTO_EVICT_TRIGGER = COMPACT_AT
-    EVICT_HINT_AT = COMPACT_AT
-    MANUAL_EVICT_FLOOR = COMPACT_AT
-    #: Emergency eviction (summary call failed) drops to here in one shot,
-    #: capped at half the trigger so it never lands above it.
-    AUTO_EVICT_TARGET = 0.10
-    #: No eviction smaller than this is worth an edit, whatever the arithmetic.
-    AUTO_EVICT_MIN_FREE = 8_000
-
-    #: Price of a cache-read token relative to a fresh input token. Anthropic,
-    #: OpenAI and Gemini all bill cached prefix reads at ~10% of input.
-    CACHE_READ_PRICE = 0.10
-    #: Cache hit share assumed before any provider usage has been observed.
-    DEFAULT_HIT_SHARE = 0.90
-    #: Conversation growth per API call assumed before any has been observed.
-    DEFAULT_GROWTH_PER_CALL = 2_000
-    #: Upper bound on the payback horizon: savings beyond this many calls are
-    #: speculative (sessions end, compaction resets everything).
-    MAX_PAYBACK_CALLS = 50
     #: Calibration ratio bounds and smoothing (EMA weight of the newest sample).
     CALIBRATION_BOUNDS = (0.5, 4.0)
     CALIBRATION_ALPHA = 0.5
@@ -352,20 +269,7 @@ class ContextManager:
         #: Provider-observed ground truth (see :meth:`observe_usage`).
         self.calibration: float | None = None
         self._anchor: tuple[int, int, int] | None = None
-        self._hit_share: float | None = None
-        self._growth: float | None = None
         self._last_prompt: int | None = None
-        self.last_eviction_cost: EvictionCost | None = None
-
-    @property
-    def pressure_at(self) -> float:
-        """The single pressure fraction (config ``auto_compact_at`` or default)."""
-        raw = getattr(self.config, "auto_compact_at", None)
-        try:
-            val = float(raw) if raw is not None else self.COMPACT_AT
-        except (TypeError, ValueError):
-            val = self.COMPACT_AT
-        return val if 0.0 < val <= 1.0 else self.COMPACT_AT
 
     @staticmethod
     def _norm_path(path: str) -> str:
@@ -654,8 +558,7 @@ class ContextManager:
         next count is ``provider figure + calibrated estimate of the change
         since`` (appends add, result stubs subtract). The ratio ``prompt / local estimate`` calibrates the
         char estimator (bounded EMA), so ``est`` converges on the provider
-        instead of drifting ~2x on JSON-heavy histories. Hit share and growth
-        per call feed :meth:`eviction_cost`.
+        instead of drifting ~2x on JSON-heavy histories.
         """
         prompt = int(prompt_tokens or 0)
         if prompt <= 0:
@@ -666,11 +569,6 @@ class ContextManager:
             sample = min(hi, max(lo, prompt / local))
             a = self.CALIBRATION_ALPHA
             self.calibration = sample if self.calibration is None else a * sample + (1 - a) * self.calibration
-        share = min(1.0, max(0.0, cache_read / prompt))
-        self._hit_share = share if self._hit_share is None else 0.3 * share + 0.7 * self._hit_share
-        if self._last_prompt is not None and prompt > self._last_prompt:
-            delta = prompt - self._last_prompt
-            self._growth = delta if self._growth is None else 0.3 * delta + 0.7 * self._growth
         self._last_prompt = prompt
         self._anchor = (len(messages), int(self.backend.count_tokens_estimate(messages)), prompt)
         self._count_cache_sig = None
@@ -872,17 +770,6 @@ class ContextManager:
         size_penalty = min(0.10, turn.token_cost / 50_000)
         return max(0.0, min(1.0, base + recency - size_penalty))
 
-    def get_eviction_candidates(self) -> list[tuple[ConversationTurn, float]]:
-        scored = []
-        for turn in self.turns:
-            if turn.evicted:
-                continue
-            score = self.score_turn(turn)
-            if score < 1.0:
-                scored.append((turn, score))
-        scored.sort(key=lambda x: x[1])
-        return scored
-
     def _available_tokens(self) -> int:
         return ContextUsage.from_config(self.config, 0).usable
 
@@ -923,229 +810,22 @@ class ContextManager:
         """
         return self._tool_schema_tokens() + self._system_prompt_tokens
 
-    def should_compact(self, messages: list[dict[str, Any]]) -> bool:
-        """True once usage crosses :attr:`pressure_at` of the usable window.
-
-        The default trigger is deliberately low; see :attr:`COMPACT_AT` for the
-        measured sweep that rules out 0.80 and 0.15.
-
-        Also true when the request is within one compaction budget of the
-        usable limit, so a small ``auto_compact_at`` override cannot leave the
-        summary call itself without room.
-        """
+    def compact_at(self) -> int:
+        """Request size (tokens) above which history is compacted: the usable
+        window less one compaction budget, so the next request still fits."""
         avail = self._available_tokens()
-        if avail <= 0:
-            return bool(messages)
-        current = self.count_tokens(messages) + self.fixed_overhead()
         headroom = int(getattr(self.config, "max_compaction_token_count", 0) or 0)
-        return current > avail * self.pressure_at or (headroom > 0 and current > avail - headroom)
+        return max(0, avail - max(0, headroom))
 
-    should_evict = should_compact
+    def should_compact(self, messages: list[dict[str, Any]]) -> bool:
+        """True only when the context is full (see :meth:`compact_at`).
 
-    def eviction_cost(self, messages: list[dict[str, Any]], turn_ids: list[int]) -> EvictionCost:
-        """Price evicting *turn_ids* against what it rebills (see :class:`EvictionCost`).
-
-        ``rebilled`` is every surviving token after the first evicted turn.
-        ``horizon`` is the calls left before auto-compaction resets history
-        anyway: ``(trigger - usage_after) / growth_per_call``, bounded to
-        ``[1, MAX_PAYBACK_CALLS]``. Each freed token would otherwise have been
-        billed at the effective prompt price ``hit*read + (1-hit)``, so::
-
-            floor = rebilled * (1 - read) / (horizon * effective_price)
-
-        Expects :meth:`index_turns` to have run on *messages*.
+        Cached history bills at ~10% per call, and every reset loses it, so the
+        window is used to the end and compacted once rather than trimmed early.
         """
-        chosen = [t for t in self.turns if t.turn_id in set(turn_ids) and not t.evicted]
-        freed = sum(t.token_cost for t in chosen)
-        if not chosen:
-            return EvictionCost(0, 0, self.AUTO_EVICT_MIN_FREE, 0)
-        first = min(t.start_idx for t in chosen)
-        ids = {t.turn_id for t in chosen}
-        rebilled = sum(t.token_cost for t in self.turns if t.start_idx > first and t.turn_id not in ids and not t.evicted)
-        read = self.CACHE_READ_PRICE
-        hit = self._hit_share if self._hit_share is not None else self.DEFAULT_HIT_SHARE
-        price = hit * read + (1 - hit)
-        growth = max(1.0, self._growth if self._growth is not None else float(self.DEFAULT_GROWTH_PER_CALL))
-        avail = self._available_tokens()
-        after = self.count_tokens(messages) + self.fixed_overhead() - freed
-        room = avail * self.pressure_at - after
-        horizon = int(min(self.MAX_PAYBACK_CALLS, max(1.0, room / growth)))
-        floor = int(math.ceil(rebilled * (1 - read) / (horizon * price)))
-        return EvictionCost(freed, rebilled, max(self.AUTO_EVICT_MIN_FREE, floor), horizon)
-
-    def _guarded_evict(
-        self, messages: list[dict[str, Any]], turn_ids: list[int], force: bool
-    ) -> tuple[list[dict[str, Any]], int]:
-        """The one path every eviction takes: price it, refuse if it cannot pay back.
-
-        The verdict is left on :attr:`last_eviction_cost` so the caller can
-        quote both figures to the model. *force* skips the check (wrong or
-        misleading content must be droppable whatever it costs).
-        """
-        cost = self.eviction_cost(messages, turn_ids)
-        self.last_eviction_cost = cost
-        if cost.freed <= 0 or (not force and not cost.ok):
-            return messages, 0
-        return self._do_evict(messages, turn_ids), cost.freed
-
-    def auto_evict(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-        """Emergency eviction: only when compaction is unavailable or failed.
-
-        Not on the normal turn path (see the module invariant). Callers: the
-        leader loop when the summary call returns nothing, and subagent loops,
-        which carry no compaction machinery of their own.
-
-        1. **Trigger late** — only when :meth:`should_compact` is true.
-           Below that the conversation is untouched.
-        2. **Free a big chunk once** — down to ``AUTO_EVICT_TARGET`` in one
-           shot, oldest evictable turns first. Any eviction rebills every
-           message after the first evicted turn, whichever turns are picked;
-           what keeps the cost down is evicting rarely, so each eviction
-           frees enough that the next one is far away.
-        3. **Skip trivial evictions** — if we can't free at least
-           ``AUTO_EVICT_MIN_FREE`` tokens, do nothing (a few-hundred-token
-           rewrite would cost more in lost cache than it saves).
-        """
-        self.index_turns(messages)
-        if not self.should_compact(messages):
-            return messages, 0
-        current = self.count_tokens(messages) + self.fixed_overhead()
-        avail = self._available_tokens()
-
-        target = int(avail * min(self.AUTO_EVICT_TARGET, self.pressure_at / 2))
-        to_free = current - target
-        if to_free <= 0:
-            return messages, 0
-
-        evict_ids, freed = self._select_oldest_contiguous(to_free)
-        if not evict_ids or freed < self.AUTO_EVICT_MIN_FREE:
-            return messages, 0
-
-        log.info(
-            "Auto-evicting %d turn(s) (oldest contiguous span) to free ~%d tokens [usage %d/%d]",
-            len(evict_ids),
-            freed,
-            current,
-            avail,
-        )
-        return self._do_evict(messages, evict_ids), freed
-
-    def _select_oldest_contiguous(self, to_free: int) -> tuple[list[int], int]:
-        """Pick the oldest evictable turns (skipping pinned ones, stopping at
-        the protected tail) until ``to_free`` tokens are covered.
-
-        Old turns are the least likely to be needed again. This does not save
-        cache: the history after the first evicted turn is rebilled anyway.
-        """
-        total = len(self.turns)
-        tail_start = total - self.PROTECTED_TAIL
-        evict_ids: list[int] = []
-        freed = 0
-        for turn in self.turns:
-            if freed >= to_free:
-                break
-            if turn.turn_id >= tail_start:
-                break
-            if turn.evicted:
-                continue
-            if self.score_turn(turn) >= 1.0:
-                continue
-            evict_ids.append(turn.turn_id)
-            freed += turn.token_cost
-        return evict_ids, freed
-
-    def evict_specific(
-        self, messages: list[dict[str, Any]], turn_ids: list[int], *, force: bool = False
-    ) -> tuple[list[dict[str, Any]], int]:
-        self.index_turns(messages)
-        self.last_eviction_cost = None
-        valid: list[int] = []
-        for tid in turn_ids:
-            turn = next((t for t in self.turns if t.turn_id == tid), None)
-            if turn and not turn.evicted and self.score_turn(turn) < 1.0:
-                valid.append(tid)
-        if not valid:
-            return messages, 0
-        return self._guarded_evict(messages, valid, force)
-
-    def evict_auto_target(
-        self, messages: list[dict[str, Any]], target_pct: float = AUTO_EVICT_TARGET, *, force: bool = False
-    ) -> tuple[list[dict[str, Any]], int]:
-        self.index_turns(messages)
-        self.last_eviction_cost = None
-        current = self.count_tokens(messages) + self.fixed_overhead()
-        avail = self._available_tokens()
-        target = int(avail * target_pct)
-        to_free = current - target
-        if to_free <= 0:
-            return messages, 0
-        evict_ids, _freed = self._select_oldest_contiguous(to_free)
-        if not evict_ids:
-            return messages, 0
-        return self._guarded_evict(messages, evict_ids, force)
-
-    def _do_evict(self, messages: list[dict[str, Any]], turn_ids: list[int]) -> list[dict[str, Any]]:
-        evictions: dict[int, ConversationTurn] = {}
-        for tid in turn_ids:
-            turn = next((t for t in self.turns if t.turn_id == tid), None)
-            if turn:
-                evictions[tid] = turn
-                turn.evicted = True
-        if not evictions:
-            return messages
-
-        new_msgs: list[dict[str, Any]] = []
-        skip_until = -1
-
-        for i, msg in enumerate(messages):
-            if i < skip_until:
-                continue
-
-            evicted_turn = None
-            for turn in evictions.values():
-                if turn.start_idx == i:
-                    evicted_turn = turn
-                    break
-
-            if evicted_turn:
-                tools_str = ", ".join(dict.fromkeys(evicted_turn.tool_names)) if evicted_turn.tool_names else "none"
-                summary = evicted_turn.summary[:200]
-                placeholder = (
-                    f"[context evicted — turn {evicted_turn.turn_id}: {summary} | "
-                    f"tools: {tools_str} | freed ~{evicted_turn.token_cost} tokens]"
-                )
-                first_role = messages[evicted_turn.start_idx].get("role", "user")
-                last_role = messages[evicted_turn.end_idx - 1].get("role", "assistant")
-                if first_role == "assistant" and last_role == "user":
-                    new_msgs.append({"role": "assistant", "content": [{"type": "text", "text": placeholder}]})
-                    # Preserve any mid-run user steering or job notices carried
-                    # alongside tool_result in the evicted user message.
-                    ack_blocks: list[dict[str, Any]] = [{"type": "text", "text": self._EVICTED_ACK}]
-                    for m in messages[evicted_turn.start_idx : evicted_turn.end_idx]:
-                        if m.get("role") != "user":
-                            continue
-                        mc = m.get("content")
-                        if isinstance(mc, list):
-                            for b in mc:
-                                if (
-                                    isinstance(b, dict)
-                                    and b.get("type") == "text"
-                                    and str(b.get("text", "")).strip() not in ("", self._EVICTED_ACK)
-                                ):
-                                    ack_blocks.append(b)
-                    new_msgs.append({"role": "user", "content": ack_blocks})
-                elif first_role == last_role:
-                    new_msgs.append({"role": first_role, "content": [{"type": "text", "text": placeholder}]})
-                else:
-                    new_msgs.append({"role": "user", "content": [{"type": "text", "text": placeholder}]})
-                    new_msgs.append(
-                        {"role": "assistant", "content": [{"type": "text", "text": self._EVICTED_ACK}]}
-                    )
-                skip_until = evicted_turn.end_idx
-            else:
-                new_msgs.append(msg)
-
-        return self._sanitize_tool_pairs(new_msgs, preserve_trailing_tool_use=True)
+        if self._available_tokens() <= 0:
+            return False
+        return self.count_tokens(messages) + self.fixed_overhead() > self.compact_at()
 
     @staticmethod
     def _sanitize_tool_pairs(
@@ -1160,36 +840,6 @@ class ContextManager:
         """
         return sanitize_tool_pairs(messages, preserve_trailing_tool_use=preserve_trailing_tool_use)
 
-    def evict_file(self, messages: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], int]:
-        return self.evict_files(messages, [file_path])
-
-    def evict_files(
-        self, messages: list[dict[str, Any]], file_paths: list[str], *, force: bool = False
-    ) -> tuple[list[dict[str, Any]], int]:
-        self.index_turns(messages)
-        self.last_eviction_cost = None
-        targets: set[str] = set()
-        for fp in file_paths:
-            if not fp:
-                continue
-            try:
-                targets.add(str(Path(fp).expanduser().resolve()))
-            except Exception:
-                targets.add(fp)
-        if not targets:
-            return messages, 0
-        evict_ids: list[int] = []
-        for turn in self.turns:
-            if turn.evicted:
-                continue
-            if self.score_turn(turn) >= 1.0:
-                continue
-            if any(t in turn.file_paths for t in targets):
-                evict_ids.append(turn.turn_id)
-        if not evict_ids:
-            return messages, 0
-        return self._guarded_evict(messages, evict_ids, force)
-
     def live_status_lines(
         self,
         messages: list[dict[str, Any]],
@@ -1198,10 +848,7 @@ class ContextManager:
     ) -> list[str]:
         """Compact context details for the Live Status block.
 
-        Always reports active task/effort pins; when context usage is at or
-        above ``EVICT_HINT_AT`` of the usable window (and ``context_evict`` is
-        available), also lists the top evictable turns so the model can pass
-        ``turn_ids`` or ``files`` to ``context_evict``.
+        Reports active task/effort pins.
         """
         lines: list[str] = []
         active = self.active_efforts()
@@ -1216,34 +863,6 @@ class ContextManager:
                 else:
                     parts.append(f"{e.name} (0 pinned)")
             lines.append("Pinned context: " + "; ".join(parts))
-
-        u = usage if usage is not None else self.context_usage(messages)
-        if (
-            u.usable > 0
-            and u.pct >= self.pressure_at * 100
-            and (active_tools is None or "context_evict" in active_tools)
-        ):
-            self.index_turns(messages)
-            live = [t for t in self.turns if not t.evicted]
-            reconciled = dict(zip((t.turn_id for t in live), self._reconciled_costs(u.used), strict=True))
-            evictable = [t for t in live if self.score_turn(t) < 1.0]
-            evictable.sort(key=lambda t: reconciled.get(t.turn_id, t.token_cost), reverse=True)
-            top = evictable[:5]
-            if top:
-                items: list[str] = []
-                for t in top:
-                    tok = reconciled.get(t.turn_id, t.token_cost)
-                    fnames = ", ".join(Path(f).name for f in t.file_paths[:2])
-                    if len(t.file_paths) > 2:
-                        fnames += f" +{len(t.file_paths) - 2}"
-                    detail = f"{t.category}: {fnames}" if fnames else t.category
-                    items.append(f"#{t.turn_id} ~{tok:,}t [{detail}]")
-                trigger = int(self.pressure_at * 100)
-                lines.append(
-                    "Evictable turns (context_evict turn_ids/files): " + "; ".join(items)
-                    + f" — auto-compaction runs at {trigger}%; an eviction is refused unless what it frees "
-                    "pays back the history it rebills"
-                )
         return lines
 
     @staticmethod
@@ -1486,10 +1105,6 @@ class ContextManager:
                     p = inp.get("path", "")
                     if p:
                         paths.append(p)
-                elif name == "context_evict":
-                    for fp in inp.get("files") or []:
-                        if isinstance(fp, str) and fp:
-                            paths.append(fp)
                 elif name == "search_files":
                     p = inp.get("path", "")
                     if p and p != ".":

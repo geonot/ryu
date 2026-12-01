@@ -94,7 +94,6 @@ TOOL_CAPABILITIES: dict[str, str] = {
     "update_metadata": "state",
     "set_system": "state",
     "advisory": "state",
-    "context_evict": "state",
     "clear_context": "state",
     "compact": "state",
     "sequence": "state",

@@ -3863,19 +3863,6 @@ class Ryu:
             return self._cmd_clear()
         if sub == "budget":
             return self._cmd_context_budget()
-        if sub == "evict":
-            strategy = (rest or "auto").strip().lower()
-            valid = ("auto", "aggressive", "ultra")
-            if strategy not in valid:
-                return f"Unknown strategy '{strategy}'. Valid: {', '.join(valid)}"
-            targets = {"auto": 0.40, "aggressive": 0.30, "ultra": 0.20}
-            before = self._context_usage()
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, target_pct=targets[strategy])
-            after = self._context_usage()
-            return (
-                f"Evicted with strategy '{strategy}': {before.used:,} → {after.used:,} tokens "
-                f"(freed ~{freed:,}). Context now {after.short()}."
-            )
         if sub == "compact":
             before = self._context_usage()
             summary = self._crashover_summary("manual_compact")
@@ -3915,11 +3902,11 @@ class Ryu:
         headroom = usage.usable - usage.used
         if headroom > 0:
             lines.append("")
-            trigger = int(usage.usable * self.context_mgr.pressure_at)
+            trigger = self.context_mgr.compact_at()
             lines.append(f"Headroom: ~{headroom:,} tokens; auto-compaction fires at ~{trigger:,} used.")
         else:
             lines.append("")
-            lines.append("OVER BUDGET — run /context evict aggressive.")
+            lines.append("OVER BUDGET — run /context compact.")
         return "\n".join(lines)
 
     def _cmd_think(self, arg: str) -> str:
@@ -6246,7 +6233,8 @@ class Ryu:
         capture, and resets to the ``[COMPACTION CONTEXT]`` pair. The in-flight
         user message (the new instruction, or the tool results just produced)
         is re-appended as text so nothing the model is about to act on is lost.
-        If the summary call fails, falls back to one emergency eviction.
+        If the summary call fails, the deterministic crashover context stands in
+        for the summary: the reset still happens, so the next request fits.
         """
         cm = self.context_mgr
         if getattr(self, "_compaction_active", False) or not cm.should_compact(self.messages):
@@ -6255,11 +6243,8 @@ class Ryu:
         before = cm.count_tokens(self.messages) + cm.fixed_overhead()
         summary = self._crashover_summary("auto_compact")
         if not summary:
-            log.warning("auto-compaction fell back to eviction: summary call returned nothing")
-            self.messages, freed = cm.auto_evict(self.messages)
-            if freed:
-                _say(f"[context] Compaction summary unavailable; evicted ~{freed:,} tokens instead")
-            return False
+            log.warning("auto-compaction summary call returned nothing; using the deterministic digest")
+            summary = self._build_crashover_context()
         tail = self.messages[-1] if self.messages and self.messages[-1].get("role") == "user" else None
         self._apply_compaction_snapshot(summary)
         carried = self._carry_user_message(tail)

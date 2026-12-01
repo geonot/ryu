@@ -198,7 +198,7 @@ def test_eval_unknown_tool_graceful(eval_ryu):
 
 
 # ---------------------------------------------------------------------------
-# Auto-eviction under pressure
+# Compaction when the window is full
 # ---------------------------------------------------------------------------
 
 
@@ -303,7 +303,8 @@ def test_eval_compaction_fires_at_the_advertised_point(eval_ryu):
     """Below the trigger history is append-only; crossing it compacts in one shot."""
     below = eval_ryu([end_turn("noted")])
     avail = below.context_mgr._available_tokens()
-    trigger = int(avail * below.context_mgr.pressure_at)
+    trigger = below.context_mgr.compact_at()
+    assert trigger > avail * 0.9, "compaction must wait until the window is full"
     _fill_context(below, int(trigger * 0.95), overshoot=False)
     snapshot = [dict(m) for m in below.messages]
     below.send_user_message("next step")
@@ -331,8 +332,7 @@ def test_eval_compaction_leaves_coherent_state(eval_ryu):
             end_turn("compaction handled"),
         ]
     )
-    avail = ryu.context_mgr._available_tokens()
-    _fill_context(ryu, int(avail * ryu.context_mgr.pressure_at) + 20_000)
+    _fill_context(ryu, ryu.context_mgr.compact_at() + 20_000)
 
     result = ryu.send_user_message("next step")
 

@@ -21,7 +21,7 @@ Design rules enforced here:
    Anything about the conversation window is ``/context``.  Plurals are
    aliases that expand to ``<singular> list`` — never separate handlers.
 2. **Verb-first subcommands.**  ``/free refresh``, ``/session new``,
-   ``/context evict`` — consistent across every namespace.
+   ``/context compact`` — consistent across every namespace.
 3. **Bare command = show state.**  ``/model``, ``/backend``, ``/think`` with
    no argument always report, never mutate.
 4. **Aliases are cheap, handlers are not.**  Legacy spellings survive as
@@ -156,20 +156,18 @@ COMMANDS: list[Command] = [
         group="context",
         summary="Inspect and shape the context window",
         handler="_cmd_context",
-        usage="[report | evict [auto|aggressive|ultra] | compact | clear | budget]",
+        usage="[report | compact | clear | budget]",
         aliases=("ctx", "c"),
         subs=(
             Sub("report", "Per-turn token / priority breakdown", aliases=("show", "")),
-            Sub("evict", "Drop low-priority turns", "evict [auto|aggressive|ultra]"),
             Sub("compact", "Summarise and collapse the conversation"),
             Sub("clear", "Wipe history, keep config", aliases=("wipe",)),
             Sub("budget", "Show token budget and cache posture"),
         ),
         detail=(
-            "Eviction targets: auto ~40% of the window, aggressive ~30%,\n"
-            "ultra ~20% (emergency). Eviction preserves a protected tail and\n"
-            "any files pinned by an active task, so a mid-task evict will not\n"
-            "strip the files you are actively editing."
+            "History is append-only until the window is full, then it is\n"
+            "compacted once into a summary. There is no eviction: every edit\n"
+            "to history rebills the prompt cache after it."
         ),
     ),
     Command(
@@ -910,7 +908,6 @@ ALIAS_EXPANSIONS: dict[str, str] = {
     "region": "route region",
     "clear": "context clear",
     "compact": "context compact",
-    "evict": "context evict",
     "new": "session new",
     "agent": "agents",
 }
@@ -1150,7 +1147,7 @@ def help_text(topic: str = "") -> str:
 
     lines.append("Conventions: bare command shows state; plurals are aliases")
     lines.append("(`/models` → `/model list`); every namespace takes verb")
-    lines.append("subcommands (`/free refresh`, `/session new`, `/context evict`).")
+    lines.append("subcommands (`/free refresh`, `/session new`, `/context compact`).")
     lines.append("Tab completes commands and subcommands; Ctrl+K opens the palette.")
     return "\n".join(lines).rstrip()
 

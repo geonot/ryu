@@ -520,7 +520,7 @@
   },
   {
     "name": "compact",
-    "description": "Compact the context by summarizing the conversation. Call this when context_token_count + max_response_token_count + max_compaction_token_count > max_context_token_count. Provide a summary of the task, current progress, critical file paths, and next steps.",
+    "description": "Compact the context by summarizing the conversation. Happens automatically when the context is full; call it yourself only to reset early at a natural break. Provide a summary of the task, current progress, critical file paths, and next steps.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -556,39 +556,6 @@
       "required": [
         "path"
       ]
-    }
-  },
-  {
-    "name": "context_evict",
-    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below 25% usage (where auto-compaction runs) or when what it frees cannot pay back the history it rebills, unless force=true.",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "files": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "File paths whose read-turns to evict directly (bypasses strategy)."
-        },
-        "strategy": {
-          "type": "string",
-          "enum": ["auto", "aggressive", "ultra", "manual"],
-          "description": "auto (~40%, default), aggressive (~30%), ultra (~20%), or manual (uses turn_ids)."
-        },
-        "turn_ids": {
-          "type": "array",
-          "items": {
-            "type": "integer"
-          },
-          "description": "Turn IDs from `## Live Status` (required for 'manual')."
-        },
-        "force": {
-          "type": "boolean",
-          "description": "Evict even at low usage (only for wrong/misleading content). Default: false."
-        }
-      },
-      "required": []
     }
   },
   {

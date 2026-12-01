@@ -696,9 +696,6 @@ class Config:
     max_context_token_count: int = 180_000
     max_response_token_count: int = 16_000
     max_compaction_token_count: int = 8_000
-    #: Fraction of the usable window at which history is auto-compacted (and
-    #: below which an unforced ``context_evict`` is refused). One threshold.
-    auto_compact_at: float = 0.25
     #: Turns an open ``effort`` may go without touching any of its files before
     #: it is auto-closed and its pins released. 0 disables the sweep. Without
     #: it an effort whose ``end`` the model forgot pinned its files for the rest

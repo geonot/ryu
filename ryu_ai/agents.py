@@ -1358,10 +1358,9 @@ class AgentOrchestrator:
 
         History stays append-only until :meth:`ContextManager.should_compact`;
         then it is replaced once by a ``[COMPACTION CONTEXT]`` summary plus the
-        in-flight user message. Incremental eviction ratcheted read-heavy
-        subagent runs (evict, re-read, evict); it survives only as the
-        fallback when the summary call fails. Each agent gets its own
-        accountant so its turns are never scored against the leader's pins.
+        in-flight user message (the deterministic digest stands in if the
+        summary call fails). Each agent gets its own accountant so its turns
+        are never scored against the leader's pins.
         """
         mgrs = self.__dict__.setdefault("_context_mgrs", {})
         cm = mgrs.get(sub.id)
@@ -1383,23 +1382,20 @@ class AgentOrchestrator:
                 return
             summarize = getattr(self.agent, "_crashover_summary", None)
             summary = summarize("agent_compact", messages=sub.messages) if summarize else ""
-            if summary:
-                tail = sub.messages[-1] if sub.messages and sub.messages[-1].get("role") == "user" else None
-                carry = getattr(self.agent, "_carry_user_message", None)
-                carried = carry(tail) if carry else None
-                sub.messages = [
-                    {"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]},
-                    {"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]},
-                    carried or {"role": "user", "content": [{"type": "text", "text": "Compaction complete. Continue."}]},
-                ]
-                cm.reset_anchor()
-                log.info("agent %s: auto-compacted", sub.id)
-                return
-            log.warning("agent %s: auto-compaction fell back to eviction: summary call returned nothing", sub.id)
-            sub.messages, freed = cm.auto_evict(sub.messages)
-            if freed:
-                sub.messages = cm._sanitize_tool_pairs(sub.messages)
-                log.warning("agent %s: evicted ~%d tokens instead of compacting", sub.id, freed)
+            if not summary:
+                digest = getattr(self.agent, "_build_crashover_context", None)
+                summary = digest(sub.messages) if digest else ""
+                log.warning("agent %s: compaction summary call returned nothing; using the digest", sub.id)
+            tail = sub.messages[-1] if sub.messages and sub.messages[-1].get("role") == "user" else None
+            carry = getattr(self.agent, "_carry_user_message", None)
+            carried = carry(tail) if carry else None
+            sub.messages = [
+                {"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]},
+                carried or {"role": "user", "content": [{"type": "text", "text": "Compaction complete. Continue."}]},
+            ]
+            cm.reset_anchor()
+            log.info("agent %s: auto-compacted", sub.id)
         except Exception:
             log.debug("auto-compact failed for agent %s", sub.id, exc_info=True)
 

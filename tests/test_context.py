@@ -432,14 +432,6 @@ def test_complete_effort_keeps_file_needed_by_other_effort(base_config, fake_bac
     assert mgr.score_turn(read_turn) == 1.0
 
 
-def test_evict_thresholds_sit_at_auto_trigger():
-    from ryu_ai.context import ContextManager
-
-    assert ContextManager.EVICT_HINT_AT == ContextManager.AUTO_EVICT_TRIGGER == ContextManager.COMPACT_AT
-    assert ContextManager.MANUAL_EVICT_FLOOR == ContextManager.COMPACT_AT
-    assert ContextManager.AUTO_EVICT_TARGET <= 0.40
-
-
 def test_pin_files_protects_extra_file(base_config, fake_backend):
     mgr = _mgr(base_config, fake_backend)
     msgs = _build_effort_convo(path_a="alpha.py", path_b="beta.py")
@@ -492,54 +484,6 @@ def test_extract_file_paths_multi_file_read(base_config, fake_backend):
     names = [p.split("/")[-1] for p in turns[0].file_paths]
     assert "a.py" in names
     assert "b.py" in names
-
-
-def _big_turn(i, size):
-    """A user+assistant turn whose JSON serialises to roughly ``size`` tokens."""
-    filler = "x" * (size * 4)
-    return [_user(f"turn {i} {filler}"), _assistant_text(f"reply {i}")]
-
-
-def test_auto_evict_noop_below_trigger(base_config, fake_backend):
-    """Under the (late) trigger threshold nothing is evicted — the cache is
-    preserved turn-to-turn rather than nibbled every message."""
-    mgr = _mgr(base_config, fake_backend)
-    messages = []
-    for i in range(5):
-        messages += _big_turn(i, 5_000)
-    out, freed = mgr.auto_evict(messages)
-    assert freed == 0
-    assert out is messages
-
-
-def test_auto_evict_fires_near_ceiling_and_frees_meaningfully(base_config, fake_backend):
-    """Once usage crosses the late trigger we free a big chunk in one shot
-    (not a trivial nibble)."""
-    mgr = _mgr(base_config, fake_backend)
-    messages = []
-    for i in range(60):
-        messages += _big_turn(i, 1_500)
-    before = mgr.count_tokens(messages)
-    out, freed = mgr.auto_evict(messages)
-    assert freed >= mgr.AUTO_EVICT_MIN_FREE
-    after = mgr.count_tokens(out)
-    assert after < before
-    assert after <= int(mgr._available_tokens() * mgr.AUTO_EVICT_TRIGGER)
-
-
-def test_auto_evict_targets_oldest_contiguous_span(base_config, fake_backend):
-    """Evicted turns form a contiguous prefix run starting at the oldest, so
-    the surviving suffix stays byte-identical and the cache breakpoint just
-    advances (rather than the prefix becoming swiss cheese)."""
-    mgr = _mgr(base_config, fake_backend)
-    messages = []
-    for i in range(20):
-        messages += _big_turn(i, 5_000)
-    mgr.auto_evict(messages)
-    evicted = [t.turn_id for t in mgr.turns if t.evicted]
-    assert evicted, "expected some evictions"
-    assert evicted == list(range(evicted[0], evicted[0] + len(evicted)))
-    assert evicted[0] == 1
 
 
 def _idle_turn(i):
@@ -651,55 +595,6 @@ def test_effort_opened_mid_turn_is_not_aged_by_that_turn(base_config, fake_backe
     assert mgr._efforts[0].idle_turns == 0, "its own opening turn aged the effort"
 
 
-def test_mid_round_eviction_preserves_inflight_assistant_tool_use(base_config, fake_backend):
-    """Regression: calling context_evict / task_complete mid-tool-round must NOT
-    drop the trailing assistant(tool_use) whose tool_result is still being built.
-
-    Previously _do_evict ran _sanitize_tool_pairs unconditionally, which deleted
-    the in-flight assistant message; the loop then appended tool_results with no
-    preceding tool_use, causing HTTP 400:
-      unexpected `tool_use_id` found in `tool_result` blocks.
-    """
-    mgr = _mgr(base_config, fake_backend)
-    msgs = [
-        _user("start"),
-        _assistant_text("ok"),
-        _user("read alpha"),
-        _read("r1", "alpha.py"),
-        _tool_result("r1", "alpha contents " * 50),
-        _assistant_text("got it"),
-    ]
-    for i in range(4):
-        msgs += [_user(f"filler {i}"), _assistant_text("ack")]
-    # Simulate an in-flight tool round: assistant emitted two tool_use blocks and
-    # tool 0 (context_evict) is executing before tool_results are appended.
-    inflight = {
-        "role": "assistant",
-        "content": [
-            {"type": "tool_use", "id": "tu_evict", "name": "context_evict", "input": {"files": ["alpha.py"]}},
-            {"type": "tool_use", "id": "tu_other", "name": "bash", "input": {"command": "echo hi"}},
-        ],
-    }
-    msgs.append(inflight)
-
-    evicted, freed = mgr.evict_files(msgs, ["alpha.py"], force=True)
-    assert freed > 0
-    assert evicted[-1] == inflight, "in-flight assistant tool_use turn was dropped during mid-round eviction"
-
-    # Once the tool round finishes and appends matching tool_results, strict
-    # sanitization must keep the pair intact.
-    completed = evicted + [
-        {
-            "role": "user",
-            "content": [
-                {"type": "tool_result", "tool_use_id": "tu_evict", "content": "Evicted"},
-                {"type": "tool_result", "tool_use_id": "tu_other", "content": "hi"},
-            ],
-        }
-    ]
-    assert ContextManager._sanitize_tool_pairs(completed) == completed
-
-
 def test_index_turns_does_not_split_on_steering_or_job_notice_in_tool_result(base_config, fake_backend):
     """A user message holding tool_result + text (mid-run steering or job notice)
     is a continuation of the current turn, never a new turn boundary."""
@@ -725,11 +620,6 @@ def test_index_turns_does_not_split_on_steering_or_job_notice_in_tool_result(bas
     # Turn 1 must span indices 2..6 (including the steering+tool_result message and reply).
     assert turns[1].start_idx == 2
     assert turns[1].end_idx == 6
-
-    # Evicting turn 1 leaves no orphaned tool_use or tool_result anywhere.
-    out, freed = mgr.evict_specific(messages, [1], force=True)
-    assert freed > 0
-    assert ContextManager._sanitize_tool_pairs(out) == out
 
 
 def test_sanitize_drops_duplicate_tool_result_ids():
@@ -768,9 +658,8 @@ def test_sanitize_keeps_user_text_when_preceding_assistant_orphan_dropped():
     assert out[-1] == {"role": "user", "content": [{"type": "text", "text": "keep this"}]}
 
 
-def test_single_user_turn_multi_round_loop_splits_and_auto_evicts(base_config, fake_backend):
-    """A long autonomous single-prompt tool loop must split per tool round so
-    old rounds can be evicted instead of pinning the entire session as turn 0."""
+def test_single_user_turn_multi_round_loop_splits_per_round(base_config, fake_backend):
+    """A long autonomous single-prompt tool loop splits per tool round in the report."""
     base_config.max_context_token_count = 40_000
     base_config.max_response_token_count = 4_000
     mgr = _mgr(base_config, fake_backend)
@@ -788,40 +677,3 @@ def test_single_user_turn_multi_round_loop_splits_and_auto_evicts(base_config, f
     assert turns[0].start_idx == 0 and turns[0].end_idx == 1
     assert mgr.score_turn(turns[0]) == 1.0
     assert mgr.score_turn(turns[1]) < 1.0
-
-    before = mgr.count_tokens(messages)
-    out, freed = mgr.auto_evict(messages)
-    assert freed >= mgr.AUTO_EVICT_MIN_FREE
-    assert mgr.count_tokens(out) < before
-    # Opening user prompt is preserved.
-    assert "audit the whole repo" in str(out[0])
-    # Roles strictly alternate and tool pairs remain valid.
-    roles = [m["role"] for m in out]
-    for a, b in zip(roles, roles[1:], strict=False):
-        assert a != b, f"consecutive same roles after single-turn eviction: {roles}"
-    assert ContextManager._sanitize_tool_pairs(out) == out
-
-    # Re-indexing after eviction marks evicted rounds as already evicted (not re-evictable).
-    post_turns = mgr.index_turns(out)
-    assert any(t.evicted for t in post_turns)
-    assert post_turns[0].start_idx == 0 and post_turns[0].end_idx == 1
-
-
-def test_single_user_turn_eviction_preserves_mid_run_steering_text(base_config, fake_backend):
-    """Steering/job notice text riding on a tool_result message survives round eviction."""
-    mgr = _mgr(base_config, fake_backend)
-    messages: list[dict] = [_user("start")]
-    for i in range(7):
-        messages.append(_assistant_tool(f"t{i}", name="multi_file_read", inp={"files": [{"path": f"f{i}.py"}]}))
-        blocks = [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "y" * 4000}]
-        if i == 0:
-            blocks.append({"type": "text", "text": "[USER STEERING] focus on bug 2"})
-        messages.append({"role": "user", "content": blocks})
-
-    out, freed = mgr.evict_specific(messages, [1], force=True)
-    assert freed > 0
-    assert any("[USER STEERING] focus on bug 2" in str(m) for m in out)
-    roles = [m["role"] for m in out]
-    for a, b in zip(roles, roles[1:], strict=False):
-        assert a != b
-    assert ContextManager._sanitize_tool_pairs(out) == out

@@ -83,14 +83,11 @@ def test_pct_uses_usable_not_window(base_config, fake_backend):
     assert usage.window == 100_000 and usage.usable == 92_000
 
 
-def test_should_evict_matches_auto_evict_trigger(base_config, fake_backend):
-    """``should_evict`` and ``auto_evict`` must agree on the threshold."""
+def test_should_compact_only_when_full(base_config, fake_backend):
     mgr = ContextManager(base_config, fake_backend)
-    avail = mgr._available_tokens()
-    # Just under the trigger: neither evicts.
-    assert mgr.AUTO_EVICT_TRIGGER == mgr.pressure_at == 0.25
-    assert avail * mgr.pressure_at == 92_000 * 0.25
-    assert not mgr.should_evict([_user("x" * 10)])
+    assert mgr._available_tokens() == 92_000
+    assert mgr.compact_at() == 92_000 - base_config.max_compaction_token_count
+    assert not mgr.should_compact([_user("x" * 10)])
 
 
 def test_legacy_soft_hard_thresholds_removed(base_config, fake_backend):

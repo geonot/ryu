@@ -231,89 +231,30 @@ class TestTaskAutoEfforts:
         assert te.agent.messages == before
 
 
-class TestContextEvictFilesAndLiveStatus:
-    def test_context_evict_files_evicts_matching_turns(self, tmp_path):
-        te, cm = _make_effort_executor(tmp_path)
-        for name in ("intro.py", "target.py", "keep1.py", "keep2.py", "keep3.py", "keep4.py"):
-            te.agent.messages.extend(_read_turn(name, payload_size=6000))
-
-        out = te._exec_context_evict({"files": ["target.py"], "force": True})
-        assert "Evicted turns containing [target.py]" in out
-        assert "freed ~" in out
-
-        # Second call finds nothing more to evict for target.py.
-        out2 = te._exec_context_evict({"files": ["target.py"], "force": True})
-        assert "No evictable turns found" in out2
-
-    def test_live_status_lines_shows_pinned_always_and_evictable_at_trigger(self, tmp_path):
+class TestNoEviction:
+    def test_live_status_shows_pins_and_never_invites_eviction(self, tmp_path):
         te, cm = _make_effort_executor(tmp_path)
         cm.begin_effort("task:7", messages=te.agent.messages, files=["core.py", "tools.py"], auto_track=False)
-
-        # Below the auto-evict trigger: pinned context shown, evictable turns omitted.
-        low_lines = cm.live_status_lines(te.agent.messages)
-        assert any("Pinned context:" in ln and "task:7" in ln and "core.py" in ln for ln in low_lines)
-        assert not any("Evictable turns" in ln for ln in low_lines)
-
-        # At/above the trigger: both pinned context and evictable turn breakdown appear.
-        cm.config.max_context_token_count = 16_000
-        cm.config.max_response_token_count = 4_000  # usable = 12,000
-        for name in ("intro.py", "big1.py", "big2.py", "big3.py", "big4.py", "big5.py"):
-            te.agent.messages.extend(_read_turn(name, payload_size=8000))
-
-        high_lines = cm.live_status_lines(te.agent.messages)
-        assert any("Pinned context:" in ln and "task:7" in ln for ln in high_lines)
-        assert any("Evictable turns (context_evict turn_ids/files):" in ln and "big1.py" in ln for ln in high_lines)
-
-        # When context_evict is not in the active toolset, omit the evictable-turns hint.
-        no_evict = cm.live_status_lines(te.agent.messages, active_tools={"bash", "multi_file_read"})
-        assert not any("Evictable turns" in ln for ln in no_evict)
-
-    def test_evict_file_alias_maps_path_to_files(self, tmp_path):
-        from ryu_ai.tools import ToolExecutor
-
-        te, _cm = _make_effort_executor(tmp_path)
-        te = ToolExecutor(te.agent)
-        for name in ("intro.py", "old.py", "recent1.py", "recent2.py", "recent3.py", "recent4.py"):
-            te.agent.messages.extend(_read_turn(name, payload_size=4000))
-        out = te.exec_tool({"name": "evict_file", "input": {"path": "old.py", "force": True}})
-        assert "Evicted turns containing [old.py]" in out
-
-    def test_low_usage_manual_eviction_is_refused_without_force(self, tmp_path):
-        te, cm = _make_effort_executor(tmp_path)
-        for name in ("intro.py", "target.py", "keep1.py", "keep2.py", "keep3.py", "keep4.py"):
-            te.agent.messages.extend(_read_turn(name, payload_size=6000))
-        before = list(te.agent.messages)
-        for inp in ({"files": ["target.py"]}, {"strategy": "aggressive"}, {"strategy": "manual", "turn_ids": [1]}):
-            out = te._exec_context_evict(inp)
-            assert out.startswith("Not evicted"), out
-        assert te.agent.messages == before
-
-    def test_eviction_allowed_under_pressure(self, tmp_path):
-        te, cm = _make_effort_executor(tmp_path)
         cm.config.max_context_token_count = 16_000
         cm.config.max_response_token_count = 4_000
-        for name in ("intro.py", "target.py", "keep1.py", "keep2.py", "keep3.py", "keep4.py"):
+        for name in ("intro.py", "big1.py", "big2.py", "big3.py", "big4.py", "big5.py"):
             te.agent.messages.extend(_read_turn(name, payload_size=8000))
-        before = list(te.agent.messages)
-        out = te._exec_context_evict({"files": ["target.py"]})
-        # Above the floor the eviction is priced: a small early turn rebills
-        # everything after it, so the refusal states both figures.
-        assert out.startswith("Not evicted: frees ~") and "break-even needs" in out, out
-        assert te.agent.messages == before
-        out = te._exec_context_evict({"files": ["target.py"], "force": True})
-        assert "Evicted turns containing [target.py]" in out
+        lines = cm.live_status_lines(te.agent.messages)
+        assert any("Pinned context:" in ln and "task:7" in ln and "core.py" in ln for ln in lines)
+        assert not any("evict" in ln.lower() for ln in lines)
 
-    def test_evictable_hint_hidden_below_auto_trigger(self, tmp_path):
-        te, cm = _make_effort_executor(tmp_path)
-        from ryu_ai.context import ContextUsage
+    def test_context_evict_tool_is_gone(self, tmp_path):
+        import json
+        from pathlib import Path
 
-        for name in ("intro.py", "a.py", "b.py", "c.py", "d.py", "e.py"):
-            te.agent.messages.extend(_read_turn(name, payload_size=4000))
-        usable = 100_000 - 8_000
-        mid = ContextUsage.from_config(cm.config, used=int(usable * 0.20))
-        assert not any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, mid))
-        high = ContextUsage.from_config(cm.config, used=int(usable * 0.30))
-        assert any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, high))
+        import ryu_ai
+        from ryu_ai.tools import ToolExecutor
+
+        names = {t["name"] for t in json.loads((Path(ryu_ai.__file__).parent / "tools.json").read_text())}
+        assert "context_evict" not in names
+        te, _cm = _make_effort_executor(tmp_path)
+        out = ToolExecutor(te.agent).exec_tool({"name": "context_evict", "input": {}})
+        assert "Evicted" not in out
 
 
 class TestFormatToolCall:
