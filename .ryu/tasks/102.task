@@ -1,12 +1,15 @@
 title: task_complete/finish stage with git add --all; parallel edits leak into wrong
   commit
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T14:32:08'
-updated_at: '2026-12-01T14:32:08'
-result: ''
+updated_at: '2026-12-01T14:45:38'
+result: ToolExecutor records tool-written paths per job owner (_scope_writes via write_paths_of);
+  task_complete/finish stage only that scope + .ryu/tasks + VERSION/CHANGELOG via
+  git add -A -- <paths>, report what was left unstaged, and fall back to git add --all
+  with a warning when the scope staged nothing. tests/test_scoped_staging.py (3)
 description: 'tools.py _git_save_locked (~:4197) runs `git add --all`, so a parallel
   worker''s unfinished edits land in another task''s commit. Fix: stage only files
   touched in the task scope (executor write tracking / pinned and auto-tracked files),

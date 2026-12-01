@@ -205,6 +205,11 @@ class ToolExecutor:
         self._origin = self._audit_origin()
         self._task_mgr: TaskManager | None = None
         self._lock = threading.Lock()
+        #: Files written through tools, per job owner (None = leader). A commit
+        #: stages only its owner's files so a parallel worker's half-done edits
+        #: never land in another scope's commit.
+        self._scope_writes: dict[str | None, set[str]] = {}
+        self._stage_note = ""
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_seq: int = 0
@@ -1017,6 +1022,7 @@ class ToolExecutor:
                 result = handler(call_inp)
                 if name in (getattr(self.config, "plugin_handlers", None) or {}):
                     result = self._upgrade_legacy_signal(result)
+                self._record_scope_writes(name, call_inp)
 
             if isinstance(result, str) and result.startswith("Error"):
                 self._session_tool_errors += 1
@@ -1483,8 +1489,10 @@ class ToolExecutor:
             # Same changelog contract as finish: every version-bumping commit gets
             # its entry. Without it, task-landed work left VERSION 30 ahead of
             # CHANGELOG.md (499 vs 529).
-            new_version, full_commit = self._git_save(cwd, version_file, commit_msg, changelog=True)
+            new_version, full_commit = self._scoped_save(cwd, version_file, commit_msg)
             commit_line = f"\nCommitted: {full_commit}"
+            if getattr(self, "_stage_note", ""):
+                commit_line += f"\n{self._stage_note}"
             if is_ryu:
                 # A third self-install path, and it had the same flaw as finish
                 # and upgrade: `returncode == 0` was taken as proof the package
@@ -4197,7 +4205,40 @@ class ToolExecutor:
             trailer += f"\nAuthored-Backend: {backend}"
         return trailer
 
-    def _git_save(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int | None, str]:
+    def _record_scope_writes(self, name: str, inp: dict) -> None:
+        from .sandbox import write_paths_of
+
+        paths = write_paths_of(name, inp)
+        if not paths:
+            return
+        root = Path(getattr(self, "project_root", None) or Path.cwd())
+        owner = self.current_job_owner()
+        with self._lock:
+            bucket = self._scope_writes.setdefault(owner, set())
+            for raw in paths:
+                p = Path(raw).expanduser()
+                bucket.add(str((p if p.is_absolute() else root / p).resolve()))
+
+    def _scoped_save(self, cwd: Path, version_file: Path, msg: str) -> tuple[int | None, str]:
+        """Commit only the calling scope's tool-written files, then forget them."""
+        if not hasattr(self, "_scope_writes"):
+            return self._git_save(cwd, version_file, msg, changelog=True)
+        owner = self.current_job_owner()
+        with self._lock:
+            scope = sorted(self._scope_writes.get(owner, ()))
+        out = self._git_save(cwd, version_file, msg, changelog=True, scope=scope)
+        with self._lock:
+            self._scope_writes.pop(owner, None)
+        left = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True)
+        rest = [ln[3:] for ln in left.stdout.splitlines() if ln.strip()]
+        if rest and not self._stage_note:
+            shown = ", ".join(rest[:10]) + (f" (+{len(rest) - 10} more)" if len(rest) > 10 else "")
+            self._stage_note = f"Left unstaged (not written by this scope's tools): {shown}"
+        return out
+
+    def _git_save(
+        self, cwd: Path, version_file: Path, msg: str, changelog: bool = False, scope: list[str] | None = None
+    ) -> tuple[int | None, str]:
         """Run :meth:`_git_save_locked` under a per-repository lock.
 
         Two saves interleaving read the same VERSION, and the loser's
@@ -4206,14 +4247,41 @@ class ToolExecutor:
         probe = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=cwd, capture_output=True, text=True)
         git_dir = probe.stdout.strip() if probe.returncode == 0 else ""
         if not git_dir:
-            return self._git_save_locked(cwd, version_file, msg, changelog)
+            return self._git_save_locked(cwd, version_file, msg, changelog, scope)
         try:
             with file_lock(Path(git_dir) / "ryu-save", timeout=60.0):
-                return self._git_save_locked(cwd, version_file, msg, changelog)
+                return self._git_save_locked(cwd, version_file, msg, changelog, scope)
         except TimeoutError as exc:
             raise RuntimeError(f"git commit skipped: another save holds the repository lock ({exc})") from exc
 
-    def _git_save_locked(self, cwd: Path, version_file: Path, msg: str, changelog: bool = False) -> tuple[int | None, str]:
+    def _stage(self, cwd: Path, scope: list[str] | None, extra: list[Path]) -> subprocess.CompletedProcess:
+        """Stage *scope* (plus task records and *extra*), or everything when the scope is unknown or empty."""
+        self._stage_note = ""
+        root = cwd.resolve()
+        if scope:
+            paths = [p for p in scope if Path(p).is_relative_to(root)]
+            tasks_dir = root / ".ryu" / "tasks"
+            paths += [str(p) for p in (tasks_dir, *extra) if p.exists()]
+            tracked = subprocess.run(
+                ["git", "ls-files", "--", *paths], cwd=cwd, capture_output=True, text=True
+            ).stdout.split()
+            spec = [p for p in paths if Path(p).exists()] + [str(root / t) for t in tracked if not (root / t).exists()]
+            r = subprocess.run(["git", "add", "-A", "--", *spec], cwd=cwd, capture_output=True, text=True)
+            staged = subprocess.run(
+                ["git", "diff", "--cached", "--name-only"], cwd=cwd, capture_output=True, text=True
+            ).stdout.split()
+            ours = {str(Path(p).resolve().relative_to(root)) for p in scope if Path(p).is_relative_to(root)}
+            if r.returncode != 0 or any(s in ours for s in staged):
+                return r
+        self._stage_note = (
+            "Warning: no tool-written files in this scope changed, so this commit staged with git add --all "
+            "(it may include other agents' or shell-made edits)."
+        )
+        return subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
+
+    def _git_save_locked(
+        self, cwd: Path, version_file: Path, msg: str, changelog: bool = False, scope: list[str] | None = None
+    ) -> tuple[int | None, str]:
         """Stage all changes and commit, bumping VERSION when present.
 
         When *version_file* exists, increments its integer version, formats the
@@ -4247,7 +4315,10 @@ class ToolExecutor:
         else:
             commit_msg = msg
 
-        result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
+        if scope is None:
+            result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
+        else:
+            result = self._stage(cwd, scope, [version_file, changelog_file])
         if result.returncode != 0:
             if orig_version_text is not None:
                 version_file.write_text(orig_version_text)
@@ -5103,7 +5174,7 @@ print(json.dumps(info))
         try:
             if clean:
                 raise NothingToCommit("git commit skipped: nothing to commit (working tree clean)")
-            version, commit_msg = self._git_save(cwd, version_file, msg, changelog=True)
+            version, commit_msg = self._scoped_save(cwd, version_file, msg)
         except NothingToCommit as e:
             if rollback_tag:
                 subprocess.run(["git", "tag", "-d", rollback_tag], cwd=repo_dir, capture_output=True, text=True)
@@ -5135,6 +5206,8 @@ print(json.dumps(info))
             pip_status = "pip install -e . ✓ (installed package verified)"
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
+        if getattr(self, "_stage_note", ""):
+            summary += f"\n  {self._stage_note}"
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
 
     @staticmethod
