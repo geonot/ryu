@@ -83,6 +83,30 @@ def recover_task_yaml(content: str) -> dict[str, Any]:
     return task
 
 
+class TaskFileEncodingError(ValueError):
+    """A task file is not valid UTF-8, so rewriting it would replace its bytes."""
+
+
+class TaskConflict(RuntimeError):
+    """The task changed status between a caller's decision and its write."""
+
+    def __init__(self, task_id: str, current: dict[str, Any]) -> None:
+        super().__init__(f"task {task_id} is now {current.get('status')!r}")
+        self.task = current
+
+
+def _refuse_non_utf8(path: Path) -> None:
+    try:
+        path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return
+    except UnicodeDecodeError as e:
+        raise TaskFileEncodingError(
+            f"{path} is not valid UTF-8 (invalid byte at offset {e.start}); refusing to rewrite it, "
+            "which would replace those bytes. Fix the file's encoding by hand first."
+        ) from None
+
+
 class TaskManager:
     """Manages hierarchical task files in ``.ryu/tasks/``.
 
@@ -101,17 +125,25 @@ class TaskManager:
         return tasks_dir
 
     def validate_task_id(self, task_id: str) -> bool:
-        return bool(_re.match(r"^\d+(-\d+)*$", task_id))
+        return bool(_re.fullmatch(r"(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*", task_id))
 
     def parse_task_file(self, path: Path) -> dict[str, Any]:
-        content = path.read_text()
+        raw = path.read_bytes()
+        try:
+            content = raw.decode("utf-8")
+            bad_at: int | None = None
+        except UnicodeDecodeError as e:
+            content = raw.decode("utf-8", errors="replace")
+            bad_at = e.start
         try:
             task = _yaml_load(content) or {}
             if not isinstance(task, dict):
                 raise yaml.YAMLError(f"expected a mapping, got {type(task).__name__}")
         except yaml.YAMLError as e:
             task = recover_task_yaml(content)
-            if task:
+            if task and bad_at is not None:
+                log.warning("Malformed task file %s is not valid UTF-8 (offset %d); not repairing it", path, bad_at)
+            elif task:
                 log.warning("Repaired malformed task file %s (%s)", path, str(e).splitlines()[0])
                 try:
                     atomic_write_text(
@@ -151,9 +183,11 @@ class TaskManager:
         blocked_by: list[str] | None = None,
         created_at: str | None = None,
         updated_at: str | None = None,
+        notes: list | None = None,
     ) -> Path:
         tasks_dir = self.get_tasks_dir()
         path = tasks_dir / f"{task_id}.task"
+        _refuse_non_utf8(path)
         now = datetime.now().isoformat(timespec="seconds")
         task_data = {
             "title": title,
@@ -166,22 +200,28 @@ class TaskManager:
             "result": result,
             "description": description,
         }
+        if notes:
+            task_data["notes"] = list(notes)
         atomic_write_text(path, yaml.dump(task_data, default_flow_style=False, sort_keys=False, allow_unicode=True))
         return path
 
-    def update_task(self, task_id: str, **changes: Any) -> dict[str, Any] | None:
+    def update_task(self, task_id: str, expect_status: str | None = None, **changes: Any) -> dict[str, Any] | None:
         """Re-read *task_id* and write it back with *changes*, under one lock.
 
         Callers decide on a stale parse, so the write must start from the
         current file: otherwise a sibling's completion (or any field it set)
         is overwritten by this caller's snapshot. Returns the written task, or
-        None if the file is gone.
+        None if the file is gone. With *expect_status*, raises
+        :class:`TaskConflict` (writing nothing) when the re-read status differs:
+        the caller's decision was made on a state that no longer exists.
         """
         path = self.get_tasks_dir() / f"{task_id}.task"
         with file_lock(path):
             if not path.exists():
                 return None
             task = self.parse_task_file(path)
+            if expect_status is not None and task.get("status") != expect_status:
+                raise TaskConflict(task_id, task)
             task.update(changes)
             self.write_task_file(
                 task_id,
@@ -193,6 +233,7 @@ class TaskManager:
                 task.get("priority", "medium"),
                 task.get("blocked_by", []),
                 task.get("created_at"),
+                notes=task.get("notes") or None,
             )
             return task
 
@@ -263,7 +304,13 @@ class TaskManager:
             return
         children = self.get_child_tasks(parent_id)
         if children and all(c.get("status") == "complete" for c in children):
-            self.update_task(parent_id, status="complete", result="All subtasks complete")
+            status = self.parse_task_file(parent_path).get("status")
+            if status != "complete":
+                try:
+                    self.update_task(parent_id, expect_status=status, status="complete", result="All subtasks complete")
+                except (TaskConflict, TaskFileEncodingError) as e:
+                    log.warning("Parent %s not auto-completed: %s", parent_id, e)
+                    return
             self.update_parent_status(parent_id)
 
     def is_task_blocked(self, task: dict[str, Any]) -> tuple[bool, list[str]]:

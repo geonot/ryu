@@ -29,7 +29,7 @@ from .config import DANGEROUS_COMMAND_PATTERNS
 from .file_overview import dir_overview, file_structure_overview
 from .locking import file_lock
 from .redact import redact, redact_obj
-from .tasks import PARKED_STATUSES, TaskManager, is_actionable
+from .tasks import PARKED_STATUSES, TaskConflict, TaskFileEncodingError, TaskManager, is_actionable
 
 
 def _run_group(cmd: str, *, timeout: float | None, cwd: Any = None) -> subprocess.CompletedProcess:
@@ -1329,8 +1329,11 @@ class ToolExecutor:
         field_changes = {
             k: inp[k] for k in ("title", "description", "atomic", "priority", "blocked_by") if k in inp
         }
-        if field_changes and tm.update_task(task_id, **field_changes) is None:
-            return f"Error: Task {task_id} not found"
+        try:
+            if field_changes and tm.update_task(task_id, **field_changes) is None:
+                return f"Error: Task {task_id} not found"
+        except TaskFileEncodingError as e:
+            return f"Error: {e}"
         changes = []
         if inp.get("title") and inp.get("title") != task.get("title"):
             changes.append("title")
@@ -1396,7 +1399,9 @@ class ToolExecutor:
                 if d_path.exists():
                     d_path.unlink()
                     deleted.append(d["id"])
+                (tasks_dir / f"{d['id']}.notes").unlink(missing_ok=True)
         path.unlink()
+        (tasks_dir / f"{task_id}.notes").unlink(missing_ok=True)
         return f"Deleted {len(deleted)} task(s): {', '.join(deleted)}"
 
     def _exec_task_complete(self, inp: dict) -> str:
@@ -1437,8 +1442,16 @@ class ToolExecutor:
             if type_err:
                 return type_err.replace("aborting finish", f"task {task_id} not closed", 1)
 
-        if tm.update_task(task_id, status="complete", result=result) is None:
-            return f"Error: Task {task_id} not found"
+        try:
+            if tm.update_task(task_id, expect_status=task.get("status"), status="complete", result=result) is None:
+                return f"Error: Task {task_id} not found"
+        except TaskConflict as e:
+            return (
+                f"Error: Task {task_id} changed to {e.task.get('status')!r} by another writer during this call; "
+                "its record is preserved and nothing was committed."
+            )
+        except TaskFileEncodingError as e:
+            return f"Error: {e}; nothing committed."
         tm.update_parent_status(task_id)
 
         if self.context_mgr is not None:
