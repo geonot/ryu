@@ -1,4 +1,5 @@
 # Changelog
+- **[569]** (2026-12-01 07:46) task 69: projects.discover: malformed presence pid/started crashes discovery — Shipped in v568 (19da973); follow-up regression tracked as 74.
 - **[568]** (2026-12-01 07:14) tasks 69-73: presence-file pid crash, recency cap, atomic-write mode preservation, editable URL decoding, docstring fixes
 - **[567]** (2026-12-01 03:12) task 66: Corrupt config/memory files must fail loudly, never be mangled — Corrupt store files fail loudly: memory.json with present-but-non-dict `
 - **[566]** (2026-12-01 03:04) task 65: Task file parsing and round-trip hardening — Task store hardening: non-UTF-8 task files are listed (replacement decod
