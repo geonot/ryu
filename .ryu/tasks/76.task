@@ -1,0 +1,23 @@
+title: 'plugins: validate tool names against ^[A-Za-z0-9_-]{1,64}$'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T13:16:15'
+updated_at: '2026-12-01T13:16:15'
+result: ''
+description: 'BREAKS: _validate_definition only checks that the plugin tool name is
+  a non-empty str. A name the providers reject is accepted into cfg.tools, so it ships
+  in the tools block of every request (provider rejection inferred from the API name
+  rule, not live-sent).
+
+  REPRO (confirmed live): tool_definition() returns {"name": "web search!", ...};
+  load_plugins([''spaceplug'']) -> r.plugins[0].name == "web search!", no error entry.
+
+  WHERE: ryu_ai/plugins.py:122-125 (_validate_definition).
+
+  INVARIANT: every tool name in cfg.tools matches ^[A-Za-z0-9_-]{1,64}$. Reject non-matching
+  names with an error entry (same path as other definition errors); the plugin is
+  skipped, startup continues.
+
+  DoD: tests for space, punctuation, 65-char name, and a valid name; full suite green.'

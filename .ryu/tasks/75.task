@@ -1,0 +1,26 @@
+title: 'plugins: contain SystemExit/KeyboardInterrupt in load_plugins and _wrap_handler'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T13:16:15'
+updated_at: '2026-12-01T13:16:15'
+result: ''
+description: 'BREAKS: a plugin that calls sys.exit() (or raises KeyboardInterrupt/BaseException)
+  during import, in tool_definition(), or in its handler escapes load_plugins -> Config.load()
+  (config.py:~1053) and aborts ryu startup; the handler path aborts the turn. Both
+  sites catch Exception only, yet the docstring at plugins.py:157 says "Never raises".
+
+  REPRO (confirmed live by orchestration and a1): plugin module with `def tool_definition():
+  sys.exit("bye")`; load_plugins([''badplug'']) -> SystemExit propagates. Handler
+  wrapper: handler that sys.exit()s -> SystemExit escapes.
+
+  WHERE: ryu_ai/plugins.py:100 (_wrap_handler), :163, :173 (load_plugins).
+
+  INVARIANT: a bad plugin can never abort startup or a turn. Catch SystemExit (and
+  decide on KeyboardInterrupt explicitly: a real Ctrl-C should still propagate from
+  the handler path, so prefer catching SystemExit + converting to an error entry/result)
+  and make the docstring true, or narrow it to what is actually guaranteed.
+
+  DoD: regression tests for import-time, tool_definition-time and handler-time sys.exit;
+  full suite green.'

@@ -1,0 +1,27 @@
+title: 'redact: close pattern gaps (quoted Authorization, Bearer prefix, quoted/URL
+  passwords)'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T13:29:29'
+updated_at: '2026-12-01T13:29:29'
+result: ''
+description: 'BREAKS (all re-run 2026-12-01, outputs verbatim):
+
+  - JSON/dict Authorization unredacted: ''{"headers": {"Authorization": "Bearer abcdefghijklmnopqrstuvwxyz"}}''
+  -> unchanged (redact.py:62 pattern authorization\s*[:=] allows no closing quote).
+
+  - Bearer redacted instead of token: ''X-Auth-Token: Bearer abc...123456'' -> ''X-Auth-Token:
+  <redacted:env_secret> abcdefghijklmnopqrstuvwxyz123456'' (redact.py:66-81).
+
+  - Quoted CLI password partial: ''mysql --password "correct horse battery"'' -> ''--password
+  <redacted:cli_secret> horse battery"'' (redact.py:83).
+
+  - URL password with ''/'': ''https://bob:ab/cd+ef@github.com/x'' -> unchanged (redact.py:86-91).
+
+  INVARIANT: in each case the whole secret value is replaced; scheme words (Bearer/Token/Basic)
+  may stay, the credential may not.
+
+  DoD: one test per repro plus the previously fixed cases (PGPASSWORD=, client_secret=,
+  X-Api-Key:, PRIVATE-TOKEN, AWS_SECRET_ACCESS_KEY:) still pass.'

@@ -1,0 +1,24 @@
+title: 'workflow: kill the whole process group when a command step times out'
+status: pending
+atomic: true
+priority: medium
+blocked_by: []
+created_at: '2026-12-01T13:16:16'
+updated_at: '2026-12-01T13:16:16'
+result: ''
+description: 'BREAKS: _command_runner uses subprocess.run(timeout=), which on TimeoutExpired
+  kills only the direct child. Grandchildren (anything a `sh -c` or test runner spawned)
+  keep running after the step is reported failed; nothing reaps them. Narrower than
+  "child processes": the direct child dies, its descendants survive.
+
+  REPRO (a1, recovered from full transcript; code path confirmed by reading — no start_new_session/killpg):
+  step `command: [sh, -c, ''sleep 3; touch M''], timeout: 1` -> "failed — step timed
+  out after 1.0s"; pgrep afterwards shows `sleep 3` still alive (and M appears later).
+
+  WHERE: ryu_ai/workflow.py:518-529.
+
+  INVARIANT: a timed-out step leaves no descendant processes. Use Popen(start_new_session=True)
+  + os.killpg on timeout (POSIX), then communicate() to reap.
+
+  DoD: regression test with a grandchild that would touch a file after the timeout;
+  assert the file never appears. Full suite green.'

@@ -7,25 +7,28 @@ that form finds them all; pre-v380 numbering appears only as "was 11.x".
 Re-synced at v495 (2026-11-30) against the tree, not against the changelog. The v380 sync had gone
 stale: three of its five "Kept" items had shipped and one had no task file.
 
+Re-synced at v577 (2026-12-01): every id cited here had been reused by an unrelated live task, and four
+had no task file. Live work now cites fresh ids; closed items keep their prose without an id.
+
 ## Kept (worth building)
 
-1. **Worktree isolation** — task `7` (H5). The expensive half. `FileClaimRegistry` is still advisory;
+1. **Worktree isolation** — task `81` (H5). The expensive half. `FileClaimRegistry` is still advisory;
    worktrees make it structural. Defers the last-write-wins hazard where the warning arrives after
    the write. Build when parallel agents are a real workflow, not speculatively. Re-verified v494: no
    worktree code in `ryu_ai/`.
-2. **Live free-tier soak test** — task `97` (was the DoD for task `12`). An overnight drive with
-   `free_auto_failover: true` and $0 spend, surviving a real 429 storm. The code paths are unit- and
-   eval-tested; the live run has never been done. Untracked prose until v495.
+2. **Live free-tier soak test** — task `82` (was the DoD of the old automation milestone, "was 12"). An
+   overnight drive with `free_auto_failover: true` and $0 spend, surviving a real 429 storm. The code paths
+   are unit- and eval-tested; the live run has never been done. Untracked prose until v495, no task file until v577.
 
 ## Needs budget, not engineering
 
-- **Paid model ranking, Part B** — task `41`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
+- **Paid model ranking, Part B** — task `83`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
   Part B needs podman, SWE-bench and real spend; it has never been run on real instances. The ceiling
   effect on Part A (11/12 score cap=10.0) is exactly why Part B has to run.
 
 ## Dropped / deferred (with reasons)
 
-- **Min-vs-max tool-set A/B + argument-level lazy loading** — task `22`. RUN 2026-11-29, verdict: no significant
+- **Min-vs-max tool-set A/B + argument-level lazy loading** — CLOSED, no task. RUN 2026-11-29, verdict: no significant
   difference, so lazy loading is closed won't-do and `min` is NOT made the default. nemotron-3.5-lightning:free,
   pytest-dev/pytest first 8 Verified instances, 15 turns, 5 generations per arm per instance (n=40/arm), composed
   from `--repeats 1` runs. Non-empty patch: max 14/40, min 12/40 by run log (p=0.81; other artifacts disagree, see
@@ -33,8 +36,10 @@ stale: three of its five "Kept" items had shipped and one had no task file.
   Only discordant instances: 5631 (max 5/5 patch vs min 2/5) and 5809 (max 2/5 vs min 3/5). Bash share of
   tool calls: max 43.6%, min 49.4%. A 10pp effect needs ~350 generations/arm, ~10 days of free quota.
   Full matrix: memory `tool-surface-ab-result`.
+  Unqueued observation (v577, 7-day `ryu-effectiveness`): bash is 55.9% bypass and 60.8% of rounds are
+  single-tool-call. No concrete change with a measurable before/after has been named, so no task.
 
-- **SWE-bench trajs/** — task `19`. RETIRED to this file. Only matters for a leaderboard submission, which
+- **SWE-bench trajs/** — RETIRED to this file, no task. Only matters for a leaderboard submission, which
   `bench/LEADERBOARD.md` advises against — Verified is closed to non-academic submissions and the open
   split tests what Ryu is worst at. Reopen only if we take Path C (publish a report) or confirm Lite eligibility.
 - **Global `MODEL_ALIASES` writes** (was 11.5, no live task). Now per-profile, and the registry is the intended writer.
@@ -42,21 +47,21 @@ stale: three of its five "Kept" items had shipped and one had no task file.
 
 ## Closed
 
-- **LSP integration** — task `9`, KILLED at v496 (`docs/LSP-DECISION.md`). `find_references` competes in the
+- **LSP integration** — KILLED at v496, no task (`docs/LSP-DECISION.md`). `find_references` competes in the
   search class (31.5% bypass), not read, and this codebase's cross-file links are string-keyed (tool
   dispatch, `tools.json`, `toolsets.py`) or duck-typed, so an LSP answer looks complete while missing them.
   Reopen only if the reference-miss rate (edit, then within 3 turns a test failure naming an unedited call
   site of that symbol) reaches 1 in 20 multi-file edits. A build would also need a structured result type:
-  the DoD's `ToolResult` does not exist (task `21` shipped `ControlResult(str)`, loop signals only).
-- Task `11` (H3 self-modification safety) is all shipped:
-  - task `11-1` `finish` verifies the INSTALLED package and rolls back on failure, `12c1c9d` [444];
-  - task `11-2` eval guard 7 -> 11 scenarios (eviction, streaming, free-failover), `bcda999` [445] + `91885ae` [446];
-  - task `11-3` effort auto-close (`ContextManager.sweep_efforts`, `effort_idle_turns`), `69a6d2d` [454].
+  the DoD's `ToolResult` does not exist (a since-closed pre-v380 task shipped `ControlResult(str)`, loop signals only).
+- H3 self-modification safety (old milestone 11, closed) is all shipped:
+  - `finish` verifies the INSTALLED package and rolls back on failure, `12c1c9d` [444];
+  - eval guard 7 -> 11 scenarios (eviction, streaming, free-failover), `bcda999` [445] + `91885ae` [446];
+  - effort auto-close (`ContextManager.sweep_efforts`, `effort_idle_turns`), `69a6d2d` [454].
 - Was 11.1: tiktoken is now a core dependency (v343), so accurate counting is the default and the char
   heuristic is the fallback. Re-verified v380 at `pyproject.toml:20`.
 - Was 11.4: dead-flag guard (v340, `test_config_readers.py`, including a behavioural-reader test);
   `free_auto_failover` itself has been live on the send path since v338.
 - Was 11.7: the venv in the repo root is documented and fenced in `.gitignore` (lines 2-3, 18-19).
-- Task `12` is all shipped (v338–v343) except the live soak, now task `97`.
-- Non-blocking dispatch (the cheap half of task `7`) shipped v379–v380: `agent_create{task}`,
+- The old automation milestone (was 12, closed) is all shipped (v338–v343) except the live soak, now task `82`.
+- Non-blocking dispatch (the cheap half of worktree isolation, task `81`) shipped v379–v380: `agent_create{task}`,
   `agent_dispatch{background:true}` + `agent_collect`.

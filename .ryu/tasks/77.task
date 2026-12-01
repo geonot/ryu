@@ -1,0 +1,31 @@
+title: 'tasks: coerce TASK_FIELDS on the YAML-success path too'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T13:16:15'
+updated_at: '2026-12-01T13:16:15'
+result: ''
+description: 'BREAKS: task field types are checked only when the YAML fails to parse
+  (coercion lives in recover_task_yaml, tasks.py:58-86). Hand-edited but valid YAML
+  with wrong types passes straight into the scheduler.
+
+  REPROS (confirmed live):
+
+  - blocked_by: 12 -> find_next_atomic_task() raises TypeError: ''int'' object is
+  not iterable (tasks.py:~325).
+
+  - blocked_by: "12" -> iterated as [''1'',''2'']; is_task_blocked returns (True,
+  [''1'']) even with task 12 complete: wrongly blocked by task 1.
+
+  - priority: [high] -> priority_order.get([''high''], 1) raises TypeError: unhashable
+  (tasks.py:369).
+
+  WHERE: ryu_ai/tasks.py:136-169 (load path), :317-331, :369; coercion to reuse at
+  :58-86.
+
+  INVARIANT: after load, blocked_by is always list[str] (str -> [str], int -> [str(int)],
+  other non-list -> []; list items str()''d) and priority is always one of the valid
+  strings (non-str -> default). One coercion function for both parse paths.
+
+  DoD: regression tests for all three repros; full suite green.'

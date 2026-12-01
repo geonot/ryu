@@ -1,0 +1,22 @@
+title: 'workflow: reject timeout .nan / .inf at plan validation'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-12-01T13:16:16'
+updated_at: '2026-12-01T13:16:16'
+result: ''
+description: 'BREAKS: _command_timeout checks `raw <= 0`; nan <= 0 is False and inf
+  passes, so both validate and the step later fails with an unrelated runtime error
+  instead of a PlanError.
+
+  REPRO (a1, recovered; logic confirmed by reading workflow.py:505): timeout: .nan
+  -> "✗ a failed — ValueError: cannot convert float NaN to integer"; timeout: .inf
+  -> "OverflowError: cannot convert float infinity to integer".
+
+  WHERE: ryu_ai/workflow.py:501-507.
+
+  INVARIANT: a timeout that passes validation is finite and > 0 (math.isfinite). Otherwise
+  PlanError "<where>.timeout must be a positive number of seconds".
+
+  DoD: tests for .nan, .inf, -.inf; full suite green.'

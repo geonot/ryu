@@ -1,0 +1,21 @@
+title: 'images: clamp named sizes to the model''s max_dim'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-12-01T13:29:30'
+updated_at: '2026-12-01T13:29:30'
+result: ''
+description: 'BREAKS: parse_size returns fixed dimensions for named sizes before the
+  max_dim clamp runs, so requests exceed the model limit and Venice rejects them with
+  400 — the failure the clamp exists to prevent.
+
+  REPRO (re-run): parse_size("wide", max_dim=model_max_dim("venice-sd35")) -> (1344,
+  768) while model_max_dim == 1280. "tall" -> (768, 1344) likewise (a2).
+
+  WHERE: ryu_ai/images.py:265-266.
+
+  INVARIANT: every size parse_size returns has max(w, h) <= max_dim, aspect ratio
+  preserved, dims rounded to the model''s step.
+
+  DoD: tests for wide/tall at 1280; full suite green.'

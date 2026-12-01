@@ -1,0 +1,23 @@
+title: 'sessions: do not memoize a failed token count as an accurate 0'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-12-01T13:16:16'
+updated_at: '2026-12-01T13:16:16'
+result: ''
+description: 'BREAKS: Session.summary() stores (sig, 0) when count_tokens raises.
+  Later display_tokens() calls see a matching memo and return 0 without retrying until
+  the conversation changes. Contradicts the module''s own rule (sessions.py:125-129)
+  that only accurate counts are filed under a signature.
+
+  REPRO (a1, recovered; code confirmed by reading sessions.py:150-154): s.summary(bad)
+  -> 0, memo ((1, 1100), 0); s.display_tokens(lambda m: 999) -> 0, still 0 after 0.2s.
+
+  WHERE: ryu_ai/sessions.py:150-154.
+
+  INVARIANT: the token memo only ever holds counts that succeeded. On exception return
+  0 (or the last memo) for display but do not write _token_memo.
+
+  DoD: regression test: failing counter, then working counter -> working count is
+  returned. Full suite green.'

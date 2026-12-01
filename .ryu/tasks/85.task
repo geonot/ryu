@@ -1,0 +1,21 @@
+title: 'audit log: redact before truncating (private keys >500 chars leak)'
+status: pending
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T13:29:29'
+updated_at: '2026-12-01T13:29:29'
+result: ''
+description: 'BREAKS: the audit row stores redact(result[:500]). The private_key rule
+  needs both BEGIN and END lines, so any key longer than 500 chars loses END and its
+  body is written to the audit log in clear.
+
+  REPRO (re-run 2026-12-01): redact(("$ cat id_rsa\n-----BEGIN RSA PRIVATE KEY-----\n"+"MIIEowIBAAKCAQEA7x"*50+"\n-----END
+  RSA PRIVATE KEY-----")[:500]) -> key body still present.
+
+  WHERE: ryu_ai/tools.py:713; ryu_ai/redact.py:56-61.
+
+  INVARIANT: redaction runs on the full text before any truncation, and a BEGIN ...
+  PRIVATE KEY line with no END redacts to end of string.
+
+  DoD: regression tests for both (order and unterminated block); full suite green.'

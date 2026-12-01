@@ -1,0 +1,16 @@
+title: Live free-tier soak test (overnight, $0, real 429 storm)
+status: pending
+atomic: false
+priority: low
+blocked_by: []
+created_at: '2026-12-01T13:16:16'
+updated_at: '2026-12-01T13:16:16'
+result: ''
+description: 'Carried from docs/ROADMAP.md (was cited as task 97, never had a task
+  file; originally the DoD of the old automation task 12). An overnight drive with
+  free_auto_failover: true and $0 spend that survives a real 429 storm. The code paths
+  are unit- and eval-tested; the live run has never been done.
+
+  DoD: one overnight run logged under .ryu/trace/; ryu-effectiveness recovery section
+  shows free failovers > 0 and cooldowns exercised, spend $0, drive completed or stopped
+  cleanly; findings filed as tasks.'

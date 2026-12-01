@@ -1,0 +1,23 @@
+title: 'images: never overwrite an existing saved image'
+status: pending
+atomic: true
+priority: low
+blocked_by: []
+created_at: '2026-12-01T13:29:30'
+updated_at: '2026-12-01T13:29:30'
+result: ''
+description: 'BREAKS: saved-image filename is a per-second UTC stamp + prompt slug,
+  and dest.write_bytes() replaces any existing file. Two saves with the same prompt
+  in the same second (repeat or retry) silently lose the first image.
+
+  REPRO: a2 report (same path returned twice, file holds b''SECOND''); code confirmed
+  by reading: images.py:618 stamp "%Y%m%d-%H%M%S", :639 dest, :640 write_bytes with
+  no existence check.
+
+  WHERE: ryu_ai/images.py:617-641.
+
+  INVARIANT: the auto-named path never clobbers an existing file (add -2, -3 ... or
+  open with "xb" and retry). An explicit user-given filename may still overwrite.
+
+  DoD: test saving twice with frozen time into tmp_path yields two files; full suite
+  green.'

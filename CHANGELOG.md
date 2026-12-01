@@ -1,4 +1,5 @@
 # Changelog
+- **[577]** (2026-12-01 21:35) Close-out filing: tasks 75-90 (a1 plugins/tasks/workflow/sessions defects, a2 redact/file_overview/images defects, roadmap carry-overs, baseline regeneration); ROADMAP re-synced so every cited id resolves to its own task
 - **[576]** (2026-12-01 21:09) Audit rows use the tracer's session id so ryu-effectiveness can join audit and trace (convergence was n/a: 0 of 49 sessions joined)
 - **[575]** (2026-12-01 16:51) task 74: Remove eviction; auto-compact only when context is full — Eviction removed; compaction fires only at usable - max_compaction_token
 - **[574]** (2026-12-01 07:50) task 74: context compaction at 25% — append-only history, priced eviction guard, provider-anchored counts (5cf42de). Follow-up: summary contract errors logged as such instead of as API errors; compaction-to-eviction fallback warns; crashover trace test spy accepts the messages argument.
