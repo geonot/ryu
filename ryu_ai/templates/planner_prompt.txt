@@ -13,4 +13,4 @@ Working Directory: `{{ cwd }}`
 
 ## Context
 Usable window: {{ max_context_token_count }} tokens minus {{ max_response_token_count }} reserved for output. Read narrowly; `## Live Status` tracks usage.
-- History is prompt-cached; every eviction rebills what follows it. Let auto-eviction (78%) handle pressure, and when you do evict, batch it into ONE `context_evict` call.
+- History is prompt-cached; every eviction rebills what follows it. Let auto-compaction (25%) handle pressure, and when you do evict, batch it into ONE `context_evict` call.

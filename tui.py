@@ -7141,6 +7141,15 @@ SummaryCard {{
         if not any(s.dirty or s.block is not None for s in self._streams.values()):
             self._stop_stream_timer()
 
+    async def _auto_compact(self) -> None:
+        """Run budget-triggered compaction off the event loop, then report it."""
+        notes: list[str] = []
+        changed = await asyncio.to_thread(self.ryu._maybe_auto_compact, notes.append)
+        for note in notes:
+            self._add_message(note, "assistant")
+        if changed or notes:
+            self._update_status()
+
     async def _send_round(self) -> dict[str, Any]:
         """Build the system IR once, stream one request, and record trace + cost."""
         from ryu_ai.policy import retry_observer
@@ -7155,6 +7164,7 @@ SummaryCard {{
             resp = await self._send_streaming(augmented_system)
             self.ryu._trace_api(resp, time.monotonic() - t0)
             self.ryu._record_cost(resp)
+            self.ryu._observe_prompt(resp, getattr(self, "_last_outgoing", None) or self.ryu.messages)
             return resp
         except Exception as exc:
             self.ryu._trace_api_error("API error", exc, time.monotonic() - t0)
@@ -7173,6 +7183,7 @@ SummaryCard {{
         """
         api = self.ryu.api
         msgs = self.ryu.messages_with_status()
+        self._last_outgoing = msgs
 
         if not getattr(api, "supports_streaming", lambda: False)():
             send = getattr(self.ryu, "_send_message", None)
@@ -7268,10 +7279,7 @@ SummaryCard {{
                 self._add_message(closed.notice, "assistant")
             self.ryu.messages.append({"role": "user", "content": opening})
 
-            self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
-            if freed:
-                self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
-                self._update_status()
+            await self._auto_compact()
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:
@@ -7880,9 +7888,7 @@ SummaryCard {{
                     self._update_status()
                     return
                 self._add_message(f"[model paused — resuming {resumes}/{_MAX_PAUSE_TURN_RESUMES}]", "assistant")
-                self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
-                if freed:
-                    self._update_status()
+                await self._auto_compact()
                 self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
                 try:
                     resp = await self._send_round()
@@ -8067,10 +8073,7 @@ SummaryCard {{
             if tool_results:
                 self.ryu.messages.append({"role": "user", "content": tool_results})
 
-            self.ryu.messages, freed = self.ryu.context_mgr.auto_evict(self.ryu.messages)
-            if freed:
-                self._add_message(f"[context] Auto-evicted turns, freed ~{freed:,} tokens", "assistant")
-                self._update_status()
+            await self._auto_compact()
             self.ryu.messages = self.ryu.context_mgr._sanitize_tool_pairs(self.ryu.messages)
 
             try:

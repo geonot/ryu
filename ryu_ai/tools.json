@@ -560,7 +560,7 @@
   },
   {
     "name": "context_evict",
-    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below 78% usage (where auto-eviction runs) unless force=true.",
+    "description": "Evict stale turns or file reads (replaced by short placeholders) when context is under pressure. Each eviction invalidates the prompt cache after the edit, so batch everything into ONE call; refused below 25% usage (where auto-compaction runs) or when what it frees cannot pay back the history it rebills, unless force=true.",
     "input_schema": {
       "type": "object",
       "properties": {

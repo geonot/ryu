@@ -294,7 +294,13 @@ class TestContextEvictFilesAndLiveStatus:
         cm.config.max_response_token_count = 4_000
         for name in ("intro.py", "target.py", "keep1.py", "keep2.py", "keep3.py", "keep4.py"):
             te.agent.messages.extend(_read_turn(name, payload_size=8000))
+        before = list(te.agent.messages)
         out = te._exec_context_evict({"files": ["target.py"]})
+        # Above the floor the eviction is priced: a small early turn rebills
+        # everything after it, so the refusal states both figures.
+        assert out.startswith("Not evicted: frees ~") and "break-even needs" in out, out
+        assert te.agent.messages == before
+        out = te._exec_context_evict({"files": ["target.py"], "force": True})
         assert "Evicted turns containing [target.py]" in out
 
     def test_evictable_hint_hidden_below_auto_trigger(self, tmp_path):
@@ -304,9 +310,9 @@ class TestContextEvictFilesAndLiveStatus:
         for name in ("intro.py", "a.py", "b.py", "c.py", "d.py", "e.py"):
             te.agent.messages.extend(_read_turn(name, payload_size=4000))
         usable = 100_000 - 8_000
-        mid = ContextUsage.from_config(cm.config, used=int(usable * 0.75))
+        mid = ContextUsage.from_config(cm.config, used=int(usable * 0.20))
         assert not any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, mid))
-        high = ContextUsage.from_config(cm.config, used=int(usable * 0.80))
+        high = ContextUsage.from_config(cm.config, used=int(usable * 0.30))
         assert any("Evictable turns" in ln for ln in cm.live_status_lines(te.agent.messages, high))
 
 

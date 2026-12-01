@@ -294,56 +294,57 @@ def _assert_wire_payload_coherent(calls: list[dict]) -> None:
         assert prev != nxt, f"history sent to the backend does not alternate roles: {roles}"
 
 
-def test_eval_eviction_fires_at_the_advertised_point(eval_ryu):
-    """Below the trigger nothing is rewritten; crossing it evicts in one shot."""
+def _is_compacted(ryu: Ryu) -> bool:
+    first = ryu.messages[0]["content"][0]["text"] if ryu.messages else ""
+    return first.startswith("[COMPACTION CONTEXT]")
+
+
+def test_eval_compaction_fires_at_the_advertised_point(eval_ryu):
+    """Below the trigger history is append-only; crossing it compacts in one shot."""
     below = eval_ryu([end_turn("noted")])
     avail = below.context_mgr._available_tokens()
-    trigger = int(avail * below.context_mgr.AUTO_EVICT_TRIGGER)
+    trigger = int(avail * below.context_mgr.pressure_at)
     _fill_context(below, int(trigger * 0.95), overshoot=False)
-    before_below = below.context_mgr.count_tokens(below.messages) + below.context_mgr.fixed_overhead()
-    assert before_below < trigger, "filler overshot the trigger; the below-threshold case proves nothing"
+    snapshot = [dict(m) for m in below.messages]
     below.send_user_message("next step")
-    assert _placeholders(below) == [], "evicted below the advertised 78% trigger"
+    assert below.messages[: len(snapshot)] == snapshot, "history rewritten below the trigger"
+    assert _placeholders(below) == [] and not _is_compacted(below)
 
-    above = eval_ryu([end_turn("noted")])
+    above = eval_ryu([end_turn("- Goal: keep going"), end_turn("noted")])
     _fill_context(above, trigger + 20_000)
     before = above.context_mgr.count_tokens(above.messages) + above.context_mgr.fixed_overhead()
     assert before > trigger
     above.send_user_message("next step")
 
     after = above.context_mgr.count_tokens(above.messages) + above.context_mgr.fixed_overhead()
-    assert _placeholders(above), "usage crossed the trigger and nothing was evicted"
-    assert after < before, f"eviction freed nothing: {before} -> {after}"
-    assert after <= trigger, f"eviction did not free enough: {after} still above the trigger {trigger}"
+    assert _is_compacted(above), "usage crossed the trigger and nothing was compacted"
+    assert _placeholders(above) == [], "compaction must not leave eviction placeholders"
+    assert after < trigger // 4, f"compaction freed too little: {before} -> {after}"
 
 
-def test_eval_eviction_leaves_coherent_state(eval_ryu):
-    """Post-eviction the loop still runs and the request is valid."""
+def test_eval_compaction_leaves_coherent_state(eval_ryu):
+    """Post-compaction the loop still runs, the instruction survives, the request is valid."""
     ryu = eval_ryu(
         [
-            assistant_turn(tool_use("bash", "post1", command="echo after-eviction")),
-            end_turn("eviction handled"),
+            end_turn("- Goal: continue the read loop"),
+            assistant_turn(tool_use("bash", "post1", command="echo after-compaction")),
+            end_turn("compaction handled"),
         ]
     )
     avail = ryu.context_mgr._available_tokens()
-    _fill_context(ryu, int(avail * ryu.context_mgr.AUTO_EVICT_TRIGGER) + 20_000)
+    _fill_context(ryu, int(avail * ryu.context_mgr.pressure_at) + 20_000)
 
     result = ryu.send_user_message("next step")
 
-    assert _placeholders(ryu), "no eviction happened, so this scenario guards nothing"
+    assert _is_compacted(ryu), "no compaction happened, so this scenario guards nothing"
     assert result.stop_reason.value == "end_turn", result.stop_reason
-    assert len(ryu.api.calls) == 2, "the loop must keep going across an eviction"
+    assert len(ryu.api.calls) == 3, "summary call + the loop must keep going across a compaction"
     results = tool_results_of(ryu)
-    assert "after-eviction" in results.get("post1", ""), (
-        f"tool ran but its output never returned: {results.get('post1')!r}"
-    )
-    # The new instruction is what the model must still be able to answer.
-    assert any("next step" in str(m.get("content")) for m in ryu.messages), "the live instruction was evicted"
-    # A placeholder must never sit adjacent to a dangling tool pair.
-    for text in _placeholders(ryu):
-        assert "tools:" in text and "freed ~" in text, f"placeholder lost its provenance: {text!r}"
+    assert "after-compaction" in results.get("post1", "")
+    assert any("next step" in str(m.get("content")) for m in ryu.messages), "the live instruction was lost"
+    assert list(ryu.config.get_context_dir().glob("precompact_*.json")), "audit snapshot missing"
     assert_protocol_valid(ryu)
-    _assert_wire_payload_coherent(ryu.api.calls)
+    _assert_wire_payload_coherent(ryu.api.calls[1:])
 
 
 # ---------------------------------------------------------------------------

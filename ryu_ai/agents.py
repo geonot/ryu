@@ -1354,11 +1354,13 @@ class AgentOrchestrator:
             return out
 
     def _auto_evict(self, sub: SubAgent) -> None:
-        """The leader's late, cache-aware auto-eviction, applied to a subagent.
+        """The leader's budget-triggered compaction, applied to a subagent.
 
-        A subagent history used to be append-only: a long run grew until the
-        provider rejected the request and the work came back as
-        ``[INCOMPLETE: context window exceeded]``. Each agent gets its own
+        History stays append-only until :meth:`ContextManager.should_compact`;
+        then it is replaced once by a ``[COMPACTION CONTEXT]`` summary plus the
+        in-flight user message. Incremental eviction ratcheted read-heavy
+        subagent runs (evict, re-read, evict); it survives only as the
+        fallback when the summary call fails. Each agent gets its own
         accountant so its turns are never scored against the leader's pins.
         """
         mgrs = self.__dict__.setdefault("_context_mgrs", {})
@@ -1377,12 +1379,28 @@ class AgentOrchestrator:
                 return
             mgrs[sub.id] = cm
         try:
+            if not cm.should_compact(sub.messages):
+                return
+            summarize = getattr(self.agent, "_crashover_summary", None)
+            summary = summarize("agent_compact", messages=sub.messages) if summarize else ""
+            if summary:
+                tail = sub.messages[-1] if sub.messages and sub.messages[-1].get("role") == "user" else None
+                carry = getattr(self.agent, "_carry_user_message", None)
+                carried = carry(tail) if carry else None
+                sub.messages = [
+                    {"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]},
+                    {"role": "assistant", "content": [{"type": "text", "text": "Understood. I have the compaction context."}]},
+                    carried or {"role": "user", "content": [{"type": "text", "text": "Compaction complete. Continue."}]},
+                ]
+                cm.reset_anchor()
+                log.info("agent %s: auto-compacted", sub.id)
+                return
             sub.messages, freed = cm.auto_evict(sub.messages)
             if freed:
                 sub.messages = cm._sanitize_tool_pairs(sub.messages)
-                log.info("agent %s: auto-evicted ~%d tokens", sub.id, freed)
+                log.info("agent %s: summary unavailable, evicted ~%d tokens", sub.id, freed)
         except Exception:
-            log.debug("auto-evict failed for agent %s", sub.id, exc_info=True)
+            log.debug("auto-compact failed for agent %s", sub.id, exc_info=True)
 
     def _apply_result_policy(self, sub: SubAgent) -> None:
         """Swap results this agent has already read for id stubs.

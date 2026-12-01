@@ -435,8 +435,8 @@ def test_complete_effort_keeps_file_needed_by_other_effort(base_config, fake_bac
 def test_evict_thresholds_sit_at_auto_trigger():
     from ryu_ai.context import ContextManager
 
-    assert ContextManager.EVICT_HINT_AT == ContextManager.AUTO_EVICT_TRIGGER
-    assert ContextManager.MANUAL_EVICT_FLOOR == ContextManager.AUTO_EVICT_TRIGGER
+    assert ContextManager.EVICT_HINT_AT == ContextManager.AUTO_EVICT_TRIGGER == ContextManager.COMPACT_AT
+    assert ContextManager.MANUAL_EVICT_FLOOR == ContextManager.COMPACT_AT
     assert ContextManager.AUTO_EVICT_TARGET <= 0.40
 
 
@@ -517,8 +517,8 @@ def test_auto_evict_fires_near_ceiling_and_frees_meaningfully(base_config, fake_
     (not a trivial nibble)."""
     mgr = _mgr(base_config, fake_backend)
     messages = []
-    for i in range(20):
-        messages += _big_turn(i, 5_000)
+    for i in range(60):
+        messages += _big_turn(i, 1_500)
     before = mgr.count_tokens(messages)
     out, freed = mgr.auto_evict(messages)
     assert freed >= mgr.AUTO_EVICT_MIN_FREE
@@ -682,7 +682,7 @@ def test_mid_round_eviction_preserves_inflight_assistant_tool_use(base_config, f
     }
     msgs.append(inflight)
 
-    evicted, freed = mgr.evict_files(msgs, ["alpha.py"])
+    evicted, freed = mgr.evict_files(msgs, ["alpha.py"], force=True)
     assert freed > 0
     assert evicted[-1] == inflight, "in-flight assistant tool_use turn was dropped during mid-round eviction"
 
@@ -727,7 +727,7 @@ def test_index_turns_does_not_split_on_steering_or_job_notice_in_tool_result(bas
     assert turns[1].end_idx == 6
 
     # Evicting turn 1 leaves no orphaned tool_use or tool_result anywhere.
-    out, freed = mgr.evict_specific(messages, [1])
+    out, freed = mgr.evict_specific(messages, [1], force=True)
     assert freed > 0
     assert ContextManager._sanitize_tool_pairs(out) == out
 
@@ -818,7 +818,7 @@ def test_single_user_turn_eviction_preserves_mid_run_steering_text(base_config, 
             blocks.append({"type": "text", "text": "[USER STEERING] focus on bug 2"})
         messages.append({"role": "user", "content": blocks})
 
-    out, freed = mgr.evict_specific(messages, [1])
+    out, freed = mgr.evict_specific(messages, [1], force=True)
     assert freed > 0
     assert any("[USER STEERING] focus on bug 2" in str(m) for m in out)
     roles = [m["role"] for m in out]

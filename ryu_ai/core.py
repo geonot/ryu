@@ -667,8 +667,9 @@ class Ryu:
         switching 128k -> 1M must restore the headroom, and re-clamping an
         already-clamped value would ratchet the budget down forever.
 
-        Only ever lowers. A model that offers more than the configured window
-        is reported, not silently spent -- see :mod:`ryu_ai.limits`.
+        The context budget is set from the model's window (raised or lowered)
+        unless an explicit, smaller operator value pins it; output is only
+        ever lowered -- see :func:`ryu_ai.limits.apply_limits`.
         """
         cfg = self.config
         names = ("max_context_token_count", "max_response_token_count", "max_tokens")
@@ -2216,6 +2217,17 @@ class Ryu:
             if input_tokens or output_tokens:
                 estimated_cost = (input_tokens * 0.5 + output_tokens * 1.5) / 1_000_000
                 self._add_session_cost(estimated_cost)
+
+    def _observe_prompt(self, resp: dict[str, Any], outgoing: list[dict[str, Any]]) -> None:
+        """Hand the provider's billed prompt size to the accountant (ground truth)."""
+        try:
+            from .fleet_stats import usage_numbers
+
+            fresh, read, write, _cost = usage_numbers(resp)
+            if fresh + read + write > 0:
+                self.context_mgr.observe_usage(fresh + read + write, self.messages, cache_read=read, sent=outgoing)
+        except Exception:
+            log.debug("provider usage not observed", exc_info=True)
 
     def _add_session_cost(self, amount: float) -> None:
         # Dispatched-turn threads and the TUI worker both record spend; a bare
@@ -3865,12 +3877,12 @@ class Ryu:
                 f"(freed ~{freed:,}). Context now {after.short()}."
             )
         if sub == "compact":
-            return (
-                "Compaction is model-driven — it needs a summary only the model "
-                "can write.\nAsk the agent to compact, or let auto-compaction "
-                "fire at the configured threshold.\nUse /context evict for an "
-                "immediate, deterministic reduction instead."
-            )
+            before = self._context_usage()
+            summary = self._crashover_summary("manual_compact")
+            if not summary:
+                return "Compaction failed: the summary call returned nothing. History unchanged."
+            self._apply_compaction_snapshot(summary)
+            return f"Compacted: {before.used:,} -> {self._context_usage().used:,} tokens."
         return self.context_mgr.get_context_report(self.messages)
 
     def _cmd_context_budget(self) -> str:
@@ -3903,8 +3915,8 @@ class Ryu:
         headroom = usage.usable - usage.used
         if headroom > 0:
             lines.append("")
-            trigger = int(usage.usable * self.context_mgr.AUTO_EVICT_TRIGGER)
-            lines.append(f"Headroom: ~{headroom:,} tokens; auto-eviction fires at ~{trigger:,} used.")
+            trigger = int(usage.usable * self.context_mgr.pressure_at)
+            lines.append(f"Headroom: ~{headroom:,} tokens; auto-compaction fires at ~{trigger:,} used.")
         else:
             lines.append("")
             lines.append("OVER BUDGET — run /context evict aggressive.")
@@ -5718,6 +5730,7 @@ class Ryu:
                 resp = self._send_message(outgoing, system=augmented_system, on_fallback=_emit)
                 self._trace_api(resp, time.monotonic() - _t0, fp=fp)
                 self._record_cost(resp)
+                self._observe_prompt(resp, outgoing)
                 result.turns += 1
                 return resp
             except Exception as e:
@@ -5772,9 +5785,7 @@ class Ryu:
             opening.append({"type": "text", "text": closed.notice})
             _emit(closed.notice)
         self.messages.append({"role": "user", "content": opening})
-        self.messages, freed = self.context_mgr.auto_evict(self.messages)
-        if freed:
-            _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+        self._maybe_auto_compact(_emit)
         self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
         resp = _send_next()
         if resp is None:
@@ -5849,9 +5860,7 @@ class Ryu:
                     _drop_partial_tool_uses(assistant_content)
                     return _done(StopReason.MAX_TOKENS)
                 _emit(f"[resume] model paused (pause_turn), resuming [{resumes}/{_MAX_PAUSE_TURN_RESUMES}]")
-                self.messages, freed = self.context_mgr.auto_evict(self.messages)
-                if freed:
-                    _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+                self._maybe_auto_compact(_emit)
                 self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
                 resp = _send_next(after_tools=True)
                 if resp is None:
@@ -6049,9 +6058,7 @@ class Ryu:
                 _emit(f"[stop] turn cap reached ({max_turns}); work may be incomplete")
                 return _done(StopReason.MAX_TURNS)
 
-            self.messages, freed = self.context_mgr.auto_evict(self.messages)
-            if freed:
-                _emit(f"[context] Auto-evicted turns, freed ~{freed:,} tokens")
+            self._maybe_auto_compact(_emit)
             self.messages = self.context_mgr._sanitize_tool_pairs(self.messages)
             resp = _send_next(after_tools=True)
             if resp is None:
@@ -6122,6 +6129,10 @@ class Ryu:
             log.debug("Failed to capture compaction summary into memory", exc_info=True)
 
         self.messages = []
+        try:
+            self.context_mgr.reset_anchor()
+        except Exception:
+            log.debug("no context manager to re-anchor after compaction", exc_info=True)
         self.messages.append(
             {"role": "user", "content": [{"type": "text", "text": f"[COMPACTION CONTEXT]\n{summary}"}]}
         )
@@ -6135,12 +6146,13 @@ class Ryu:
         # Runs inside the send_user_message that owns this session's claim.
         self.send_user_message("Compaction complete. Continue.", claimed=True)
 
-    def _build_crashover_context(self) -> str:
-        """Build a focused context for crashover."""
+    def _build_crashover_context(self, messages: list[dict[str, Any]] | None = None) -> str:
+        """Build a focused context for crashover (over *messages*, default the leader's)."""
         MAX_CHARS = 200_000
         parts: list[str] = []
+        history = self.messages if messages is None else messages
 
-        for msg in reversed(self.messages):
+        for msg in reversed(history):
             if msg.get("role") == "assistant":
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text", "").strip():
@@ -6150,7 +6162,7 @@ class Ryu:
                     break
 
         user_texts: list[str] = []
-        for msg in reversed(self.messages):
+        for msg in reversed(history):
             if msg.get("role") == "user":
                 for block in msg.get("content") or []:
                     if block.get("type") == "text" and block.get("text", "").strip():
@@ -6163,7 +6175,7 @@ class Ryu:
             parts.append("[Recent user messages]\n" + "\n---\n".join(user_texts))
 
         tool_names: list[str] = []
-        for msg in self.messages:
+        for msg in history:
             if msg.get("role") == "assistant":
                 for block in msg.get("content") or []:
                     if block.get("type") == "tool_use":
@@ -6176,16 +6188,18 @@ class Ryu:
             result = result[:MAX_CHARS] + "\n...(truncated)"
         return result
 
-    def request_crashover(self) -> None:
+    def _crashover_summary(self, source: str = "crashover", messages: list[dict[str, Any]] | None = None) -> str:
+        """One tool-less summary call over the crashover context; "" on failure."""
         prompt = self.config.crashover_prompt_template
-
         try:
             base_system = self.config.system_prompt_template or ""
-            crashover_context = self._build_crashover_context()
+            crashover_context = (
+                self._build_crashover_context() if messages is None else self._build_crashover_context(messages)
+            )
 
             resp = traced_send(
                 self._tracer_or_none(),
-                "crashover",
+                source,
                 self.api.send_message,
                 [
                     {"role": "user", "content": [{"type": "text", "text": prompt}]},
@@ -6200,15 +6214,81 @@ class Ryu:
             )
         except Exception as e:
             log.error("Crashover API error: %s", e)
-            return
+            return ""
 
         summary_text = ""
         for block in resp.get("content", []):
             if block.get("type") == "text":
                 summary_text += block.get("text", "") + "\n"
-
         if not summary_text.strip():
             log.warning("Crashover: model returned no summary")
+            return ""
+        return summary_text
+
+    #: Per-result cap when an in-flight tool result is carried across an
+    #: automatic compaction as text (its tool_use did not survive the reset).
+    _CARRY_RESULT_CHARS = 4_000
+
+    def _maybe_auto_compact(self, emit: Callable[[str], None] | None = None) -> bool:
+        """Budget-triggered compaction: the only automatic history edit.
+
+        Fires when :meth:`ContextManager.should_compact` is true. Needs no
+        model cooperation: the summary comes from the crashover prompt in a
+        separate tool-less call, then :meth:`_apply_compaction_snapshot`
+        persists the summary, the pre-compaction JSON snapshot and the memory
+        capture, and resets to the ``[COMPACTION CONTEXT]`` pair. The in-flight
+        user message (the new instruction, or the tool results just produced)
+        is re-appended as text so nothing the model is about to act on is lost.
+        If the summary call fails, falls back to one emergency eviction.
+        """
+        cm = self.context_mgr
+        if getattr(self, "_compaction_active", False) or not cm.should_compact(self.messages):
+            return False
+        _say = emit or (lambda _s: None)
+        before = cm.count_tokens(self.messages) + cm.fixed_overhead()
+        summary = self._crashover_summary("auto_compact")
+        if not summary:
+            self.messages, freed = cm.auto_evict(self.messages)
+            if freed:
+                _say(f"[context] Compaction summary unavailable; evicted ~{freed:,} tokens instead")
+            return False
+        tail = self.messages[-1] if self.messages and self.messages[-1].get("role") == "user" else None
+        self._apply_compaction_snapshot(summary)
+        carried = self._carry_user_message(tail)
+        if carried:
+            self.messages.append(carried)
+        after = cm.count_tokens(self.messages) + cm.fixed_overhead()
+        _say(f"[context] Auto-compacted at {before:,} tokens -> {after:,} (summary + in-flight message)")
+        return True
+
+    def _carry_user_message(self, msg: dict[str, Any] | None) -> dict[str, Any] | None:
+        """*msg* with tool_result blocks rendered as text (their tool_use is gone)."""
+        if not msg:
+            return None
+        content = msg.get("content")
+        if isinstance(content, str):
+            return {"role": "user", "content": [{"type": "text", "text": content}]}
+        blocks: list[dict[str, Any]] = []
+        for b in content or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_result":
+                body = b.get("content")
+                if isinstance(body, list):
+                    body = "\n".join(str(x.get("text", "")) for x in body if isinstance(x, dict))
+                body = str(body or "")
+                if len(body) > self._CARRY_RESULT_CHARS:
+                    body = body[: self._CARRY_RESULT_CHARS] + "\n...(truncated at compaction)"
+                blocks.append({"type": "text", "text": f"[tool result {b.get('tool_use_id', '?')}, pre-compaction]\n{body}"})
+            elif b.get("type") == "text" and str(b.get("text", "")).strip():
+                blocks.append(b)
+        if not blocks:
+            blocks = [{"type": "text", "text": "Compaction complete. Continue."}]
+        return {"role": "user", "content": blocks}
+
+    def request_crashover(self) -> None:
+        summary_text = self._crashover_summary()
+        if not summary_text:
             return
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

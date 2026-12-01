@@ -88,8 +88,8 @@ def test_should_evict_matches_auto_evict_trigger(base_config, fake_backend):
     mgr = ContextManager(base_config, fake_backend)
     avail = mgr._available_tokens()
     # Just under the trigger: neither evicts.
-    assert mgr.AUTO_EVICT_TRIGGER == 0.78
-    assert avail * mgr.AUTO_EVICT_TRIGGER == 92_000 * 0.78
+    assert mgr.AUTO_EVICT_TRIGGER == mgr.pressure_at == 0.25
+    assert avail * mgr.pressure_at == 92_000 * 0.25
     assert not mgr.should_evict([_user("x" * 10)])
 
 

@@ -4216,17 +4216,18 @@ class ToolExecutor:
         return version, commit_msg
 
     def _evict_refusal(self, inp: dict) -> str | None:
-        """Refuse a manual eviction that would cost more than it saves.
+        """Refuse a manual eviction below the pressure floor.
 
-        Every eviction rewrites history behind the moving cache marker, so the
-        next request rebills everything after the first evicted turn at full
-        price. Below ``MANUAL_EVICT_FLOOR`` the budget does not need the space
-        and the automatic trigger will act if it ever does. ``force`` overrides.
+        Below :attr:`ContextManager.pressure_at` the budget does not need the
+        space, and auto-compaction resets history at that floor anyway. The
+        message states the floor; it does not repeat the invitation. Above the
+        floor each eviction must still clear the break-even (see
+        :meth:`_priced_refusal`). ``force`` overrides both.
         """
         if inp.get("force") is True:
             return None
         cm = self.context_mgr
-        floor = getattr(type(cm), "MANUAL_EVICT_FLOOR", None)
+        floor = getattr(cm, "pressure_at", None)
         if not isinstance(floor, float):
             return None
         try:
@@ -4237,25 +4238,33 @@ class ToolExecutor:
         if pct >= floor * 100:
             return None
         return (
-            f"Not evicted: context is at {pct:.0f}% (< {floor * 100:.0f}%), so there is no pressure to relieve, "
-            "and evicting would invalidate the prompt cache for every turn after the edit. "
-            "Auto-eviction handles pressure at "
-            f"{int(getattr(type(cm), 'AUTO_EVICT_TRIGGER', 0.78) * 100)}%. Pass force=true only to drop "
-            "content that is wrong or misleading."
+            f"Not evicted: context is at {pct:.0f}%, below the {floor * 100:.0f}% floor where auto-compaction "
+            "takes over; history stays append-only until then. Pass force=true only to drop content that is "
+            "wrong or misleading."
         )
+
+    def _priced_refusal(self, inp: dict) -> str | None:
+        """The break-even refusal, if the last eviction attempt failed it."""
+        if inp.get("force") is True:
+            return None
+        cost = getattr(self.context_mgr, "last_eviction_cost", None)
+        if cost is not None and cost.freed > 0 and not cost.ok:
+            return cost.refusal()
+        return None
 
     def _exec_context_evict(self, inp: dict) -> str:
         refusal = self._evict_refusal(inp)
         if refusal:
             return refusal
+        force = inp.get("force") is True
         files = inp.get("files") or []
         if files:
-            self.messages, freed = self.context_mgr.evict_files(self.messages, files)
+            self.messages, freed = self.context_mgr.evict_files(self.messages, files, force=force)
             names = ", ".join(Path(str(f)).name for f in files)
             if freed:
                 usage = self.context_mgr.context_usage(self.messages)
                 return f"Evicted turns containing [{names}], freed ~{freed:,} tokens. Context now {usage.short()}."
-            return f"No evictable turns found containing [{names}]."
+            return self._priced_refusal(inp) or f"No evictable turns found containing [{names}]."
 
         strategy = inp.get("strategy", "auto")
         turn_ids = inp.get("turn_ids") or []
@@ -4271,30 +4280,30 @@ class ToolExecutor:
 
         if strategy == "auto":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.40)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.40, force=force)
             if freed:
                 return _report(freed, turns_before)
-            return "No turns eligible for eviction."
+            return self._priced_refusal(inp) or "No turns eligible for eviction."
         elif strategy == "aggressive":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.30)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.30, force=force)
             if freed:
                 return _report(freed, turns_before)
-            return "No turns eligible for eviction."
+            return self._priced_refusal(inp) or "No turns eligible for eviction."
         elif strategy == "ultra":
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.20)
+            self.messages, freed = self.context_mgr.evict_auto_target(self.messages, 0.20, force=force)
             if freed:
                 return _report(freed, turns_before)
-            return "No turns eligible for eviction (already minimal)."
+            return self._priced_refusal(inp) or "No turns eligible for eviction (already minimal)."
         else:
             if not turn_ids:
                 return "Error: turn_ids required for manual eviction. Check '## Live Status' for evictable turn IDs."
             turns_before = len([t for t in self.context_mgr.turns if not t.evicted])
-            self.messages, freed = self.context_mgr.evict_specific(self.messages, turn_ids)
+            self.messages, freed = self.context_mgr.evict_specific(self.messages, turn_ids, force=force)
             if freed:
                 return _report(freed, turns_before)
-            return "No turns were evicted (IDs may be protected or already evicted)."
+            return self._priced_refusal(inp) or "No turns were evicted (IDs may be protected or already evicted)."
 
     def _exec_get_user_input(self, inp: dict) -> str:
         if not self.agent.allow_user_input:
