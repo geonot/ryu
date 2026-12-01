@@ -51,6 +51,51 @@ def test_audit_session_matches_trace_file_so_effectiveness_can_join(tmp_path, mo
     assert e.convergence is not None
 
 
+def test_audit_rotation_happens_under_the_file_lock_and_loses_no_log(tmp_path):
+    """Task 92: rotation ran before file_lock, so a writer could roll the log while
+    another process held the lock, and two writers could each roll once (log lost)."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from ryu_ai.locking import file_lock
+
+    audit = tmp_path / "audit.log"
+    audit.write_text("OLD\n" * 1000)
+
+    def executor():
+        agent = SimpleNamespace(
+            config=SimpleNamespace(tools=[], data_root=tmp_path),
+            api=None,
+            messages=[],
+            context_mgr=None,
+            _undo_history={},
+            tracer=None,
+        )
+        te = ToolExecutor(agent)
+        te._AUDIT_MAX_BYTES = 2000
+        return te
+
+    writers = [executor(), executor()]
+    threads = [
+        threading.Thread(target=te._audit_log, args=("bash", {"command": f"w{i}"}, "ok"))
+        for i, te in enumerate(writers)
+    ]
+    with file_lock(audit):
+        for t in threads:
+            t.start()
+        time.sleep(0.3)
+        assert audit.read_text() == "OLD\n" * 1000, "log rotated while another holder had the lock"
+        assert not audit.with_suffix(".log.1").exists()
+    for t in threads:
+        t.join(5)
+
+    rolled = audit.with_suffix(".log.1").read_text()
+    assert rolled == "OLD\n" * 1000
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert sorted(r["input"]["command"] for r in rows) == ["w0", "w1"]
+
+
 def test_origin_is_live_when_pytest_is_imported_but_no_test_runs(monkeypatch):
     assert "pytest" in sys.modules
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)

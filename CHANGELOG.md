@@ -1,4 +1,5 @@
 # Changelog
+- **[593]** (2026-12-01 22:16) task 92: Audit log rotation runs outside file_lock; concurrent rotate drops a log — tools.py _audit_log: rotation now runs inside `with file_lock(audit_path
 - **[592]** (2026-12-01 22:13) Review: file tasks 92-97
 - **[591]** (2026-12-01 22:05) Drop tasks 81-84 (operator decision); roadmap de-referenced
 - **[590]** (2026-12-01 21:55) task 88: file_overview: skip FIFOs/special files; tolerate non-UTF-8 source — file_overview.py: new _is_regular() check (stat.S_ISREG). dir_overview l

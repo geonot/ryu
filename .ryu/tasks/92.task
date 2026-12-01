@@ -1,11 +1,16 @@
 title: Audit log rotation runs outside file_lock; concurrent rotate drops a log
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T14:12:09'
-updated_at: '2026-12-01T14:12:09'
-result: ''
+updated_at: '2026-12-01T14:16:41'
+result: 'tools.py _audit_log: rotation now runs inside `with file_lock(audit_path),
+  self._lock` together with the append, so the comment is true again. Regression test
+  tests/test_audit_origin.py::test_audit_rotation_happens_under_the_file_lock_and_loses_no_log
+  starts two concurrent writers across the rotation boundary while the lock is held.
+  Before the fix it failed with FileNotFoundError (the log was rotated under the lock
+  holder). After the fix, the old log survives intact in .log.1 and both rows land.'
 description: "Severity: medium (data integrity: audit history loss, which feeds ryu-effectiveness).\n\
   Where: ryu_ai/tools.py:727. `self._rotate_audit_log(audit_path)` runs BEFORE `with\
   \ file_lock(audit_path), ...` at :731, but the comment at :728-730 says \"The lock\

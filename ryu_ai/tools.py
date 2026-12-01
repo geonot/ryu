@@ -724,12 +724,13 @@ class ToolExecutor:
                 "error": result.startswith("Error") if result else False,
                 "cap": self._offered_capabilities(),
             }
-            self._rotate_audit_log(audit_path)
             # The lock spans rotation and append. Rotating outside it can move
             # the file out from under a sibling's open handle, and two
             # processes rotating at once can each roll a different file.
-            with file_lock(audit_path), self._lock, open(audit_path, "a") as f:
-                f.write(json.dumps(entry) + "\n")
+            with file_lock(audit_path), self._lock:
+                self._rotate_audit_log(audit_path)
+                with open(audit_path, "a") as f:
+                    f.write(json.dumps(entry) + "\n")
             try:
                 audit_path.chmod(0o600)
             except OSError:
