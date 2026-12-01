@@ -332,6 +332,17 @@ def bare_wrapper_grant(grant: str) -> bool:
     return argv is not None and len(argv) == 1 and argv[0] in _COMMAND_WRAPPERS
 
 
+def _git_runs_config_program(tokens: list[str]) -> bool:
+    """True for a git argv that sets config or aliases on the command line, which can name any program."""
+    if not tokens or Path(tokens[0]).name != "git":
+        return False
+    return any(
+        t == "-c" or (t.startswith("-c") and not t.startswith("--")) or t.startswith("--config-env")
+        or "alias." in t or "!" in t
+        for t in tokens[1:]
+    )  # fmt: skip
+
+
 def _argv(cmd: str) -> list[str] | None:
     """POSIX argv of *cmd*, or None when it does not tokenise (unbalanced quote)."""
     try:
@@ -393,6 +404,7 @@ class PermissionManager:
     data_root: Path | None = None
     approver: Callable[[ApprovalRequest], str] | None = None
     session_grants: set[str] = field(default_factory=set)
+    tool_grants: set[str] = field(default_factory=set)
     allow_tools: set[str] = field(default_factory=set)
     allow_commands: list[str] = field(default_factory=list)
     _ask_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -432,16 +444,18 @@ class PermissionManager:
     def add_grant(self, grant: str) -> str:
         """``/permissions allow``: a tool name, or a command normalised to its argv."""
         grant = grant.strip()
-        if grant not in TOOL_CAPABILITIES:
-            if bare_wrapper_grant(grant):
-                return (
-                    f"Refused: '{grant}' runs whatever command follows it, so a bare grant would "
-                    f"approve any command. Grant a fuller command, e.g. /permissions allow {grant} <cmd> ..."
-                )
-            argv = _argv(grant)
-            if not argv:
-                return f"Refused: '{grant}' does not parse as a command (unbalanced quote?)."
-            grant = shlex.join(argv)
+        if grant in TOOL_CAPABILITIES:
+            self.tool_grants.add(grant)
+            return f"Session grant added: tool {grant}  (persist with /permissions persist)"
+        if bare_wrapper_grant(grant):
+            return (
+                f"Refused: '{grant}' runs whatever command follows it, so a bare grant would "
+                f"approve any command. Grant a fuller command, e.g. /permissions allow {grant} <cmd> ..."
+            )
+        argv = _argv(grant)
+        if not argv:
+            return f"Refused: '{grant}' does not parse as a command (unbalanced quote?)."
+        grant = shlex.join(argv)
         self.session_grants.add(grant)
         return f"Session grant added: {grant}  (persist with /permissions persist)"
 
@@ -450,12 +464,10 @@ class PermissionManager:
         path = self.policy_path
         if path is None:
             return "Error: no data_root configured; cannot persist"
-        tools = set(self.allow_tools)
+        tools = set(self.allow_tools) | self.tool_grants
         commands = list(self.allow_commands)
         for g in sorted(self.session_grants):
-            if g in TOOL_CAPABILITIES:
-                tools.add(g)
-            elif bare_wrapper_grant(g):
+            if bare_wrapper_grant(g):
                 continue
             elif g not in commands:
                 commands.append(g)
@@ -475,7 +487,7 @@ class PermissionManager:
         if not cmd or _SHELL_CHAINING.search(cmd):
             return False
         tokens = _argv(cmd)
-        if not tokens:
+        if not tokens or _git_runs_config_program(tokens):
             return False
         for grant in self.session_grants:
             approved = _argv(grant)
@@ -500,7 +512,7 @@ class PermissionManager:
             return ("allow", cap)
         if self.mode == "plan":
             return ("deny", cap)
-        if name in self.allow_tools or name in self.session_grants:
+        if name in self.allow_tools or name in self.tool_grants:
             extra = " ".join(str(inp.get(k) or "") for k in _SHELL_ARG_FIELDS.get(name, ()))
             if not _SHELL_CHAINING.search(extra):
                 return ("allow", cap)
@@ -547,7 +559,7 @@ class PermissionManager:
                 log.warning("approver failed: %s", e)
                 answer = "deny"
         if answer == "allow_session":
-            self.session_grants.add(request.session_grant)
+            (self.session_grants if name in _COMMAND_TOOLS else self.tool_grants).add(request.session_grant)
             return None
         if answer == "allow":
             return None
@@ -568,9 +580,10 @@ class PermissionManager:
             "",
             "Modes: yolo | gated | plan   (set with /permissions mode <m>)",
         ]
-        if self.session_grants:
+        if self.session_grants or self.tool_grants:
             lines += ["", "Session grants (cleared on restart):"]
-            lines += [f"  • {g}" for g in sorted(self.session_grants)]
+            lines += [f"  • tool: {g}" for g in sorted(self.tool_grants)]
+            lines += [f"  • command prefix: {g}" for g in sorted(self.session_grants)]
         if self.allow_tools or self.allow_commands:
             lines += ["", f"Persistent allowlist ({self.policy_path}):"]
             lines += [f"  • tool: {t}" for t in sorted(self.allow_tools)]

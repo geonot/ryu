@@ -5006,8 +5006,9 @@ class Ryu:
                 return "Usage: /permissions allow <tool-name or command-prefix>"
             return pm.add_grant(rest)
         if verb == "revoke":
-            if rest in pm.session_grants:
+            if rest in pm.session_grants or rest in pm.tool_grants:
                 pm.session_grants.discard(rest)
+                pm.tool_grants.discard(rest)
                 return f"Session grant revoked: {rest}"
             if rest in pm.allow_tools or rest in pm.allow_commands:
                 pm.allow_tools.discard(rest)
