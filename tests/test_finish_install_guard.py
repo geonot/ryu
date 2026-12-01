@@ -181,6 +181,23 @@ def test_a_healthy_install_still_finishes(repo, monkeypatch):
     assert (repo / "VERSION").read_text().strip() == "11"
 
 
+def test_finish_on_a_clean_self_tree_verifies_without_tagging_or_rollback(repo, monkeypatch):
+    te = _executor(repo, monkeypatch)
+    (repo / ".git" / "info" / "exclude").write_text(".ryu/\naudit.log*\n")
+    calls: list = []
+    monkeypatch.setattr(
+        ToolExecutor, "_pip_install_editable", classmethod(lambda cls, *a, **k: calls.append(a) or "")
+    )
+    tags = _git(repo, "tag", "-l")
+
+    out = te.exec_tool({"name": "finish", "input": {"message": "nothing changed"}})
+
+    assert "Nothing to commit" in out and "installed package verified" in out, out
+    assert calls, "a clean finish must still verify the install"
+    assert _git(repo, "tag", "-l") == tags, "no pre-upgrade tag for a commit that never happens"
+    assert _git(repo, "rev-parse", "HEAD") == _git(repo, "rev-parse", "pre-upgrade-known-good")
+
+
 # ---------------------------------------------------------------------------
 # Rollback restores the pre-upgrade tag
 # ---------------------------------------------------------------------------

@@ -71,6 +71,10 @@ def _action() -> Any:
     return ToolAction
 
 
+class NothingToCommit(RuntimeError):
+    """``_git_save`` found a clean tree: no commit, and not a failure."""
+
+
 def _control(text: str, action: Any, payload: str = "") -> str:
     """Wrap *text* as a loop-control signal (see ``core.ControlResult``).
 
@@ -1474,8 +1478,10 @@ class ToolExecutor:
                     commit_line += f"\nInstalled package did not verify — rolled back:\n{install_err}"
                 else:
                     commit_line += "\nReinstalled: pip install -e . ✓ (installed package verified)"
-        except RuntimeError:
-            pass
+        except NothingToCommit:
+            commit_line = "\nNo commit: nothing to commit (working tree clean)"
+        except RuntimeError as e:
+            commit_line = f"\nNo commit — save failed: {e}"
 
         summary = self._build_task_summary(task_id, task, result, new_version, commit_line)
         return _control(f"__TASK_DONE__:{summary}", _action().TASK_DONE, summary)
@@ -4098,7 +4104,7 @@ class ToolExecutor:
         if pending.returncode == 0 and not pending.stdout.strip():
             # Checked before the bump: the bump itself is a change, so checking
             # after it let every save on a clean tree commit a version-only commit.
-            raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
+            raise NothingToCommit("git commit skipped: nothing to commit (working tree clean)")
 
         if version_file.exists():
             orig_version_text = version_file.read_text()
@@ -4132,7 +4138,7 @@ class ToolExecutor:
                 version_file.write_text(orig_version_text)
             if orig_changelog_text is not None:
                 changelog_file.write_text(orig_changelog_text)
-            raise RuntimeError("git commit skipped: nothing to commit (working tree clean)")
+            raise NothingToCommit("git commit skipped: nothing to commit (working tree clean)")
         result = subprocess.run(
             ["git", "commit", "-m", commit_msg + self._authoring_trailer()], cwd=cwd, capture_output=True, text=True
         )
@@ -5022,11 +5028,28 @@ print(json.dumps(info))
             return blocked
 
         version_file = cwd / "VERSION"
-        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu_project else ""
+        clean = self._tree_clean(cwd)
+        rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu_project and not clean else ""
         try:
+            if clean:
+                raise NothingToCommit("git commit skipped: nothing to commit (working tree clean)")
             version, commit_msg = self._git_save(cwd, version_file, msg, changelog=True)
+        except NothingToCommit as e:
+            if rollback_tag:
+                subprocess.run(["git", "tag", "-d", rollback_tag], cwd=repo_dir, capture_output=True, text=True)
+            if not is_ryu_project:
+                return str(e)
+            # "finish" still means "verify my work": install and probe, but
+            # with no commit there is nothing to roll back, so none is attempted.
+            install_err = self._pip_install_editable(repo_dir)
+            if install_err:
+                return (
+                    "Nothing to commit (working tree clean), and the installed package did NOT verify. "
+                    f"Nothing was committed and nothing was rolled back.\n{install_err}"
+                )
+            return "Nothing to commit (working tree clean); installed package verified."
         except RuntimeError as e:
-            return str(e)
+            return f"Error: save failed — {e}"
 
         pip_status = ""
         if is_ryu_project:
@@ -5043,6 +5066,11 @@ print(json.dumps(info))
 
         summary = self._build_finish_summary(msg, version, commit_msg, pip_status, cwd)
         return _control(f"__FINISH__:{summary}", _action().FINISH, summary)
+
+    @staticmethod
+    def _tree_clean(cwd: Path) -> bool:
+        r = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True)
+        return r.returncode == 0 and not r.stdout.strip()
 
     _VERIFY_DIFF_CHARS = 60_000
 

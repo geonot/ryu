@@ -156,6 +156,28 @@ def test_task_complete_twice_commits_once(repo):
     assert "did the thing" in (p / ".ryu" / "tasks" / "1.task").read_text()
 
 
+def test_finish_on_a_clean_tree_says_so_and_commits_nothing(repo):
+    te, p = repo
+    (p / ".git" / "info" / "exclude").write_text(".ryu/\naudit.log*\n")
+    assert "__FINISH__" in te.exec_tool({"name": "finish", "input": {"message": "first"}})
+    commits = _git(p, "rev-list", "--count", "HEAD").stdout.strip()
+    out = te.exec_tool({"name": "finish", "input": {"message": "again"}})
+    assert "nothing to commit" in out and "__FINISH__" not in out, out
+    assert _git(p, "rev-list", "--count", "HEAD").stdout.strip() == commits
+    assert (p / "VERSION").read_text().strip() == "1"
+
+
+def test_task_complete_on_a_clean_tree_reports_no_commit(repo):
+    te, p = repo
+    (p / ".git" / "info" / "exclude").write_text(".ryu/\naudit.log*\n")
+    _git(p, "commit", "-qam", "absorb")
+    commits = _git(p, "rev-list", "--count", "HEAD").stdout.strip()
+    out = _complete_task(te, p)
+    assert "Complete" in out and "No commit: nothing to commit" in out, out
+    assert _git(p, "rev-list", "--count", "HEAD").stdout.strip() == commits
+    assert (p / "VERSION").read_text().strip() == "0"
+
+
 def test_finish_without_version_file_makes_plain_commit(tmp_path, monkeypatch):
     """Outside versioned projects, `finish` commits without requiring VERSION."""
     monkeypatch.chdir(tmp_path)
