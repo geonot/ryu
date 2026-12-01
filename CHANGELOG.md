@@ -1,4 +1,5 @@
 # Changelog
+- **[605]** (2026-12-01 22:37) task 101: exec_tool crashes on non-dict tool input (dict(inp) before try) — exec_tool returns "Error: tool input must be an object" for any non-dict
 - **[604]** (2026-12-01 22:36) task 100: Jail bwrap mounts / read-only but does not hide ~/.ssh and other secret paths — sandbox.secret_mask_paths() derives from SECRET_READ_DENY_DIRS/FILES; _b
 - **[603]** (2026-12-01 22:35) task 99: Gated mode: session grant for a tool name also allows bash commands of that name — PermissionManager.tool_grants (tool names) is separate from session_gran
 - **[602]** (2026-12-01 22:33) task 98: git tool runs repo-config programs outside sandbox; bypasses gated+jail — _exec_git prepends -c core.fsmonitor= core.pager=cat core.hooksPath=/dev

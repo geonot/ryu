@@ -902,7 +902,9 @@ class ToolExecutor:
 
     def exec_tool(self, tool_use: dict[str, Any]) -> str:
         name = tool_use.get("name")
-        inp = tool_use.get("input", {}) or {}
+        inp = tool_use.get("input", {})
+        if not isinstance(inp, dict):
+            return "Error: tool input must be an object"
 
         tid = tool_use.get("id")
         if tid and tid in getattr(self, "_prefetch", {}):
