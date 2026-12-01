@@ -10,21 +10,23 @@ stale: three of its five "Kept" items had shipped and one had no task file.
 Re-synced at v577 (2026-12-01): every id cited here had been reused by an unrelated live task, and four
 had no task file. Live work now cites fresh ids; closed items keep their prose without an id.
 
-## Kept (worth building)
+## Deferred / not tracked
 
-1. **Worktree isolation** — task `81` (H5). The expensive half. `FileClaimRegistry` is still advisory;
+Dropped from `.ryu/tasks/` at v591 by operator decision: each needs budget, hardware, an overnight
+run or more session data, not code. Kept here as ideas only.
+
+- **Worktree isolation** (H5). The expensive half. `FileClaimRegistry` is still advisory;
    worktrees make it structural. Defers the last-write-wins hazard where the warning arrives after
    the write. Build when parallel agents are a real workflow, not speculatively. Re-verified v494: no
    worktree code in `ryu_ai/`.
-2. **Live free-tier soak test** — task `82` (was the DoD of the old automation milestone, "was 12"). An
+- **Live free-tier soak test** (was the DoD of the old automation milestone, "was 12"). An
    overnight drive with `free_auto_failover: true` and $0 spend, surviving a real 429 storm. The code paths
    are unit- and eval-tested; the live run has never been done. Untracked prose until v495, no task file until v577.
-
-## Needs budget, not engineering
-
-- **Paid model ranking, Part B** — task `83`. Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
+- **Paid model ranking, Part B** (needs budget). Part A shipped (v307, `ryu_ai/modelrank.py` + `/model rank`).
   Part B needs podman, SWE-bench and real spend; it has never been run on real instances. The ceiling
   effect on Part A (11/12 score cap=10.0) is exactly why Part B has to run.
+- **Effectiveness baseline refresh.** Regenerate `bench/effectiveness-baseline.json` once ≥10 joined
+  sessions exist post-v576 (`ryu-effectiveness --days 7 --json --save-baseline bench/effectiveness-baseline.json`).
 
 ## Dropped / deferred (with reasons)
 
@@ -62,6 +64,6 @@ had no task file. Live work now cites fresh ids; closed items keep their prose w
 - Was 11.4: dead-flag guard (v340, `test_config_readers.py`, including a behavioural-reader test);
   `free_auto_failover` itself has been live on the send path since v338.
 - Was 11.7: the venv in the repo root is documented and fenced in `.gitignore` (lines 2-3, 18-19).
-- The old automation milestone (was 12, closed) is all shipped (v338–v343) except the live soak, now task `82`.
-- Non-blocking dispatch (the cheap half of worktree isolation, task `81`) shipped v379–v380: `agent_create{task}`,
+- The old automation milestone (was 12, closed) is all shipped (v338–v343) except the live soak (deferred, not tracked).
+- Non-blocking dispatch (the cheap half of worktree isolation) shipped v379–v380: `agent_create{task}`,
   `agent_dispatch{background:true}` + `agent_collect`.
