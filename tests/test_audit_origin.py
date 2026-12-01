@@ -21,6 +21,36 @@ from ryu_ai.tools import ToolExecutor
 REPO = Path(__file__).resolve().parent.parent
 
 
+def test_audit_session_matches_trace_file_so_effectiveness_can_join(tmp_path, monkeypatch):
+    """The executor stamped audit rows with its own clock and the tracer named its
+    file from another, seconds apart: 49 trace sessions, 0 joined, convergence n/a."""
+    from types import SimpleNamespace
+
+    from ryu_ai.effectiveness import collect
+    from ryu_ai.trace import SessionTracer
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    tracer = SessionTracer(tmp_path / "trace")
+    tracer.path = tracer.path.rename(tracer.path.with_name("session_19990101T000000Z.jsonl"))
+    agent = SimpleNamespace(
+        config=SimpleNamespace(tools=[], data_root=tmp_path),
+        api=None,
+        messages=[],
+        context_mgr=None,
+        _undo_history={},
+        tracer=tracer,
+    )
+    te = ToolExecutor(agent)
+    tracer.emit("api_call", input_tokens=1000, output_tokens=10)
+    te._audit_log("bash", {"command": "ls"}, "ok")
+
+    row = json.loads((tmp_path / "audit.log").read_text().splitlines()[-1])
+    assert row["session"] == "19990101T000000Z"
+    e = collect(audit_path=tmp_path / "audit.log", trace_dir=tmp_path / "trace", days=None)
+    assert e._joined_ids == {"19990101T000000Z"}
+    assert e.convergence is not None
+
+
 def test_origin_is_live_when_pytest_is_imported_but_no_test_runs(monkeypatch):
     assert "pytest" in sys.modules
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)

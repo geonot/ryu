@@ -700,12 +700,22 @@ class ToolExecutor:
         except OSError:
             log.debug("audit log rotation failed", exc_info=True)
 
+    def _audit_session(self) -> str:
+        """The trace file's session id, so effectiveness can join audit and trace."""
+        try:
+            path = getattr(getattr(self.agent, "tracer", None), "path", None)
+        except Exception:
+            path = None
+        if path is not None:
+            return Path(path).stem.removeprefix("session_")
+        return self._audit_session_id
+
     def _audit_log(self, tool_name: str, tool_input: dict[str, Any], result: str) -> None:
         audit_path = self.config.data_root / "audit.log"
         try:
             entry = {
                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "session": self._audit_session_id,
+                "session": self._audit_session(),
                 "origin": getattr(self, "_origin", None) or self._audit_origin(),
                 "tool": tool_name,
                 "input": redact_obj(tool_input),
