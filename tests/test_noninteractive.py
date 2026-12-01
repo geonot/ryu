@@ -222,6 +222,75 @@ def test_subagent_cd_does_not_move_leader_or_peer_cwd(eval_ryu, tmp_path):
     assert te._exec_bash({"command": "pwd"}).strip() == str(lead_dir.resolve())
 
 
+def test_first_cds_from_two_agents_both_survive(eval_ryu, tmp_path):
+    """Lazy `if None: = {}` let two agents' first `cd` each build a dict;
+    the later assignment dropped the earlier agent's entry."""
+    import threading
+
+    from ryu_ai.tools import ToolExecutor
+
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    barrier = threading.Barrier(2, timeout=0.5)
+    gate = {"armed": True}
+
+    class Racy(ToolExecutor):
+        @property
+        def _shell_cwds(self):
+            value = self.__dict__.get("_racy")
+            if value is None and gate["armed"]:
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+            return value
+
+        @_shell_cwds.setter
+        def _shell_cwds(self, value):
+            gate["armed"] = False
+            self.__dict__["_racy"] = value
+
+    te.__class__ = Racy
+    dirs = {aid: tmp_path / aid for aid in ("a1", "a2")}
+
+    def worker(agent_id: str) -> None:
+        te.set_job_owner(agent_id)
+        dirs[agent_id].mkdir()
+        te._exec_bash({"command": f"cd {dirs[agent_id]}"})
+
+    threads = [threading.Thread(target=worker, args=(aid,)) for aid in dirs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert set(te.__dict__["_racy"]) == {"a1", "a2"}
+
+
+def test_worker_forget_keeps_leader_cwd(eval_ryu, tmp_path):
+    import threading
+
+    ryu = eval_ryu([_text("x")])
+    te = ryu.tool_executor
+    lead_dir = tmp_path / "lead"
+    worker_dir = tmp_path / "worker"
+    lead_dir.mkdir()
+    worker_dir.mkdir()
+    te._exec_bash({"command": f"cd {lead_dir}"})
+    seen: dict[str, str] = {}
+
+    def worker() -> None:
+        te.set_job_owner("a1")
+        te._exec_bash({"command": f"cd {worker_dir}"})
+        te.forget_sticky_cwd()
+        seen["pwd"] = te._exec_bash({"command": "pwd"}).strip()
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join()
+    assert seen["pwd"] == str(te.project_root)
+    assert te._shell_cwd == str(lead_dir.resolve())
+
+
 def test_cd_to_missing_dir_errors_and_does_not_change_cwd(eval_ryu, tmp_path):
     ryu = eval_ryu([_text("x")])
     te = ryu.tool_executor

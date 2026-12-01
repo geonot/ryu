@@ -1,4 +1,23 @@
 # Changelog
+- **[559]** (2026-12-01 02:08) Sticky cwd hardening: lazy-init race on _shell_cwds fixed; per-agent entries kept, not pruned
+
+The race (task 61): two subagents whose first cd landed together could both
+see _shell_cwds as None and each build a new dict, so the later assignment
+silently dropped the earlier agent's entry. The dict is now created in
+ToolExecutor.__init__, and every write or pop holds _shell_cwds_lock.
+
+Pruning (task 62): entries are kept on purpose. agent_send's _t_send re-runs
+the existing agent object, and _loop re-claims the same sub.id
+(agents.py:1058) and restores the previous owner on exit (:1081). A resumed
+agent must find its cwd. The dict is bounded by the number of agents
+dispatched through this executor.
+
+Live symptom this whole change removes: in the installed session a hunter
+subagent's cd moved this agent's own `mypy ryu_ai` call, which failed with
+"Cannot read file 'ryu_ai'".
+
+Tests: test_first_cds_from_two_agents_both_survive,
+test_worker_forget_keeps_leader_cwd. Also ignore /.ryu/tasks/*.lock.
 - **[558]** (2026-12-01 01:59) Sticky bash cwd is per agent: a subagent's cd no longer moves the leader's or peers' next command
 - **[557]** (2026-12-01 01:37) task 40: Remove or move unrelated payloads in tree (examples/mnem.txt, bip39 example, props/) — Shipped via finish in 8de10c8 [556]: deleted examples/mnem.txt, bip39_co
 - **[556]** (2026-12-01 01:30) task 40: remove unrelated BIP-39 payload from examples/, ignore scratch dirs

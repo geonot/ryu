@@ -224,6 +224,7 @@ class ToolExecutor:
         #: agent that spawned them instead of always to the leader. Thread-local
         #: because dispatch runs each subagent in its own worker thread.
         self._owner_local = threading.local()
+        self._shell_cwds = {}
         #: tool_use_id -> stub text for a result the model has already seen.
         #: Filled when the result is appended, drained by ``apply_stubs`` one
         #: assistant turn later (see ``_apply_result_policy``). Guarded because
@@ -1533,7 +1534,13 @@ class ToolExecutor:
     #: dispatched subagents share this executor: one worker's ``cd`` must not
     #: move the leader's or a peer's next bare command. The root is kept so a
     #: session switch is detected on read instead of via a clearing callback.
+    #: Not pruned when an agent's loop ends: ``agent_send`` resumes a finished
+    #: agent and its ``cd`` must still hold. Bounded by the number of agents
+    #: dispatched through this executor, two short strings each.
+    #: Built in ``__init__``; the ``None`` default only covers executors made
+    #: with ``__new__`` (tests), whose lazy creation is serialised by the lock.
     _shell_cwds: dict[str | None, tuple[str, str]] | None = None
+    _shell_cwds_lock = threading.Lock()
 
     @property
     def _shell_cwd(self) -> str | None:
@@ -1547,8 +1554,10 @@ class ToolExecutor:
 
     def forget_sticky_cwd(self) -> None:
         """Drop the remembered shell directory of the current agent."""
-        if self._shell_cwds:
-            self._shell_cwds.pop(self.current_job_owner(), None)
+        owner = self.current_job_owner()
+        with self._shell_cwds_lock:
+            if self._shell_cwds:
+                self._shell_cwds.pop(owner, None)
 
     def _sticky_cwd(self) -> str | None:
         """The remembered shell directory, if it belongs to the current project.
@@ -1573,9 +1582,12 @@ class ToolExecutor:
         if not path:
             self.forget_sticky_cwd()
             return
-        if self._shell_cwds is None:
-            self._shell_cwds = {}
-        self._shell_cwds[self.current_job_owner()] = (path, str(self.project_root))
+        entry = (path, str(self.project_root))
+        owner = self.current_job_owner()
+        with self._shell_cwds_lock:
+            if self._shell_cwds is None:
+                self._shell_cwds = {}
+            self._shell_cwds[owner] = entry
 
     _CD_ONLY = _re.compile(r"^\s*cd\s+(?P<dir>[^\s;&|<>]+)\s*$")
 

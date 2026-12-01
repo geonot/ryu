@@ -1,0 +1,29 @@
+title: Prune _shell_cwds for dead agent ids; cover forget_sticky_cwd per owner
+status: pending
+atomic: false
+priority: medium
+blocked_by: []
+created_at: '2026-11-30T18:00:37'
+updated_at: '2026-11-30T18:00:37'
+result: ''
+description: 'Follow-up from my audit of 89b102e (v558).
+
+
+  Two small gaps in the per-owner sticky cwd:
+
+
+  1. `_shell_cwds` is keyed by agent id and never pruned. A long-lived leader that
+  dispatches many subagents accumulates one entry per agent id for the life of the
+  process, each holding two path strings. Bounded by dispatch count, so not urgent
+  — but there is no removal on agent completion, and no cap.
+
+  2. `forget_sticky_cwd()` now pops only the current owner''s entry, and that per-owner
+  semantics has no test. The existing coverage exercises cd isolation but not that
+  forgetting one owner leaves a peer''s and the leader''s entries intact.
+
+
+  Definition of done: a test that sets a leader cwd plus a worker cwd, calls forget_sticky_cwd
+  in the worker, and asserts the leader''s entry survives and the worker''s next bare
+  `pwd` starts fresh; plus a decision on pruning (drop entries for agent ids no longer
+  live, or document that the dict is bounded by dispatch count and leave it). Priority
+  low; state the decision either way rather than leaving it implicit.'

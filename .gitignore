@@ -49,6 +49,7 @@ dist/
 /.ryu/jobs/
 /.ryu/out/
 /.ryu/*.lock
+/.ryu/tasks/*.lock
 /.ryu/*.sock
 /lib64
 /props/
