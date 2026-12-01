@@ -1,11 +1,19 @@
 title: README defaults table contradicts Config (backend/model)
-status: pending
+status: complete
 atomic: true
 priority: low
 blocked_by: []
 created_at: '2026-12-01T14:12:57'
-updated_at: '2026-12-01T14:12:57'
-result: ''
+updated_at: '2026-12-01T14:22:48'
+result: 'README defaults table now matches Config: backend `venice` (claude-code described
+  as a package/alias for anthropic with subscription auth), model `""`, and also sandbox_docker_image
+  `""`, a third drift the test caught. The example config uses `default_package: claude-code`.
+  New test tests/test_readme_defaults.py::test_readme_defaults_table_matches_config_dataclass
+  parses the table and compares every row with Config(); a dash means None or empty.
+  Before the fix it failed with `AssertionError: {''backend'': (''`claude-code`'',
+  ''venice''), ''model'': (''`claude-fable-5`'', ''''), ''sandbox_docker_image'':
+  (...)}`. It passes now. README:100/:339 left alone because backends.py:996 accepts
+  `claude-code` as a backend alias.'
 description: 'Severity: low (docs).
 
   Where: README.md:287 says the backend default is `claude-code`, but ryu_ai/config.py:612

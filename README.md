@@ -284,8 +284,8 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 
 | Key                       | Default         | Meaning                                                   |
 |---------------------------|-----------------|-----------------------------------------------------------|
-| `backend`                 | `claude-code`   | Which LLM backend to use (overridden by `default_package`) |
-| `model`                   | `claude-fable-5`| Model name/alias (overridden by `default_package`)       |
+| `backend`                 | `venice`        | Which LLM backend to use: `openai` \| `google` \| `openrouter` \| `venice` \| `anthropic` (overridden by `default_package`; `claude-code` is a package / alias for `anthropic` with subscription auth) |
+| `model`                   | `""`            | Model name/alias; empty means the backend's default (overridden by `default_package`) |
 | `default_package`         | `venice`        | Package applied on load — backend+provider+model+tool_set; `""` disables |
 | `max_tokens`              | `16000`         | Max output tokens per request; clamped down to the model's own output ceiling |
 | `max_context_token_count` | `180000`        | Fallback context window, used only when the active model's limit is unknown — otherwise the model's advertised window is the budget |
@@ -299,7 +299,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 | `sandbox_mode`            | `off`           | Execution confinement: `off` (none) \| `jail` (fs jail + bwrap/seatbelt) \| `docker` (container exec) |
 | `sandbox_write_roots`     | `[]`            | Extra directories writable in jail mode                   |
 | `sandbox_network`         | `true`          | Allow network in jail/docker sandbox                      |
-| `sandbox_docker_image`    | `python:3.12-slim` | Image used by `sandbox_mode: docker`                   |
+| `sandbox_docker_image`    | `""`            | Empty uses `python:3.12-slim`. Image used by `sandbox_mode: docker`                   |
 | `image_provider`          | —               | Default vendor for `image_generate`: `venice` \| `google` \| `openrouter`. Empty = infer (model id → session backend → whichever key exists) |
 | `image_model`             | —               | Default image model per provider; empty uses `venice-sd35` / `gemini-2.5-flash-image` |
 | `project_name`            | —               | Name of the current project                               |
@@ -312,8 +312,7 @@ under the project's `.ryu/` directory.
 Example `~/.ryu/config.yml`:
 
 ```yaml
-backend: claude-code
-model: claude-fable-5
+default_package: claude-code   # anthropic backend, subscription auth
 max_tokens: 16000
 ```
 

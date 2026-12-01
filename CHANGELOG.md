@@ -1,4 +1,5 @@
 # Changelog
+- **[598]** (2026-12-01 22:22) task 97: README defaults table contradicts Config (backend/model) — README defaults table now matches Config: backend `venice` (claude-code 
 - **[597]** (2026-12-01 22:21) task 96: Config.load crashes on wrongly-typed string/package YAML values — config.py: new _wrong_string_type() guard in both setattr loops (user an
 - **[596]** (2026-12-01 22:20) task 95: Task ids reused after deleting the highest task (stale blocked_by refs) — tasks.py: create_task now persists a per-parent high-water mark in .ryu/
 - **[595]** (2026-12-01 22:19) task 94: task_create with explicit existing id silently overwrites the task — tools.py task_create: an explicit id is now written under file_lock(path
