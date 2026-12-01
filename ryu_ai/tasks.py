@@ -279,33 +279,34 @@ class TaskManager:
         """
         with file_lock(self.get_tasks_dir() / "next_id"):
             task_id = self.get_next_task_id(parent_id)
-            return task_id, self.write_task_file(task_id, title, description, **fields)
+            path = self.write_task_file(task_id, title, description, **fields)
+            marks = self._id_marks()
+            marks[parent_id or ""] = int(task_id.rsplit("-", 1)[-1])
+            atomic_write_text(self._marks_path(), yaml.safe_dump(marks, sort_keys=True))
+            return task_id, path
+
+    def _marks_path(self) -> Path:
+        return self.get_tasks_dir() / "next_id.yml"
+
+    def _id_marks(self) -> dict[str, int]:
+        """Highest id ever allocated per parent ('' is top level), so a deleted id is never reissued."""
+        try:
+            raw = yaml.safe_load(self._marks_path().read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): v for k, v in raw.items() if isinstance(v, int) and not isinstance(v, bool)}
 
     def get_next_task_id(self, parent_id: str | None = None) -> str:
         tasks_dir = self.get_tasks_dir()
-        if parent_id:
-            prefix = f"{parent_id}-"
-            existing = [f.stem for f in tasks_dir.glob(f"{prefix}*.task") if "-" not in f.stem[len(prefix) :]]
-            if not existing:
-                return f"{parent_id}-1"
-            nums = []
-            for e in existing:
-                try:
-                    nums.append(int(e[len(prefix) :]))
-                except ValueError:
-                    pass
-            return f"{parent_id}-{max(nums) + 1 if nums else 1}"
-        else:
-            existing = [f.stem for f in tasks_dir.glob("*.task") if "-" not in f.stem]
-            if not existing:
-                return "1"
-            nums = []
-            for e in existing:
-                try:
-                    nums.append(int(e))
-                except ValueError:
-                    pass
-            return str(max(nums) + 1 if nums else 1)
+        prefix = f"{parent_id}-" if parent_id else ""
+        nums = [self._id_marks().get(parent_id or "", 0)]
+        for f in tasks_dir.glob(f"{prefix}*.task"):
+            suffix = f.stem[len(prefix) :]
+            if suffix.isascii() and suffix.isdigit():
+                nums.append(int(suffix))
+        return f"{prefix}{max(nums) + 1}"
 
     def get_child_tasks(self, parent_id: str) -> list[dict[str, Any]]:
         tasks_dir = self.get_tasks_dir()
