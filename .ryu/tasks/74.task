@@ -1,0 +1,14 @@
+title: Remove eviction; auto-compact only when context is full
+status: complete
+atomic: false
+priority: high
+blocked_by: []
+created_at: '2026-12-01T08:27:16'
+updated_at: '2026-12-01T08:51:13'
+result: Eviction removed; compaction fires only at usable - max_compaction_token_count;
+  digest fallback when summary fails. Full suite + ruff green. Committed bd0b185.
+description: Built on 574 (keep compaction machinery + provider-anchored counts).
+  Trigger compaction at usable window minus compaction headroom, not 25%. Remove context_evict
+  tool, auto_evict fallback (use deterministic crashover context as summary if summary
+  call fails), /context evict, Live Status evictable hints, prompt lines. Tests updated
+  + regression tests.

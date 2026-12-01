@@ -22,6 +22,30 @@ import pytest
 from ryu_ai import effectiveness as eff
 
 
+def test_malformed_trace_fields_do_not_abort_report(tmp_path):
+    from datetime import datetime, timezone
+
+    from ryu_ai.toolstats import Window
+
+    p = tmp_path / "session_x.jsonl"
+    p.write_text(
+        "\n".join(
+            json.dumps(r)
+            for r in [
+                {"kind": "session_start", "max_context": "200k"},
+                {"kind": "api_call", "input_tokens": "n/a", "output_tokens": 5},
+                {"kind": "api_error", "ts": "2026-11-01T00:00:00"},
+            ]
+        )
+    )
+    m = eff._load_trace(p)
+    assert m is not None and m.api_calls == 1 and m.output_tokens == 5
+    rec = eff.Recovery()
+    win = Window(datetime(2026, 10, 1, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc), "w")
+    eff._load_recovery(p, win, rec)
+    assert rec.api_errors == 1
+
+
 def _trace(path: Path, calls: list[dict], *, max_context: int = 200_000) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"seq": 1, "kind": "session_start", "backend": "bedrock", "model": "m", "max_context": max_context}]

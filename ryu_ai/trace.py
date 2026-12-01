@@ -135,6 +135,10 @@ def config_ids(config: Any) -> dict[str, str]:
     return {"backend": str(getattr(config, "backend", "") or ""), "model": str(getattr(config, "model", "") or "")}
 
 
+def _num(v: Any) -> float:
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
 class SessionTracer:
     """Append-only JSONL tracer. All methods are thread-safe and no-throw."""
 
@@ -146,7 +150,16 @@ class SessionTracer:
         try:
             trace_dir.mkdir(parents=True, exist_ok=True)
             ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            self.path = trace_dir / f"session_{ts}.jsonl"
+            path = trace_dir / f"session_{ts}.jsonl"
+            n = 1
+            while True:
+                try:
+                    path.open("x").close()
+                    break
+                except FileExistsError:
+                    n += 1
+                    path = trace_dir / f"session_{ts}_{n}.jsonl"
+            self.path = path
         except Exception:
             log.debug("trace dir unavailable — tracing disabled", exc_info=True)
 
@@ -178,9 +191,11 @@ class SessionTracer:
             out = []
             for ln in lines:
                 try:
-                    out.append(json.loads(ln))
+                    rec = json.loads(ln)
                 except Exception:
                     continue
+                if isinstance(rec, dict):
+                    out.append(rec)
             return out
         except Exception:
             return []
@@ -192,19 +207,19 @@ class SessionTracer:
         lines = [f"Session trace — last {len(events)} events ({self.path}):", ""]
         for e in events:
             kind = e.get("kind", "?")
-            t = e.get("t_rel", 0)
+            t = _num(e.get("t_rel"))
             if kind == "api_call":
                 lines.append(
-                    f"  {t:>8.1f}s  api    {e.get('duration_s', 0):.1f}s  "
-                    f"in={e.get('input_tokens', 0):,} out={e.get('output_tokens', 0):,} "
-                    f"cache_r={e.get('cache_read_tokens', 0):,} "
+                    f"  {t:>8.1f}s  api    {_num(e.get('duration_s')):.1f}s  "
+                    f"in={_num(e.get('input_tokens')):,} out={_num(e.get('output_tokens')):,} "
+                    f"cache_r={_num(e.get('cache_read_tokens')):,} "
                     f"stop={e.get('stop_reason', '?')}"
                 )
             elif kind == "tool_call":
                 err = " ✗" if e.get("error") else ""
                 lines.append(
-                    f"  {t:>8.1f}s  tool   {e.get('duration_s', 0):.1f}s  "
-                    f"{e.get('name', '?')}{err}  → {e.get('result_len', 0):,}B"
+                    f"  {t:>8.1f}s  tool   {_num(e.get('duration_s')):.1f}s  "
+                    f"{e.get('name', '?')}{err}  → {_num(e.get('result_len')):,}B"
                 )
             else:
                 extra = e.get("note") or ""
@@ -219,11 +234,11 @@ class SessionTracer:
         tools = [e for e in events if e.get("kind") == "tool_call"]
         lines = ["Session stats:", ""]
         if api:
-            total_in = sum(e.get("input_tokens", 0) for e in api)
-            total_out = sum(e.get("output_tokens", 0) for e in api)
-            cache_r = sum(e.get("cache_read_tokens", 0) for e in api)
-            cache_w = sum(e.get("cache_write_tokens", 0) for e in api)
-            durs = sorted(e.get("duration_s", 0) for e in api)
+            total_in = sum(_num(e.get("input_tokens")) for e in api)
+            total_out = sum(_num(e.get("output_tokens")) for e in api)
+            cache_r = sum(_num(e.get("cache_read_tokens")) for e in api)
+            cache_w = sum(_num(e.get("cache_write_tokens")) for e in api)
+            durs = sorted(_num(e.get("duration_s")) for e in api)
             p50 = durs[len(durs) // 2]
             p95 = durs[min(len(durs) - 1, int(len(durs) * 0.95))]
             denom = total_in + cache_r
@@ -238,9 +253,9 @@ class SessionTracer:
             by_name: dict[str, int] = {}
             by_time: dict[str, float] = {}
             for e in tools:
-                n = e.get("name", "?")
+                n = str(e.get("name", "?"))
                 by_name[n] = by_name.get(n, 0) + 1
-                by_time[n] = by_time.get(n, 0.0) + e.get("duration_s", 0)
+                by_time[n] = by_time.get(n, 0.0) + _num(e.get("duration_s"))
             top = sorted(by_name.items(), key=lambda kv: -kv[1])[:8]
             lines += [
                 f"  Tool calls    : {len(tools)}  ({errors} errors)",

@@ -14,6 +14,27 @@ def tracer(tmp_path) -> SessionTracer:
     return SessionTracer(tmp_path / "trace")
 
 
+def test_same_second_tracers_get_distinct_files(tmp_path):
+    a = SessionTracer(tmp_path / "t")
+    b = SessionTracer(tmp_path / "t")
+    assert a.path != b.path
+    a.emit("x")
+    b.emit("x")
+    assert [e["seq"] for e in a.read_events()] == [1]
+    assert [e["seq"] for e in b.read_events()] == [1]
+
+
+def test_malformed_lines_do_not_crash_trace_or_stats(tracer):
+    tracer.emit("api_call", input_tokens=10, output_tokens=2, duration_s=1.0)
+    with open(tracer.path, "a") as f:
+        f.write("[1,2]\n")
+        f.write(json.dumps({"kind": "api_call", "input_tokens": None, "duration_s": None}) + "\n")
+        f.write(json.dumps({"kind": "tool_call", "name": "x", "duration_s": None, "result_len": None}) + "\n")
+    assert all(isinstance(e, dict) for e in tracer.read_events())
+    tracer.format_trace()
+    assert "in 10" in tracer.format_stats()
+
+
 def test_emit_writes_valid_jsonl_with_increasing_seq(tracer):
     tracer.emit("session_start", backend="fake", model="m")
     tracer.emit("api_call", duration_s=1.2, input_tokens=10, output_tokens=5)

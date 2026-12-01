@@ -128,6 +128,32 @@ def test_output_cap_is_clamped_independently_of_context():
     assert cfg.max_tokens == 16_384
 
 
+def test_output_cap_applies_when_catalogue_has_no_window():
+    """An entry with only max_completion_tokens must still clamp max_tokens."""
+    from types import SimpleNamespace as NS
+
+    reg = NS(get=lambda k: NS(context_length=0, max_completion_tokens=16384), models={})
+    cfg = _cfg(max_tokens=64_000)
+    apply_limits(cfg, resolve_limit("openrouter", "x/y", reg))
+    assert cfg.max_tokens == 16384
+    assert cfg.max_context_token_count == 200_000
+
+
+def test_normalise_keeps_variant_suffix_and_strips_backend_prefix():
+    from ryu_ai.limits import _normalise
+
+    assert _normalise("qwen3-coder:free") == "qwen3-coder:free"
+    assert _normalise("venice:deepseek-v4") == "deepseek-v4"
+    assert lookup("gpt-4o:extended") == lookup("gpt-4o") is not None
+
+
+def test_apply_model_limits_docstring_matches_raise_behaviour():
+    from ryu_ai.core import Ryu
+
+    doc = Ryu._apply_model_limits.__doc__ or ""
+    assert "Only ever lowers" not in doc and "raised or lowered" in doc
+
+
 def test_unknown_model_is_left_alone():
     cfg = _cfg()
     assert apply_limits(cfg, None) == []

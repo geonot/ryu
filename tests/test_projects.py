@@ -220,6 +220,27 @@ def test_malformed_presence_pid_is_reaped_not_fatal(isolated_home):
     assert not presence.exists()
 
 
+def test_unparseable_presence_never_evicts_a_live_instance(isolated_home):
+    """Corrupt pid/started must not make a reachable peer disappear."""
+    project = isolated_home / "proj"
+    project.mkdir()
+    reg = projects.InstanceRegistry(project, "live")
+    reg.start(_echo_handler)
+    try:
+        presence = projects._presence_path(project)
+        data = json.loads(presence.read_text())
+        data["started"] = "garbage"
+        presence.write_text(json.dumps(data))
+        assert [i.name for i in projects.discover() if i.alive] == ["live"]
+        assert presence.exists()
+        data["pid"] = "12x"
+        presence.write_text(json.dumps(data))
+        assert [i.name for i in projects.discover() if i.alive] == ["live"]
+        assert presence.exists()
+    finally:
+        reg.stop()
+
+
 def test_known_projects_cap_keeps_most_recent(isolated_home, monkeypatch):
     """The 50-entry cap must drop the stalest project, not the one just opened."""
     clock = iter(range(1, 100))

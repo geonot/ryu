@@ -879,8 +879,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-23T22:42:26+00:00",
-      "ts_accessed": "2026-11-29T07:02:37+00:00",
-      "access_count": 1
+      "ts_accessed": "2026-12-01T14:35:47+00:00",
+      "access_count": 2
     },
     "ryu-config-explicit-user-vs-project": {
       "key": "ryu-config-explicit-user-vs-project",
@@ -1157,8 +1157,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-28T16:40:15+00:00",
-      "ts_accessed": "2026-11-30T21:55:33+00:00",
-      "access_count": 7
+      "ts_accessed": "2026-12-01T16:25:07+00:00",
+      "access_count": 9
     },
     "compaction:20261128T204343Z": {
       "key": "compaction:20261128T204343Z",
@@ -1345,8 +1345,8 @@
       "source": "agent",
       "pinned": false,
       "ts_created": "2026-11-30T14:36:34+00:00",
-      "ts_accessed": "2026-11-30T14:36:34+00:00",
-      "access_count": 0
+      "ts_accessed": "2026-12-01T16:25:07+00:00",
+      "access_count": 1
     },
     "compaction:20261130T144350Z": {
       "key": "compaction:20261130T144350Z",
@@ -1443,6 +1443,55 @@
       "pinned": false,
       "ts_created": "2026-11-30T22:01:48+00:00",
       "ts_accessed": "2026-11-30T22:01:48+00:00",
+      "access_count": 0
+    },
+    "compaction:20261201T151042Z": {
+      "key": "compaction:20261201T151042Z",
+      "summary": "Compaction summary 20261201T151042Z: TASK (dispatched by orchestration, autonomous): Context management redesign in /home/rome/Mosaic/ryu \u2014 replace",
+      "data": "TASK (dispatched by orchestration, autonomous): Context management redesign in /home/rome/Mosaic/ryu \u2014 replace incremental eviction with append-only + budget-triggered auto-compaction, cache-aware eviction guard, ground-truth accounting, reserve review, subagent deflection doc. Final report shape: VERDICT / DEFECTS (file:line + fix) / CHANGED / NUMBERS (billed-prompt replay vs 67,705,605; evictions avoided; compactions performed; est. billed reduction; usable-window change from reserve fix) / LEFT OPEN. Commit at end with `finish` (NOT task_complete). Pre-existing dirty files must be preserved (core.py had a small pre-existing docstring hunk at ~line 667 in _apply_model_limits doc; effectiveness.py, limits.py, projects.py, trace.py, tests/test_effectiveness.py, test_model_limits.py, test_projects.py, test_trace.py, .ryu/memory.json are pre-existing dirty \u2014 `finish` will commit them too; mention that in report, or stage only my files via git add + git commit). My files: ryu_ai/context.py, ryu_ai/core.py, ryu_ai/tools.py, ryu_ai/config.py, ryu_ai/tools.json, ryu_ai/templates/system_prompt.txt, ryu_ai/templates/planner_prompt.txt, tests/test_context.py, tests/test_context_reporting.py, tests/test_new_features.py, tests/eval/test_loop_evals.py, plus new tests/test_context_append_only.py (to write) and scripts/replay_context_trace.py (to write).\n\nMEASURED EVIDENCE (reproduced): jinn trace /home/rome/Mosaic/jinn/.ryu/trace/session_20261127T184910Z.jsonl: records have kind=api_call with input_tokens(uncached), cache_read_tokens, cache_write_tokens, output_tokens; kind=tool_call name=context_evict (39). 479 calls, billed 67,705,605, cache-read share 93.94%, >136k: 220, >200k: 139, max prompt 330,498, median output 1,447 (that session). Eviction api-call indices start [1,19,25,30,34,39,46,47,51,52,...] (bisect of tool_call seq into api seqs). Fleet-wide over /home/rome/Mosaic/*/.ryu/trace/*.jsonl: 41,407 api calls, output median 539, p99 10,478, p99.9 24,378, max 64,000; >16k: 160 calls (0.39%), >32k: 10. ~/.ryu/config.yml: max_tokens 64000, max_context 200000, max_response 64000, max_compaction 16000. Config defaults: max_tokens 16000, ctx 180000, response 16000, compaction 8000. tests conftest base_config: ctx 100k, reserved 8k (usable 92k), compaction 4k.\n\nDONE SO FAR:\ncontext.py: module docstring states invariant (only append + total reset). New EvictionCost dataclass (freed, rebilled, floor, horizon; .ok; .refusal() -> \"Not evicted: frees ~X tokens but rebills ~Y cached tokens after the edit; break-even needs \u2265 ~F freed over the ~H call(s) before auto-compaction...\"). ContextManager: COMPACT_AT=0.80; AUTO_EVICT_TRIGGER=EVICT_HINT_AT=MANUAL_EVICT_FLOOR=COMPACT_AT (aliases); AUTO_EVICT_TARGET 0.40, AUTO_EVICT_MIN_FREE 8000, CACHE_READ_PRICE 0.10, DEFAULT_HIT_SHARE 0.90, DEFAULT_GROWTH_PER_CALL 2000, MAX_PAYBACK_CALLS 50, CALIBRATION_BOUNDS (0.5,4.0), CALIBRATION_ALPHA 0.5. pressure_at property (config.auto_compact_at, default 0.80). __init__ adds calibration, _anchor (len, raw_est, prompt), _hit_share, _growth, _last_prompt, last_eviction_cost. count_tokens_with_source: exact -> \"provider\" (anchor prompt - fixed + calibrated delta of raw estimate) -> \"calibrated\" -> \"est\". ContextUsage.source_note now \", {counter}\". _est() calibrated estimate; observe_usage(prompt_tokens, messages, cache_read=, sent=) calibrates ratio prompt/(raw_est(sent)+fixed), EMA hit share/growth, sets anchor; reset_anchor(). _build_turn uses _est. ContextUsage.from_config clamps reserved to config.max_tokens when 0<max_tokens<reserved (reserve fix: reserving more than requested output is dead window). _available_tokens uses ContextUsage.from_config(...).usable. should_compact (pressure_at or within compaction headroom); should_evict = should_compact. eviction_cost(messages, turn_ids): floor = rebilled*(1-read)/(horizon*price), price=hit*read+(1-hit), horizon=(avail*pressure - after)/growth clamped [1,50], floor>=MIN_FREE. _guarded_evict(messages, ids, force) used by evict_specific/evict_auto_target/evict_files (all take force=False kwarg). auto_evict now emergency-only, triggers via should_compact. live_status_lines uses pressure_at, text \"auto-compaction runs at N%; an eviction is refused unless what it frees pays back the history it rebills\".\ncore.py: _observe_prompt(resp, outgoing) after _record_cost in _send_next (uses fleet_stats.usage_numbers; prompt = fresh+read+write). _crashover_summary(source) extracted from request_crashover (returns \"\" on failure); request_crashover uses it. _maybe_auto_compact(emit): if not _compaction_active and should_compact: summary via _crashover_summary(\"auto_compact\"); on failure falls back to cm.auto_evict; else saves tail user msg, _apply_compaction_snapshot(summary), appends _carry_user_message(tail) (tool_result blocks -> text, capped _CARRY_RESULT_CHARS=4000). Wired at the 3 former auto_evict sites (opening, pause_turn resume, after tool results). _apply_compaction_snapshot calls context_mgr.reset_anchor(). /context compact now runs _crashover_summary(\"manual_compact\") + _apply_compaction_snapshot. /context budget says auto-compaction fires at pressure_at.\nconfig.py: auto_compact_at: float = 0.80 after max_compaction_token_count.\ntools.py: _evict_refusal uses cm.pressure_at, message states floor (\"below the 80% floor where auto-compaction takes over; history stays append-only until then\"); _priced_refusal returns cm.last_eviction_cost.refusal() when not ok; _exec_context_evict passes force= to all evict calls and returns priced refusal when freed==0.\ntools.json context_evict description, system_prompt.txt (80% + \"Send bulk read-only exploration to a subagent: its report, not its reads, lands here.\"), planner_prompt.txt updated to 80% auto-compaction.\nTests updated: test_context.py (3 direct evict calls force=True; thresholds test asserts COMPACT_AT), test_context_reporting.py (0.80), test_new_features.py test_eviction_allowed_under_pressure (now expects priced refusal, then force succeeds), tests/eval/test_loop_evals.py replaced two eviction evals with test_eval_compaction_fires_at_the_advertised_point and test_eval_compaction_leaves_coherent_state (FakeBackend scripted: first response is the summary call).\n\nNOT YET DONE:\n1. Run targeted tests: tests/test_context.py test_compaction.py test_harness_cache_stability.py test_prompt_cache.py test_context_reporting.py test_new_features.py test_crashover.py test_prompt_concision.py tests/eval (previously 7 failures, now edited; verify; system prompt word budget 650 \u2014 was 603 words before adding ~17).\n2. tui.py (repo root, NOT in ryu_ai) has auto_evict at lines ~7271, ~7883, ~8070 in _process_message \u2014 replace with self.ryu._maybe_auto_compact(lambda s: self._add_message(s, \"assistant\")) + _update_status; also tui send path ~7157 should call self.ryu._observe_prompt(resp, outgoing) if outgoing available (check). agents.py _auto_evict (subagents) left as emergency-eviction path (document in LEFT OPEN).\n3. Write tests/test_context_append_only.py: (a) append-only: run Ryu loop below trigger, prior messages unchanged byte-for-byte; (b) auto-compaction fires at budget and resets to [COMPACTION CONTEXT] pair + carried msg, precompact json + memory capture; (c) break-even guard refuses sub-threshold eviction and states both figures; (d) observe_usage calibration: est->\"provider\"/\"calibrated\" converging to supplied count; (e) reserve clamp to max_tokens. Use base_config, fake_backend fixtures, tmp_path, eval_ryu-like construction (see tests/eval/conftest.py make_eval_ryu / tests/test_compaction.py _make_ryu pattern with object.__new__(Ryu)).\n4. scripts/replay_context_trace.py: model jinn trace \u2014 actual vs (a) no-eviction append-only with compaction at 0.80*usable (usable with reserve 64k=136k vs reserve clamp 16k=184k... note window 200k), compaction reset to ~summary(~2k)+fixed prefix (~first call prompt baseline, e.g. min prompt), growth per call from trace deltas, billed units = fresh + 0.1*cache_read; summary call cost added. Report evictions avoided (39), compactions performed, billed-token reduction, usable window change (136,000 -> 184,000 with max_tokens 16k reserve; trigger 0.78*136k=106,080 -> 0.80*184k=147,200).\n5. Full suite `test` then lint, then commit via git add of my files + git commit (or finish). Record memory key e.g. \"context-append-only-compaction\" (decision) updating cache-stability-invariants note.\n6. Final report in required shape. Defect lines: (1) evict_auto_target unguarded \u2014 context.py old line 865 \u2192 now routed through _guarded_evict; (2) placeholder ratchet score_turn evicted=1.0 old line 688 \u2014 resolved by compaction replacing incremental eviction (coalescing NOT implemented; LEFT OPEN); (3) wrong trigger quantity should_evict/auto_evict old 769-827 \u2192 provider-anchored count + calibration, should_compact.",
+      "kind": "summary",
+      "tags": [
+        "compaction"
+      ],
+      "confidence": 0.75,
+      "source": "compaction",
+      "pinned": false,
+      "ts_created": "2026-12-01T15:10:42+00:00",
+      "ts_accessed": "2026-12-01T15:10:42+00:00",
+      "access_count": 0
+    },
+    "context-append-only-compaction": {
+      "key": "context-append-only-compaction",
+      "summary": "History is append-only; auto-compaction at 25% of usable window (not 0.80); eviction is priced emergency/manual only. Sweep in context.py COMPACT_AT.",
+      "data": "Leader (core._maybe_auto_compact), TUI (_auto_compact) and subagents (agents._auto_evict) compact via _crashover_summary + [COMPACTION CONTEXT] reset + carried in-flight user msg; auto_evict only on summary failure. COMPACT_AT=0.25 from scripts/replay_context_trace.py on jinn session_20261127T184910Z: 0.80 worst at every re-derive rate F; F=0 sweep wrongly favours 0.15 (re-read loop). Never tune from F=0 column. Manual context_evict passes through ContextManager._guarded_evict break-even check (EvictionCost), force=true bypasses. Counts anchored to provider prompt via observe_usage (source provider/calibrated/est).",
+      "kind": "decision",
+      "tags": [
+        "context",
+        "cache",
+        "compaction"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-12-01T15:25:11+00:00",
+      "ts_accessed": "2026-12-01T16:25:07+00:00",
+      "access_count": 1
+    },
+    "no-eviction-compact-when-full": {
+      "key": "no-eviction-compact-when-full",
+      "summary": "Eviction removed entirely; history is append-only and auto-compacts only when full (usable - max_compaction_token_count).",
+      "data": "User decision 2026-12-01: the 25% COMPACT_AT trigger was wrong. ContextManager.compact_at() = usable window - max_compaction_token_count; should_compact() fires only above it. context_evict tool, /context evict, auto_evict, EvictionCost/break-even pricing, auto_compact_at config and the Live Status evictable-turns hint are gone. If the summary call fails, core._maybe_auto_compact and agents._auto_evict fall back to _build_crashover_context(messages) as the summary, so the reset still happens. Do not reintroduce eviction.",
+      "kind": "decision",
+      "tags": [
+        "context",
+        "compaction",
+        "cache"
+      ],
+      "confidence": 0.9,
+      "source": "agent",
+      "pinned": false,
+      "ts_created": "2026-12-01T16:50:59+00:00",
+      "ts_accessed": "2026-12-01T16:50:59+00:00",
       "access_count": 0
     }
   }

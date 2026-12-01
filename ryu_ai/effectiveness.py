@@ -181,6 +181,14 @@ class SessionMetrics:
         return self.stop_reasons.get("max_tokens", 0) / self.api_calls
 
 
+def _int(v: Any) -> int:
+    """``int(v)``, or 0 for a missing or malformed trace field."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _load_trace(path: Path) -> SessionMetrics | None:
     """Parse one trace file. Returns None for an empty/unreadable file."""
     if not path.exists():
@@ -218,17 +226,17 @@ def _load_trace(path: Path) -> SessionMetrics | None:
         if kind == "session_start":
             m.backend = str(rec.get("backend") or m.backend)
             m.model = str(rec.get("model") or m.model)
-            m.max_context = int(rec.get("max_context") or m.max_context or 0)
+            m.max_context = _int(rec.get("max_context")) or m.max_context
         elif kind == "api_call":
             ts = str(rec.get("ts") or "")
             if ts:
                 m.first_ts = m.first_ts or ts
                 m.last_ts = ts
             m.api_calls += 1
-            m.input_tokens += int(rec.get("input_tokens") or 0)
-            m.output_tokens += int(rec.get("output_tokens") or 0)
-            m.cache_read_tokens += int(rec.get("cache_read_tokens") or 0)
-            m.cache_write_tokens += int(rec.get("cache_write_tokens") or 0)
+            m.input_tokens += _int(rec.get("input_tokens"))
+            m.output_tokens += _int(rec.get("output_tokens"))
+            m.cache_read_tokens += _int(rec.get("cache_read_tokens"))
+            m.cache_write_tokens += _int(rec.get("cache_write_tokens"))
             try:
                 m.cost += float(rec.get("cost") or 0.0)
             except (TypeError, ValueError):
@@ -242,9 +250,9 @@ def _load_trace(path: Path) -> SessionMetrics | None:
             if cause:
                 m.miss_causes[str(cause)] = m.miss_causes.get(str(cause), 0) + 1
             prompt = (
-                int(rec.get("input_tokens") or 0)
-                + int(rec.get("cache_read_tokens") or 0)
-                + int(rec.get("cache_write_tokens") or 0)
+                _int(rec.get("input_tokens"))
+                + _int(rec.get("cache_read_tokens"))
+                + _int(rec.get("cache_write_tokens"))
             )
             if m.max_context > 0 and prompt > m.max_context:
                 m.over_window_calls += 1
@@ -346,6 +354,8 @@ def _load_recovery(path: Path, window: Window | None, into: Recovery) -> None:
                 at = datetime.fromisoformat(str(rec.get("ts") or ""))
             except ValueError:
                 at = None
+            if at is not None and at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
             # Undated records are kept, matching the session rule above.
             if at is not None and window is not None and not window.contains(at):
                 continue

@@ -49,6 +49,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .profiles import BACKEND_NAMES, PROFILES
+
 #: A usable window smaller than this is not worth budgeting for: eviction and
 #: compaction both need room to work with. When a model's advertised context
 #: minus the reserved output falls below it, the reservation is reduced.
@@ -128,9 +130,9 @@ def _normalise(model: str) -> str:
     key = (model or "").strip().lower()
     if ":" in key:
         head, _, tail = key.partition(":")
-        # Only strip a leading namespace, not a model id that legitimately
+        # Only strip a known backend namespace, not a model id that legitimately
         # contains a colon (OpenRouter serves ``:free`` / ``:batch`` variants).
-        if head and "/" not in head and not head.startswith(("~", ":")):
+        if head in BACKEND_NAMES or head in PROFILES:
             key = tail
     return key
 
@@ -245,19 +247,19 @@ def apply_limits(config: Any, limit: ModelLimit | None) -> list[str]:
             )
             config.max_context_token_count = ctx = limit.context
 
-        if limit.max_output:
-            if max_tokens > limit.max_output:
-                notes.append(
-                    f"max_tokens {max_tokens:,} → {limit.max_output:,} "
-                    f"(model output ceiling, {limit.source})"
-                )
-                config.max_tokens = max_tokens = limit.max_output
-            if reserved > limit.max_output:
-                notes.append(
-                    f"max_response_token_count {reserved:,} → {limit.max_output:,} "
-                    f"(model output ceiling, {limit.source})"
-                )
-                config.max_response_token_count = reserved = limit.max_output
+    if limit is not None and limit.max_output:
+        if max_tokens > limit.max_output:
+            notes.append(
+                f"max_tokens {max_tokens:,} → {limit.max_output:,} "
+                f"(model output ceiling, {limit.source})"
+            )
+            config.max_tokens = max_tokens = limit.max_output
+        if reserved > limit.max_output:
+            notes.append(
+                f"max_response_token_count {reserved:,} → {limit.max_output:,} "
+                f"(model output ceiling, {limit.source})"
+            )
+            config.max_response_token_count = reserved = limit.max_output
 
     # A reservation bigger than the window leaves a negative usable budget, and
     # eviction divides by it -- an unknown model reaches this case just as

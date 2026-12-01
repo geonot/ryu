@@ -272,18 +272,25 @@ def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[Proj
                 pass
             continue
         path = str(data["path"])
+        started = 0.0
         try:
-            pid = int(data.get("pid") or 0)
             started = float(data.get("started") or 0.0)
         except (TypeError, ValueError):
+            pass
+        sock = str(data.get("socket") or socket_path_for(path))
+        try:
+            pid = int(data.get("pid") or 0)
+            dead = not _pid_alive(pid)
+        except (TypeError, ValueError):
+            # An unparseable pid proves nothing: only a failed probe may evict.
             pid = 0
-        if not _pid_alive(pid):
+            dead = probe(sock, timeout=timeout) is None
+        if dead:
             try:
                 presence.unlink()
             except OSError:
                 pass
             continue
-        sock = str(data.get("socket") or socket_path_for(path))
         inst = ProjectInstance(
             path=path,
             name=str(data.get("name") or Path(path).name),

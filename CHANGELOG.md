@@ -1,4 +1,5 @@
 # Changelog
+- **[575]** (2026-12-01 16:51) task 74: Remove eviction; auto-compact only when context is full — Eviction removed; compaction fires only at usable - max_compaction_token
 - **[574]** (2026-12-01 07:50) task 74: context compaction at 25% — append-only history, priced eviction guard, provider-anchored counts (5cf42de). Follow-up: summary contract errors logged as such instead of as API errors; compaction-to-eviction fallback warns; crashover trace test spy accepts the messages argument.
 - **[573]** (2026-12-01 07:47) task 73: Docstrings: record_project 'non-atomic'; sessions duplicated bullets — Shipped in v568 (19da973): record_project + sessions docstrings fixed.
 - **[572]** (2026-12-01 07:47) task 72: updater: editable install file:// URL not percent-decoded — Shipped in v568 (19da973): url2pathname(urlparse(url).path).
