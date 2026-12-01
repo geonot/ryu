@@ -219,3 +219,26 @@ def test_load_packages_merge(tmp_path, monkeypatch):
     assert "fast" in cfg.packages and "prime" in cfg.packages
     assert cfg.packages["fast"].model == "haiku"
     assert cfg.packages["prime"].model == "opus"
+
+
+@pytest.mark.parametrize("bad", ["10", "[x]", "{a: 1}"])
+@pytest.mark.parametrize("key", ["log_level", "backend", "model", "tool_set"])
+def test_wrongly_typed_string_field_falls_back_to_default(tmp_path, monkeypatch, caplog, key, bad):
+    """Task 96: `log_level: 10` or `backend: [x]` crashed Config.load with AttributeError."""
+    home = tmp_path / "home"
+    _write_yaml(home / ".ryu" / "config.yml", f"{key}: {bad}\n")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cfg = Config.load(project_config_path=tmp_path / "absent.yml")
+    assert getattr(cfg, key) == getattr(Config(), key)
+    assert key in caplog.text
+
+
+@pytest.mark.parametrize("body", ['packages: {foo: "anthropic"}', "packages: {foo: {model: m, max_tokens: lots}}"])
+def test_malformed_package_is_tolerated(tmp_path, monkeypatch, caplog, body):
+    home = tmp_path / "home"
+    _write_yaml(home / ".ryu" / "config.yml", body + "\n")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cfg = Config.load(project_config_path=tmp_path / "absent.yml")
+    assert "foo" in caplog.text
+    pkg = cfg.packages.get("foo")
+    assert pkg is None or pkg.max_tokens is None

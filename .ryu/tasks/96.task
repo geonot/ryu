@@ -1,11 +1,19 @@
 title: Config.load crashes on wrongly-typed string/package YAML values
-status: pending
+status: complete
 atomic: true
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T14:12:57'
-updated_at: '2026-12-01T14:12:57'
-result: ''
+updated_at: '2026-12-01T14:21:46'
+result: 'config.py: new _wrong_string_type() guard in both setattr loops (user and
+  project config). A non-string value for a string setting (log_level, backend, model,
+  tool_set, ...) now logs a warning naming the key and file and keeps the default,
+  matching the numeric-floor guard. New _load_packages() skips a non-mapping package
+  and drops a non-integer max_tokens, warning in both cases. Tests in tests/test_config.py:
+  test_wrongly_typed_string_field_falls_back_to_default runs 12 cases (4 keys x int/list/dict);
+  before the fix they failed with e.g. `AttributeError: ''int'' object has no attribute
+  ''upper''` / `''list'' object has no attribute ''strip''`. test_malformed_package_is_tolerated
+  runs 2 cases (str package, max_tokens: lots). All pass now.'
 description: "Severity: medium (startup crashes with a raw traceback instead of a\
   \ ConfigFileError that names the file).\nWhere: ryu_ai/config.py:1057 (log_level.upper),\
   \ :1069 (backend.strip), :123/:127 (Package.from_dict calls data.get and int() on\

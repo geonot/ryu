@@ -588,6 +588,32 @@ class ConfigFileError(ValueError):
     """A config file parsed as YAML but is not a mapping of settings."""
 
 
+def _wrong_string_type(cfg: Any, key: str, value: Any, source: Path) -> bool:
+    """True (and warn) when *key* is a string setting and *value* is not a string."""
+    if value is None or isinstance(value, str) or not isinstance(getattr(cfg, key, None), str):
+        return False
+    log.warning("Config: %s=%r in %s is not a string; using default %r", key, value, source, getattr(cfg, key))
+    return True
+
+
+def _load_packages(raw: dict, source: Path) -> dict[str, Package]:
+    out: dict[str, Package] = {}
+    for name, data in raw.items():
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            log.warning("Config: package %r in %s is not a mapping (%r); ignoring it", name, source, data)
+            continue
+        if "max_tokens" in data:
+            try:
+                int(data["max_tokens"])
+            except (TypeError, ValueError):
+                log.warning("Config: package %r max_tokens=%r in %s is not an integer; ignoring it", name, data["max_tokens"], source)
+                data = {k: v for k, v in data.items() if k != "max_tokens"}
+        out[name] = Package.from_dict(name, data)
+    return out
+
+
 def _load_mapping(path: Path) -> dict:
     """Parse *path* as a YAML mapping. Empty file -> ``{}``; anything else that
     is not a mapping (a list, a scalar, even an empty list) raises
@@ -967,11 +993,11 @@ class Config:
         user_data = _load_mapping(user_config)
         for k, v in user_data.items():
             if k == "packages" and isinstance(v, dict):
-                cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+                cfg.packages.update(_load_packages(v, user_config))
             elif k == "subprojects" and isinstance(v, dict):
                 cfg.subprojects.update({name: Subproject.from_dict(name, data) for name, data in v.items()})
                 cfg.explicit.add(k)
-            elif hasattr(cfg, k):
+            elif hasattr(cfg, k) and not _wrong_string_type(cfg, k, v, user_config):
                 setattr(cfg, k, v)
                 cfg.explicit.add(k)
 
@@ -981,7 +1007,7 @@ class Config:
             project_data = _load_mapping(project_config)
             for k, v in project_data.items():
                 if k == "packages" and isinstance(v, dict):
-                    cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
+                    cfg.packages.update(_load_packages(v, project_config))
                 elif k == "subprojects":
                     cfg.explicit.add(k)
                     project_explicit.add(k)
@@ -992,7 +1018,7 @@ class Config:
                     else:
                         cfg.subprojects = {}
                         cfg._subprojects_disabled = True
-                elif hasattr(cfg, k):
+                elif hasattr(cfg, k) and not _wrong_string_type(cfg, k, v, project_config):
                     setattr(cfg, k, v)
                     cfg.explicit.add(k)
                     project_explicit.add(k)
