@@ -213,6 +213,15 @@ class MemoryEntry:
         return f"{self.key} {self.key} {self.summary} {self.summary} {self.data} {' '.join(self.tags)} {self.kind}"
 
 
+def _entries_corrupt(raw: dict) -> bool:
+    """A v3 envelope whose ``entries`` is not a mapping.
+
+    Files without an ``entries`` key are the legacy flat schema and stay
+    loadable; only a present-but-wrong ``entries`` is corruption.
+    """
+    return "entries" in raw and not isinstance(raw["entries"], dict)
+
+
 class MemoryStore:
     """On-demand memory: browse key+summary, fetch full data by key."""
 
@@ -252,6 +261,11 @@ class MemoryStore:
         if not isinstance(raw, dict):
             self._base = {}
             return
+        if _entries_corrupt(raw):
+            self._base = {}
+            with file_lock(self._path):
+                self._move_aside()
+            return
         items = e if isinstance(e := raw.get("entries"), dict) else raw
         needs_migration = raw.get("version") != 3
         for key, data in items.items():
@@ -278,7 +292,7 @@ class MemoryStore:
             return {}
         except (OSError, json.JSONDecodeError):
             return None
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or _entries_corrupt(raw):
             return None
         items = e if isinstance(e := raw.get("entries"), dict) else raw
         out: dict[str, MemoryEntry] = {}
@@ -287,6 +301,23 @@ class MemoryStore:
                 data = {"value": str(data)}
             out[key] = MemoryEntry.from_dict(key, data)
         return out
+
+    def _move_aside(self) -> None:
+        """Rename an unreadable memory file to ``<stem>.corrupt-<time><suffix>``.
+
+        The caller holds ``file_lock(self._path)``. Any later write then lands
+        on an empty path instead of replacing the only copy of those bytes.
+        """
+        if not self._path.exists():
+            return
+        backup = self._path.with_name(
+            f"{self._path.stem}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}{self._path.suffix}"
+        )
+        try:
+            os.replace(self._path, backup)
+            log.warning("memory file unreadable; moved aside to %s", backup)
+        except OSError:
+            log.warning("memory file unreadable and could not be backed up", exc_info=True)
 
     def _flush(self, *, replace: bool = False) -> None:
         """Persist ``self._entries``, merged with whatever other terminals wrote.
@@ -317,15 +348,7 @@ class MemoryStore:
                             # Unknown disk state: writing a merge would invent
                             # deletions we never made. Keep the unreadable file
                             # aside so the write below cannot destroy it.
-                            if self._path.exists():
-                                backup = self._path.with_name(
-                                    f"{self._path.stem}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}{self._path.suffix}"
-                                )
-                                try:
-                                    os.replace(self._path, backup)
-                                    log.warning("memory file unreadable; moved aside to %s", backup)
-                                except OSError:
-                                    log.warning("memory file unreadable and could not be backed up", exc_info=True)
+                            self._move_aside()
                             merged = dict(self._entries)
                         else:
                             merged = dict(disk)

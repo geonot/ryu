@@ -584,6 +584,29 @@ BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic"]
 AUTH_MODES = ["api_key", "subscription"]
 
 
+class ConfigFileError(ValueError):
+    """A config file parsed as YAML but is not a mapping of settings."""
+
+
+def _load_mapping(path: Path) -> dict:
+    """Parse *path* as a YAML mapping. Empty file -> ``{}``; anything else that
+    is not a mapping (a list, a scalar, even an empty list) raises
+    :class:`ConfigFileError` naming the file, rather than being ignored."""
+    text = path.read_text()
+    data = yaml.safe_load(text)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        snippet = " ".join(text.split())
+        if len(snippet) > 60:
+            snippet = snippet[:57] + "..."
+        raise ConfigFileError(
+            f"{path}: expected a mapping of settings (key: value), got a YAML {type(data).__name__}: {snippet!r}. "
+            "Fix or remove the file."
+        )
+    return data
+
+
 @dataclass
 class Config:
     backend: str = "venice"
@@ -941,7 +964,7 @@ class Config:
                 "~/.ryu/config.yml by hand."
             )
 
-        user_data = yaml.safe_load(user_config.read_text()) or {}
+        user_data = _load_mapping(user_config)
         for k, v in user_data.items():
             if k == "packages" and isinstance(v, dict):
                 cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})
@@ -955,7 +978,7 @@ class Config:
         project_config = project_config_path or (Path.cwd() / ".ryu" / "config.yml")
         project_explicit: set[str] = set()
         if project_config.exists():
-            project_data = yaml.safe_load(project_config.read_text()) or {}
+            project_data = _load_mapping(project_config)
             for k, v in project_data.items():
                 if k == "packages" and isinstance(v, dict):
                     cfg.packages.update({name: Package.from_dict(name, data or {}) for name, data in v.items()})

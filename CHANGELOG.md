@@ -1,4 +1,5 @@
 # Changelog
+- **[567]** (2026-12-01 03:12) task 66: Corrupt config/memory files must fail loudly, never be mangled — Corrupt store files fail loudly: memory.json with present-but-non-dict `
 - **[566]** (2026-12-01 03:04) task 65: Task file parsing and round-trip hardening — Task store hardening: non-UTF-8 task files are listed (replacement decod
 - **[565]** (2026-12-01 02:55) task 64: multi_file_read/multi_file_edit: failure-atomic and encoding-safe — multi_file_read: each file is read in its own try (one bad path degrades
 - **[564]** (2026-12-01 02:46) task 68: git --output on read subcommands; docker sandbox prefix path check — git read subcommands (log/show/shortlog/diff/status/... and stash show) 
