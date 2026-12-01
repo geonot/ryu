@@ -67,6 +67,43 @@ def _executor(root, monkeypatch):
     return te
 
 
+def _task(root, task_id="1"):
+    tasks_dir = root / ".ryu" / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    (tasks_dir / f"{task_id}.task").write_text(
+        "title: 't'\nstatus: pending\npriority: medium\natomic: true\nblocked_by: []\ndescription: 'd'\n"
+    )
+    return tasks_dir / f"{task_id}.task"
+
+
+def test_refused_task_complete_commits_nothing_and_leaves_task_open(repo, monkeypatch):
+    te = _executor(repo, monkeypatch)
+    task_file = _task(repo)
+    module = repo / "ryu_ai" / "locking.py"
+    clean_src = module.read_text()
+    module.write_text(clean_src + BAD)
+    head, tags = _git(repo, "rev-parse", "HEAD"), _git(repo, "tag", "-l")
+
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "r"}})
+
+    assert out.startswith("Type check failed") and "task 1 not closed" in out, out
+    assert "ryu_ai/locking.py:" in out and "__TASK_DONE__" not in out, out
+    assert "status: pending" in task_file.read_text(), "a refused close must not mark the task complete"
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _git(repo, "tag", "-l") == tags, "a refused close must not leave a rollback tag"
+    assert (repo / "VERSION").read_text().strip() == "10"
+
+    module.write_text(clean_src + "\n")
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "r"}})
+    assert "__TASK_DONE__" in out and "Committed:" in out, out
+    assert (repo / "VERSION").read_text().strip() == "11"
+
+    head = _git(repo, "rev-parse", "HEAD")
+    out = te.exec_tool({"name": "task_complete", "input": {"task_id": "1", "result": "r"}})
+    assert "already complete" in out, out
+    assert _git(repo, "rev-parse", "HEAD") == head, "the idempotency guard must still hold after a refusal"
+
+
 def test_type_gate_refuses_a_type_error_and_passes_the_clean_copy(repo, monkeypatch):
     assert ToolExecutor._type_check(repo) == "", "the clean copy of a real module must pass"
 

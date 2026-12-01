@@ -1435,6 +1435,10 @@ class ToolExecutor:
         blocked = self._verify_diff(cwd, f"{task.get('title', '')}\n\n{task.get('description', '')}")
         if blocked:
             return blocked
+        if is_ryu and not self._tree_clean(cwd):
+            type_err = self._type_check(repo_dir)
+            if type_err:
+                return type_err.replace("aborting finish", f"task {task_id} not closed", 1)
 
         tm.write_task_file(
             task_id,

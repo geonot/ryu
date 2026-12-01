@@ -201,6 +201,7 @@ def test_finish_on_a_clean_self_tree_verifies_without_tagging_or_rollback(repo, 
 
 def test_task_complete_on_a_clean_self_tree_leaves_no_rollback_tag(repo, monkeypatch):
     te = _executor(repo, monkeypatch)
+    monkeypatch.setattr(ToolExecutor, "_type_check", staticmethod(lambda repo_dir: "gate must not fire"))
     (repo / ".git" / "info" / "exclude").write_text(".ryu/\naudit.log*\n")
     tasks_dir = repo / ".ryu" / "tasks"
     tasks_dir.mkdir(parents=True)
