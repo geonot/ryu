@@ -209,6 +209,9 @@ class ToolExecutor:
         #: stages only its owner's files so a parallel worker's half-done edits
         #: never land in another scope's commit.
         self._scope_writes: dict[str | None, set[str]] = {}
+        #: Dirty-path signatures per job owner, taken when its task scope opens,
+        #: so shell-made edits since then can be attributed at commit time.
+        self._scope_snaps: dict[str | None, dict[str, tuple]] = {}
         self._stage_note = ""
         self._prefetch = {}
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -1148,6 +1151,13 @@ class ToolExecutor:
         # filing for someone else (task 97 captured an unrelated memo's reads).
         auto_track = inp.get("auto_track") is True
         ctx_line = ""
+        if (files or auto_track) and hasattr(self, "_scope_snaps"):
+            owner = self.current_job_owner()
+            if owner not in self._scope_snaps:
+                snap = self._scope_snapshot(self.project_root.resolve())
+                if snap is not None:
+                    with self._lock:
+                        self._scope_snaps.setdefault(owner, snap)
         if self.context_mgr is not None and (files or auto_track):
             try:
                 self.context_mgr.begin_effort(
@@ -4225,25 +4235,132 @@ class ToolExecutor:
                 p = Path(raw).expanduser()
                 bucket.add(str((p if p.is_absolute() else root / p).resolve()))
 
+    _SNAPSHOT_HASH_CAP = 50 * 1024 * 1024
+
+    def _scope_snapshot(self, cwd: Path) -> dict[str, tuple] | None:
+        """Signature (status code, content) of every dirty or untracked path, keyed by absolute path."""
+        try:
+            top = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True
+            )
+            st = subprocess.run(
+                ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=cwd, capture_output=True
+            )
+        except OSError:
+            return None
+        if top.returncode != 0 or st.returncode != 0:
+            return None
+        root = Path(top.stdout.strip()).resolve()
+        fields = st.stdout.decode("utf-8", "surrogateescape").split("\0")
+        snap: dict[str, tuple] = {}
+        i = 0
+        while i < len(fields):
+            entry = fields[i]
+            i += 1
+            if len(entry) < 4:
+                continue
+            xy, rel = entry[:2], entry[3:]
+            rels = [rel]
+            if xy[0] in "RC" and i < len(fields):
+                rels.append(fields[i])
+                i += 1
+            for r in rels:
+                p = root / r
+                snap[str(p)] = (xy, self._content_sig(p))
+        return snap
+
+    def _content_sig(self, p: Path) -> tuple:
+        try:
+            st = p.lstat()
+        except OSError:
+            return ("missing",)
+        if p.is_symlink():
+            return ("link", os.readlink(p))
+        if not p.is_file():
+            return ("other", st.st_mode)
+        if st.st_size > self._SNAPSHOT_HASH_CAP:
+            log.info("scope snapshot: %s exceeds hash cap; using size+mtime", p)
+            return ("big", st.st_size, st.st_mtime_ns)
+        h = hashlib.sha256()
+        try:
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError:
+            return ("unreadable", st.st_size, st.st_mtime_ns)
+        return ("sha256", h.hexdigest())
+
+    def _classify_scope_changes(
+        self, owner: str | None, snap: dict[str, tuple], now: dict[str, tuple], skip: tuple[Path, ...]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Split dirty paths into ours-to-stage and left-unstaged-with-reason."""
+        with self._lock:
+            mine = set(self._scope_writes.get(owner, ()))
+            other_writes = {o: set(w) for o, w in self._scope_writes.items() if o != owner}
+            other_snaps = {o: s for o, s in self._scope_snaps.items() if o != owner}
+        label = lambda o: o or "leader"  # noqa: E731
+        stage: list[str] = sorted(mine)
+        left: dict[str, str] = {}
+        for path, sig in sorted(now.items()):
+            if path in mine or any(Path(path).is_relative_to(s) for s in skip):
+                continue
+            claimants = [o for o, w in other_writes.items() if path in w]
+            if claimants:
+                left[path] = "claimed by scope " + ", ".join(label(o) for o in claimants)
+            elif snap.get(path) == sig:
+                left[path] = "pre-existing dirty (unchanged since this scope opened)"
+            elif rivals := [o for o, s in other_snaps.items() if s.get(path) != sig]:
+                left[path] = "ambiguous (changed while scope " + ", ".join(label(o) for o in rivals) + " was also open)"
+            else:
+                stage.append(path)
+        return stage, left
+
     def _scoped_save(self, cwd: Path, version_file: Path, msg: str) -> tuple[int | None, str]:
-        """Commit only the calling scope's tool-written files, then forget them."""
+        """Commit only the calling scope's own changes, then forget its scope."""
         if not hasattr(self, "_scope_writes"):
             return self._git_save(cwd, version_file, msg, changelog=True)
         owner = self.current_job_owner()
+        snaps = getattr(self, "_scope_snaps", {})
         with self._lock:
             scope = sorted(self._scope_writes.get(owner, ()))
-        out = self._git_save(cwd, version_file, msg, changelog=True, scope=scope)
+            snap = snaps.get(owner)
+        reasons: dict[str, str] = {}
+        now = self._scope_snapshot(cwd) if snap is not None else None
+        if snap is not None and now is not None:
+            skip = (cwd / ".ryu" / "tasks", version_file, cwd / "CHANGELOG.md")
+            scope, reasons = self._classify_scope_changes(owner, snap, now, skip)
+            out = self._git_save(cwd, version_file, msg, changelog=True, scope=scope, snapshot=True)
+        else:
+            out = self._git_save(cwd, version_file, msg, changelog=True, scope=scope)
         with self._lock:
             self._scope_writes.pop(owner, None)
+            snaps.pop(owner, None)
         left = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True)
         rest = [ln[3:] for ln in left.stdout.splitlines() if ln.strip()]
-        if rest and not self._stage_note:
-            shown = ", ".join(rest[:10]) + (f" (+{len(rest) - 10} more)" if len(rest) > 10 else "")
-            self._stage_note = f"Left unstaged (not written by this scope's tools): {shown}"
+        if rest:
+            root = cwd.resolve()
+            why = {}
+            for p, r in reasons.items():
+                try:
+                    why[str(Path(p).relative_to(root))] = r
+                except ValueError:
+                    why[p] = r
+            default = "not written by this scope's tools"
+            rows = [f"  {p} — {why.get(p, default)}" for p in rest[:30]]
+            if len(rest) > 30:
+                rows.append(f"  … +{len(rest) - 30} more")
+            block = "⚠ Left unstaged — NOT in this commit:\n" + "\n".join(rows)
+            self._stage_note = f"{self._stage_note}\n{block}" if self._stage_note else block
         return out
 
     def _git_save(
-        self, cwd: Path, version_file: Path, msg: str, changelog: bool = False, scope: list[str] | None = None
+        self,
+        cwd: Path,
+        version_file: Path,
+        msg: str,
+        changelog: bool = False,
+        scope: list[str] | None = None,
+        snapshot: bool = False,
     ) -> tuple[int | None, str]:
         """Run :meth:`_git_save_locked` under a per-repository lock.
 
@@ -4253,30 +4370,37 @@ class ToolExecutor:
         probe = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=cwd, capture_output=True, text=True)
         git_dir = probe.stdout.strip() if probe.returncode == 0 else ""
         if not git_dir:
-            return self._git_save_locked(cwd, version_file, msg, changelog, scope)
+            return self._git_save_locked(cwd, version_file, msg, changelog, scope, snapshot)
         try:
             with file_lock(Path(git_dir) / "ryu-save", timeout=60.0):
-                return self._git_save_locked(cwd, version_file, msg, changelog, scope)
+                return self._git_save_locked(cwd, version_file, msg, changelog, scope, snapshot)
         except TimeoutError as exc:
             raise RuntimeError(f"git commit skipped: another save holds the repository lock ({exc})") from exc
 
-    def _stage(self, cwd: Path, scope: list[str] | None, extra: list[Path]) -> subprocess.CompletedProcess:
-        """Stage *scope* (plus task records and *extra*), or everything when the scope is unknown or empty."""
+    def _stage(
+        self, cwd: Path, scope: list[str] | None, extra: list[Path], snapshot: bool = False
+    ) -> subprocess.CompletedProcess:
+        """Stage *scope* (plus task records and *extra*). Without a snapshot, an empty or
+        unchanged scope falls back to staging everything."""
         self._stage_note = ""
         root = cwd.resolve()
-        if scope:
-            paths = [p for p in scope if Path(p).is_relative_to(root)]
+        if scope or snapshot:
+            paths = [p for p in (scope or []) if Path(p).is_relative_to(root)]
             tasks_dir = root / ".ryu" / "tasks"
             paths += [str(p) for p in (tasks_dir, *extra) if p.exists()]
+            if not paths:
+                return subprocess.CompletedProcess(["git", "add"], 0, "", "")
             tracked = subprocess.run(
                 ["git", "ls-files", "--", *paths], cwd=cwd, capture_output=True, text=True
             ).stdout.split()
             spec = [p for p in paths if Path(p).exists()] + [str(root / t) for t in tracked if not (root / t).exists()]
             r = subprocess.run(["git", "add", "-A", "--", *spec], cwd=cwd, capture_output=True, text=True)
+            if snapshot:
+                return r
             staged = subprocess.run(
                 ["git", "diff", "--cached", "--name-only"], cwd=cwd, capture_output=True, text=True
             ).stdout.split()
-            ours = {str(Path(p).resolve().relative_to(root)) for p in scope if Path(p).is_relative_to(root)}
+            ours = {str(Path(p).resolve().relative_to(root)) for p in (scope or []) if Path(p).is_relative_to(root)}
             if r.returncode != 0 or any(s in ours for s in staged):
                 return r
         self._stage_note = (
@@ -4286,7 +4410,13 @@ class ToolExecutor:
         return subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
 
     def _git_save_locked(
-        self, cwd: Path, version_file: Path, msg: str, changelog: bool = False, scope: list[str] | None = None
+        self,
+        cwd: Path,
+        version_file: Path,
+        msg: str,
+        changelog: bool = False,
+        scope: list[str] | None = None,
+        snapshot: bool = False,
     ) -> tuple[int | None, str]:
         """Stage all changes and commit, bumping VERSION when present.
 
@@ -4324,7 +4454,7 @@ class ToolExecutor:
         if scope is None:
             result = subprocess.run(["git", "add", "--all"], cwd=cwd, capture_output=True, text=True)
         else:
-            result = self._stage(cwd, scope, [version_file, changelog_file])
+            result = self._stage(cwd, scope, [version_file, changelog_file], snapshot)
         if result.returncode != 0:
             if orig_version_text is not None:
                 version_file.write_text(orig_version_text)

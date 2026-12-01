@@ -1,11 +1,15 @@
 title: Scoped staging misses bash-made edits (snapshot diff at scope open)
-status: pending
+status: complete
 atomic: false
 priority: medium
 blocked_by: []
 created_at: '2026-12-01T15:00:02'
-updated_at: '2026-12-01T15:00:02'
-result: ''
+updated_at: '2026-12-01T15:19:40'
+result: task_create(auto_track/files) snapshots git status -z + sha256 of dirty/untracked
+  paths per job owner; task_complete/finish (shared _scoped_save) stage tool writes
+  plus paths changed since snapshot, excluding other scopes' claims/ambiguous/pre-existing
+  dirt; marked "Left unstaged" block with reasons; add --all fallback only without
+  snapshot. 6 new tests fail before, pass after.
 description: 'Task 102 stages only paths recorded by write_paths_of (multi_file_edit,
   git --output, image_generate). Files changed through bash (codegen, formatters,
   `ruff --fix`, `mv`) land in "Left unstaged" and drop out of the task''s commit;
