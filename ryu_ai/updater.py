@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 DIST = "ryu-ai"
 PYPI_URL = f"https://pypi.org/pypi/{DIST}/json"
@@ -89,7 +91,11 @@ def detect_install(dist: Any = None, code_root: Path | None = None) -> Install:
         direct = {}
     if (direct.get("dir_info") or {}).get("editable"):
         url = str(direct.get("url") or "")
-        src = Path(url[7:]) if url.startswith("file://") else Path(__file__).resolve().parent.parent
+        src = (
+            Path(url2pathname(urlparse(url).path))
+            if url.startswith("file://")
+            else Path(__file__).resolve().parent.parent
+        )
         return Install("editable", version, src)
     if "pipx" in Path(sys.prefix).parts:
         return Install("pipx", version)

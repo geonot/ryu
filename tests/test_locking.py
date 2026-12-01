@@ -204,6 +204,22 @@ def test_atomic_write_leaves_no_scratch_file(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
 
 
+def test_atomic_write_preserves_existing_mode(tmp_path):
+    """A 0600 config holding keys must not become world-readable on rewrite."""
+    target = tmp_path / "config.yml"
+    target.write_text("a: 1")
+    target.chmod(0o600)
+    locking.atomic_write_text(target, "a: 2")
+    assert target.read_text() == "a: 2"
+    assert (target.stat().st_mode & 0o777) == 0o600
+    target.chmod(0o640)
+    locking.atomic_write_text(target, "a: 3")
+    assert (target.stat().st_mode & 0o777) == 0o640
+    fresh = tmp_path / "new.json"
+    locking.atomic_write_text(fresh, "{}")
+    assert (fresh.stat().st_mode & 0o777) == 0o600
+
+
 def test_atomic_write_temp_name_is_unique_per_thread(tmp_path):
     """A shared ``.tmp`` name lets two writers truncate each other's scratch file.
 

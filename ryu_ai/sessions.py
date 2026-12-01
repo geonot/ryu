@@ -21,13 +21,6 @@ pane.  Each session owns:
   * an opaque ``scrollback`` snapshot the front-end (TUI) uses to re-render the
     visible conversation widgets when you switch back to the session
 
-``project_root`` is the per-session root: the directory tool execution,
-    the sandbox write roots, project metadata and ``{{ cwd }}`` resolve against.
-    ``None`` means "this process's cwd", which is the single-project behaviour
-    every previous version had.
-  * an opaque ``scrollback`` snapshot the front-end (TUI) uses to re-render the
-    visible conversation widgets when you switch back to the session
-
 ``data_root`` (``.ryu/``: memory, conversations, trace, audit) is **not** held
 here. A project is a bundle of objects (see ``workspace.py``), so ``.ryu``
 follows ``project_root`` and omitting it would let two projects share one memory

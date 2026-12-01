@@ -190,9 +190,10 @@ class ProjectInstance:
 def record_project(project_path: str | Path, name: str = "") -> None:
     """Remember a project path so it still shows once its terminal exits.
 
-    Best-effort and non-atomic-by-design: this file is a convenience index, not
-    state.  A torn write loses the offline list for one launch, which is why
-    :func:`known_projects` treats a decode error as "empty" rather than raising.
+    Best-effort: locked and atomically written, but this file is a convenience
+    index, not state, so I/O and lock errors are swallowed and
+    :func:`known_projects` treats a decode error as "empty".  The list keeps the
+    50 most recently seen projects, sorted by name.
     """
     path = str(Path(project_path).resolve())
     target = _root() / _KNOWN_FILE
@@ -209,9 +210,10 @@ def record_project(project_path: str | Path, name: str = "") -> None:
                 entry = {"path": path, "name": name or Path(path).name, "last_seen": time.time()}
                 data = [d for d in data if d.get("path") != path]
                 data.append(entry)
-                data.sort(key=lambda d: str(d.get("name", "")).lower())
-                # Bound the list: this is a shortcut, not an archive.
+                # Bound the list by recency: this is a shortcut, not an archive.
+                data.sort(key=_last_seen)
                 data = data[-50:]
+                data.sort(key=lambda d: str(d.get("name", "")).lower())
             atomic_write_text(target, json.dumps({"projects": data}, indent=2))
     except (OSError, LockTimeout):
         pass
@@ -229,6 +231,13 @@ def known_projects() -> list[dict[str, Any]]:
     # projects you have opened, and a deleted checkout must not linger as an
     # offline row forever.
     return [p for p in projects if isinstance(p, dict) and _is_project(p.get("path"))]
+
+
+def _last_seen(entry: dict[str, Any]) -> float:
+    try:
+        return float(entry.get("last_seen") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _is_project(path: Any) -> bool:
@@ -263,7 +272,11 @@ def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[Proj
                 pass
             continue
         path = str(data["path"])
-        pid = int(data.get("pid") or 0)
+        try:
+            pid = int(data.get("pid") or 0)
+            started = float(data.get("started") or 0.0)
+        except (TypeError, ValueError):
+            pid = 0
         if not _pid_alive(pid):
             try:
                 presence.unlink()
@@ -276,7 +289,7 @@ def discover(*, timeout: float = 0.3, include_offline: bool = True) -> list[Proj
             name=str(data.get("name") or Path(path).name),
             pid=pid,
             socket=sock,
-            started=float(data.get("started") or 0.0),
+            started=started,
         )
         status = probe(sock, timeout=timeout)
         if status is not None:

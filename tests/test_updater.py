@@ -132,6 +132,8 @@ def test_detect_install_kinds(tmp_path):
     site.mkdir()
     editable = _Dist({"direct_url.json": json.dumps({"url": f"file://{tmp_path}", "dir_info": {"editable": True}})})
     assert detect_install(editable, site) == Install("editable", "500", Path(str(tmp_path)))
+    spaced = _Dist({"direct_url.json": json.dumps({"url": "file:///opt/my%20proj", "dir_info": {"editable": True}})})
+    assert detect_install(spaced, site).source == Path("/opt/my proj")
     assert detect_install(_Dist({"INSTALLER": "uv\n"}), site).kind == "uv"
     assert detect_install(_Dist({"INSTALLER": "pip\n"}), site).kind == "pip"
 

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -151,13 +152,21 @@ def atomic_write_bytes(path: str | Path, payload: bytes) -> None:
     """Replace *path* with *payload* atomically.
 
     A reader either sees the previous complete file or the new complete file,
-    never a truncated one — which is why readers here need no lock.
+    never a truncated one — which is why readers here need no lock.  An
+    existing file keeps its permission bits (a 0600 config stays 0600); a new
+    file is created 0600.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = _scratch_path(target)
     try:
-        tmp.write_bytes(payload)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        try:
+            os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
+        except FileNotFoundError:
+            pass
         os.replace(tmp, target)
     except OSError:
         try:

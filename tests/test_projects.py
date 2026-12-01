@@ -209,6 +209,42 @@ def test_dead_presence_file_is_reaped(isolated_home):
     assert not presence.exists()
 
 
+def test_malformed_presence_pid_is_reaped_not_fatal(isolated_home):
+    """One bad presence file must not take down discovery for every project."""
+    project = isolated_home / "proj"
+    project.mkdir()
+    presence = projects._presence_path(project)
+    presence.parent.mkdir(parents=True, exist_ok=True)
+    presence.write_text(json.dumps({"path": str(project), "pid": "12x", "started": "soon"}))
+    projects.discover()
+    assert not presence.exists()
+
+
+def test_known_projects_cap_keeps_most_recent(isolated_home, monkeypatch):
+    """The 50-entry cap must drop the stalest project, not the one just opened."""
+    clock = iter(range(1, 100))
+    monkeypatch.setattr(projects.time, "time", lambda: float(next(clock)))
+    for i in range(51):
+        d = isolated_home / f"b{i:02d}"
+        d.mkdir()
+        projects.record_project(d)
+    newest = isolated_home / "aaa"
+    newest.mkdir()
+    projects.record_project(newest)
+    names = [p["name"] for p in projects.known_projects()]
+    assert len(names) == 50
+    assert "aaa" in names and "b00" not in names and "b01" not in names
+    assert names == sorted(names)
+
+
+def test_docstrings_match_code():
+    """record_project is locked+atomic; sessions lists each owned field once."""
+    from ryu_ai import sessions
+
+    assert "non-atomic" not in (projects.record_project.__doc__ or "")
+    assert (sessions.__doc__ or "").count("``scrollback`` snapshot") == 1
+
+
 def test_send_prompt_resolves_by_name(isolated_home):
     project = isolated_home / "proj"
     project.mkdir()
