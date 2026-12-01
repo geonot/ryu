@@ -107,6 +107,7 @@ class ProjectContext:
     conversations: ConversationStore
     tracer: SessionTracer
     metadata: MetadataStore
+    memory_hub: Any = None
 
     @property
     def data_root(self) -> Path:
