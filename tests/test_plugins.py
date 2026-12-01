@@ -148,6 +148,44 @@ def test_tool_definition_raising_is_contained(plugin_dir):
     assert any("ValueError" in e for e in res.errors)
 
 
+def test_sys_exit_in_plugin_is_contained(plugin_dir):
+    """A plugin calling sys.exit() must not abort startup or the tool loop."""
+    defn = _write(
+        plugin_dir,
+        "p_exit_def",
+        """
+        import sys
+
+        def tool_definition():
+            sys.exit("bye")
+
+        def handle(inp):
+            return "never"
+        """,
+    )
+    imp = _write(plugin_dir, "p_exit_imp", "import sys\nsys.exit(3)\n")
+    intr = _write(plugin_dir, "p_intr_imp", "raise KeyboardInterrupt\n")
+    run = _write(
+        plugin_dir,
+        "p_exit_run",
+        """
+        import sys
+
+        def tool_definition():
+            return {"name": "quitter", "description": "d", "input_schema": {"type": "object"}}
+
+        def handle(inp):
+            sys.exit("bye")
+        """,
+    )
+    res = load_plugins([defn, imp, intr, run])
+    assert [p.name for p in res.plugins] == ["quitter"]
+    assert any("tool_definition() raised SystemExit" in e for e in res.errors)
+    assert any("p_exit_imp" in e and "SystemExit" in e for e in res.errors)
+    assert any("p_intr_imp" in e and "KeyboardInterrupt" in e for e in res.errors)
+    assert res.handlers["quitter"]({}).startswith("Error: plugin tool 'quitter' raised SystemExit")
+
+
 def test_handler_exception_becomes_error_string(plugin_dir):
     """A crashing plugin must read like a normal tool failure to the model."""
     mod = _write(

@@ -1,4 +1,5 @@
 # Changelog
+- **[581]** (2026-12-01 21:39) task 75: plugins: contain SystemExit/KeyboardInterrupt in load_plugins and _wrap_handler — load_plugins now contains SystemExit and KeyboardInterrupt raised during
 - **[580]** (2026-12-01 21:38) task 87: redact_obj: redact values whose dict key names a secret — redact_obj replaces a non-empty str value with <redacted:key_secret> whe
 - **[579]** (2026-12-01 21:38) task 86: redact: close pattern gaps (quoted Authorization, Bearer prefix, quoted/URL passwords) — Fixed four redact.py gaps. (1) auth_header now accepts a quote after the
 - **[578]** (2026-12-01 21:37) task 85: audit log: redact before truncating (private keys >500 chars leak) — Audit preview now redacts the full result before cutting it to 500 chars

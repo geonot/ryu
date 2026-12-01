@@ -1,11 +1,19 @@
 title: 'plugins: contain SystemExit/KeyboardInterrupt in load_plugins and _wrap_handler'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T13:16:15'
-updated_at: '2026-12-01T13:16:15'
-result: ''
+updated_at: '2026-12-01T13:39:15'
+result: 'load_plugins now contains SystemExit and KeyboardInterrupt raised during
+  plugin import or tool_definition() and turns each into an errors entry (plugins.py:157-174).
+  The "Never raises" docstring is now true and says so explicitly. _wrap_handler contains
+  SystemExit as an "Error: plugin tool ... raised SystemExit" string, but deliberately
+  lets KeyboardInterrupt propagate. The reason: at load time an interrupt can only
+  come from plugin code, while at run time it is the user''s Ctrl-C and must still
+  cancel the turn. Test: test_sys_exit_in_plugin_is_contained (tests/test_plugins.py)
+  covers sys.exit in tool_definition, sys.exit at import, KeyboardInterrupt at import,
+  and sys.exit in a handler.'
 description: 'BREAKS: a plugin that calls sys.exit() (or raises KeyboardInterrupt/BaseException)
   during import, in tool_definition(), or in its handler escapes load_plugins -> Config.load()
   (config.py:~1053) and aborts ryu startup; the handler path aborts the turn. Both

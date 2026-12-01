@@ -93,13 +93,14 @@ def _wrap_handler(name: str, fn: Callable[..., Any]) -> Callable[[dict[str, Any]
 
     Mirrors how built-in handlers behave on failure: return an ``Error:``
     string rather than propagating, so one bad plugin cannot abort the
-    agent's tool loop.
+    agent's tool loop. ``SystemExit`` is contained too; ``KeyboardInterrupt``
+    is not, because at run time it is the user's Ctrl-C.
     """
 
     def handler(inp: dict[str, Any]) -> str:
         try:
             result = fn(inp)
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             log.warning("plugin tool %r raised: %s", name, e)
             return f"Error: plugin tool '{name}' raised {type(e).__name__}: {e}"
         if result is None:
@@ -142,7 +143,9 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
         reserved_names: Tool names already claimed by built-ins. Plugins
             colliding with these are rejected.
 
-    Never raises: every failure becomes an entry in ``result.errors``.
+    Never raises: every failure becomes an entry in ``result.errors``,
+    including ``SystemExit`` and ``KeyboardInterrupt`` raised by plugin code
+    during import or ``tool_definition()`` (that is the plugin, not the user).
     """
     result = PluginLoadResult()
     reserved = set(reserved_names or ())
@@ -155,7 +158,7 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
 
         try:
             mod = importlib.import_module(module_path)
-        except Exception as e:
+        except (Exception, SystemExit, KeyboardInterrupt) as e:
             result.errors.append(f"plugin '{module_path}': import failed: {type(e).__name__}: {e}")
             continue
 
@@ -169,7 +172,7 @@ def load_plugins(module_paths: list[str], reserved_names: set[str] | None = None
 
         try:
             raw_def = tool_def_fn()
-        except Exception as e:
+        except (Exception, SystemExit, KeyboardInterrupt) as e:
             result.errors.append(f"plugin '{module_path}': tool_definition() raised {type(e).__name__}: {e}")
             continue
 
