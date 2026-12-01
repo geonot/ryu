@@ -1,11 +1,15 @@
 title: 'audit log: redact before truncating (private keys >500 chars leak)'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T13:29:29'
-updated_at: '2026-12-01T13:29:29'
-result: ''
+updated_at: '2026-12-01T13:37:33'
+result: 'Audit preview now redacts the full result before cutting it to 500 chars
+  (tools.py:723, redact(result)[:500]). The private_key pattern also redacts an unterminated
+  BEGIN block through end of string (redact.py:56-61), so a truncated prefix can''t
+  carry a key body. Tests: test_unterminated_private_key_block_is_redacted_to_end,
+  test_audit_preview_redacts_before_truncating (tests/test_redact.py).'
 description: 'BREAKS: the audit row stores redact(result[:500]). The private_key rule
   needs both BEGIN and END lines, so any key longer than 500 chars loses END and its
   body is written to the audit log in clear.

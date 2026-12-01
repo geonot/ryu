@@ -105,6 +105,22 @@ def test_private_key_block_is_redacted():
     assert "<redacted:private_key>" in redact(pem)
 
 
+def test_unterminated_private_key_block_is_redacted_to_end():
+    pem = "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA7x" * 50
+    out = redact(pem[:500])
+    assert "MIIEow" not in out and "<redacted:private_key>" in out
+
+
+def test_audit_preview_redacts_before_truncating(tmp_path):
+    """A key longer than the 500-char preview must not leak its body."""
+    key = tmp_path / "id_rsa"
+    key.write_text("-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA7x" * 50 + "\n-----END RSA PRIVATE KEY-----\n")
+    te = _executor(tmp_path)
+    te.exec_tool({"name": "bash", "input": {"command": f"cat {key}"}})
+    raw = (tmp_path / "audit.log").read_text()
+    assert "MIIEowIBAAKCAQEA7x" not in raw
+
+
 def test_auth_header_keeps_the_header_name():
     out = redact("curl -H 'Authorization: Bearer abcdefghijklmnop1234'")
     assert "Authorization" in out and "abcdefghijklmnop1234" not in out

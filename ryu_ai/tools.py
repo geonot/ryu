@@ -720,7 +720,7 @@ class ToolExecutor:
                 "tool": tool_name,
                 "input": redact_obj(tool_input),
                 "result_len": len(result),
-                "result_preview": redact(result[:500]) if result else "",
+                "result_preview": redact(result)[:500] if result else "",
                 "error": result.startswith("Error") if result else False,
                 "cap": self._offered_capabilities(),
             }

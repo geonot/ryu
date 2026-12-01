@@ -1,4 +1,5 @@
 # Changelog
+- **[578]** (2026-12-01 21:37) task 85: audit log: redact before truncating (private keys >500 chars leak) — Audit preview now redacts the full result before cutting it to 500 chars
 - **[577]** (2026-12-01 21:35) Close-out filing: tasks 75-90 (a1 plugins/tasks/workflow/sessions defects, a2 redact/file_overview/images defects, roadmap carry-overs, baseline regeneration); ROADMAP re-synced so every cited id resolves to its own task
 - **[576]** (2026-12-01 21:09) Audit rows use the tracer's session id so ryu-effectiveness can join audit and trace (convergence was n/a: 0 of 49 sessions joined)
 - **[575]** (2026-12-01 16:51) task 74: Remove eviction; auto-compact only when context is full — Eviction removed; compaction fires only at usable - max_compaction_token
