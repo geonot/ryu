@@ -35,6 +35,7 @@ blank pane attached to a live context.
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import os
@@ -445,8 +446,8 @@ class ConversationStore:
 
     def save(
         self,
-        messages: list[dict[str, Any]],
-        scrollback: list[Any],
+        messages: builtins.list[dict[str, Any]],
+        scrollback: builtins.list[Any],
         conv_id: str | None = None,
         name: str = "",
         session_name: str = "main",
@@ -474,8 +475,8 @@ class ConversationStore:
 
     def _save_locked(
         self,
-        messages: list[dict[str, Any]],
-        scrollback: list[Any],
+        messages: builtins.list[dict[str, Any]],
+        scrollback: builtins.list[Any],
         conv_id: str | None,
         name: str,
         session_name: str,
