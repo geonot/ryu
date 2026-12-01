@@ -72,6 +72,7 @@ def _executor(root, monkeypatch, *, model="deepseek-v4-1-flash-1017", backend="v
     te = ToolExecutor(agent)
     monkeypatch.setattr(ToolExecutor, "_repo_root", staticmethod(lambda: root))
     monkeypatch.setattr(ToolExecutor, "_preflight_self_edit", lambda self, repo_dir: "")
+    monkeypatch.setattr(ToolExecutor, "_type_check", staticmethod(lambda repo_dir: ""))
     return te
 
 

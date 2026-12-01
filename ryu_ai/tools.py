@@ -5015,6 +5015,26 @@ print(json.dumps(info))
             return f"Smoke test failed - aborting finish:\n{smoke_output}"
         return self._run_eval_guard()
 
+    @staticmethod
+    def _type_check(repo_dir: Path) -> str:
+        """Run mypy over ``ryu_ai``; ``""`` when clean, else a refusal with its output."""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "mypy", "ryu_ai"],
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            return "Type check timed out after 180s - aborting finish. Nothing was committed."
+        if result.returncode == 0:
+            return ""
+        output = ((result.stdout or "") + (result.stderr or "")).strip()
+        if len(output) > 2000:
+            output = "...\n" + output[-2000:].split("\n", 1)[-1]
+        return f"Type check failed (mypy ryu_ai) - aborting finish. Nothing was committed.\n{output}"
+
     def _exec_finish(self, inp: dict) -> str:
         msg = inp.get("message", "")
         if not msg:
@@ -5034,6 +5054,10 @@ print(json.dumps(info))
 
         version_file = cwd / "VERSION"
         clean = self._tree_clean(cwd)
+        if is_ryu_project and not clean:
+            type_err = self._type_check(repo_dir)
+            if type_err:
+                return type_err
         rollback_tag = self._tag_pre_upgrade(repo_dir) if is_ryu_project and not clean else ""
         try:
             if clean:
