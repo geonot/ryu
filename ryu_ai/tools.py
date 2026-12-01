@@ -3463,14 +3463,20 @@ class ToolExecutor:
             return "Error: 'git diff --no-index' is refused: it reads arbitrary files outside the repository. Use multi_file_read."
         root = Path(self.project_root).resolve()
         after_dashdash = args[args.index("--") + 1 :] if "--" in args else []
+        secret_probes = list(files) + [a.split("=", 1)[1] if a.startswith("--") and "=" in a else a for a in args]
+        secret_probes += [a.rsplit(":", 1)[1] for a in args if ":" in a and not a.startswith("-")]
+        secret_probes += [a[2:] for a in args if len(a) > 2 and a[0] == "-" and a[1] != "-"]
+        for raw in secret_probes:
+            if raw and not raw.startswith("-"):
+                p = Path(os.path.expanduser(raw))
+                if not self.sandbox.read_allowed(str((p if p.is_absolute() else root / p).resolve())):
+                    return f"Error: git path '{raw}' is on the secret denylist and is never read."
         candidates = list(files) + after_dashdash + [a for a in args if not a.startswith("-") and ("/" in a or a.startswith("~"))]
         for raw in candidates:
             if ":" in raw and not raw.startswith(("/", ".", "~")):
                 continue
             p = Path(os.path.expanduser(raw))
             p = (p if p.is_absolute() else root / p).resolve()
-            if not self.sandbox.read_allowed(str(p)):
-                return f"Error: git path '{raw}' is on the secret denylist and is never read."
             if p != root and root not in p.parents and ("/" in raw or raw.startswith("~")) and (
                 raw in files or raw in after_dashdash or p.exists()
             ):

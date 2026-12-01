@@ -119,3 +119,31 @@ def test_ordinary_git_still_works(tmp_path, monkeypatch):
     assert "+two" in te._exec_git({"subcommand": "diff", "files": ["a.txt"]})
     assert "a.txt" in te._exec_git({"subcommand": "status"})
     assert " i" in te._exec_git({"subcommand": "log", "args": "--oneline"})
+
+
+@pytest.mark.parametrize(
+    "inp",
+    [
+        {"subcommand": "show", "args": "HEAD:.netrc"},
+        {"subcommand": "show", "args": "HEAD:./.netrc"},
+        {"subcommand": "show", "args": ":0:.netrc"},
+        {"subcommand": "log", "args": "-p .netrc"},
+        {"subcommand": "blame", "args": ".netrc"},
+        {"subcommand": "commit", "args": "--allow-empty --file=HOME/.netrc"},
+        {"subcommand": "commit", "args": "--allow-empty -FHOME/.netrc"},
+    ],
+)
+def test_git_tool_refuses_secret_blobs_and_option_paths(tmp_path, monkeypatch, inp):
+    """A dotfiles repo at $HOME tracks .netrc: rev:path, bare paths and --file= read it past the denylist."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    repo = _repo(home)
+    (repo / ".netrc").write_text("machine x password TOPSECRET\n")
+    subprocess.run(["git", "add", "-f", ".netrc"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "n"], cwd=repo, check=True)
+    monkeypatch.chdir(repo)
+    inp = {k: v.replace("HOME", str(home)) for k, v in inp.items()}
+    out = _te(repo)._exec_git(inp)
+    assert out.startswith("Error") and "TOPSECRET" not in out, out
+    log = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=repo, capture_output=True, text=True).stdout
+    assert "TOPSECRET" not in log

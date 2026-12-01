@@ -1,4 +1,5 @@
 # Changelog
+- **[607]** (2026-12-01 22:59) task 103: git tool reads denylisted blobs via rev:path, bare paths, -F/--file= — _git_path_refusal checks every arg, rev:path path halves, --opt=value an
 - **[606]** (2026-12-01 22:45) task 102: task_complete/finish stage with git add --all; parallel edits leak into wrong commit — ToolExecutor records tool-written paths per job owner (_scope_writes via
 - **[605]** (2026-12-01 22:37) task 101: exec_tool crashes on non-dict tool input (dict(inp) before try) — exec_tool returns "Error: tool input must be an object" for any non-dict
 - **[604]** (2026-12-01 22:36) task 100: Jail bwrap mounts / read-only but does not hide ~/.ssh and other secret paths — sandbox.secret_mask_paths() derives from SECRET_READ_DENY_DIRS/FILES; _b

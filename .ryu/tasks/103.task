@@ -1,0 +1,15 @@
+title: git tool reads denylisted blobs via rev:path, bare paths, -F/--file=
+status: complete
+atomic: true
+priority: high
+blocked_by: []
+created_at: '2026-12-01T14:58:54'
+updated_at: '2026-12-01T14:59:04'
+result: _git_path_refusal checks every arg, rev:path path halves, --opt=value and
+  -Xvalue against sandbox.read_allowed; 7 cases failed before, pass after. git archive/cat-file
+  are not in the git tool's subcommand enum so unreachable.
+description: '_git_path_refusal skipped rev:path tokens and only checked slash-containing
+  args, so `git show HEAD:.netrc`, `:0:.netrc`, `log -p .netrc`, `blame .netrc`, `commit
+  -F<secret>` read secret-denylist files when the repo is at $HOME (dotfiles repo).
+  Check every arg, the path half of rev:path, --opt=value and -Xvalue against sandbox.read_allowed.
+  Test: tests/test_git_config_programs.py::test_git_tool_refuses_secret_blobs_and_option_paths.'
