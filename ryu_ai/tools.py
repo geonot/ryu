@@ -60,6 +60,7 @@ def _run_group(cmd: str, *, timeout: float | None, cwd: Any = None) -> subproces
                 out, err = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 out, err = "", ""
+            assert timeout is not None  # communicate() only times out with one
             raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
@@ -2910,8 +2911,7 @@ class ToolExecutor:
                     if not isinstance(block, dict) or block.get("type") != "tool_result":
                         continue
                     tid = block.get("tool_use_id")
-                    stub = self._stub_queue.get(tid)
-                    if stub is None:
+                    if not isinstance(tid, str) or (stub := self._stub_queue.get(tid)) is None:
                         continue
                     block["content"] = stub
                     del self._stub_queue[tid]

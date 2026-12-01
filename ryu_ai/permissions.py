@@ -314,7 +314,7 @@ _COMMAND_WRAPPERS = frozenset(
 def bare_wrapper_grant(grant: str) -> bool:
     """True when *grant* is a lone command wrapper: it would cover any command."""
     argv = _argv(grant)
-    return bool(argv) and len(argv) == 1 and argv[0] in _COMMAND_WRAPPERS
+    return argv is not None and len(argv) == 1 and argv[0] in _COMMAND_WRAPPERS
 
 
 def _argv(cmd: str) -> list[str] | None:

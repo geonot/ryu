@@ -672,11 +672,12 @@ class Ryu:
         """
         cfg = self.config
         names = ("max_context_token_count", "max_response_token_count", "max_tokens")
-        if getattr(self, "_base_budget", None) is None:
+        base = getattr(self, "_base_budget", None)
+        if base is None:
             self._base_budget = {n: int(getattr(cfg, n, 0) or 0) for n in names}
         else:
             for n in names:
-                setattr(cfg, n, self._base_budget[n])
+                setattr(cfg, n, base[n])
 
         limit = self._model_limit()
         self._limit = limit
@@ -1753,7 +1754,9 @@ class Ryu:
     def local_transcript(self, target: str, limit: int = 40) -> str | None:
         """Recent turns of a project open in this process, or None if it is not."""
         path = self.resolve_project_path(target)
-        sess = self._session_for_root(path) if path else None
+        if not path:
+            return None
+        sess = self._session_for_root(path)
         if sess is None:
             return None
         from .agents import format_transcript
@@ -2141,8 +2144,7 @@ class Ryu:
         self, input_tokens: int, cache_read: int, cache_write: int, cost: float, duration_s: float
     ) -> None:
         stats = self.__dict__.get("fleet_stats")
-        row = self._fleet_row() if stats is not None else None
-        if row is not None:
+        if stats is not None and (row := self._fleet_row()) is not None:
             stats.record_call(
                 row[0],
                 label=row[1],
@@ -2156,8 +2158,7 @@ class Ryu:
     def fleet_phase(self, phase: str, detail: str = "") -> None:
         """Tell the fleet pane what this turn is waiting on (model/tool/agent/idle)."""
         stats = self.__dict__.get("fleet_stats")
-        row = self._fleet_row() if stats is not None else None
-        if row is not None:
+        if stats is not None and (row := self._fleet_row()) is not None:
             stats.set_phase(row[0], phase, detail, label=row[1])
 
     def _cache_fingerprint(self, system: Any, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -3195,8 +3196,8 @@ class Ryu:
             self.config.max_tokens = pkg.max_tokens
             # A package's explicit max_tokens is an operator choice, so it
             # becomes the new base rather than being clamped back to the old one.
-            if getattr(self, "_base_budget", None) is not None:
-                self._base_budget["max_tokens"] = pkg.max_tokens
+            if (base := getattr(self, "_base_budget", None)) is not None:
+                base["max_tokens"] = pkg.max_tokens
             lines.append(f"  max_tokens → {pkg.max_tokens}")
         self.active_package = pkg.name
         notes = self._apply_model_limits()

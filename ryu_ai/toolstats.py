@@ -357,7 +357,7 @@ def bypass_table(records: Iterable[Record], window: Window) -> list[BypassRow]:
                 cap = classify_segment(seg, piped)
                 if cap:
                     rows[cap].bash_segments += 1
-                    if r.tracked and cap not in r.offered:
+                    if r.offered is not None and cap not in r.offered:
                         rows[cap].missed_segments += 1
         elif r.tool in tool_to_cap:
             rows[tool_to_cap[r.tool]].specialist_calls += 1

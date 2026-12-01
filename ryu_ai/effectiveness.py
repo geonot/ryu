@@ -347,7 +347,7 @@ def _load_recovery(path: Path, window: Window | None, into: Recovery) -> None:
             except ValueError:
                 at = None
             # Undated records are kept, matching the session rule above.
-            if at is not None and not window.contains(at):
+            if at is not None and window is not None and not window.contains(at):
                 continue
         into.add(rec)
 
