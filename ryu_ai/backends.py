@@ -286,6 +286,7 @@ class OpenAIBackend(Backend):
             api_key=api_key or "not-needed",
             base_url=self.profile.base_url,
             default_headers=headers or None,
+            max_retries=0,
             timeout=httpx.Timeout(
                 connect=config.api_connect_timeout,
                 read=config.api_read_timeout,
@@ -500,6 +501,7 @@ class AnthropicBackend(Backend):
         self.client = self._anthropic.Anthropic(
             api_key=api_key,
             default_headers=headers or None,
+            max_retries=0,
             timeout=self._timeout(),
         )
 
@@ -550,6 +552,7 @@ class AnthropicBackend(Backend):
         self.client = self._anthropic.Anthropic(
             auth_token=self._creds.access_token,
             default_headers={"anthropic-beta": self.OAUTH_BETA},
+            max_retries=0,
             timeout=self._timeout(),
         )
 

@@ -529,6 +529,80 @@ def test_anthropic_backend_can_build_a_request_at_all():
     assert req["system"][-1]["cache_control"] == {"type": "ephemeral"}
 
 
+def _always_503_server():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    hits = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits["n"] += 1
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            body = b'{"error":{"type":"overloaded_error","message":"overloaded"}}'
+            self.send_response(503)
+            self.send_header("content-type", "application/json")
+            self.send_header("retry-after", "0")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, hits
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic"])
+def test_retry_policy_is_the_only_retry_layer(kind, monkeypatch):
+    """Task 93: the SDK clients kept their default max_retries=2 under RetryPolicy,
+    so one failing send made (2+1)*(3+1)=12 HTTP requests instead of 4."""
+    import ryu_ai.policy as pol
+    from ryu_ai.backends import AnthropicBackend, OpenAIBackend
+
+    monkeypatch.setattr(pol.time, "sleep", lambda s: None)
+    srv, hits = _always_503_server()
+    try:
+        cfg = Config()
+        cfg.tools = []
+        if kind == "openai":
+            cfg.backend = "openai"
+            cfg.base_url = f"http://127.0.0.1:{srv.server_port}/v1"
+            cfg.model = "gpt-4o"
+            cfg.compat_api_keys = {"openai": "x"}
+            backend = OpenAIBackend(cfg)
+        else:
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
+            cfg.anthropic_api_key = "sk-test"
+            cfg.model = "claude-sonnet-4-6"
+            backend = AnthropicBackend(cfg, auth="api_key")
+        import anthropic
+        import openai
+
+        with pytest.raises((openai.APIStatusError, anthropic.APIStatusError)):
+            backend.send_message([{"role": "user", "content": "hi"}])
+        assert hits["n"] == backend.policy.max_retries + 1
+    finally:
+        srv.shutdown()
+
+
+def test_subscription_client_has_no_sdk_retries():
+    from types import SimpleNamespace
+
+    from ryu_ai.backends import AnthropicBackend
+
+    cfg = Config()
+    cfg.anthropic_api_key = "sk-test"
+    cfg.model = "claude-sonnet-4-6"
+    backend = AnthropicBackend(cfg, auth="api_key")
+    assert backend.client.max_retries == 0
+    backend._creds = SimpleNamespace(access_token="tok")
+    backend._build_client()
+    assert backend.client.max_retries == 0
+
+
 def test_prompt_cache_false_is_honoured_on_the_wire():
     """``config.prompt_cache`` is advertised by ``/context`` and writable per
     project (``workspace._PROJECT_SETTINGS``), so the documented kill switch has

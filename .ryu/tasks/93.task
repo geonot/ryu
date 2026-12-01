@@ -1,11 +1,16 @@
 title: 'Double retry layer: SDK clients keep max_retries=2 under RetryPolicy (12 req/send)'
-status: pending
+status: complete
 atomic: true
 priority: high
 blocked_by: []
 created_at: '2026-12-01T14:12:57'
-updated_at: '2026-12-01T14:12:57'
-result: ''
+updated_at: '2026-12-01T14:18:04'
+result: 'backends.py: max_retries=0 on all three SDK clients (OpenAI at :285, Anthropic
+  api_key at :500, Anthropic subscription _build_client at :550), so RetryPolicy is
+  now the only retry layer. Tests in tests/test_backends.py: test_retry_policy_is_the_only_retry_layer[openai|anthropic]
+  runs against an always-503 stub server; before the fix it failed with `assert 12
+  == (3 + 1)`, now it makes 4 requests. test_subscription_client_has_no_sdk_retries
+  failed with `assert 2 == 0` before the fix and now passes.'
 description: 'Severity: high (on 429/503 storms this costs ~3x the spend and wall
   time, and api_retry traces under-count by 3x).
 
