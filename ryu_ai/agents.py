@@ -1496,6 +1496,14 @@ class AgentOrchestrator:
         """
         from .profiles import get_profile
 
+        # Codex creates a process for every send. Its config snapshot includes
+        # project location and permissions, which can change between dispatches.
+        if (backend or getattr(self.agent.config, "backend", "") or "").strip().lower() == "codex":
+            cfg = copy.copy(self.agent.config)
+            cfg.backend = "codex"
+            cfg.model = model
+            return model, "codex", create_backend(cfg)
+
         key = (backend, model)
         with self._backend_lock:
             hit = self._backends.get(key)

@@ -76,6 +76,12 @@ BACKEND_CATALOG: list[dict[str, Any]] = [
         ],
         "default_model": "gemini-2.5-pro-preview-05-06",
     },
+    {
+        "name": "codex",
+        "summary": "OpenAI Codex app-server (run codex login first)",
+        "fields": [],
+        "default_model": "",
+    },
 ]
 
 

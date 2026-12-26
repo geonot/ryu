@@ -438,6 +438,9 @@ def test_every_endpoint_has_a_url_and_default_model():
     from ryu_ai.profiles import LEGACY_ENDPOINTS, PROFILES
 
     for name, p in {**LEGACY_ENDPOINTS, **PROFILES}.items():
+        if name == "codex":
+            assert (p.dialect, p.base_url, p.default_model, p.needs_key) == ("codex", "", "", False)
+            continue
         assert p.base_url.startswith("http"), name
         assert p.default_model, name
         # needs_key is derived from env_var now, so this is the only invariant

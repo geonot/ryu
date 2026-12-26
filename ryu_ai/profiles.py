@@ -1,11 +1,11 @@
-"""Backend profiles: the five supported upstreams, as data.
+"""Backend profiles: the supported upstreams, as data.
 
 A profile is everything that actually differs between the backends that speak
 the same dialect — a base URL, a credential source, a default model, and which
 optional features the endpoint offers. Behaviour lives in
 :mod:`ryu_ai.dialects` and :mod:`ryu_ai.backends`; this module is a table.
 
-Four of the five speak the OpenAI dialect. ``google`` is one of them because
+Four upstreams speak the OpenAI dialect. ``google`` is one of them because
 Google publishes an OpenAI-compatible endpoint, so its old bespoke backend was
 reduced to a ``base_url`` — see ``docs/backends.md``.
 
@@ -93,6 +93,15 @@ PROFILES: dict[str, Profile] = {
         env_var="OPENAI_API_KEY",
         default_model="gpt-4o",
     ),
+    "codex": Profile(
+        name="codex",
+        label="Codex (ChatGPT login)",
+        base_url="",
+        env_var="",
+        default_model="",
+        dialect="codex",
+        needs_key=False,
+    ),
     "google": Profile(
         name="google",
         label="Google Gemini",
@@ -156,7 +165,7 @@ PROFILES: dict[str, Profile] = {
 
 #: Backend names a user may select. ``anthropic`` resolves to the credential
 #: mode implied by the configured credentials.
-BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic"]
+BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic", "codex"]
 
 
 def get_profile(name: str) -> Profile | None:
@@ -168,7 +177,7 @@ def get_profile(name: str) -> Profile | None:
 # Legacy endpoints
 # ---------------------------------------------------------------------------
 #
-# Vendors that speak the OpenAI dialect but are not one of the five supported
+# Vendors that speak the OpenAI dialect but are not one of the supported
 # backends. They are not deleted because configs written against the old
 # 16-row ``provider:`` table must keep opening a working client on upgrade.
 #

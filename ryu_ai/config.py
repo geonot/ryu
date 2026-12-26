@@ -579,7 +579,7 @@ DEFAULT_PACKAGES: dict[str, dict[str, Any]] = {
 }
 
 #: Backends a user may select. ``anthropic`` carries both credential modes.
-BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic"]
+BACKEND_NAMES = ["openai", "google", "openrouter", "venice", "anthropic", "codex"]
 
 AUTH_MODES = ["api_key", "subscription"]
 

@@ -515,9 +515,9 @@ COMMANDS: list[Command] = [
             "(config `workspace_dir`, else $RYU_WORKSPACE, else ~/projects).\n"
             "A path is only created where its parent already exists — a typo in\n"
             "a path you believe is real should say so, not quietly build it.\n\n"
-            "  /open api                 open ./api here, stay on this project\n"
-            "  /open ~/src/web           open an absolute path\n"
-            "  /open brand-new           create it in the workspace, then open\n\n"
+            "  /open ~/src/web           open this folder and remember it as web\n"
+            "  /open web                 reopen the remembered folder by name\n"
+            "  /open brand-new           open or create it in the workspace\n\n"
             "To actually move the terminal there, use /goto."
         ),
     ),

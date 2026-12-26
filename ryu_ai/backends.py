@@ -959,7 +959,7 @@ class CompatBackend(OpenAIBackend):
         if profile is None:
             raise ValueError(
                 f"Unknown backend/provider '{name}'. Available backends: openai, google, "
-                "openrouter, venice, anthropic."
+                "openrouter, venice, anthropic, codex."
             )
         super().__init__(config, profile)
 
@@ -991,7 +991,7 @@ def create_backend(config: Config) -> Backend:
     if name in ("bedrock", "aws"):
         raise ValueError(
             "The 'bedrock' backend has been removed. Supported backends: "
-            "openai, google, openrouter, venice, anthropic."
+            "openai, google, openrouter, venice, anthropic, codex."
         )
     if name in ("anthropic-aws", "anthropic_aws", "claude-code", "claude_code", "claude", "cc"):
         return AnthropicBackend(config, auth="subscription" if "claude" in name or "cc" in name else "api_key")
@@ -1010,6 +1010,10 @@ def create_backend(config: Config) -> Backend:
         if legacy is not None and legacy.name not in BACKEND_NAMES:
             return OpenAIBackend(config, legacy)
         raise ValueError(f"Unknown backend '{config.backend}'. Available: {', '.join(BACKEND_NAMES)}")
+    if profile.dialect == "codex":
+        from .codex_backend import CodexBackend
+
+        return CodexBackend(config)
     if profile.dialect == "anthropic":
         # ``config.auth`` must be honoured here. AnthropicBackend falls back to
         # ``profile.auth`` (hardcoded "api_key") when not given one, so a

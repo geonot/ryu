@@ -902,7 +902,7 @@
         },
         "backend": {
           "type": "string",
-          "description": "Optional backend override (openai | google | openrouter | venice | anthropic; no free-model failover). Default: inherit."
+          "description": "Optional backend override (openai | google | openrouter | venice | anthropic | codex; no free-model failover). Default: inherit."
         }
       },
       "required": []

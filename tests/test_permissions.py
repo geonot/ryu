@@ -295,8 +295,9 @@ def test_policy_file_mode_and_allowlists(tmp_path):
     (tmp_path / "permissions.yml").write_text(
         "mode: gated\nallow_tools:\n  - multi_file_edit\nallow_commands:\n  - git status\n  - pytest\n"
     )
-    pm = PermissionManager.from_config(SimpleNamespace(permission_mode="yolo", data_root=tmp_path))
-    assert pm.mode == "gated"
+    config = SimpleNamespace(permission_mode="yolo", data_root=tmp_path)
+    pm = PermissionManager.from_config(config)
+    assert config.permission_mode == pm.mode == "gated"
     assert pm.gate("multi_file_edit", {"edits": []}) is None
     assert pm.gate("bash", {"command": "git status --short"}) is None
     assert pm.gate("bash", {"command": "pytest -x"}) is None

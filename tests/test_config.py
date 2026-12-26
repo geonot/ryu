@@ -63,9 +63,9 @@ def test_effective_commands_unknown_type_is_empty():
 
 
 def test_backend_names_present():
-    """The five supported backends. Bedrock/compat/anthropic-aws are gone: the
+    """The six supported backends. Bedrock/compat/anthropic-aws are gone: the
     first was removed, the other two were not endpoints."""
-    assert BACKEND_NAMES == ["openai", "google", "openrouter", "venice", "anthropic"]
+    assert BACKEND_NAMES == ["openai", "google", "openrouter", "venice", "anthropic", "codex"]
     for gone in ("bedrock", "compat", "anthropic-aws", "claude-code"):
         assert gone not in BACKEND_NAMES
 

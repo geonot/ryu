@@ -185,6 +185,27 @@ def test_open_does_not_switch(ryu, tmp_path):
     assert ryu.project_root == Path.cwd().resolve(), "opening must not move the terminal"
 
 
+def test_open_path_can_be_reopened_by_name_after_restart(ryu, tmp_path):
+    external = tmp_path / "src" / "api"
+    external.mkdir(parents=True)
+    ok, detail = ryu.open_project_any("../src/api")
+    assert ok, detail
+
+    (Path.cwd() / "api").mkdir()
+    fresh = Ryu(allow_user_input=False)
+    ok, detail = fresh.open_project_any("api")
+    assert ok, detail
+    assert str(external) in {p["path"] for p in fresh.local_projects()}
+    assert not (fresh.workspace_root() / "api").exists()
+
+
+def test_open_unknown_name_uses_workspace_even_with_cwd_match(ryu):
+    (Path.cwd() / "api").mkdir()
+    ok, detail = ryu.open_project_any("api")
+    assert ok, detail
+    assert str(ryu.workspace_root() / "api") in {p["path"] for p in ryu.local_projects()}
+
+
 def test_open_reuses_an_open_session(ryu, tmp_path):
     ryu.open_project_any("reused")
     before = len(ryu.sessions)

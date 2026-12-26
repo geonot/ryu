@@ -1131,15 +1131,12 @@ class Ryu:
         if not raw:
             return None, "A project needs a name.", False
 
-        resolved = self.resolve_project_path(raw)
-        if resolved is not None:
-            return resolved, "", False
-
-        # An ambiguous name is refused, never created: "matches two checkouts"
-        # must not read as "does not exist" and build a third folder beside the
-        # two the user was actually choosing between.
-        if not (Path(raw).expanduser().is_absolute() or raw.startswith(".") or os.sep in raw):
-            _loose, ambiguous = self._name_candidates(raw)
+        candidate = Path(raw).expanduser()
+        path_like = candidate.is_absolute() or raw.startswith(".") or os.sep in raw
+        if not path_like:
+            resolved, ambiguous = self._name_candidates(raw)
+            if resolved is not None:
+                return resolved, "", False
             if ambiguous:
                 return (
                     None,
@@ -1148,18 +1145,17 @@ class Ryu:
                     False,
                 )
 
-        candidate = Path(raw).expanduser()
-        path_like = candidate.is_absolute() or raw.startswith(".") or os.sep in raw
-        if path_like:
+            path = (self.workspace_root() / raw).resolve()
+        else:
             path = candidate.resolve()
+            if path.is_dir():
+                return str(path), "", False
             if not path.parent.is_dir():
                 return (
                     None,
                     f"No project matching {raw!r}, and {path.parent} does not exist to create it in.",
                     False,
                 )
-        else:
-            path = (self.workspace_root() / raw).resolve()
 
         if path.exists() and not path.is_dir():
             return None, f"{path} exists and is not a directory.", False
@@ -1203,6 +1199,10 @@ class Ryu:
         ok, detail = self.open_project(path)
         if not ok:
             return False, detail
+        if not created and (Path(target).expanduser().is_absolute() or target.startswith(".") or os.sep in target):
+            from .projects import record_project
+
+            record_project(path)
         return True, f"{message}\n{detail}" if created else detail
 
     def goto_project(self, target: str) -> tuple[bool, str]:
@@ -3054,6 +3054,8 @@ class Ryu:
         old_api = self.api
         old_ctx = self.context_mgr
         self.config.backend = arg
+        if arg.strip().lower() == "codex" and old_backend != "codex":
+            self.config.model = ""
         try:
             self.api = create_backend(self.config)
             self.context_mgr = ContextManager(self.config, self.api)
@@ -3077,8 +3079,9 @@ class Ryu:
             )
             self.config.model = new_aliases.get(_default_alias) or next(iter(new_aliases.values()))
         note = self._persist_settings(backend=self.config.backend, model=self.config.model)
+        model = self.config.model or ("Codex default" if new_backend_key == "codex" else "")
         return (
-            f"Backend switched to {new_backend_key}\nModel: {self.config.model}"
+            f"Backend switched to {new_backend_key}\nModel: {model}"
             + note
             + self._limit_notes()
         )
@@ -3099,7 +3102,12 @@ class Ryu:
             if profile is None:
                 continue
             marker = "→" if name == self.api.backend_name else " "
-            if profile.env_var:
+            if name == "codex":
+                from shutil import which
+
+                state = "✓" if which("codex") else "✗"
+                cred = "CLI installed (codex login)" if state == "✓" else "install Codex CLI"
+            elif profile.env_var:
                 keyed = bool(
                     (getattr(self.config, "compat_api_keys", None) or {}).get(name)
                     or os.environ.get(profile.env_var)
@@ -3112,7 +3120,7 @@ class Ryu:
                 cred = "no key"
             lines.append(f"{marker} {state} {name:<12} {profile.label:<26} {cred}")
         lines.append("")
-        lines.append("✓ credential found   ✗ not configured   → active")
+        lines.append("✓ available locally   ✗ not configured   → active")
         auth = getattr(self.api, "auth", "")
         if auth:
             lines.append(f"Credential mode: {auth}  (change with /auth)")
@@ -3942,6 +3950,8 @@ class Ryu:
             supports = getattr(self.api, "supports_thinking", None)
             if callable(supports) and supports():
                 lines.append("  → extended thinking `budget_tokens` (applied on send)")
+            elif self.api.backend_name == "codex":
+                lines.append("  → Codex turn effort (off → none, max → xhigh)")
             elif self.api.backend_name in ("openrouter", "compat"):
                 lines.append("  → `reasoning_effort` enum")
             elif self.api.backend_name == "google":
@@ -6454,25 +6464,23 @@ def main():
             for w in warnings:
                 print(f"⚠ {w}", file=sys.stderr)
 
-    def _noninteractive_config(cfg: Config) -> None:
-        """Apply CLI overrides + the non-interactive model default.
-
-        Order matters: an explicit --model always wins, then --backend's
-        configured default, then the non-interactive default for that backend.
-        The default is only applied when the user has expressed no preference
-        on the command line, so scripted runs get the strong model without
-        overriding anyone who asked for something specific.
-        """
+    def _apply_cli_overrides(cfg: Config) -> None:
         # Mark these explicit: ``Ryu.__init__`` applies ``default_package``
         # for any field the user did not name, and without this a
         # ``default_package: venice`` block silently overwrote --backend/-m
         # *after* this mutator ran, so the request went to Venice anyway.
         if args.backend:
+            if args.backend.strip().lower() == "codex" and cfg.backend.strip().lower() != "codex":
+                cfg.model = ""
             cfg.backend = args.backend
             cfg.explicit.add("backend")
         if args.model:
             cfg.model = args.model
             cfg.explicit.add("model")
+
+    def _noninteractive_config(cfg: Config) -> None:
+        _apply_cli_overrides(cfg)
+        if args.model:
             return
         default = NONINTERACTIVE_DEFAULT_MODELS.get(cfg.backend)
         if default:
@@ -6508,7 +6516,7 @@ def main():
         if not goal:
             print("Error: --auto requires a goal")
             sys.exit(2)
-        r = Ryu(allow_user_input=False)
+        r = Ryu(allow_user_input=False, config_mutator=_apply_cli_overrides)
         _apply_permission_mode(r)
 
         def _on_turn(turn):
@@ -6545,7 +6553,7 @@ def main():
             sys.exit(2)
         sys.exit(_run_noninteractive(prompt))
     else:
-        r = Ryu()
+        r = Ryu(config_mutator=_apply_cli_overrides)
         _apply_permission_mode(r)
         r.repl()
 

@@ -1,7 +1,8 @@
 # Project-level config for ryu's own repo.
-# Only keys present here override ~/.ryu/config.yml; everything else
-# (backend, model, credentials) is inherited from the user config.
+# Settings omitted here are inherited from ~/.ryu/config.yml.
 project_name: ryu
 project_type: python
 test_command: python -m pytest tests/ -q
-model: claude-opus-5-5
+model: gpt-6.2-astra
+backend: codex
+permission_mode: yolo

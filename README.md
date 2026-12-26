@@ -35,13 +35,12 @@ another toward a goal.
   | Self-modification | `save`, `upgrade`, `finish` |
   | Harness | `sequence`, `set_system`, `get_user_input`, `tool_help` |
 
-- **Multiple LLM backends** — five endpoints: `openai`, `google`, `openrouter`,
-  `venice`, and `anthropic` (metered API key *or* a Claude Pro/Max
-  subscription). Two wire formats total: OpenAI chat-completions and Anthropic
-  Messages. Legacy OpenAI-compatible vendors (`moonshot`, `groq`, `ollama`, …)
-  still resolve by name.
+- **Multiple LLM backends** — `openai`, `google`, `openrouter`, `venice`,
+  `anthropic` (API key or Claude Pro/Max), and `codex` (Codex CLI login).
+  Legacy OpenAI-compatible vendors (`moonshot`, `groq`, `ollama`, …) still
+  resolve by name.
 - **Streaming responses** — on the Anthropic backend (`api_key` or
-  `subscription`) the TUI renders assistant text token-by-token as it arrives.
+  `subscription`) and Codex backend, the TUI renders text as it arrives.
   Tool blocks are always taken from the final message, so `tool_use`/
   `tool_result` pairing is preserved across a streamed turn. Backends without
   streaming support fall back to a single render with no behaviour change.
@@ -284,7 +283,7 @@ Common config keys (defaults from the `Config` dataclass in `ryu_ai/config.py`):
 
 | Key                       | Default         | Meaning                                                   |
 |---------------------------|-----------------|-----------------------------------------------------------|
-| `backend`                 | `venice`        | Which LLM backend to use: `openai` \| `google` \| `openrouter` \| `venice` \| `anthropic` (overridden by `default_package`; `claude-code` is a package / alias for `anthropic` with subscription auth) |
+| `backend`                 | `venice`        | Which LLM backend to use: `openai` \| `google` \| `openrouter` \| `venice` \| `anthropic` \| `codex` (overridden by `default_package`; `claude-code` is a package / alias for `anthropic` with subscription auth) |
 | `model`                   | `""`            | Model name/alias; empty means the backend's default (overridden by `default_package`) |
 | `default_package`         | `venice`        | Package applied on load — backend+provider+model+tool_set; `""` disables |
 | `max_tokens`              | `16000`         | Max output tokens per request; clamped down to the model's own output ceiling |
@@ -319,6 +318,7 @@ max_tokens: 16000
 ### API keys / environment variables
 
 Credentials may be set in `~/.ryu/config.yml` or via environment variables.
+
 The environment variables read per backend are:
 
 - **OpenRouter:** `OPENROUTER_API_KEY` (or `openrouter_api_key` in config)
@@ -328,6 +328,31 @@ The environment variables read per backend are:
 - **Legacy endpoints:** each endpoint's own env var (e.g. `MOONSHOT_API_KEY`,
   `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, …) — `/backend list` shows live key status
 - **Claude Code:** nothing to set — see below
+
+### ChatGPT via Codex
+
+Install the Codex CLI on your PATH and run `codex login` to sign in with ChatGPT.
+Select `/backend codex` in Ryu, or run:
+
+```sh
+ryu-cli --backend codex -p "Explain this code" < example.py
+```
+
+For a persistent selection, set `backend: codex` and `model: ""` in your Ryu
+config. An empty model uses the Codex CLI default. Use `--model` on the command
+line or `/model` in Ryu to pick a model explicitly.
+
+The backend launches `codex app-server --listen stdio://`. Ryu supplies its
+conversation history and active tool schemas to an ephemeral Codex thread per
+request. Ryu handles tool execution and approvals, then supplies the result in
+the next request. The backend supports image input and streaming text.
+Codex controls the output token limit and billing.
+
+Use `ryu-cli --backend codex --yolo` for a project session with full filesystem
+access and no approval prompts. YOLO is Ryu’s default permission mode. With
+`--gated`, `--plan`, an active Ryu sandbox, disabled sandbox networking, or
+an empty tool set, Ryu starts Codex in a temporary directory with a read-only
+sandbox and no Codex execution environment.
 
 ### Claude Code (Pro/Max subscription)
 

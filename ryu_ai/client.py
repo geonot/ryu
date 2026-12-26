@@ -56,7 +56,7 @@ class Settings:
     """
 
     backend: str = "venice"
-    model: str = "sonnet"
+    model: str | None = None
     system: str = ""
     max_tokens: int = 8192
     temperature: float | None = None
@@ -66,6 +66,10 @@ class Settings:
     claude_code_oauth_token: str = ""
     timeout_connect: float = 30.0
     timeout_read: float = 300.0
+
+    def __post_init__(self) -> None:
+        if self.model is None:
+            self.model = "" if self.backend.strip().lower() == "codex" else "sonnet"
 
     @classmethod
     def from_config(cls, config_path: str | Path | None = None) -> Settings:
@@ -115,7 +119,7 @@ class Settings:
 
         cfg = Config()
         cfg.backend = self.backend
-        cfg.model = self.model
+        cfg.model = self.model or ""
         cfg.max_tokens = self.max_tokens
         cfg.api_read_timeout = self.timeout_read
         cfg.api_connect_timeout = self.timeout_connect
@@ -141,6 +145,8 @@ class Settings:
         """
         valid_field_names = {f.name for f in fields(self)}
         current = asdict(self)
+        if str(overrides.get("backend", "")).strip().lower() == "codex" and self.backend.strip().lower() != "codex":
+            current["model"] = ""
         for k, v in overrides.items():
             if k in valid_field_names:
                 current[k] = v

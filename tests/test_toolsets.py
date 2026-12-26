@@ -560,6 +560,7 @@ def test_applying_a_compat_package_actually_switches_the_upstream(tmp_path, monk
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("VENICE_API_KEY", "VENICE_ADMIN_KEY_test")
 
+    monkeypatch.chdir(tmp_path)
     ryu = Ryu(allow_user_input=False)
     # A legacy `compat` + provider spelling still resolves to a live endpoint.
     assert ryu.api.backend_name == "moonshot"

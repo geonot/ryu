@@ -417,6 +417,9 @@ class PermissionManager:
             mode = "yolo"
         pm = cls(mode=mode, data_root=getattr(config, "data_root", None))
         pm.reload_policy()
+        if pm.mode != mode:
+            # Backends and the tool executor must see the same effective policy.
+            config.permission_mode = pm.mode
         return pm
 
     @property

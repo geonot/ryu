@@ -4902,15 +4902,17 @@ class RyuTUI(App):
         """
         settings = self._tui_settings or {}
 
+        chosen_backend = str(settings.get("backend", "") or "").strip()
+        if chosen_backend:
+            if chosen_backend.lower() == "codex" and cfg.backend.lower() != "codex":
+                cfg.model = ""
+            cfg.backend = chosen_backend
+
         chosen_model = str(settings.get("model", "") or "").strip()
         if chosen_model:
             cfg.model = chosen_model
-        elif cfg.is_field_default("model"):
+        elif cfg.backend.lower() != "codex" and cfg.is_field_default("model"):
             cfg.model = self.TUI_DEFAULT_MODEL
-
-        chosen_backend = str(settings.get("backend", "") or "").strip()
-        if chosen_backend:
-            cfg.backend = chosen_backend
 
         chosen_set = str(settings.get("tool_set", "") or "").strip()
         if chosen_set and cfg.is_field_default("tool_set"):
